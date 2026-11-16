@@ -255,11 +255,12 @@ Exit status:
 Usage: ob validate [options] <obi>...
 
 Check one of three things: each document against the rules of
-OpenBindings 0.2, OBI-01 to OBI-14 (the default); with --operation and
---input or --output, values against that operation's input or output
-contract; or, with --examples, each value an example gives against its
-operation's value contract for that side. The document and examples
-checks take several documents at once; --operation takes one.
+OpenBindings 0.2, OBI-01 to OBI-14 (the default), and with --kinds also
+each source's and binding's data against its kind's schemas; with
+--operation and --input or --output, values against that operation's
+input or output schema; or, with --examples, each value an example
+gives against its operation's schema for that side. The document and
+examples checks take several documents at once; --operation takes one.
 
 Options:
       --operation <name>     The operation whose values or examples to
@@ -269,6 +270,8 @@ Options:
       --output <value>       An output value to check: JSON, @FILE, or -
                              (repeatable)
       --examples             Check examples instead of the document
+      --kinds                Also check each source's and binding's data
+                             against its kind's schemas
   -q, --quiet                Print nothing; answer through the exit status
   -F, --format <format>      Output format: text or json [default: text]
   -h, --help                 Print help (see a summary with '-h')
@@ -294,21 +297,28 @@ Examples:
   # Check the examples of every operation
   ob validate tasks.obi.json --examples
 
+  # After editing a binding's data by hand: check it against its kind
+  ob validate tasks.obi.json --kinds
+
 Exit status:
-  0    every document conforms; or every value checked satisfies its
-       value contract
-  1    a document is non-conformant; or some value fails its value
-       contract; or no OBI is published at a URL given
+  0    every document conforms, and with --kinds every entry's data
+       satisfies its kind's schema; or every value checked satisfies its
+       schema
+  1    a document is non-conformant; with --kinds, some entry's data
+       fails its kind's schema; some value fails its schema; or no OBI is
+       published at an origin given
   2    bad arguments, such as --input without --operation or with
        --examples, --operation with nothing to check or with more than
-       one document, or a value that is not JSON; a name or file that
-       does not exist; a network failure
+       one document, --kinds with --operation or --examples, or a value
+       that is not JSON; a name, file or URL that does not exist; a
+       network failure
   3    refused: a document declares a version outside the 0.2 line; for
        values and examples, a document is non-conformant
-  4    no verdict: a document's conformance is undetermined; or, for
-       values and examples, nothing fails but a result is undefined or
-       no-verdict; or, for values only, nothing fails but a side has no
-       value contract to check
+  4    no verdict: a document's conformance is undetermined; with
+       --kinds, nothing fails but some entry's kind could not be asked;
+       for values and examples, nothing fails but a result is undefined
+       or no-verdict; or, for values only, nothing fails but a side has
+       no schema to check
   With several documents, the most serious status wins: 2, then 3, then
   1, then 4, then 0.
   See 'ob help exit-codes'.

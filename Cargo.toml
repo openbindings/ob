@@ -3,7 +3,7 @@ name = "openbindings-cli"
 version = "0.2.0-alpha.1"
 edition = "2024"
 rust-version = "1.99"
-description = "The OpenBindings CLI command surface (operations not yet implemented)"
+description = "The OpenBindings CLI command surface, with ob validate implemented"
 license = "Apache-2.0"
 repository = "https://github.com/openbindings/ob"
 publish = false
@@ -15,6 +15,10 @@ path = "src/main.rs"
 [dependencies]
 clap = "4.6.7"
 clap_complete = "4.6.11"
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414", features = ["native"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde_json = "1.0.151"
+tokio = { version = "1.54.1", features = ["rt", "time"] }
 
-[dev-dependencies]
-serde_json = "1.0"

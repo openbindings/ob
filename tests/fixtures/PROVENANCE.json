@@ -15,5 +15,15 @@
     "Singleton options reject repeated assignments instead of silent last-write.",
     "Stdin conflicts count only input sources, not literal dashes in descriptions or output paths.",
     "Argument grammar is checked; document, value and policy validation await handlers."
-  ]
+  ],
+  "adoptedPages": {
+    "ob validate": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "a9b296993d8b7786311d0406c7f96576f42b31c2bf5465100465e0dd2b3b886d",
+      "adopted": "2026-11-16",
+      "copy": "tests/fixtures/validate-page.txt",
+      "note": "Only this page was brought up to the draft; the other pages keep the hashes above."
+    }
+  }
 }

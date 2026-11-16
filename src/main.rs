@@ -1,6 +1,13 @@
 mod command_id;
 mod commands;
+mod exit;
+mod findings;
+mod json;
+mod obi;
 mod syntax;
+mod text;
+mod validate;
+mod values;
 
 use clap::error::ErrorKind;
 use command_id::CommandId;
@@ -191,8 +198,11 @@ fn run() -> io::Result<u8> {
         )?;
         return Ok(2);
     }
-    // This is the only domain dispatch boundary. Future handlers receive validated
+    // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if id == CommandId::Validate {
+        return validate::run(leaf);
+    }
     writeln!(
         io::stderr(),
         "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
@@ -241,5 +251,5 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
-    Some(format!("{}\n\n{text}", commands::NOTICE))
+    Some(format!("{}\n\n{text}", commands::notice(&path)))
 }

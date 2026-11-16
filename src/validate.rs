@@ -1,0 +1,695 @@
+//! `ob validate` (help/documents.md): each document against the rules, values
+//! against an operation's schemas, or a document's examples.
+use crate::{
+    exit::Status,
+    findings::{self, Place, Shown},
+    json::{self, Json, quoted},
+    obi::{self, Loaded, Problem, Reader},
+    text,
+    values::{self, Outcome, Side},
+};
+use clap::ArgMatches;
+use openbindings::{Conformance, ConformantDocument, Evidence, Operation, ValidationReport};
+use std::io::{self, Write};
+
+pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
+    let mut output = Output {
+        quiet: flag(matches, "quiet"),
+        json: matches
+            .get_one::<String>("format")
+            .is_some_and(|f| f == "json"),
+        entries: Vec::new(),
+    };
+    if flag(matches, "kinds") {
+        output.error("this build of ob does not check kind data yet, so it cannot take --kinds")?;
+        return Ok(Status::Trouble.code());
+    }
+    let documents = strings(matches, "obi");
+    let mut reader = Reader::default();
+    let mut status = Status::Done;
+    match (
+        matches.get_one::<String>("operation"),
+        flag(matches, "examples"),
+    ) {
+        (Some(name), false) => {
+            status = check_values(&mut reader, &documents[0], name, matches, &mut output)?;
+        }
+        (name, true) => {
+            let several = documents.len() > 1;
+            for document in &documents {
+                let checked = check_examples(&mut reader, document, name, several, &mut output)?;
+                status = status.and(checked);
+            }
+        }
+        (None, false) => {
+            for document in &documents {
+                status = status.and(check_document(&mut reader, document, &mut output)?);
+            }
+        }
+    }
+    output.finish()?;
+    Ok(status.code())
+}
+
+/// Where results, hints and the JSON report go (spine, R6): results to
+/// standard output, `error:`, `warning:` and `hint:` lines to standard error;
+/// `-q` keeps only errors, and `-F json` replaces the text results with one
+/// report written at the end.
+struct Output {
+    quiet: bool,
+    json: bool,
+    entries: Vec<Json>,
+}
+
+impl Output {
+    fn line(&self, line: &str) -> io::Result<()> {
+        if self.quiet || self.json {
+            return Ok(());
+        }
+        writeln!(io::stdout(), "{line}")
+    }
+
+    fn note(&self, label: &str, text: &str) -> io::Result<()> {
+        if self.quiet {
+            return Ok(());
+        }
+        writeln!(io::stderr(), "{label}: {text}")
+    }
+
+    fn error(&self, text: &str) -> io::Result<()> {
+        writeln!(io::stderr(), "error: {text}")
+    }
+
+    /// A document not checked: its error and hints, and its report entry.
+    fn problem(
+        &mut self,
+        mut entry: Vec<(&'static str, Json)>,
+        problem: &Problem,
+    ) -> io::Result<Status> {
+        self.error(&problem.text())?;
+        for hint in &problem.hints {
+            self.note("hint", hint)?;
+        }
+        entry.push((
+            "error",
+            Json::Line(vec![
+                ("code", Json::string(problem.code)),
+                ("message", Json::string(&problem.message)),
+            ]),
+        ));
+        self.entries.push(Json::Object(entry));
+        Ok(problem.status)
+    }
+
+    fn finish(self) -> io::Result<()> {
+        if self.quiet || !self.json {
+            return Ok(());
+        }
+        let report = Json::Object(vec![
+            ("formatVersion", Json::Number(1)),
+            ("documents", Json::Array(self.entries)),
+        ]);
+        json::write(&mut io::stdout().lock(), &report)
+    }
+}
+
+// ---- Documents
+
+fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> io::Result<Status> {
+    let loaded = match reader.read(argument) {
+        Ok(loaded) => loaded,
+        Err(problem) => {
+            let entry = vec![
+                ("document", Json::string(obi::name(argument))),
+                ("conclusion", Json::string("not-checked")),
+            ];
+            return output.problem(entry, &problem);
+        }
+    };
+    let report = loaded.validation.report();
+    let shown = findings::shown(&loaded);
+    for finding in &shown {
+        output.line(&finding.line(&loaded.name))?;
+        if let Some(hint) = &finding.hint {
+            output.note("hint", hint)?;
+        }
+    }
+    output.line(&result(&loaded.name, report))?;
+    // Examples are author claims: a failing one is a warning, never a result.
+    if let Some(document) = loaded.validation.conformant().filter(|_| !output.quiet) {
+        let failing = values::failing_examples(&document);
+        let command = format!("ob validate {} --examples", text::shell(argument));
+        match failing {
+            0 => {}
+            1 => output.note(
+                "warning",
+                &format!("an example value fails its schema; {command} lists it"),
+            )?,
+            n => output.note(
+                "warning",
+                &format!("{n} example values fail their schemas; {command} lists them"),
+            )?,
+        }
+    }
+    output.entries.push(document_entry(&loaded, &shown));
+    Ok(match report.conclusion {
+        Conformance::Conformant => Status::Done,
+        Conformance::NonConformant => Status::No,
+        Conformance::Undetermined => Status::NoVerdict,
+    })
+}
+
+/// The last line for a document: its result and the specification applied.
+fn result(name: &str, report: &ValidationReport) -> String {
+    let applied = format!(
+        "OpenBindings {}, {}",
+        report.release,
+        short(report.revision)
+    );
+    let count = report.findings.len();
+    let findings = format!(
+        "{count} finding{}{}",
+        if count == 1 { "" } else { "s" },
+        if report.findings_truncated {
+            ", more not shown"
+        } else {
+            ""
+        }
+    );
+    match report.conclusion {
+        Conformance::Conformant => format!("{name}: conformant ({applied})"),
+        Conformance::NonConformant => format!("{name}: non-conformant, {findings} ({applied})"),
+        Conformance::Undetermined => {
+            format!("{name}: conformance undetermined, {findings} ({applied})")
+        }
+    }
+}
+
+fn short(revision: &str) -> &str {
+    revision.get(..7).unwrap_or(revision)
+}
+
+fn document_entry(loaded: &Loaded, shown: &[Shown<'_>]) -> Json {
+    let report = loaded.validation.report();
+    let conclusion = match report.conclusion {
+        Conformance::Conformant => "conformant",
+        Conformance::NonConformant => "non-conformant",
+        Conformance::Undetermined => "undetermined",
+    };
+    let findings = shown.iter().map(|shown| {
+        let finding = shown.finding;
+        let mut members = vec![
+            ("rule", Json::string(finding.rule)),
+            ("status", Json::string(evidence(finding.status))),
+            ("code", Json::string(finding.code)),
+        ];
+        if let Some(place) = &shown.place {
+            members.push(("location", location(place)));
+        }
+        members.push(("message", Json::string(&shown.message)));
+        Json::Object(members)
+    });
+    Json::Object(vec![
+        ("document", Json::string(&loaded.name)),
+        (
+            "specification",
+            Json::Line(vec![
+                ("release", Json::string(report.release)),
+                ("revision", Json::string(short(report.revision))),
+            ]),
+        ),
+        ("conclusion", Json::string(conclusion)),
+        (
+            "rules",
+            Json::Object(
+                report
+                    .evidence
+                    .iter()
+                    .map(|(rule, status)| (*rule, Json::string(evidence(*status))))
+                    .collect(),
+            ),
+        ),
+        ("findings", Json::Array(findings.collect())),
+        ("findingsTruncated", Json::Bool(report.findings_truncated)),
+    ])
+}
+
+fn evidence(status: Evidence) -> &'static str {
+    match status {
+        Evidence::Met => "met",
+        Evidence::Violated => "violated",
+        Evidence::Inconclusive => "inconclusive",
+        Evidence::NotApplicable => "not-applicable",
+    }
+}
+
+fn location(place: &Place) -> Json {
+    let mut members = Vec::new();
+    if let Some(pointer) = &place.pointer {
+        members.push(("pointer", Json::string(text::pointer(pointer))));
+    }
+    members.extend([
+        ("line", Json::Number(place.line)),
+        ("column", Json::Number(place.column)),
+        ("offset", Json::Number(place.offset)),
+    ]);
+    Json::Line(members)
+}
+
+// ---- Values and examples
+
+/// A conformant document, which values and examples need (spine, R3): a
+/// non-conformant one is refused, an undetermined one gets no verdict.
+fn conformant(
+    reader: &mut Reader,
+    argument: &str,
+    what: &str,
+) -> Result<ConformantDocument, Problem> {
+    let loaded = reader.read(argument)?;
+    if let Some(document) = loaded.validation.conformant() {
+        return Ok(document);
+    }
+    let report = loaded.validation.report();
+    let (status, code, state, named) = match report.conclusion {
+        Conformance::NonConformant => (
+            Status::Refused,
+            "ERR_DOCUMENT_NON_CONFORMANT",
+            format!("{} is non-conformant", loaded.name),
+            Evidence::Violated,
+        ),
+        _ => (
+            Status::NoVerdict,
+            "ERR_DOCUMENT_UNDETERMINED",
+            format!("the conformance of {} is undetermined", loaded.name),
+            Evidence::Inconclusive,
+        ),
+    };
+    let rules: Vec<_> = report
+        .evidence
+        .iter()
+        .filter(|(_, status)| **status == named)
+        .map(|(rule, _)| *rule)
+        .collect();
+    Err(Problem::new(
+        status,
+        code,
+        format!("{state} ({}), so {what}", rules.join(", ")),
+    )
+    .hint(format!(
+        "ob validate {} lists the findings",
+        text::shell(argument)
+    )))
+}
+
+/// An operation named by key or alias (spine, R4).
+fn operation(
+    document: &ConformantDocument,
+    name: &str,
+    argument: &str,
+) -> Result<Operation, Problem> {
+    if let Some(operation) = document.resolve_operation(name) {
+        return Ok(operation);
+    }
+    let problem = Problem::new(
+        Status::Trouble,
+        "ERR_UNKNOWN_OPERATION",
+        format!(
+            "no operation named {} in {}",
+            quoted(name),
+            obi::name(argument)
+        ),
+    );
+    Err(match suggestion(document, name) {
+        Some(suggestion) => problem.hint(format!("did you mean {suggestion}?")),
+        None => problem,
+    })
+}
+
+/// The identifier closest to a mistyped name, when one is close.
+fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for operation in document.operations() {
+        let key = operation.key();
+        let aliases = operation.aliases().into_iter().flatten();
+        for (identifier, of) in std::iter::once((key, None)).chain(aliases.map(|a| (a, Some(key))))
+        {
+            let distance = distance(name, identifier);
+            if distance * 3 <= name.chars().count()
+                && best.as_ref().is_none_or(|(d, _)| distance < *d)
+            {
+                let shown = match of {
+                    None => text::visible(identifier).into_owned(),
+                    Some(key) => format!(
+                        "{}, an alias of {}",
+                        text::visible(identifier),
+                        text::visible(key)
+                    ),
+                };
+                best = Some((distance, shown));
+            }
+        }
+    }
+    best.map(|(_, shown)| shown)
+}
+
+/// Levenshtein distance in characters.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = previous + usize::from(ca != *cb);
+            previous = row[j + 1];
+            row[j + 1] = substitution.min(row[j] + 1).min(previous + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// One value checked: what labels it, and its result.
+struct Checked {
+    members: Vec<(&'static str, Json)>,
+    label: String,
+    /// The label's width with its side spelled `output`, so `input` and
+    /// `output` results line up.
+    width: usize,
+    outcome: Outcome,
+}
+
+fn check_values(
+    reader: &mut Reader,
+    argument: &str,
+    name: &str,
+    matches: &ArgMatches,
+    output: &mut Output,
+) -> io::Result<Status> {
+    // The values are arguments: read them all before anything is checked.
+    let mut sides = Vec::new();
+    for side in ["input", "output"] {
+        let mut values = Vec::new();
+        for (index, value) in strings(matches, side).iter().enumerate() {
+            match values::read(value, &format!("--{side} {}", index + 1)) {
+                Ok(read) => values.extend(read),
+                Err(message) => {
+                    output.error(&message)?;
+                    return Ok(Status::Trouble);
+                }
+            }
+        }
+        sides.push((side, values));
+    }
+    let entry = vec![("document", Json::string(obi::name(argument)))];
+    let document = match conformant(reader, argument, "values cannot be checked against it") {
+        Ok(document) => document,
+        Err(problem) => return output.problem(entry, &problem),
+    };
+    let operation = match operation(&document, name, argument) {
+        Ok(operation) => operation,
+        Err(problem) => return output.problem(entry, &problem),
+    };
+    let mut checked = Vec::new();
+    for (side, values) in &sides {
+        if values.is_empty() {
+            continue;
+        }
+        let schema = if *side == "input" {
+            Side::input(&operation)
+        } else {
+            Side::output(&operation)
+        };
+        for (index, value) in values.iter().enumerate() {
+            checked.push(Checked {
+                members: vec![
+                    ("side", Json::string(*side)),
+                    ("index", Json::Number(index)),
+                ],
+                label: format!("{side} {}", index + 1),
+                width: format!("output {}", index + 1).len(),
+                outcome: schema.check(value, &document),
+            });
+        }
+    }
+    let key = operation.key();
+    if key == name {
+        output.line(key)?;
+    } else {
+        output.line(&format!("{key} (identified by its alias {name})"))?;
+    }
+    print(output, &checked, width(&checked))?;
+    bundle_hint(output, &checked, argument)?;
+    let identified = if key == name { "key" } else { "alias" };
+    output.entries.push(Json::Object(vec![
+        ("document", Json::string(obi::name(argument))),
+        ("operation", Json::string(key)),
+        ("identifiedBy", Json::string(identified)),
+        ("results", results(checked.iter())),
+    ]));
+    // Values need a schema to check against: no-schema answers nothing.
+    Ok(checked
+        .iter()
+        .map(|c| match c.outcome {
+            Outcome::Satisfies => Status::Done,
+            Outcome::Fails(_) => Status::No,
+            _ => Status::NoVerdict,
+        })
+        .fold(Status::Done, Status::and))
+}
+
+fn check_examples(
+    reader: &mut Reader,
+    argument: &str,
+    name: Option<&String>,
+    several: bool,
+    output: &mut Output,
+) -> io::Result<Status> {
+    let entry = vec![("document", Json::string(obi::name(argument)))];
+    let document = match conformant(reader, argument, "its examples cannot be checked") {
+        Ok(document) => document,
+        Err(problem) => return output.problem(entry, &problem),
+    };
+    let operations = match name {
+        None => document.operations(),
+        Some(name) => match operation(&document, name, argument) {
+            Ok(operation) => vec![operation],
+            Err(problem) => return output.problem(entry, &problem),
+        },
+    };
+    let mut checked: Vec<(String, Checked)> = Vec::new();
+    for operation in &operations {
+        let (mut inputs, mut outputs) = (None, None);
+        for example in operation.examples().unwrap_or_default() {
+            let given = [
+                ("input", example.input(), &mut inputs),
+                ("output", example.output(), &mut outputs),
+            ];
+            for (side, value, prepared) in given {
+                let Some(value) = value else { continue };
+                let schema = prepared.get_or_insert_with(|| {
+                    if side == "input" {
+                        Side::input(operation)
+                    } else {
+                        Side::output(operation)
+                    }
+                });
+                let key = example.key();
+                checked.push((
+                    operation.key().to_owned(),
+                    Checked {
+                        members: vec![
+                            ("operation", Json::string(operation.key())),
+                            ("example", Json::string(key)),
+                            ("side", Json::string(side)),
+                        ],
+                        label: format!("example {}, {side}", text::visible(key)),
+                        width: format!("example {}, output", text::visible(key))
+                            .chars()
+                            .count(),
+                        outcome: schema.check(&value, &document),
+                    },
+                ));
+            }
+        }
+    }
+    let prefix = if several {
+        format!("{}: ", obi::name(argument))
+    } else {
+        String::new()
+    };
+    let width = width(checked.iter().map(|(_, c)| c));
+    for key in operations.iter().map(Operation::key) {
+        let group: Vec<_> = checked
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, c)| c)
+            .collect();
+        if group.is_empty() && name.is_none() {
+            continue;
+        }
+        output.line(&format!("{prefix}{}", text::visible(key)))?;
+        if group.is_empty() {
+            output.line("  no examples")?;
+        }
+        print(output, group.iter().copied(), width)?;
+    }
+    if checked.is_empty() && name.is_none() {
+        output.line(&format!("{}: no examples", obi::name(argument)))?;
+    }
+    bundle_hint(output, checked.iter().map(|(_, c)| c), argument)?;
+    output.entries.push(Json::Object(vec![
+        ("document", Json::string(obi::name(argument))),
+        ("results", results(checked.iter().map(|(_, c)| c))),
+    ]));
+    // An example makes no claim where its side has no schema (choice 29).
+    Ok(checked
+        .iter()
+        .map(|(_, c)| match c.outcome {
+            Outcome::Fails(_) => Status::No,
+            Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
+            _ => Status::Done,
+        })
+        .fold(Status::Done, Status::and))
+}
+
+fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {
+    checked.into_iter().map(|c| c.width).max().unwrap_or(0) + 3
+}
+
+/// Each result on a line, label then word, with a failing value's problems
+/// beneath its word.
+fn print<'a>(
+    output: &Output,
+    checked: impl IntoIterator<Item = &'a Checked>,
+    width: usize,
+) -> io::Result<()> {
+    for c in checked {
+        let pad = width - c.label.chars().count();
+        let mut line = format!("  {}{:pad$}{}", c.label, "", c.outcome.word());
+        match &c.outcome {
+            Outcome::Undefined { code, message } => line.push_str(&format!(" ({code}): {message}")),
+            Outcome::NoVerdict {
+                reason,
+                code,
+                message,
+                ..
+            } => {
+                let why = if code == reason {
+                    reason.clone()
+                } else {
+                    format!("{reason}, {code}")
+                };
+                line.push_str(&format!(" ({why}): {}", text::visible(message)));
+            }
+            _ => {}
+        }
+        output.line(&line)?;
+        if let Outcome::Fails(problems) = &c.outcome {
+            for problem in problems {
+                output.line(&format!(
+                    "{:indent$}at {}: {}: {}",
+                    "",
+                    text::at(&problem.pointer),
+                    text::visible(&problem.code),
+                    problem.message,
+                    indent = 2 + width
+                ))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// When an answer rests on a schema the document does not contain, the
+/// command that embeds it (choice 33).
+fn bundle_hint<'a>(
+    output: &Output,
+    checked: impl IntoIterator<Item = &'a Checked>,
+    argument: &str,
+) -> io::Result<()> {
+    let mut references: Vec<&str> = checked
+        .into_iter()
+        .filter_map(|c| match &c.outcome {
+            Outcome::NoVerdict {
+                reference: Some(reference),
+                ..
+            } => Some(reference.as_str()),
+            _ => None,
+        })
+        .collect();
+    references.sort_unstable();
+    references.dedup();
+    let pronoun = match references.len() {
+        0 => return Ok(()),
+        1 => "it",
+        _ => "them",
+    };
+    output.note(
+        "hint",
+        &format!(
+            "ob schema bundle {} embeds {pronoun}",
+            text::shell(argument)
+        ),
+    )
+}
+
+fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {
+    Json::Array(
+        checked
+            .map(|c| {
+                let mut members = c.members.clone();
+                members.push(("outcome", Json::string(c.outcome.word())));
+                match &c.outcome {
+                    Outcome::Fails(problems) => {
+                        let problems = problems.iter().map(|problem| {
+                            let location = match &problem.place {
+                                Some(place) => location(place),
+                                None => Json::Line(vec![(
+                                    "pointer",
+                                    Json::string(text::pointer(&problem.pointer)),
+                                )]),
+                            };
+                            Json::Object(vec![
+                                ("location", location),
+                                ("code", Json::string(&problem.code)),
+                                ("message", Json::string(&problem.message)),
+                            ])
+                        });
+                        members.push(("problems", Json::Array(problems.collect())));
+                    }
+                    Outcome::Undefined { code, message } => {
+                        members.push(("code", Json::string(code)));
+                        members.push(("message", Json::string(message)));
+                    }
+                    Outcome::NoVerdict {
+                        reason,
+                        code,
+                        message,
+                        ..
+                    } => {
+                        members.push(("reason", Json::string(reason)));
+                        members.push(("code", Json::string(code)));
+                        members.push(("message", Json::string(message)));
+                    }
+                    Outcome::Satisfies | Outcome::NoSchema => {}
+                }
+                Json::Object(members)
+            })
+            .collect(),
+    )
+}
+
+// ---- Arguments
+
+fn flag(matches: &ArgMatches, name: &str) -> bool {
+    matches.get_one::<bool>(name).copied().unwrap_or(false)
+}
+
+fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
+    matches
+        .get_many::<String>(name)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+}

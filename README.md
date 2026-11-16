@@ -1,16 +1,22 @@
 # OpenBindings CLI (`ob`)
 
 Rust is the maintained CLI implementation on `release/0.2`, the repository
-default and integration branch. It currently implements the designed command
-surface only.
-**Help, argument parsing, version output, and shell completion generation work.
-The 44 operational commands are placeholders.** They exit **3**, print an
-explicit message to stderr, and perform no operation.
+default and integration branch. It implements the designed command surface and
+its first command, `ob validate`, on the maintained Rust SDK.
+**Help, argument parsing, version output, shell completion generation and
+`ob validate` work. The other 43 operational commands are placeholders.** They
+exit **3**, print an explicit message to stderr, and perform no operation.
+
+`ob validate` checks documents against the rules of OpenBindings 0.2, values
+against an operation's input and output schemas, and a document's examples,
+from files, standard input or an origin's published document (HTTP Discovery).
+Two things its page describes are not in this build: `--kinds` exits 2, and a
+URL is read only as an origin.
 
 This is a source preview, not a released CLI or a working replacement for the
-Go implementation. It does not yet parse OBI documents, invoke operations,
-manage credentials, or start servers. Installing the existing Homebrew or Go
-release does not install this Rust preview.
+Go implementation. It does not yet invoke operations, manage credentials, or
+start servers. Installing the existing Homebrew or Go release does not install
+this Rust preview.
 
 ## Try the surface
 
@@ -22,6 +28,7 @@ cargo run --locked -- source add --help
 cargo run --locked -- source pull -h
 cargo run --locked -- invoke --help
 cargo run --locked -- completion zsh
+cargo run --locked -- validate tests/fixtures/validate/draft.obi.json
 ```
 
 `rust-toolchain.toml` pins the toolchain. Go and sibling SDK checkouts are not
@@ -34,6 +41,7 @@ cargo build --locked --release
 
 For example, `./target/release/ob init tasks.obi.json --name Tasks` checks the
 command syntax and exits 3; it does **not** create `tasks.obi.json`.
+`./target/release/ob validate tasks.obi.json` checks the document.
 
 ## Command families
 
@@ -49,7 +57,7 @@ command syntax and exits 3; it does **not** create `tasks.obi.json`.
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,
 examples and exit status. Descriptions of operational behavior are the design
-target; they are not implementation claims. Commands the design removed, such
+target; except for `ob validate`, they are not implementation claims. Commands the design removed, such
 as `ob synthesize` and `ob kind check`, print the hint that names their
 replacement.
 

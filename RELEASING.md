@@ -1,7 +1,8 @@
 # Releasing ob
 
 **Publication is currently disabled.** The maintained Rust CLI implements a
-command-surface preview, with explicit placeholders for all domain operations.
+command-surface preview, with `ob validate` implemented and explicit
+placeholders for the other domain operations.
 Merging source into `release/0.2` does not authorize publishing a package,
 creating a release tag, updating Homebrew, or replacing an installed binary.
 

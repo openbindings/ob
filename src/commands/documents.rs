@@ -215,6 +215,10 @@ pub(super) fn cmd_validate() -> Command {
         "examples",
         "Check examples instead of the document",
     ))
+    .arg(boolean(
+        "kinds",
+        "Also check each source's and binding's data against its kind's schemas",
+    ))
     .arg(boolean("quiet", "Print nothing; answer through the exit status").short('q'))
     .arg(format(&["text", "json"]))
 }
@@ -223,11 +227,12 @@ const PAGE_VALIDATE: &str = r####"Check a document, values, or examples
 Usage: ob validate [options] <obi>...
 
 Check one of three things: each document against the rules of
-OpenBindings 0.2, OBI-01 to OBI-14 (the default); with --operation and
---input or --output, values against that operation's input or output
-contract; or, with --examples, each value an example gives against its
-operation's value contract for that side. The document and examples
-checks take several documents at once; --operation takes one.
+OpenBindings 0.2, OBI-01 to OBI-14 (the default), and with --kinds also
+each source's and binding's data against its kind's schemas; with
+--operation and --input or --output, values against that operation's
+input or output schema; or, with --examples, each value an example
+gives against its operation's schema for that side. The document and
+examples checks take several documents at once; --operation takes one.
 
 Checking documents. The result for each document is one of:
 
@@ -255,40 +260,58 @@ identifies: "hint: acme.tasks.listTasks is an alias of listTasks;
 bindings name operations by key".
 
 When a document conforms, ob also checks its examples, and when any
-example value fails its value contract it prints one warning pointing to
+example value fails its schema it prints one warning pointing to
 ob validate --examples, which lists each one. Examples are author claims,
 which conformance does not judge (spec §5.1), so the warning never
 changes the result or the exit status.
 
 Checking values. --operation names the operation by key or alias. Each
---input is checked against its input contract and each --output against
-its output contract, and one run may check both. A file or standard
+--input is checked against its input schema and each --output against
+its output schema, and one run may check both. A file or standard
 input may hold several values separated by whitespace, each checked in
 turn; only one argument may read standard input. Each result is labelled
 by side and position (input 1, input 2, output 1) and is one of:
 
-  satisfies      the value satisfies the value contract
-  fails          the value fails the value contract; the problem is
-                 given at a JSON Pointer into the value
-  undefined      whether it satisfies the value contract is undefined (spec
-                 §5.2), as when the answer rests on a pattern that is not
+  satisfies      the value satisfies the schema
+  fails          the value fails the schema; the problem is given at a
+                 JSON Pointer into the value
+  undefined      whether it satisfies the schema is undefined (spec
+                 §5.5), as when the answer rests on a pattern that is not
                  an ECMA-262 regular expression with Unicode semantics
-  no-verdict     ob could not decide, and says why; for example, the
-                 answer rests on an external schema, which ob names but
-                 never fetches (ob schema bundle embeds it, so later
-                 checks can decide)
-  no-value-contract
-                 the operation states no value contract for that side, so
-                 the value neither satisfies nor fails one (spec §5.2)
+  no-verdict     ob could not decide, and says why, with the SDK's
+                 reason and detail code: a limit reached, such as the
+                 work one pattern search may take
+                 (pattern-search-work-limit); a resource absent, such as
+                 an external schema, which ob names but never fetches
+                 (ob schema bundle embeds it, so later checks can
+                 decide); a capability the evaluator lacks; a
+                 cancellation; an evaluator failure; or an evaluation it
+                 could not show to be sound. A limit reached is no
+                 verdict, not a failure
+  no-schema      the operation states no schema for that side, so the
+                 value neither satisfies nor fails one (spec §5.5)
+
+undefined and no-schema are results of their own, never a reason for
+no-verdict.
 
 Checking examples. --examples checks the examples of every operation of
 each document, or with --operation, of that one. An example claims that
-each value it gives satisfies the value contract for its side (spec
-§5.1). A value given as null is a value, and is checked like any other.
-Each value is reported in the words above, labelled by operation,
-example and side. Where the operation states no value contract for a
-side, the example makes no claim there: that value is listed as
-no-value-contract and does not affect the exit status.
+each value it gives satisfies the schema for its side (spec §5.1). A
+value given as null is a value, and is checked like any other. Each
+value is reported in the words above, labelled by operation, example
+and side. Where the operation states no schema for a side, the example
+makes no claim there: that value is listed as no-schema and does not
+affect the exit status.
+
+Checking kind data. --kinds adds, to the document check, a check of each
+source's data and each binding's data against the schema its kind's
+descriptor gives for it (what ob kind describe shows), once the
+document conforms. No rule of the specification reads that data; this
+is the check ob source add and ob binding add make when they write an
+entry, for data edited since. Data that fails is a finding in the
+format above, with the kind in place of the rule and the problem at a
+JSON Pointer into the data; a kind that nothing this ob can ask
+describes gives that entry no verdict, and ob says so.
 
 Values and examples need a conformant document: a non-conformant one is
 refused (exit 3), and an undetermined one gets no verdict (exit 4). See
@@ -296,8 +319,9 @@ refused (exit 3), and an undetermined one gets no verdict (exit 4). See
 
 For values and examples, one exit status covers each document: 1 if
 anything fails; otherwise 4 if anything is undefined or no-verdict, or,
-when checking values, no-value-contract (nothing was checked); otherwise
-0.
+when checking values, no-schema (nothing was checked); otherwise 0. With
+--kinds, a conformant document's status is 1 if any data fails,
+otherwise 4 if any entry got no verdict, otherwise 0.
 
 Several documents. The document and examples checks take any number of
 documents, at most one of them -, and check each in turn. --operation
@@ -310,7 +334,15 @@ or was refused leaves the run incomplete.
 prints the report as JSON (see 'ob help output'): one report whose
 documents array holds one entry per document, in the order given, even
 for one, so a script reads the same shape however many documents a glob
-matches. With --operation, it holds the one document's entry.
+matches. With --operation, it holds the one document's entry. A
+no-verdict result carries reason, the SDK's category
+(unsupported-capability, conservative-preparation,
+resource-unavailable, limit-exceeded, cancelled or evaluator-failure, a
+set the SDK may grow, so a script treats one it does not know as no
+verdict for a cause it cannot name), and code, the SDK's detail code,
+such as pattern-search-work-limit, evaluation-work-limit or
+semantic-analysis-memory-limit. With --kinds, each document's entry adds
+kinds, one result per source and binding.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with
@@ -324,6 +356,8 @@ Options:
       --output <value>       An output value to check: JSON, @FILE, or -
                              (repeatable)
       --examples             Check examples instead of the document
+      --kinds                Also check each source's and binding's data
+                             against its kind's schemas
   -q, --quiet                Print nothing; answer through the exit status
   -F, --format <format>      Output format: text or json [default: text]
   -h, --help                 Print help (see a summary with '-h')
@@ -349,21 +383,28 @@ Examples:
   # Check the examples of every operation
   ob validate tasks.obi.json --examples
 
+  # After editing a binding's data by hand: check it against its kind
+  ob validate tasks.obi.json --kinds
+
 Exit status:
-  0    every document conforms; or every value checked satisfies its
-       value contract
-  1    a document is non-conformant; or some value fails its value
-       contract; or no OBI is published at a URL given
+  0    every document conforms, and with --kinds every entry's data
+       satisfies its kind's schema; or every value checked satisfies its
+       schema
+  1    a document is non-conformant; with --kinds, some entry's data
+       fails its kind's schema; some value fails its schema; or no OBI is
+       published at an origin given
   2    bad arguments, such as --input without --operation or with
        --examples, --operation with nothing to check or with more than
-       one document, or a value that is not JSON; a name or file that
-       does not exist; a network failure
+       one document, --kinds with --operation or --examples, or a value
+       that is not JSON; a name, file or URL that does not exist; a
+       network failure
   3    refused: a document declares a version outside the 0.2 line; for
        values and examples, a document is non-conformant
-  4    no verdict: a document's conformance is undetermined; or, for
-       values and examples, nothing fails but a result is undefined or
-       no-verdict; or, for values only, nothing fails but a side has no
-       value contract to check
+  4    no verdict: a document's conformance is undetermined; with
+       --kinds, nothing fails but some entry's kind could not be asked;
+       for values and examples, nothing fails but a result is undefined
+       or no-verdict; or, for values only, nothing fails but a side has
+       no schema to check
   With several documents, the most serious status wins: 2, then 3, then
   1, then 4, then 0.
   See 'ob help exit-codes'."####;

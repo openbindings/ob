@@ -1,0 +1,175 @@
+//! The JSON report writer (spine, section 5). A report is built as a value and
+//! written in one layout: two spaces per level, one member per line, except
+//! that an array of scalars, and an object the report marks as a `Line` (a
+//! location, an error), is written on one line.
+use std::io::{self, Write};
+
+#[derive(Clone)]
+pub(crate) enum Json {
+    Bool(bool),
+    Number(usize),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(&'static str, Json)>),
+    /// An object written on one line.
+    Line(Vec<(&'static str, Json)>),
+}
+
+impl Json {
+    pub(crate) fn string(text: impl Into<String>) -> Self {
+        Self::String(text.into())
+    }
+
+    fn scalar(&self) -> bool {
+        matches!(self, Self::Bool(_) | Self::Number(_) | Self::String(_))
+    }
+
+    fn render(&self, text: &mut String, depth: usize) {
+        match self {
+            Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
+            Self::Number(value) => text.push_str(&value.to_string()),
+            Self::String(value) => text.push_str(&quoted(value)),
+            Self::Array(items) if items.iter().all(Self::scalar) => {
+                text.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        text.push_str(", ");
+                    }
+                    item.render(text, depth);
+                }
+                text.push(']');
+            }
+            Self::Array(items) => {
+                block(text, depth, '[', ']', items.iter().map(|item| (None, item)));
+            }
+            Self::Object(members) => {
+                block(
+                    text,
+                    depth,
+                    '{',
+                    '}',
+                    members.iter().map(|(name, value)| (Some(*name), value)),
+                );
+            }
+            Self::Line(members) if members.is_empty() => text.push_str("{}"),
+            Self::Line(members) => {
+                text.push_str("{ ");
+                for (index, (name, value)) in members.iter().enumerate() {
+                    if index > 0 {
+                        text.push_str(", ");
+                    }
+                    text.push_str(&quoted(name));
+                    text.push_str(": ");
+                    value.render(text, depth);
+                }
+                text.push_str(" }");
+            }
+        }
+    }
+}
+
+fn block<'a>(
+    text: &mut String,
+    depth: usize,
+    open: char,
+    close: char,
+    entries: impl ExactSizeIterator<Item = (Option<&'a str>, &'a Json)>,
+) {
+    if entries.len() == 0 {
+        text.push(open);
+        text.push(close);
+        return;
+    }
+    text.push(open);
+    let count = entries.len();
+    for (index, (name, value)) in entries.enumerate() {
+        text.push('\n');
+        indent(text, depth + 1);
+        if let Some(name) = name {
+            text.push_str(&quoted(name));
+            text.push_str(": ");
+        }
+        value.render(text, depth + 1);
+        if index + 1 < count {
+            text.push(',');
+        }
+    }
+    text.push('\n');
+    indent(text, depth);
+    text.push(close);
+}
+
+fn indent(text: &mut String, depth: usize) {
+    for _ in 0..depth {
+        text.push_str("  ");
+    }
+}
+
+/// Write a report followed by a newline.
+pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
+    let mut text = String::new();
+    report.render(&mut text, 0);
+    text.push('\n');
+    out.write_all(text.as_bytes())
+}
+
+/// A JSON string token: the form ob also uses to quote a name or value from a
+/// document in a message, so control characters never reach the terminal raw.
+pub(crate) fn quoted(value: &str) -> String {
+    let mut text = String::with_capacity(value.len() + 2);
+    text.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => text.push_str("\\\""),
+            '\\' => text.push_str("\\\\"),
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            '\t' => text.push_str("\\t"),
+            c if c < ' ' || c == '\u{7f}' => text.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => text.push(c),
+        }
+    }
+    text.push('"');
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_matches_the_draft() {
+        let report = Json::Object(vec![
+            ("formatVersion", Json::Number(1)),
+            (
+                "documents",
+                Json::Array(vec![Json::Object(vec![
+                    (
+                        "specification",
+                        Json::Line(vec![
+                            ("release", Json::string("0.2.0")),
+                            ("revision", Json::string("c1419c9")),
+                        ]),
+                    ),
+                    (
+                        "tags",
+                        Json::Array(vec![Json::string("a"), Json::Bool(true)]),
+                    ),
+                    ("findings", Json::Array(vec![])),
+                    ("rules", Json::Object(vec![])),
+                ])]),
+            ),
+        ]);
+        let mut out = Vec::new();
+        write(&mut out, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\n  \"formatVersion\": 1,\n  \"documents\": [\n    {\n      \"specification\": { \"release\": \"0.2.0\", \"revision\": \"c1419c9\" },\n      \"tags\": [\"a\", true],\n      \"findings\": [],\n      \"rules\": {}\n    }\n  ]\n}\n"
+        );
+    }
+
+    #[test]
+    fn strings_escape_quotes_and_control_characters() {
+        assert_eq!(quoted("a\"b\\c\n\u{1b}é"), r#""a\"b\\c\n\u001bé""#);
+    }
+}

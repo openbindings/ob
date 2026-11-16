@@ -110,6 +110,9 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if present(m, "operation") && values(m, "obi").len() > 1 {
                 return usage("--operation takes one document");
             }
+            if on(m, "kinds") && (present(m, "operation") || examples) {
+                return usage("--kinds does not combine with --operation or --examples");
+            }
         }
         Compat => {
             if present(m, "dependency") && (present(m, "operation") || present(m, "check-as")) {

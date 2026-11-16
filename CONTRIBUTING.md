@@ -26,9 +26,11 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
-One process test opens an ephemeral loopback listener to verify that a supplied
-URL is not contacted. Run the tests in an environment that permits loopback
-sockets; the test must not silently skip that assertion.
+Some process tests open ephemeral loopback listeners: one verifies that a
+placeholder does not contact a supplied URL, and `ob validate`'s tests serve
+documents to it. Run the tests in an environment that permits loopback
+sockets; the tests must not silently skip those assertions. Nothing else uses
+the network; the SDK is a git dependency that Cargo fetches and locks.
 
 The Rust command tree lives in `src/commands/`, generated from the project's
 CLI design draft and its help pages (see [the surface notes](docs/rust-command-surface.md));
@@ -38,7 +40,8 @@ CLI design draft and its help pages (see [the surface notes](docs/rust-command-s
 authority over future design: a change to the surface is a change to the
 draft, regenerated here.
 
-For this phase, keep operational commands explicit placeholders. Do not make a
+For this phase, keep the operational commands other than `ob validate`
+explicit placeholders. Do not make a
 stub print a successful-looking result, read a credential store, load documents,
 or start a service. Implementation phases will replace placeholders one job at
 a time, with real consumer tests and matching capability documentation.

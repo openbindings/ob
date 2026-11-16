@@ -260,6 +260,17 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "--examples",
         ],
         vec!["ob", "validate", "-", "--operation", "op", "--input", "-"],
+        vec!["ob", "validate", "x", "--kinds", "--examples"],
+        vec![
+            "ob",
+            "validate",
+            "x",
+            "--kinds",
+            "--operation",
+            "op",
+            "--input",
+            "0",
+        ],
         vec![
             "ob",
             "compat",

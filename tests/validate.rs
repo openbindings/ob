@@ -1,0 +1,1175 @@
+//! `ob validate`, run as a user runs it. Where the draft's worked sessions
+//! (surface/sessions.md) show validate's output, the expected text here is
+//! theirs, byte for byte.
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+};
+
+const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
+const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
+const DRAFT: &str = include_str!("fixtures/validate/draft.obi.json");
+const PAGE: &str = include_str!("fixtures/validate-page.txt");
+
+/// A working directory holding the sessions' documents.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ob-validate-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let dir = Self(path);
+        dir.write("tasks.obi.json", TASKS);
+        dir.write("acme-tasks.obi.json", ACME);
+        dir.write("draft.obi.json", DRAFT);
+        dir
+    }
+
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+        fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
+        command.args(args).current_dir(&self.0).env("NO_COLOR", "1");
+        command
+    }
+
+    /// Standard output, standard error and the exit status, apart.
+    fn run(&self, args: &[&str]) -> Run {
+        self.run_with(args, b"")
+    }
+
+    fn run_with(&self, args: &[&str], stdin: &[u8]) -> Run {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin).unwrap();
+        let output = child.wait_with_output().unwrap();
+        Run {
+            code: output.status.code().unwrap(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    /// Standard output and standard error interleaved, as a terminal shows
+    /// them (the sessions' console blocks), and the exit status.
+    fn console(&self, args: &[&str]) -> (String, i32) {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let mut command = self.command(args);
+        command
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer);
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        (text, child.wait().unwrap().code().unwrap())
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug)]
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.stdout).unwrap()
+    }
+}
+
+// ---- The sessions, byte for byte
+
+const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: an operation has no field "summary" (at /operations/createTask/summary)
+draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
+draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
+draft.obi.json:27:20: OBI-06: "createTsk" is not a key in operations (at /bindings/createTask.http/operation)
+draft.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, c1419c9)
+"##;
+
+const DRAFT_JSON: &str = r##"{
+  "formatVersion": 1,
+  "documents": [
+    {
+      "document": "draft.obi.json",
+      "specification": { "release": "0.2.0", "revision": "c1419c9" },
+      "conclusion": "non-conformant",
+      "rules": {
+        "OBI-01": "met",
+        "OBI-02": "violated",
+        "OBI-03": "met",
+        "OBI-04": "met",
+        "OBI-05": "met",
+        "OBI-06": "violated",
+        "OBI-07": "met",
+        "OBI-08": "met",
+        "OBI-09": "met",
+        "OBI-10": "met",
+        "OBI-11": "met",
+        "OBI-12": "violated",
+        "OBI-13": "met",
+        "OBI-14": "met"
+      },
+      "findings": [
+        {
+          "rule": "OBI-02",
+          "status": "violated",
+          "code": "schema-mismatch",
+          "location": { "pointer": "/operations/createTask/summary", "line": 6, "column": 7, "offset": 99 },
+          "message": "an operation has no field \"summary\""
+        },
+        {
+          "rule": "OBI-12",
+          "status": "violated",
+          "code": "reference-target",
+          "location": { "pointer": "/operations/createTask/output/$ref", "line": 12, "column": 27, "offset": 297 },
+          "message": "\"#/schemas/Tasks\" identifies no schema"
+        },
+        {
+          "rule": "OBI-02",
+          "status": "violated",
+          "code": "schema-mismatch",
+          "location": { "pointer": "/sources/httpApi", "line": 23, "column": 16, "offset": 539 },
+          "message": "a source must be an object"
+        },
+        {
+          "rule": "OBI-06",
+          "status": "violated",
+          "code": "unknown-operation",
+          "location": { "pointer": "/bindings/createTask.http/operation", "line": 27, "column": 20, "offset": 624 },
+          "message": "\"createTsk\" is not a key in operations"
+        }
+      ],
+      "findingsTruncated": false
+    }
+  ]
+}
+"##;
+
+#[test]
+fn session_j5_checks_documents_with_locations() {
+    let dir = Dir::new();
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json"]),
+        (
+            "tasks.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n".to_owned(),
+            0
+        )
+    );
+    assert_eq!(
+        dir.console(&["validate", "draft.obi.json"]),
+        (DRAFT_TEXT.to_owned(), 1)
+    );
+    assert_eq!(
+        dir.console(&["validate", "draft.obi.json", "-q"]),
+        (String::new(), 1)
+    );
+    assert_eq!(
+        dir.console(&["validate", "draft.obi.json", "-F", "json"]),
+        (DRAFT_JSON.to_owned(), 1)
+    );
+    assert_eq!(
+        dir.console(&["validate", "draft.obi.json", "--examples"]),
+        (
+            "error: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12), so its examples cannot be checked (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate draft.obi.json lists the findings\n".to_owned(),
+            3
+        )
+    );
+    let several = ["acme-tasks.obi.json", "draft.obi.json", "tasks.obi.json"];
+    let (text, code) = dir.console(&[&["validate"], &several[..]].concat());
+    assert_eq!(
+        text,
+        format!(
+            "acme-tasks.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n{DRAFT_TEXT}tasks.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n"
+        )
+    );
+    assert_eq!(code, 1);
+    let run = dir.run(&[&["validate", "-F", "json"], &several[..]].concat());
+    assert_eq!(run.code, 1);
+    let documents: Vec<_> = run.json()["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| format!("{}={}", d["document"], d["conclusion"]))
+        .collect();
+    assert_eq!(
+        documents,
+        [
+            r#""acme-tasks.obi.json"="conformant""#,
+            r#""draft.obi.json"="non-conformant""#,
+            r#""tasks.obi.json"="conformant""#
+        ]
+    );
+}
+
+#[test]
+fn session_j6_checks_values() {
+    let dir = Dir::new();
+    let create = ["validate", "tasks.obi.json", "--operation", "createTask"];
+    assert_eq!(
+        dir.console(&[&create[..], &["--input", r#"{"title":"Plan"}"#]].concat()),
+        ("createTask\n  input 1    satisfies\n".to_owned(), 0)
+    );
+    assert_eq!(
+        dir.console(&[&create[..], &["--input", r#"{"title":5}"#]].concat()),
+        (
+            "createTask\n  input 1    fails\n             at /title: type: 5 is not a string\n"
+                .to_owned(),
+            1
+        )
+    );
+    let (text, code) = dir.console(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "acme.tasks.createTask",
+        "--input",
+        r#"{"title":"Plan"}"#,
+        "--output",
+        r#"{"id":"t_7","title":"Plan","done":false}"#,
+        "--output",
+        r#"{"problem":"quota exceeded"}"#,
+        "--output",
+        r#"{"id":"t_8"}"#,
+    ]);
+    assert_eq!(
+        text,
+        "createTask (identified by its alias acme.tasks.createTask)
+  input 1    satisfies
+  output 1   satisfies
+  output 2   satisfies
+  output 3   fails
+             at /: anyOf: the value satisfies none of the alternatives
+"
+    );
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn session_j7_checks_examples() {
+    let dir = Dir::new();
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json", "--examples"]),
+        (
+            "createTask\n  example basic, input    satisfies\n  example basic, output   satisfies\n"
+                .to_owned(),
+            0
+        )
+    );
+}
+
+#[test]
+fn session_j12_checks_a_new_document() {
+    let dir = Dir::new();
+    dir.write(
+        "billing.obi.json",
+        "{\n  \"openbindings\": \"0.2.0\",\n  \"name\": \"Billing\",\n  \"version\": \"0.1.0\",\n  \"operations\": {}\n}\n",
+    );
+    assert_eq!(
+        dir.console(&["validate", "billing.obi.json"]),
+        (
+            "billing.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n".to_owned(),
+            0
+        )
+    );
+}
+
+/// tasks.obi.json as J14 edits it: a binding naming its operation by an
+/// alias, and createTask's example output trimmed.
+fn edited_in_j14(operation: &str) -> String {
+    let edited = TASKS
+        .replace(
+            r#""output": { "id": "t_1", "title": "Plan the release", "done": false }"#,
+            r#""output": { "id": "t_1" }"#,
+        )
+        .replace(
+            "      \"idempotent\": true\n    }\n  },\n  \"dependencies\"",
+            &format!(
+                "      \"idempotent\": true\n    }},\n    \"listTasks.mcp\": {{\n      \"operation\": \"{operation}\",\n      \"source\": \"mcpServer\",\n      \"data\": {{ \"tools\": \"list_tasks\" }}\n    }}\n  }},\n  \"dependencies\""
+            ),
+        );
+    assert_ne!(edited, TASKS);
+    edited
+}
+
+#[test]
+fn session_j14_hints_an_alias_and_warns_about_examples() {
+    let dir = Dir::new();
+    dir.write("tasks.obi.json", edited_in_j14("acme.tasks.listTasks"));
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json"]),
+        (
+            r#"tasks.obi.json:98:20: OBI-06: "acme.tasks.listTasks" is not a key in operations (at /bindings/listTasks.mcp/operation)
+hint: acme.tasks.listTasks is an alias of listTasks; bindings name operations by key
+tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, c1419c9)
+"#
+            .to_owned(),
+            1
+        )
+    );
+    dir.write("tasks.obi.json", edited_in_j14("listTasks"));
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json"]),
+        (
+            "tasks.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\nwarning: an example value fails its schema; ob validate tasks.obi.json --examples lists it\n".to_owned(),
+            0
+        )
+    );
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json", "--examples"]),
+        (
+            "createTask
+  example basic, input    satisfies
+  example basic, output   fails
+                          at /: anyOf: the value satisfies none of the alternatives
+"
+            .to_owned(),
+            1
+        )
+    );
+    // Under -q the warning is not printed, and it never changes the status.
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json", "-q"]),
+        (String::new(), 0)
+    );
+    // An example's problem is located in the document.
+    let run = dir.run(&["validate", "tasks.obi.json", "--examples", "-F", "json"]);
+    let problem = &run.json()["documents"][0]["results"][1]["problems"][0];
+    assert_eq!(
+        problem["location"],
+        serde_json::json!({"pointer": "", "line": 21, "column": 21, "offset": 613})
+    );
+}
+
+/// tasks.obi.json as J18 edits it: Task's dueDate references a shared
+/// schema, and, once bundled, carries it.
+fn edited_in_j18(bundled: bool) -> String {
+    let mut document: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let reference = "https://schemas.example.com/common/date.json";
+    document["schemas"]["Task"]["properties"]["dueDate"] = serde_json::json!({ "$ref": reference });
+    if bundled {
+        document["schemas"]["date"] = serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": reference,
+            "type": "string",
+            "format": "date"
+        });
+    }
+    document.to_string()
+}
+
+#[test]
+fn session_j18_names_an_external_schema_it_never_fetches() {
+    let dir = Dir::new();
+    let check = [
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "listTasks",
+        "--output",
+        r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#,
+    ];
+    dir.write("tasks.obi.json", edited_in_j18(false));
+    assert_eq!(
+        dir.console(&check),
+        (
+            "listTasks
+  output 1   no-verdict (resource-unavailable): the answer rests on https://schemas.example.com/common/date.json, which the document does not contain
+hint: ob schema bundle tasks.obi.json embeds it
+"
+            .to_owned(),
+            4
+        )
+    );
+    dir.write("tasks.obi.json", edited_in_j18(true));
+    assert_eq!(
+        dir.console(&check),
+        ("listTasks\n  output 1   satisfies\n".to_owned(), 0)
+    );
+}
+
+// ---- Result words and exit statuses
+
+const VALUES: &str = r#"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "named": { "input": { "type": "object", "required": ["n"] } },
+    "pattern": { "input": { "type": "string", "pattern": "\\p{Foo}" } },
+    "lookbehind": { "input": { "type": "string", "pattern": "(?<=a)b" } },
+    "external": { "input": { "$ref": "https://example.com/thing.json" } },
+    "open": {}
+  }
+}"#;
+
+#[test]
+fn every_result_word_for_values_with_its_exit_status() {
+    let dir = Dir::new();
+    dir.write("values.obi.json", VALUES);
+    let value = |operation: &str, input: &str| {
+        dir.run(&[
+            "validate",
+            "values.obi.json",
+            "--operation",
+            operation,
+            "--input",
+            input,
+        ])
+    };
+    let cases = [
+        ("named", r#"{"n":1}"#, 0, "  input 1    satisfies\n"),
+        (
+            "named",
+            "{}",
+            1,
+            "  input 1    fails\n             at /: required: \"n\" is missing\n",
+        ),
+        (
+            "pattern",
+            r#""x""#,
+            4,
+            "  input 1    undefined (semantic-dependence): the value's validity depends on a known undefined schema result\n",
+        ),
+        (
+            "lookbehind",
+            r#""b""#,
+            4,
+            "  input 1    no-verdict (unsupported-capability, pattern-backtracking): the schema pattern needs a backtracking engine, which this evaluator does not run\n",
+        ),
+        (
+            "external",
+            "{}",
+            4,
+            "  input 1    no-verdict (resource-unavailable): the answer rests on https://example.com/thing.json, which the document does not contain\n",
+        ),
+        ("open", "{}", 4, "  input 1    no-schema\n"),
+    ];
+    for (operation, input, code, result) in cases {
+        let run = value(operation, input);
+        assert_eq!(run.code, code, "{operation}: {run:?}");
+        assert_eq!(run.stdout, format!("{operation}\n{result}"), "{operation}");
+    }
+    // In JSON, a no-verdict carries the SDK's reason and detail code.
+    let run = dir.run(&[
+        "validate",
+        "values.obi.json",
+        "--operation",
+        "lookbehind",
+        "--input",
+        r#""b""#,
+        "-F",
+        "json",
+    ]);
+    let result = &run.json()["documents"][0]["results"][0];
+    assert_eq!(result["outcome"], "no-verdict");
+    assert_eq!(result["reason"], "unsupported-capability");
+    assert_eq!(result["code"], "pattern-backtracking");
+    // A definite failure outranks no verdict within one run.
+    let run = dir.run(&[
+        "validate",
+        "values.obi.json",
+        "--operation",
+        "named",
+        "--input",
+        "1",
+        "--output",
+        "1",
+    ]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.stdout.contains("  output 1   no-schema\n"), "{run:?}");
+}
+
+#[test]
+fn examples_report_every_word_and_no_schema_leaves_the_status() {
+    let dir = Dir::new();
+    dir.write(
+        "examples.obi.json",
+        r#"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "b": {
+      "input": { "type": "integer" },
+      "examples": { "one": { "input": 1, "output": null }, "two": { "input": null } }
+    },
+    "a": { "examples": { "only": { "input": {} } } }
+  }
+}"#,
+    );
+    let (text, code) = dir.console(&["validate", "examples.obi.json", "--examples"]);
+    assert_eq!(
+        text,
+        "a
+  example only, input    no-schema
+b
+  example one, input     satisfies
+  example one, output    no-schema
+  example two, input     fails
+                         at /: type: null is not an integer
+"
+    );
+    assert_eq!(code, 1);
+    // One operation's examples; no-schema alone exits 0.
+    assert_eq!(
+        dir.console(&[
+            "validate",
+            "examples.obi.json",
+            "--examples",
+            "--operation",
+            "a"
+        ]),
+        ("a\n  example only, input    no-schema\n".to_owned(), 0)
+    );
+    assert_eq!(
+        dir.console(&[
+            "validate",
+            "tasks.obi.json",
+            "--examples",
+            "--operation",
+            "acme.tasks.listTasks"
+        ]),
+        ("listTasks\n  no examples\n".to_owned(), 0)
+    );
+    // Several documents: each operation is named with its document.
+    let (text, code) = dir.console(&[
+        "validate",
+        "tasks.obi.json",
+        "acme-tasks.obi.json",
+        "--examples",
+    ]);
+    assert_eq!(
+        text,
+        "tasks.obi.json: createTask
+  example basic, input    satisfies
+  example basic, output   satisfies
+acme-tasks.obi.json: no examples
+"
+    );
+    assert_eq!(code, 0);
+    let run = dir.run(&["validate", "examples.obi.json", "--examples", "-F", "json"]);
+    let results = &run.json()["documents"][0]["results"];
+    assert_eq!(results.as_array().unwrap().len(), 4);
+    assert_eq!(
+        results[0],
+        serde_json::json!({"operation": "a", "example": "only", "side": "input", "outcome": "no-schema"})
+    );
+}
+
+/// A document nested past the SDK's default admission depth: undetermined.
+fn too_deep() -> String {
+    format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{}{}}}}}}}"#,
+        "[".repeat(10_001),
+        "]".repeat(10_001)
+    )
+}
+
+#[test]
+fn every_document_status_and_the_most_serious_wins() {
+    let dir = Dir::new();
+    dir.write(
+        "v03.obi.json",
+        r#"{"openbindings":"0.3.0","operations":{}}"#,
+    );
+    dir.write("deep.obi.json", too_deep());
+    let documents = [
+        ("tasks.obi.json", 0),
+        ("draft.obi.json", 1),
+        ("missing.obi.json", 2),
+        ("v03.obi.json", 3),
+        ("deep.obi.json", 4),
+    ];
+    let rank = |code: i32| [0, 2, 4, 3, 1][code as usize];
+    for (document, code) in documents {
+        assert_eq!(
+            dir.run(&["validate", document, "-q"]).code,
+            code,
+            "{document}"
+        );
+    }
+    for (first, a) in documents {
+        for (second, b) in documents {
+            let expected = if rank(a) >= rank(b) { a } else { b };
+            let run = dir.run(&["validate", first, second, "-q"]);
+            assert_eq!(run.code, expected, "{first} {second}");
+            assert!(run.stdout.is_empty());
+        }
+    }
+    let all: Vec<_> = documents.iter().map(|(d, _)| *d).collect();
+    assert_eq!(dir.run(&[&["validate"], &all[..]].concat()).code, 2);
+    // Each document's line or error says what happened to it.
+    let run = dir.run(&[
+        "validate",
+        "missing.obi.json",
+        "v03.obi.json",
+        "deep.obi.json",
+    ]);
+    assert_eq!(
+        run.stderr,
+        "error: cannot read missing.obi.json: no such file
+error: v03.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
+hint: ob help documents says which versions this ob reads
+"
+    );
+    assert!(run.stdout.ends_with(
+        "deep.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)\n"
+    ));
+    assert!(run.stdout.starts_with(
+        "deep.obi.json:1:10049: OBI-01: the document nests containers deeper than the 10000 levels admitted\n"
+    ));
+    // In JSON, a document not checked keeps its place with its error.
+    let run = dir.run(&["validate", "missing.obi.json", "v03.obi.json", "-F", "json"]);
+    let documents = &run.json()["documents"];
+    assert_eq!(
+        documents[0],
+        serde_json::json!({
+            "document": "missing.obi.json",
+            "conclusion": "not-checked",
+            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "cannot read missing.obi.json: no such file"}
+        })
+    );
+    assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
+    assert_eq!(run.code, 2);
+}
+
+#[test]
+fn values_and_examples_need_a_conformant_document() {
+    let dir = Dir::new();
+    dir.write("deep.obi.json", too_deep());
+    dir.write(
+        "v03.obi.json",
+        r#"{"openbindings":"0.3.0","operations":{}}"#,
+    );
+    let values =
+        |document: &str| dir.run(&["validate", document, "--operation", "a", "--input", "{}"]);
+    let run = values("draft.obi.json");
+    assert_eq!(run.code, 3);
+    assert_eq!(
+        run.stderr,
+        "error: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12), so values cannot be checked against it (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate draft.obi.json lists the findings\n"
+    );
+    let run = values("deep.obi.json");
+    assert_eq!(run.code, 4);
+    assert!(
+        run.stderr.starts_with(
+            "error: the conformance of deep.obi.json is undetermined (OBI-01, OBI-02,"
+        ),
+        "{run:?}"
+    );
+    assert!(
+        run.stderr.contains("(ERR_DOCUMENT_UNDETERMINED)\n"),
+        "{run:?}"
+    );
+    assert_eq!(values("v03.obi.json").code, 3);
+    assert_eq!(values("missing.obi.json").code, 2);
+    let run = dir.run(&["validate", "deep.obi.json", "--examples", "-F", "json"]);
+    assert_eq!(run.code, 4);
+    assert_eq!(
+        run.json()["documents"][0]["error"]["code"],
+        "ERR_DOCUMENT_UNDETERMINED"
+    );
+}
+
+#[test]
+fn bad_values_and_names_are_bad_arguments() {
+    let dir = Dir::new();
+    let check = |args: &[&str]| {
+        dir.run(
+            &[
+                &["validate", "tasks.obi.json", "--operation", "createTask"],
+                args,
+            ]
+            .concat(),
+        )
+    };
+    for (args, error) in [
+        (
+            &["--input", r#"{"title":"secret-value""#][..],
+            "error: --input 1 is not JSON: expected a comma or the end of the container at byte 23\n",
+        ),
+        (
+            &["--input", "{}", "--input", "nope"][..],
+            "error: --input 2 is not JSON: expected true, false or null at byte 1\n",
+        ),
+        (
+            &["--output", "@absent.json"][..],
+            "error: cannot read absent.json: no such file\n",
+        ),
+    ] {
+        let run = check(args);
+        assert_eq!((run.code, run.stderr.as_str()), (2, error), "{args:?}");
+        assert!(run.stdout.is_empty());
+        assert!(!run.stderr.contains("secret-value"));
+    }
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "acme.task.listTasks",
+        "--output",
+        "[]",
+    ]);
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        "error: no operation named \"acme.task.listTasks\" in tasks.obi.json\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n"
+    );
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "craeteTask",
+        "--input",
+        "{}",
+    ]);
+    assert_eq!(
+        run.stderr.lines().nth(1),
+        Some("hint: did you mean createTask?")
+    );
+    // The argument grammar refuses before anything is read.
+    for args in [
+        &["validate", "tasks.obi.json", "--input", "{}"][..],
+        &["validate", "tasks.obi.json", "--operation", "createTask"],
+        &[
+            "validate",
+            "tasks.obi.json",
+            "draft.obi.json",
+            "--operation",
+            "createTask",
+            "--examples",
+        ],
+        &["validate", "tasks.obi.json", "--examples", "--input", "{}"],
+        &["validate", "tasks.obi.json", "--kinds", "--examples"],
+        &["validate", "-", "--operation", "createTask", "--input", "-"],
+    ] {
+        let run = dir.run(args);
+        assert_eq!(run.code, 2, "{args:?}");
+        assert!(run.stdout.is_empty());
+    }
+}
+
+#[test]
+fn kinds_are_refused_in_this_build() {
+    let dir = Dir::new();
+    let run = dir.run(&["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty());
+    assert_eq!(
+        run.stderr,
+        "error: this build of ob does not check kind data yet, so it cannot take --kinds\n"
+    );
+}
+
+// ---- Reading documents and values
+
+#[test]
+fn standard_input_is_named_stdin() {
+    let dir = Dir::new();
+    let run = dir.run_with(&["validate", "-"], DRAFT.as_bytes());
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stdout, DRAFT_TEXT.replace("draft.obi.json", "<stdin>"));
+    let run = dir.run_with(
+        &["validate", "tasks.obi.json", "-", "-F", "json"],
+        ACME.as_bytes(),
+    );
+    assert_eq!(run.json()["documents"][1]["document"], "<stdin>");
+    assert_eq!(run.code, 0);
+    let run = dir.run_with(&["validate", "-", "--examples"], DRAFT.as_bytes());
+    assert_eq!(run.code, 3);
+    assert!(
+        run.stderr
+            .ends_with("hint: ob validate - lists the findings\n")
+    );
+}
+
+#[test]
+fn values_come_from_text_files_and_standard_input() {
+    let dir = Dir::new();
+    // Several values in one file, separated by any JSON whitespace; a final
+    // number needs no newline after it.
+    dir.write("inputs.json", "{\"title\":\"a\"}\n\n{\"title\":2}\t{}\r\n7");
+    let (text, code) = dir.console(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "createTask",
+        "--input",
+        "@inputs.json",
+        "--input",
+        r#"{"title":"b"}"#,
+    ]);
+    assert_eq!(
+        text,
+        r#"createTask
+  input 1    satisfies
+  input 2    fails
+             at /title: type: 2 is not a string
+  input 3    fails
+             at /: required: "title" is missing
+  input 4    fails
+             at /: type: 7 is not an object
+  input 5    satisfies
+"#
+    );
+    assert_eq!(code, 1);
+    let run = dir.run_with(
+        &[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "listTasks",
+            "--output",
+            "-",
+        ],
+        br#"[] [{"id":"t_1","title":"Plan"}] {"problem":"down"}"#,
+    );
+    assert_eq!(
+        run.stdout,
+        "listTasks\n  output 1   satisfies\n  output 2   satisfies\n  output 3   satisfies\n"
+    );
+    assert_eq!(run.code, 0);
+    // A file's value locations count within each value.
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "createTask",
+        "--input",
+        "@inputs.json",
+        "-F",
+        "json",
+    ]);
+    assert_eq!(
+        run.json()["documents"][0]["results"][1]["problems"][0]["location"],
+        serde_json::json!({"pointer": "/title", "line": 1, "column": 10, "offset": 9})
+    );
+    for (text, error) in [
+        ("", "error: empty.json holds no JSON value\n"),
+        (
+            "{}{}",
+            "error: the values in empty.json need whitespace between them, after value 1\n",
+        ),
+        (
+            "{} {",
+            "error: value 2 in empty.json is not JSON: expected a quoted object member name at byte 1\n",
+        ),
+    ] {
+        dir.write("empty.json", text);
+        let run = dir.run(&[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "createTask",
+            "--input",
+            "@empty.json",
+        ]);
+        assert_eq!((run.code, run.stderr.as_str()), (2, error), "{text:?}");
+    }
+}
+
+#[test]
+fn columns_count_characters_and_text_from_the_document_stays_on_one_line() {
+    let dir = Dir::new();
+    dir.write(
+        "unicode.obi.json",
+        r##"{"openbindings":"0.2.0","name":"é—x","operations":{"a":{"input":{"$ref":"#/schemas/Nope"}}},"bindings":{"b\nc":{"operation":"z","source":"s"}},"sources":{"s":{"kind":"k@1"}}}"##,
+    );
+    let run = dir.run(&["validate", "unicode.obi.json"]);
+    assert_eq!(
+        run.stdout,
+        r##"unicode.obi.json:1:73: OBI-12: "#/schemas/Nope" identifies no schema (at /operations/a/input/$ref)
+unicode.obi.json:1:105: OBI-02: value violates the fixed normative schema (at /bindings/b\u000ac)
+unicode.obi.json:1:105: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /bindings/b\u000ac)
+unicode.obi.json:1:125: OBI-06: "z" is not a key in operations (at /bindings/b\u000ac/operation)
+unicode.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, c1419c9)
+"##
+    );
+    // JSON keeps byte offsets and exact pointers.
+    let run = dir.run(&["validate", "unicode.obi.json", "-F", "json"]);
+    assert_eq!(
+        run.json()["documents"][0]["findings"][0]["location"],
+        serde_json::json!({"pointer": "/operations/a/input/$ref", "line": 1, "column": 73, "offset": 75})
+    );
+    assert_eq!(
+        run.json()["documents"][0]["findings"][1]["location"]["pointer"],
+        "/bindings/b\nc"
+    );
+}
+
+#[test]
+fn text_that_is_not_json_is_non_conformant_and_the_root_shows_as_slash() {
+    let dir = Dir::new();
+    dir.write(
+        "syntax.json",
+        "{\"openbindings\":\"0.2.0\",\n  \"operations\": {,}\n}",
+    );
+    dir.write("bare.json", r#"{"operations":{}}"#);
+    let run = dir.run(&["validate", "syntax.json", "bare.json"]);
+    assert_eq!(
+        run.stdout,
+        "syntax.json:2:18: OBI-01: expected a quoted object member name
+syntax.json: non-conformant, 1 finding (OpenBindings 0.2.0, c1419c9)
+bare.json:1:1: OBI-02: the document needs the field \"openbindings\" (at /)
+bare.json:1:1: OBI-03: required openbindings member is absent (at /)
+bare.json: non-conformant, 2 findings (OpenBindings 0.2.0, c1419c9)
+"
+    );
+    assert_eq!(run.code, 1);
+    // A finding with no pointer has no pointer member; the root's is "".
+    let run = dir.run(&["validate", "syntax.json", "bare.json", "-F", "json"]);
+    let json = run.json();
+    assert_eq!(
+        json["documents"][0]["findings"][0]["location"],
+        serde_json::json!({"line": 2, "column": 18, "offset": 42})
+    );
+    assert_eq!(
+        json["documents"][1]["findings"][0]["location"]["pointer"],
+        ""
+    );
+}
+
+#[test]
+fn json_has_one_shape_and_quiet_prints_nothing() {
+    let dir = Dir::new();
+    let run = dir.run(&["validate", "tasks.obi.json", "-F", "json"]);
+    let json = run.json();
+    assert_eq!(json["formatVersion"], 1);
+    let entry = &json["documents"][0];
+    let members: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        members,
+        [
+            "conclusion",
+            "document",
+            "findings",
+            "findingsTruncated",
+            "rules",
+            "specification"
+        ]
+    );
+    assert_eq!(entry["findings"], serde_json::json!([]));
+    assert_eq!(entry["rules"].as_object().unwrap().len(), 14);
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "createTask",
+        "--input",
+        "{}",
+        "-F",
+        "json",
+    ]);
+    assert_eq!(
+        run.json(),
+        serde_json::json!({
+            "formatVersion": 1,
+            "documents": [{
+                "document": "tasks.obi.json",
+                "operation": "createTask",
+                "identifiedBy": "key",
+                "results": [{
+                    "side": "input",
+                    "index": 0,
+                    "outcome": "fails",
+                    "problems": [{
+                        "location": {"pointer": "", "line": 1, "column": 1, "offset": 0},
+                        "code": "required",
+                        "message": "\"title\" is missing"
+                    }]
+                }]
+            }]
+        })
+    );
+    for (args, code) in [
+        (&["validate", "draft.obi.json", "-q", "-F", "json"][..], 1),
+        (&["validate", "tasks.obi.json", "--examples", "-q"], 0),
+        (
+            &[
+                "validate",
+                "tasks.obi.json",
+                "--operation",
+                "createTask",
+                "--input",
+                "{}",
+                "-q",
+            ],
+            1,
+        ),
+    ] {
+        let run = dir.run(args);
+        assert!(
+            run.stdout.is_empty() && run.stderr.is_empty(),
+            "{args:?}: {run:?}"
+        );
+        assert_eq!(run.code, code, "{args:?}");
+    }
+    // Errors still reach standard error under -q.
+    let run = dir.run(&["validate", "missing.obi.json", "-q"]);
+    assert_eq!(
+        run.stderr,
+        "error: cannot read missing.obi.json: no such file\n"
+    );
+}
+
+#[test]
+fn a_closed_output_pipe_ends_quietly() {
+    let dir = Dir::new();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = dir
+        .command(&["validate", "draft.obi.json", "draft.obi.json"])
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+// ---- Help
+
+#[test]
+fn help_prints_the_drafted_page() {
+    let dir = Dir::new();
+    let help = dir.run(&["validate", "--help"]).stdout;
+    let notice = help
+        .strip_suffix(PAGE)
+        .expect("the drafted page, as written");
+    assert!(notice.starts_with("PREVIEW: --kinds exits 2") && notice.ends_with(".\n\n"));
+    assert_eq!(dir.run(&["help", "validate"]).stdout, help);
+    // -h prints the page's summary cut: usage, first paragraph, options,
+    // examples and exit status.
+    let lines: Vec<_> = PAGE.lines().collect();
+    let first = 4 + lines[4..].iter().position(|l| l.is_empty()).unwrap();
+    let mut cut = lines[..first].join("\n");
+    for heading in ["Options:", "Examples:", "Exit status:"] {
+        let start = lines.iter().position(|l| *l == heading).unwrap();
+        let end = lines[start + 1..]
+            .iter()
+            .position(|l| l.ends_with(':') && !l.starts_with(' '))
+            .map_or(lines.len(), |n| start + 1 + n);
+        cut.push_str("\n\n");
+        cut.push_str(lines[start..end].join("\n").trim_end());
+    }
+    assert_eq!(
+        dir.run(&["validate", "-h"]).stdout,
+        format!("{notice}{cut}\n")
+    );
+    // The frozen surface records the same page.
+    let surface: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/surface.json")).unwrap();
+    let node = surface["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"] == "ob validate")
+        .unwrap();
+    for member in ["description", "examples", "exitStatus"] {
+        assert!(PAGE.contains(node[member].as_str().unwrap()), "{member}");
+    }
+}
+
+// ---- URLs, from a loopback server
+
+/// A server on a loopback port that answers every request with one status
+/// and body; nothing leaves the machine.
+fn serve(status: u16, body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    origin
+}
+
+#[test]
+fn an_origin_is_read_through_http_discovery() {
+    let dir = Dir::new();
+    let found = serve(200, TASKS);
+    let run = dir.run(&["validate", &found]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (
+            0,
+            format!("{found}: conformant (OpenBindings 0.2.0, c1419c9)\n").as_str()
+        )
+    );
+    let draft = serve(200, DRAFT);
+    let run = dir.run(&["validate", &format!("{draft}/")]);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stdout,
+        DRAFT_TEXT.replace("draft.obi.json", &format!("{draft}/"))
+    );
+    let absent = serve(404, "");
+    let run = dir.run(&["validate", &absent]);
+    assert_eq!(
+        (run.code, run.stderr),
+        (1, format!("error: no OBI is published at {absent}\n"))
+    );
+    let gated = serve(401, "");
+    let run = dir.run(&["validate", &gated]);
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {gated}/.well-known/openbindings > <file>\n"
+        )
+    );
+    let failing = serve(500, "");
+    let run = dir.run(&["validate", &failing, &found]);
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        format!("error: {failing}/.well-known/openbindings answered HTTP 500\n")
+    );
+    // The most serious status wins across URLs and files too.
+    assert_eq!(
+        dir.run(&["validate", &absent, "tasks.obi.json", "-q"]).code,
+        1
+    );
+    // A URL that is not an origin is visibly not read in this build.
+    let run = dir.run(&["validate", &format!("{found}/tasks.obi.json")]);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr.starts_with(&format!(
+            "error: {found}/tasks.obi.json is not an origin; this build of ob reads a URL only as an origin"
+        )),
+        "{run:?}"
+    );
+}

@@ -163,6 +163,14 @@
     ]
   },
   {
+    "source_path": "ob validate",
+    "args": [
+      "validate",
+      "tasks.obi.json",
+      "--kinds"
+    ]
+  },
+  {
     "source_path": "ob diff",
     "args": [
       "diff",

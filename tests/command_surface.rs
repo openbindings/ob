@@ -70,7 +70,7 @@ fn help_and_version_work_without_a_document() {
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()
-            .contains("command surface only")
+            .contains("only ob validate is implemented")
     );
     let output = ob().args(["help", "primer"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -104,12 +104,19 @@ fn removed_commands_get_a_fixed_hint() {
     }
 }
 
+/// Commands that are implemented, so their examples would do real work (read
+/// files, reach the network) and are tested on their own.
+const IMPLEMENTED: [&str; 1] = ["ob validate"];
+
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
     let examples: Value =
         serde_json::from_str(include_str!("fixtures/command-examples.json")).unwrap();
     let mut reached = BTreeSet::new();
     for example in examples.as_array().unwrap() {
+        if IMPLEMENTED.contains(&example["source_path"].as_str().unwrap()) {
+            continue;
+        }
         let args: Vec<_> = example["args"]
             .as_array()
             .unwrap()
@@ -136,8 +143,11 @@ fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
     let reference: Value = serde_json::from_str(include_str!("fixtures/surface.json")).unwrap();
     let mut expected = BTreeSet::new();
     collect_paths(&reference, &mut expected);
+    for path in IMPLEMENTED {
+        assert!(expected.remove(path), "{path}");
+    }
     assert_eq!(reached, expected);
-    assert_eq!(reached.len(), 44);
+    assert_eq!(reached.len(), 44 - IMPLEMENTED.len());
 }
 
 #[test]

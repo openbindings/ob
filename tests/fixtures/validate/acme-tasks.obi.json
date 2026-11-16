@@ -1,0 +1,31 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Acme Tasks",
+  "version": "2.0.0",
+  "description": "A shared contract for task services.",
+  "operations": {
+    "acme.tasks.createTask": {
+      "description": "Create a new task.",
+      "input": {
+        "type": "object",
+        "properties": { "title": { "type": "string" } },
+        "required": ["title"]
+      },
+      "output": { "type": "object" }
+    },
+    "acme.tasks.listTasks": {
+      "description": "List all tasks.",
+      "input": { "type": "object", "maxProperties": 0 },
+      "output": { "type": "array" }
+    },
+    "acme.tasks.deleteTask": {
+      "description": "Delete a task.",
+      "input": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"]
+      },
+      "output": { "type": "object", "maxProperties": 0 }
+    }
+  }
+}

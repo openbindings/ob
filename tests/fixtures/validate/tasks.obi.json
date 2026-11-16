@@ -1,0 +1,122 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Task Manager",
+  "version": "1.4.0",
+  "description": "Create, list and complete tasks.",
+  "operations": {
+    "createTask": {
+      "description": "Create a new task.",
+      "aliases": ["acme.tasks.createTask"],
+      "input": {
+        "type": "object",
+        "properties": { "title": { "type": "string" } },
+        "required": ["title"]
+      },
+      "output": {
+        "anyOf": [{ "$ref": "#/schemas/Task" }, { "$ref": "#/schemas/Problem" }]
+      },
+      "examples": {
+        "basic": {
+          "input": { "title": "Plan the release" },
+          "output": { "id": "t_1", "title": "Plan the release", "done": false }
+        }
+      }
+    },
+    "listTasks": {
+      "description": "List all tasks.",
+      "aliases": ["acme.tasks.listTasks"],
+      "input": { "type": "object", "maxProperties": 0 },
+      "output": {
+        "anyOf": [
+          { "type": "array", "items": { "$ref": "#/schemas/Task" } },
+          { "$ref": "#/schemas/Problem" }
+        ]
+      }
+    },
+    "completeTask": {
+      "description": "Mark a task done.",
+      "input": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"]
+      },
+      "output": {
+        "anyOf": [{ "$ref": "#/schemas/Task" }, { "$ref": "#/schemas/Problem" }]
+      }
+    },
+    "notifications.send": {
+      "description": "Send a notification to a person.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "to": { "type": "string" },
+          "message": { "type": "string" }
+        },
+        "required": ["to", "message"]
+      },
+      "output": { "type": "object", "maxProperties": 0 }
+    }
+  },
+  "sources": {
+    "httpApi": {
+      "kind": "example.openapi@1",
+      "data": { "origin": "https://api.example.com/openapi.json" },
+      "description": "Task Manager API 1.4.0"
+    },
+    "mcpServer": {
+      "kind": "example.mcp@1",
+      "data": { "url": "https://api.example.com/mcp" },
+      "description": "Task Manager MCP server"
+    }
+  },
+  "bindings": {
+    "createTask.http": {
+      "operation": "createTask",
+      "source": "httpApi",
+      "data": { "target": "#/paths/~1tasks/post" },
+      "idempotent": false,
+      "preference": 10
+    },
+    "createTask.mcp": {
+      "operation": "createTask",
+      "source": "mcpServer",
+      "data": { "tool": "create_task" }
+    },
+    "listTasks.http": {
+      "operation": "listTasks",
+      "source": "httpApi",
+      "data": { "target": "#/paths/~1tasks/get" },
+      "idempotent": true
+    },
+    "completeTask.http": {
+      "operation": "completeTask",
+      "source": "httpApi",
+      "data": { "target": "#/paths/~1tasks~1{id}~1complete/post" },
+      "idempotent": true
+    }
+  },
+  "dependencies": {
+    "assigneeNotifier": {
+      "operation": "notifications.send",
+      "kinds": ["example.grpc@1"],
+      "description": "Tells an assignee about a new task."
+    }
+  },
+  "schemas": {
+    "Task": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "done": { "type": "boolean" }
+      },
+      "required": ["id", "title"]
+    },
+    "Problem": {
+      "type": "object",
+      "properties": { "problem": { "type": "string" } },
+      "required": ["problem"],
+      "additionalProperties": false
+    }
+  }
+}
