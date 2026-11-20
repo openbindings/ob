@@ -140,12 +140,13 @@ fn check_document(
         }
     }
     output.line(&result(&loaded.name, report))?;
-    if let Some(document) = loaded.validation.conformant() {
-        warn_about_examples(argument, &document, output)?;
-    }
-    output
-        .entries
-        .push(Json::Object(document_entry(argument, &loaded, &shown)));
+    let failing = match loaded.validation.conformant() {
+        Some(document) => warn_about_examples(argument, &document, output)?,
+        None => 0,
+    };
+    output.entries.push(Json::Object(document_entry(
+        argument, &loaded, &shown, failing,
+    )));
     Ok(match report.conclusion {
         Conformance::Conformant => Status::Done,
         Conformance::NonConformant => Status::No,
@@ -208,9 +209,9 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
         report.release,
         short(report.revision)
     ))?;
-    warn_about_examples(argument, &document, output)?;
+    let failing = warn_about_examples(argument, &document, output)?;
     if output.json && !output.quiet {
-        let mut entry = document_entry(argument, loaded, &[]);
+        let mut entry = document_entry(argument, loaded, &[], failing);
         entry.push(("kinds", Json::Array(kinds)));
         output.entries.push(Json::Object(entry));
     }
@@ -225,13 +226,13 @@ fn warn_about_examples(
     argument: &str,
     doc: &ConformantDocument,
     output: &Output,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     if output.quiet {
-        return Ok(());
+        return Ok(0);
     }
     let failing = values::failing_examples(doc);
     if failing == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let command = format!(
         "ob validate {} --examples",
@@ -242,7 +243,8 @@ fn warn_about_examples(
     } else {
         format!("{failing} example values fail their schemas; {command} lists them")
     };
-    output.note("warning", &warning)
+    output.note("warning", &warning)?;
+    Ok(failing)
 }
 
 /// The last line for a document: its result and the specification applied.
@@ -279,6 +281,7 @@ fn document_entry(
     argument: &str,
     loaded: &Loaded,
     shown: &[Shown<'_>],
+    failing_examples: usize,
 ) -> Vec<(&'static str, Json)> {
     let report = loaded.validation.report();
     let conclusion = match report.conclusion {
@@ -302,7 +305,7 @@ fn document_entry(
         }
         Json::Object(members)
     });
-    vec![
+    let mut entry = vec![
         ("document", Json::string(argument)),
         (
             "specification",
@@ -324,7 +327,11 @@ fn document_entry(
         ),
         ("findings", Json::Array(findings.collect())),
         ("findingsTruncated", Json::Bool(report.findings_truncated)),
-    ]
+    ];
+    if failing_examples > 0 {
+        entry.push(("failingExampleValues", Json::Number(failing_examples)));
+    }
+    entry
 }
 
 fn evidence(status: Evidence) -> &'static str {

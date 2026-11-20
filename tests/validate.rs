@@ -1530,3 +1530,15 @@ fn json_alias_findings_include_the_canonical_operation_key() {
     assert_eq!(alias["operation"], "listTasks");
     assert!(typo.get("operation").is_none());
 }
+
+#[test]
+fn json_keeps_the_number_of_failing_example_values_from_the_warning() {
+    let dir = Dir::new();
+    dir.write("claims", r#"{"openbindings":"0.2.0","operations":{"op":{"input":false,"examples":{"one":{"input":null},"two":{"input":10}}}}}"#);
+    let run = dir.run(&["validate", "claims", "tasks.obi.json", "-F", "json"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stderr.contains("2 example values fail"));
+    let report = run.json();
+    assert_eq!(report["documents"][0]["failingExampleValues"], 2);
+    assert!(report["documents"][1].get("failingExampleValues").is_none());
+}
