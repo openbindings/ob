@@ -154,6 +154,45 @@
           }
         ]
       }
+    },
+    "locatedAdd": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
+        },
+        "document": {
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "no-change",
+            "changed"
+          ]
+        },
+        "applied": {
+          "type": "boolean"
+        },
+        "patch": {
+          "$ref": "#/$defs/patch"
+        },
+        "added": {
+          "$ref": "#/$defs/strings"
+        },
+        "locations": {
+          "$ref": "#/$defs/locations"
+        }
+      },
+      "required": [
+        "formatVersion",
+        "document",
+        "change",
+        "applied",
+        "patch",
+        "added",
+        "locations"
+      ],
+      "additionalProperties": false
     }
   }
 }

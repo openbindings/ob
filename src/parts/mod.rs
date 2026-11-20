@@ -2,11 +2,13 @@
 //! document revision throughout selection, rendering and edit planning.
 mod add;
 mod binding;
+mod dependency_add;
 mod document;
 mod edit;
 mod list;
 mod operation;
 mod operation_add;
+mod schema_add;
 mod show;
 
 use crate::{
@@ -24,7 +26,9 @@ pub(super) fn handles(id: CommandId) -> bool {
     use CommandId::*;
     matches!(
         id,
-        OperationAdd
+        DependencyAdd
+            | SchemaAdd
+            | OperationAdd
             | OperationExampleAdd
             | OperationList
             | OperationShow
@@ -119,7 +123,13 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
     use CommandId::*;
     let editing = matches!(
         id,
-        OperationAdd | OperationExampleAdd | OperationRename | OperationRemove | BindingAdd
+        DependencyAdd
+            | SchemaAdd
+            | OperationAdd
+            | OperationExampleAdd
+            | OperationRename
+            | OperationRemove
+            | BindingAdd
     );
     let argument = arg(m, "obi");
     let loaded = document::load(argument, editing)?;
@@ -127,6 +137,8 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
     match id {
         OperationList | BindingList | DependencyList => list::run(&parts, id, m),
         OperationShow | BindingShow | DependencyShow => show::run(&parts, id, m),
+        SchemaAdd => edit::finish(&parts, m, schema_add::plan(&parts, m)?),
+        DependencyAdd => edit::finish(&parts, m, dependency_add::plan(&parts, m)?),
         OperationAdd => edit::finish(&parts, m, operation_add::operation(&parts, m)?),
         OperationExampleAdd => edit::finish(&parts, m, operation_add::example(&parts, m)?),
         OperationRename => edit::finish(&parts, m, operation::rename(&parts, m)?),

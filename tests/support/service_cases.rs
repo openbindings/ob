@@ -229,7 +229,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         &format!(
             "{:w$}   SOURCE    MEMBERS\n{path}   httpApi   apiKey\n",
             "DOCUMENT",
-            w = path.chars().count()
+            w = path.chars().take(80).count()
         ),
         "",
     );

@@ -1,0 +1,5 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob dependency add report",
+  "$ref": "parts-common.schema.json#/$defs/locatedAdd"
+}

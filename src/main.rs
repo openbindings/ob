@@ -62,15 +62,7 @@ const REMOVED: &[(&str, &str)] = &[
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
-        "schema add",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
         "schema set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "dependency add",
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
@@ -289,7 +281,11 @@ fn validate_parser_error(error: &clap::Error) -> io::Result<()> {
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
 /// JSON token to its value option without making unrelated flags valid as operands.
-fn json_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+fn json_value_arguments(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if args.get(1..3).is_some_and(|path| path == ["schema", "add"]) {
+        commands::schema_value_argument(&mut args[3..]);
+        return args;
+    }
     let operation_add = args
         .get(1..3)
         .is_some_and(|path| path == ["operation", "add"]);

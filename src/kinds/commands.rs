@@ -165,21 +165,22 @@ async fn list(
             .into_iter()
             .map(|(k, s, id)| (visible(&k).into_owned(), labels(&s), origin(id)))
             .collect::<Vec<_>>();
-        let w = rows
-            .iter()
-            .map(|r| r.0.chars().count())
-            .max()
-            .unwrap_or(0)
-            .max(4);
-        let v = rows
-            .iter()
-            .map(|r| r.1.chars().count())
-            .max()
-            .unwrap_or(0)
-            .max(8);
-        writeln!(out, "{:<w$}   {:<v$}    PROVIDER", "KIND", "SUPPORTS")?;
-        for (k, s, p) in rows {
-            writeln!(out, "{k:<w$}   {s:<v$}    {p}")?;
+        let mut table = vec![[
+            "KIND".to_owned(),
+            "SUPPORTS".to_owned(),
+            "PROVIDER".to_owned(),
+        ]];
+        table.extend(
+            rows.into_iter()
+                .map(|(kind, support, origin)| [kind, support, origin]),
+        );
+        let widths = crate::output::widths(table.iter().map(|row| row.as_slice()));
+        for row in table {
+            writeln!(
+                out,
+                "{}",
+                crate::output::row_with_gaps(&row, &widths, &[3, 4])
+            )?;
         }
     }
     Ok(Status::Done)

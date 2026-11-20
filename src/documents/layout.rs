@@ -150,11 +150,21 @@ fn index(root: JsonRef<'_>, role: Role) -> Vec<Node<'_>> {
     nodes
 }
 
-struct Writer {
+struct Writer<'a> {
+    indent: &'a str,
+    line_ending: &'a str,
     output: String,
     column: usize,
 }
-impl Writer {
+impl<'a> Writer<'a> {
+    fn new(indent: &'a str, line_ending: &'a str, column: usize) -> Self {
+        Self {
+            indent,
+            line_ending,
+            column,
+            output: String::new(),
+        }
+    }
     fn reserve(&self, n: usize) -> Result<()> {
         if self.output.len().saturating_add(n) > JsonLimits::default().max_bytes {
             return Err(Error::usage(
@@ -170,11 +180,13 @@ impl Writer {
         Ok(())
     }
     fn newline(&mut self, depth: usize) -> Result<()> {
-        let spaces = depth * 2;
-        self.reserve(1 + spaces)?;
-        self.output.push('\n');
-        self.output.extend(std::iter::repeat_n(' ', spaces));
-        self.column = spaces;
+        let width = depth.saturating_mul(self.indent.len());
+        self.reserve(self.line_ending.len().saturating_add(width))?;
+        self.output.push_str(self.line_ending);
+        for _ in 0..depth {
+            self.output.push_str(self.indent);
+        }
+        self.column = width;
         Ok(())
     }
 }
@@ -186,29 +198,62 @@ enum Action {
 }
 
 pub(super) fn format(doc: &Document) -> Result<String> {
-    let mut out = render(doc.value().view(), &[], 0, false)?;
+    let mut out = Writer::new("  ", "\n", 0);
+    render(&mut out, doc.value().view(), Role::Root, 0, false)?;
     out.newline(0)?;
     Ok(out.output)
 }
 
-/// Format only the value being authored, in its document role and starting column.
 pub(crate) fn fragment(
     value: JsonRef<'_>,
     path: &[&str],
     column: usize,
     comma: bool,
 ) -> Result<String> {
-    Ok(render(value, path, column, comma)?.output)
+    let role = path.iter().fold(Role::Root, |role, key| role.child(key));
+    let mut out = Writer::new("  ", "\n", column);
+    render(&mut out, value, role, path.len(), comma)?;
+    Ok(out.output)
+}
+/// Lay out only a newly inserted value. Existing document bytes stay verbatim.
+pub(crate) fn entry_layout(
+    map: &'static str,
+    key: &str,
+    value: JsonRef<'_>,
+    indent: &str,
+    newline: &str,
+) -> Result<String> {
+    let column = 2 * indent.len() + crate::json::quoted(key).chars().count() + 2;
+    let mut out = Writer::new(indent, newline, column);
+    render(&mut out, value, Role::Entry(map), 2, false)
+        .map_err(|_| Error::refused("the formatted entry exceeds the SDK document byte limit"))?;
+    Ok(out.output)
 }
 
-fn render(value: JsonRef<'_>, path: &[&str], column: usize, comma: bool) -> Result<Writer> {
-    let role = path.iter().fold(Role::Root, |role, key| role.child(key));
-    let nodes = index(value, role);
-    let mut out = Writer {
-        output: String::new(),
-        column,
+/// The first root member that follows a new map in ob's field order.
+pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRef<'a>> {
+    let fields = Role::Root.fields();
+    let rank = |name| {
+        fields
+            .iter()
+            .position(|k| *k == name)
+            .unwrap_or(fields.len())
     };
-    let mut stack = vec![Action::Value(0, path.len(), comma)];
+    let position = rank(map);
+    root.members()?
+        .find(|m| rank(m.name.as_str().unwrap_or("")) > position)
+        .map(|m| m.name)
+}
+
+fn render(
+    out: &mut Writer<'_>,
+    value: JsonRef<'_>,
+    role: Role,
+    depth: usize,
+    comma: bool,
+) -> Result<()> {
+    let nodes = index(value, role);
+    let mut stack = vec![Action::Value(0, depth, comma)];
     while let Some(action) = stack.pop() {
         match action {
             Action::Value(i, depth, comma) => {
@@ -257,5 +302,5 @@ fn render(value: JsonRef<'_>, path: &[&str], column: usize, comma: bool) -> Resu
             }
         }
     }
-    Ok(out)
+    Ok(())
 }

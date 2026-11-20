@@ -95,33 +95,15 @@ struct BindingLayout {
 impl BindingLayout {
     fn at(parts: &Parts<'_>, map: Option<JsonRef<'_>>) -> Self {
         let doc = parts.root();
-        let source = doc.text();
-        let first = doc.members().and_then(|mut m| m.next());
-        let indent = first
-            .map(|m| {
-                let offset = m.name.location().byte_offset - doc.location().byte_offset;
-                source[..offset]
-                    .rsplit('\n')
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take_while(|c| matches!(c, ' ' | '\t'))
-                    .collect::<String>()
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "  ".into());
+        let (indent, newline) = edit::whitespace(doc);
         let expanded = map
             .and_then(|m| m.members())
             .and_then(|m| m.last())
             .map(|binding| binding.value.text().contains('\n'))
-            .unwrap_or_else(|| source.contains('\n'));
+            .unwrap_or_else(|| doc.text().contains('\n'));
         Self {
-            newline: if source.contains("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            },
-            indent,
+            newline,
+            indent: indent.to_owned(),
             expanded,
         }
     }

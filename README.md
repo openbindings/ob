@@ -1,22 +1,10 @@
 # OpenBindings CLI (`ob`)
 
-Rust is the maintained CLI implementation on `release/0.2`, the repository
-default and integration branch. This checkout implements document and part
-commands on the maintained Rust SDK. Use `ob operation add`
-to declare a capability and `ob operation example add` to add a named sample.
-Their [help pages](HELP.md) include examples. Commands awaiting implementation
-print a message to stderr and exit **3**.
+This Rust build reads, edits, compares and invokes OpenBindings interface documents. It includes the `example.openapi@1` provider and can register additional providers with `ob delegate add`. Run `ob describe` for the build identity and `ob kind list` for the providers available to this installation.
 
-`ob validate` checks documents against the rules of OpenBindings 0.2, values
-against an operation's input and output schemas, and a document's examples,
-from files, standard input or an origin's published document (HTTP Discovery).
-With `--kinds`, each source and binding in a conformant document gets no verdict
-because this build has no kind providers. A URL is read only as an origin.
+Use `ob operation add` to declare a capability, `ob operation example add` to add a named sample, `ob schema add` to name a schema and `ob dependency add` to declare a consumption point. The checked-in manuals cover [operation authoring](docs/help/operation-add.md) and [schema and dependency authoring](docs/help/schema-and-dependency-add.md).
 
-This is a source preview, not a released CLI or a working replacement for the
-Go implementation. It does not yet invoke operations, manage credentials, or
-start servers. Installing the existing Homebrew or Go release does not install
-this Rust preview.
+`ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. For validate, a URL names an origin for HTTP Discovery.
 
 ## Try the surface
 
@@ -31,8 +19,7 @@ cargo run --locked -- completion zsh
 cargo run --locked -- validate tests/fixtures/validate/draft.obi.json
 ```
 
-`rust-toolchain.toml` pins the toolchain. Go and sibling SDK checkouts are not
-needed to build the Rust binary. To run it directly:
+`rust-toolchain.toml` pins the toolchain. The SDK dependencies use a pinned Git revision. This integration checkout also requires the staged OpenAPI client at `../in20/openapi-client` for the built-in transport.
 
 ```sh
 cargo build --locked --release
@@ -52,16 +39,15 @@ To start a document, add its first operation and check it, run
 | Area | Commands |
 | --- | --- |
 | Documents | `init`, `show`, `validate`, `diff`, `compat`, `merge`, `patch`, `fmt` |
-| Parts of a document | `operation` (`list`, `show`, `add`, `example add`, `rename`, `remove`), `binding` (`list`, `show`, `add`), `dependency` (`list`, `show`), `schema` (`list`, `show`, `rename`, `remove`, `bundle`) |
+| Parts of a document | `operation` (`list`, `show`, `add`, `example add`, `rename`, `remove`), `binding` (`list`, `show`, `add`), `dependency` (`list`, `show`, `add`), `schema` (`list`, `show`, `add`, `rename`, `remove`, `bundle`) |
 | Sources | `source` (`list`, `show`, `add`, `pull`, `rename`, `remove`) |
 | Using a service | `fetch`, `invoke`, `context` (`set`, `list`, `show`, `remove`) |
 | This installation | `kind` (`list`, `describe`), `delegate` (`jobs`, `add`, `set`, `remove`, `list`, `show`, `resolve`), `describe` |
-| Shell and help | `completion`; `ob help documents`, `ob help exit-codes`, `ob help output` |
+| Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help exit-codes`, `ob help output` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,
-examples and exit status. Help for commands awaiting implementation describes
-their intended behavior. Removed commands such as `ob synthesize` and
+examples and exit status. Removed commands such as `ob synthesize` and
 `ob kind check` print a hint naming their replacement.
 
 ## Development

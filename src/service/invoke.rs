@@ -274,31 +274,14 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         }
         err.hints.push(cmd);
     }
-    let widths = [
-        rows.iter()
-            .map(|r| r.0.chars().count())
-            .max()
-            .unwrap_or_default(),
-        rows.iter()
-            .map(|r| r.1.chars().count())
-            .max()
-            .unwrap_or_default(),
-        rows.iter()
-            .map(|r| r.2.chars().count())
-            .max()
-            .unwrap_or_default(),
-    ];
-    for (a, b, c, d) in rows {
-        err.details.push(
-            format!(
-                "{a:aw$}   {b:bw$}   {c:cw$}   {d}",
-                aw = widths[0],
-                bw = widths[1],
-                cw = widths[2]
-            )
-            .trim_end()
-            .into(),
-        );
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|(binding, source, kind, notes)| [binding, source, kind, notes])
+        .collect();
+    let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
+    for row in rows {
+        err.details
+            .push(crate::output::row(&row, &widths).trim_end().to_owned());
     }
     err
 }

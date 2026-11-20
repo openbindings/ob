@@ -36,6 +36,18 @@
       "pageSha256": "dd35ebac30efbbb6cfc2748b60d9e2ec35a95477a5de722c5a274946eb66d8a0",
       "adopted": "2026-11-20",
       "note": "Owner's operation authoring ruling"
+    },
+    "ob schema add": {
+      "source": "2026-11-20 owner ruling for add commands",
+      "adopted": "2026-11-20",
+      "copy": "HELP.md",
+      "pageSha256": "4320d3ab0fafb4923288e37db219a48e471741a6c5628ae1921f8e5bca11a496"
+    },
+    "ob dependency add": {
+      "source": "2026-11-20 owner ruling for add commands",
+      "adopted": "2026-11-20",
+      "copy": "HELP.md",
+      "pageSha256": "b3bfd238aa853e5eabbce1eb0dab10c1df508687f39c3c34ee8d3388ac279d77"
     }
   }
 }

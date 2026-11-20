@@ -1,8 +1,6 @@
 # Rust command surface
 
-This note describes the original command-surface preview. The 2026-11-20
-authoring update adds `ob operation add` and `ob operation example add` to
-the original 44 paths. See the [operation authoring help](../HELP.md).
+The integrated command list is in the [README](../README.md). The authoring manuals cover [operations and their examples](help/operation-add.md) and [schemas and dependencies](help/schema-and-dependency-add.md). The following sections document the original 44-command preview at `00848f6`.
 
 This phase makes the designed CLI surface executable in Rust and implements
 its first command, `ob validate` (see [below](#ob-validate)). Help, argument

@@ -5,7 +5,7 @@ mod fmt;
 mod guard;
 
 mod layout;
-pub(crate) use layout::fragment;
+pub(crate) use layout::{entry_layout, fragment, next_root_field};
 mod patch;
 mod show;
 use crate::{

@@ -36,11 +36,16 @@ pub(crate) fn widths<'a>(rows: impl IntoIterator<Item = &'a [String]>) -> Vec<us
 }
 
 pub(crate) fn row(cells: &[String], widths: &[usize]) -> String {
+    row_with_gaps(cells, widths, &[])
+}
+
+pub(crate) fn row_with_gaps(cells: &[String], widths: &[usize], gaps: &[usize]) -> String {
     let mut line = String::new();
     for (i, cell) in cells.iter().enumerate() {
         line.push_str(cell);
         if i + 1 < cells.len() {
-            let padding = widths[i].saturating_sub(cell.chars().count()) + 3;
+            let padding =
+                widths[i].saturating_sub(cell.chars().count()) + gaps.get(i).copied().unwrap_or(3);
             line.extend(std::iter::repeat_n(' ', padding));
         }
     }

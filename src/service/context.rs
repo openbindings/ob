@@ -266,10 +266,13 @@ fn list(store: &Store, json: bool) -> Result<u8> {
         })?;
         rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         rows.insert(0, ("DOCUMENT".into(), "SOURCE".into(), "MEMBERS".into()));
-        let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
-        let s = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
-        for (doc, source, members) in rows {
-            writeln!(out, "{doc:w$}   {source:s$}   {members}").map_err(Error::output)?;
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|(doc, source, members)| [doc, source, members])
+            .collect();
+        let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
+        for row in rows {
+            writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
         }
     }
     Ok(0)

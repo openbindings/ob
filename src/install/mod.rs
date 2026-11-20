@@ -162,26 +162,10 @@ fn print(result: Result<Answer>, out: &mut impl Write, err: &mut impl Write) -> 
 }
 
 fn table(rows: &[Vec<String>], gaps: &[usize]) -> String {
-    let widths: Vec<_> = gaps
-        .iter()
-        .enumerate()
-        .map(|(col, _)| {
-            rows.iter()
-                .map(|r| r[col].chars().take(80).count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
+    let widths = crate::output::widths(rows.iter().map(Vec::as_slice));
     let mut out = String::new();
     for row in rows {
-        for (col, cell) in row.iter().enumerate() {
-            out.push_str(cell);
-            if let Some(w) = widths.get(col) {
-                // A long untrusted label must not inflate every other row.
-                let padding = w.saturating_sub(cell.chars().take(*w).count()) + gaps[col];
-                out.extend(std::iter::repeat_n(' ', padding));
-            }
-        }
+        out.push_str(&crate::output::row_with_gaps(row, &widths, gaps));
         out.push('\n');
     }
     out

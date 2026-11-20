@@ -816,6 +816,48 @@
     ]
   },
   {
+    "source_path": "ob dependency add",
+    "args": [
+      "dependency",
+      "add",
+      "tasks.obi.json",
+      "queue",
+      "--operation",
+      "createTask"
+    ]
+  },
+  {
+    "source_path": "ob dependency add",
+    "args": [
+      "dependency",
+      "add",
+      "tasks.obi.json",
+      "inbox",
+      "--operation",
+      "acme.tasks.listTasks",
+      "--kind",
+      "example.openapi@1",
+      "--kind",
+      "example.mcp@1",
+      "--description",
+      "Inbox view"
+    ]
+  },
+  {
+    "source_path": "ob dependency add",
+    "args": [
+      "dependency",
+      "add",
+      "tasks.obi.json",
+      "audit",
+      "--operation",
+      "completeTask",
+      "--dry-run",
+      "-F",
+      "json"
+    ]
+  },
+  {
     "source_path": "ob schema list",
     "args": [
       "schema",
@@ -849,6 +891,49 @@
       "show",
       "tasks.obi.json",
       "Problem",
+      "-F",
+      "json"
+    ]
+  },
+  {
+    "source_path": "ob schema add",
+    "args": [
+      "schema",
+      "add",
+      "tasks.obi.json",
+      "TaskId",
+      "{\"type\":\"string\"}"
+    ]
+  },
+  {
+    "source_path": "ob schema add",
+    "args": [
+      "schema",
+      "add",
+      "tasks.obi.json",
+      "Assignee",
+      "@assignee-schema.json",
+      "--dry-run"
+    ]
+  },
+  {
+    "source_path": "ob schema add",
+    "args": [
+      "schema",
+      "add",
+      "tasks.obi.json",
+      "Result",
+      "#/schemas/Task"
+    ]
+  },
+  {
+    "source_path": "ob schema add",
+    "args": [
+      "schema",
+      "add",
+      "tasks.obi.json",
+      "Never",
+      "-",
       "-F",
       "json"
     ]
