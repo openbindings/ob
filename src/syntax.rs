@@ -170,7 +170,14 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 ));
             }
             if on(m, "canonical") && values(m, "obi").len() != 1 {
-                return usage("--canonical prints exactly one document");
+                let documents: Vec<_> = values(m, "obi")
+                    .into_iter()
+                    .map(crate::text::document_argument)
+                    .collect();
+                return Err(format!(
+                    "--canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in {}; do ob fmt --canonical \"$f\" | shasum -a 256; done",
+                    documents.join(" ")
+                ));
             }
         }
         SourcePull => {

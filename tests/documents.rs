@@ -445,6 +445,30 @@ fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
     );
 }
 
+/// R6 and fmt's help keep --canonical to one document, so the refusal says
+/// how to digest several; and fmt, which prints no report, says it takes no
+/// -F rather than clap's tip to pass -F as a value (ut-docs friction 4, 5).
+#[test]
+fn fmt_refuses_several_canonical_documents_and_a_format_option_helpfully() {
+    let d = Dir::new();
+    d.put("packed.obi.json", PACKED);
+    d.run(&["fmt", "--canonical", "tasks.obi.json", "packed.obi.json"], "").expect(
+        2,
+        "",
+        "error: --canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in tasks.obi.json packed.obi.json; do ob fmt --canonical \"$f\" | shasum -a 256; done\n",
+    );
+    for args in [
+        &["fmt", "tasks.obi.json", "-F", "json"][..],
+        &["fmt", "--format=json", "tasks.obi.json"],
+    ] {
+        d.run(args, "").expect(
+            2,
+            "",
+            "error: ob fmt takes no -F option\nhint: ob fmt --help lists its options\n",
+        );
+    }
+}
+
 #[test]
 fn jcs_sorts_utf16_recursively_preserves_arrays_and_emits_utf8_without_lf() {
     let d = Dir::new();

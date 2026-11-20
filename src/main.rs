@@ -151,7 +151,7 @@ fn run() -> io::Result<u8> {
     }
     let mut command = commands::root();
     let short = short_help(&command, &words);
-    let matches = match command.try_get_matches_from_mut(json_value_arguments(args)) {
+    let matches = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
         Ok(matches) => matches,
         Err(error) => {
             if error.kind() == ErrorKind::DisplayHelp
@@ -168,7 +168,12 @@ fn run() -> io::Result<u8> {
             } else {
                 2
             };
-            if error.use_stderr() {
+            if let Some(path) = format_option_unknown(&command, &words, &error) {
+                writeln!(
+                    io::stderr(),
+                    "error: {path} takes no -F option\nhint: {path} --help lists its options"
+                )?;
+            } else if error.use_stderr() {
                 parser_error(&error)?;
             } else {
                 write!(io::stdout(), "{error}")?;
@@ -252,6 +257,34 @@ fn run() -> io::Result<u8> {
         "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
     )?;
     Ok(3)
+}
+
+/// The command a `-F` was given to when that command has no `-F`: clap's
+/// tip would tell the user to pass `-F` as a value.
+fn format_option_unknown(
+    root: &clap::Command,
+    args: &[std::borrow::Cow<'_, str>],
+    error: &clap::Error,
+) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue};
+    let Some(ContextValue::String(arg)) = error.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    if error.kind() != ErrorKind::UnknownArgument
+        || !(arg.starts_with("-F") || arg.starts_with("--format"))
+    {
+        return None;
+    }
+    let mut path = String::from("ob");
+    let mut current = root;
+    for word in args.iter().take_while(|word| *word != "--") {
+        if let Some(sub) = current.find_subcommand(word.as_ref()) {
+            path.push(' ');
+            path.push_str(word);
+            current = sub;
+        }
+    }
+    Some(path)
 }
 
 /// Preserve the parser's layout while rendering terminal controls visibly.
