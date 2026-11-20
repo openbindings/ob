@@ -31,6 +31,7 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
             .map_err(|e| Error::usage(format!("cannot admit the binding: {e}")))?;
         add::already_present(map, key, &binding, "binding", &show)?;
         change.fields.push(("added", Json::Array(vec![])));
+        change.fields.push(("locations", Json::Array(vec![])));
         return Ok(change);
     }
     let data = binding_data(
@@ -60,6 +61,11 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
     change.doc = edits.apply()?;
     change.record("add", &at, Some(edit::exact(&raw)?));
     change.fields.push(("added", array([key])));
+    // Every add locates what it wrote (inventory S12-5, as recommended).
+    change.fields.push((
+        "locations",
+        edit::locations(&change.doc, &[path("/bindings", key)])?,
+    ));
     change.summary = format!("added binding {}", text::visible(key));
     Ok(change)
 }

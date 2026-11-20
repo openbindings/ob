@@ -1800,3 +1800,35 @@ fn a_missing_document_does_not_exist_in_every_reader() {
         );
     }
 }
+
+// Round two (inventory S12-5, recommendation adopted): binding add locates
+// the binding it wrote, as every other add does.
+#[test]
+fn binding_add_reports_where_it_wrote_the_binding() {
+    let w = Work::new();
+    let args = [
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "listTasks.v2",
+        "--operation",
+        "listTasks",
+        "--source",
+        "httpApi",
+        "--data",
+        r##"{"target":"#/paths/~1v2~1tasks/get"}"##,
+        "-F",
+        "json",
+    ];
+    let r = report(&w.run(&args));
+    assert_eq!(r["added"], json!(["listTasks.v2"]));
+    assert_eq!(r["locations"][0]["pointer"], "/bindings/listTasks.v2");
+    let written = w.read("tasks.obi.json");
+    let offset = r["locations"][0]["offset"].as_u64().unwrap() as usize;
+    assert!(written[offset..].starts_with('{'), "{}", &written[offset..]);
+    let again = report(&w.run(&args));
+    assert_eq!(
+        (&again["added"], &again["locations"]),
+        (&json!([]), &json!([]))
+    );
+}

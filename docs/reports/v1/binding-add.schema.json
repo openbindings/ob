@@ -22,6 +22,9 @@
     },
     "added": {
       "$ref": "parts-common.schema.json#/$defs/strings"
+    },
+    "locations": {
+      "$ref": "parts-common.schema.json#/$defs/locations"
     }
   },
   "required": [
@@ -30,7 +33,8 @@
     "change",
     "applied",
     "patch",
-    "added"
+    "added",
+    "locations"
   ],
   "additionalProperties": false
 }
