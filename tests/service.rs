@@ -145,6 +145,56 @@ fn invoke_timeout_bounds_reading_a_url_document() {
     );
 }
 
+/// A fetched OBI is a public document: honour the umask, and keep the mode of
+/// a file that --force replaces.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn fetch_saves_with_the_umask_and_force_keeps_the_existing_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch();
+    let origin = serve(&[("/tasks.obi.json", "doc")]);
+    let url = format!("{origin}/tasks.obi.json");
+    let run = |args: &str| {
+        let out = Command::new("/bin/sh")
+            .current_dir(dir.path())
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
+            .args([
+                "-c",
+                &format!("umask 022; exec \"$0\" {args}"),
+                env!("CARGO_BIN_EXE_ob"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&format!("fetch {url} -o new.obi.json"));
+    let mode = |name: &str| {
+        std::fs::metadata(dir.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("new.obi.json"), 0o644, "new copy ignores the umask");
+    std::fs::write(dir.path().join("shared.obi.json"), "old").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("shared.obi.json"),
+        std::fs::Permissions::from_mode(0o664),
+    )
+    .unwrap();
+    run(&format!("fetch {url} -o shared.obi.json --force"));
+    assert_eq!(
+        mode("shared.obi.json"),
+        0o664,
+        "--force changed the file's mode"
+    );
+}
+
 /// A redirect target chosen by the server can carry a credential in its query
 /// (presigned URLs). ob must not echo it in errors or copyable hints.
 #[test]
