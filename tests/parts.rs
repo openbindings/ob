@@ -1832,3 +1832,28 @@ fn binding_add_reports_where_it_wrote_the_binding() {
         (&json!([]), &json!([]))
     );
 }
+
+// Round two (e2e-provider): an example added that fails its schema is
+// warned about when it is added, and written all the same (R3).
+#[test]
+fn example_add_warns_about_an_example_that_fails_its_schema() {
+    let w = Work::new();
+    let out = w.run(&[
+        "operation",
+        "example",
+        "add",
+        "tasks.obi.json",
+        "bad",
+        "--operation",
+        "createTask",
+        "--input",
+        r#"{"name":"x"}"#,
+        "--yes",
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "warning: example bad of createTask: the edit added its input value, which fails the input schema\n  at /: required: \"title\" is missing\nadded example bad to createTask\n"
+    );
+    assert!(w.read("tasks.obi.json").contains("\"bad\""));
+}
