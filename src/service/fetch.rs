@@ -28,19 +28,38 @@ impl ResponseBody for Body {
     async fn read(&mut self, buf: &mut [u8]) -> std::result::Result<usize, RequestError> {
         use std::io::Read;
         loop {
-            let count = self.chunk.read(buf).map_err(|_| network())?;
+            let count = self.chunk.read(buf).map_err(|_| {
+                RequestError::new(http::ErrorKind::Other, "HTTP body buffer failed")
+            })?;
             if count > 0 {
                 return Ok(count);
             }
-            let Some(chunk) = self.response.chunk().await.map_err(|_| network())? else {
+            let Some(chunk) = self.response.chunk().await.map_err(transport)? else {
                 return Ok(0);
             };
             self.chunk = std::io::Cursor::new(chunk.to_vec());
         }
     }
 }
-fn network() -> RequestError {
-    RequestError::new(http::ErrorKind::Network, "HTTP request failed")
+fn transport(error: reqwest::Error) -> RequestError {
+    if error.is_timeout() {
+        RequestError::new(http::ErrorKind::Timeout, "the server stopped answering")
+    } else {
+        RequestError::new(http::ErrorKind::Network, "HTTP request failed")
+    }
+}
+/// A read that failed. A server that stops answering is named as such.
+fn unreadable(url: &str, error: &RequestError) -> Error {
+    if error.kind == http::ErrorKind::Timeout {
+        return silent(url);
+    }
+    Error::usage(format!("cannot read {url}: {error}"))
+}
+fn silent(url: &str) -> Error {
+    Error::usage(format!(
+        "{url} did not answer within {} seconds",
+        IDLE_TIMEOUT.as_secs()
+    ))
 }
 async fn request(
     client: &reqwest::Client,
@@ -52,7 +71,7 @@ async fn request(
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(|_| network())?;
+        .map_err(transport)?;
     if response.status().is_success()
         && response
             .headers()
@@ -126,13 +145,18 @@ async fn download<
 >(
     name: &str,
     out: Option<&str>,
+    timeout: Option<Duration>,
     mut get: impl FnMut(String) -> F,
 ) -> Result<Download> {
     let url = parse_url(name)?;
+    if timeout == Some(Duration::ZERO) {
+        return Err(timed_out());
+    }
+    let started = std::time::Instant::now();
     let options = http::ClientOptions {
         allow_http: true,
         max_document_bytes: JsonLimits::default().max_bytes,
-        ..Default::default()
+        timeout,
     };
     if !matches!(authority_and_resource(name).1, "" | "/") {
         return direct(url, out, get).await;
@@ -165,8 +189,15 @@ async fn download<
             return Err(http_error(url, meta.map_or(0, |m| m.status), out));
         }
         DiscoveryOutcome::BodyLimit { .. } => return Err(too_large()),
+        // The deadline, or a connection that stopped answering.
+        DiscoveryOutcome::Timeout => {
+            return Err(match timeout {
+                Some(limit) if started.elapsed() >= limit => timed_out(),
+                _ => silent(&endpoint),
+            });
+        }
         DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
-            return Err(Error::usage(format!("cannot read {endpoint}: {error}")));
+            return Err(unreadable(&endpoint, &error));
         }
         _ => return Err(Error::usage(format!("cannot read {endpoint}"))),
     };
@@ -189,7 +220,7 @@ async fn direct<
     for _ in 0..=http::MAX_REDIRECTS {
         let mut response = get(url.to_string())
             .await
-            .map_err(|e| Error::usage(format!("cannot read {url}: {e}")))?;
+            .map_err(|e| unreadable(url.as_str(), &e))?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let next = response
                 .headers
@@ -214,7 +245,7 @@ async fn direct<
                 .body
                 .read(&mut buf)
                 .await
-                .map_err(|e| Error::usage(format!("cannot read HTTP response body: {e}")))?;
+                .map_err(|e| unreadable(url.as_str(), &e))?;
             if n == 0 {
                 break;
             }
@@ -242,28 +273,45 @@ fn http_error(url: &str, status: u16, out: Option<&str>) -> Error {
     }
     Error::usage(format!("{url} answered HTTP {status}"))
 }
-fn native(name: &str, out: Option<&str>) -> Result<Download> {
+/// How long ob waits to connect, and then for each read, before it gives up
+/// on a server that stopped answering. A call's deadline can end it sooner.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A client that follows no redirect itself, sends no referrer, and stops
+/// waiting on a stalled connection.
+pub(super) fn client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(IDLE_TIMEOUT)
+        .build()
+}
+async fn retrieve(name: &str, out: Option<&str>, timeout: Option<Duration>) -> Result<Download> {
     #[cfg(test)]
     if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
-        return runtime()?.block_on(download(name, out, fixture::request));
+        return download(name, out, timeout, fixture::request).await;
     }
-    runtime()?.block_on(async {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .build()
-            .map_err(|_| Error::usage("cannot start HTTP client"))?;
-        download(name, out, |url| request(&client, url)).await
-    })
+    let client = client().map_err(|_| Error::usage("cannot start HTTP client"))?;
+    download(name, out, timeout, |url| request(&client, url)).await
 }
-pub(super) fn load(name: &str) -> Result<Loaded> {
-    let d = native(name, None)?;
+fn native(name: &str, out: Option<&str>) -> Result<Download> {
+    runtime()?.block_on(retrieve(name, out, None))
+}
+/// Read a document by URL within what remains of a deadline, if one is set.
+pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded> {
+    let d = retrieve(name, None, timeout).await?;
     let validation = d.validation.map_err(|r| unsupported(name, r.declared()))?;
     Ok(Loaded {
         name: name.into(),
         text: d.bytes,
         validation,
     })
+}
+/// The deadline passed while the document was being read.
+pub(super) fn timed_out() -> Error {
+    Error::new(1, "ERR_CANCELLED", "the deadline for the call passed")
 }
 
 pub(super) fn unsupported(name: &str, version: &str) -> Error {

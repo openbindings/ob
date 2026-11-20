@@ -158,10 +158,25 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 fn load(name: &str) -> Result<Loaded> {
     let loaded = if fetch::is_url(name) {
-        fetch::load(name)?
+        runtime()?.block_on(fetch::load(name, None))?
     } else {
         obi::Reader::default().read(name)?
     };
+    admit(name, loaded)
+}
+/// Read a document within what remains of a deadline. A local file or
+/// standard input is read on a worker, so Ctrl-C and the deadline still end
+/// a read that blocks.
+async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result<Loaded> {
+    let loaded = if fetch::is_url(name) {
+        fetch::load(name, timeout).await?
+    } else {
+        let path = name.to_owned();
+        read_on_worker(move || Ok(obi::Reader::default().read(&path)?)).await?
+    };
+    admit(name, loaded)
+}
+fn admit(name: &str, loaded: Loaded) -> Result<Loaded> {
     if loaded.validation.document().is_none()
         && let Some(version) = declaration::from_document(&loaded.validation, &loaded.text)
         && openbindings::check_version(&version) == openbindings::VersionDecision::Unsupported

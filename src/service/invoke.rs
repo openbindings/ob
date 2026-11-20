@@ -11,7 +11,10 @@ use openbindings_invocation::{
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 struct Options<'a> {
     doc: &'a str,
@@ -55,8 +58,8 @@ impl<'a> Options<'a> {
         cmd
     }
 }
-fn conformant(name: &str) -> Result<ConformantDocument> {
-    let loaded = load(name)?;
+async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocument> {
+    let loaded = load_within(name, deadline.remaining()).await?;
     if let Some(proof) = loaded.validation.conformant() {
         return Ok(proof);
     }
@@ -80,12 +83,6 @@ fn conformant(name: &str) -> Result<ConformantDocument> {
 }
 pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
     let opts = Options::new(m);
-    let proof = conformant(opts.doc)?;
-    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
-        code: "ERR_OPERATION_NOT_FOUND".into(),
-        ..p.into()
-    })?;
-    references::check(&op, opts.doc)?;
     let duration = m
         .get_one::<String>("timeout")
         .map(|v| {
@@ -98,33 +95,65 @@ pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
         return Err(deadline_error(opts.preflight));
     }
     let control = CancellationToken::new();
+    // The deadline and Ctrl-C cover the whole call, reading the document included.
+    let deadline = Deadline::new(duration);
     runtime()?.block_on(async {
-        let timer = async {
-            match duration {
-                Some(d) => tokio::time::sleep(d).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! { biased;
             signal = tokio::signal::ctrl_c() => {
                 signal?;
                 control.cancel();
                 Err(Error::new(130, "ERR_CANCELLED", "cancelled"))
             }
-            _ = timer => {
+            _ = deadline.passed() => {
                 control.cancel();
                 Err(deadline_error(opts.preflight))
             }
-            result = execute(&opts, op, registry, &control) => result,
+            result = call(&opts, &deadline, registry, &control) => result,
         }
     })
 }
+async fn call(
+    opts: &Options<'_>,
+    deadline: &Deadline,
+    registry: &Registry,
+    control: &CancellationToken,
+) -> Result<u8> {
+    let proof = conformant(opts.doc, deadline)
+        .await
+        .map_err(|e| match e.code.as_str() {
+            "ERR_CANCELLED" => deadline_error(opts.preflight),
+            _ => e,
+        })?;
+    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
+        code: "ERR_OPERATION_NOT_FOUND".into(),
+        ..p.into()
+    })?;
+    references::check(&op, opts.doc)?;
+    execute(opts, op, registry, control).await
+}
 fn deadline_error(preflight: bool) -> Error {
-    Error::new(
-        if preflight { 4 } else { 1 },
-        "ERR_CANCELLED",
-        "the deadline for the call passed",
-    )
+    Error {
+        status: if preflight { 4 } else { 1 },
+        ..fetch::timed_out()
+    }
+}
+/// When the call must have finished, if --timeout gave a deadline.
+struct Deadline(Option<Instant>);
+impl Deadline {
+    fn new(duration: Option<Duration>) -> Self {
+        Self(duration.map(|d| Instant::now() + d))
+    }
+    /// What is left of the deadline, for a network read that takes one.
+    fn remaining(&self) -> Option<Duration> {
+        self.0
+            .map(|end| end.saturating_duration_since(Instant::now()))
+    }
+    async fn passed(&self) {
+        match self.0 {
+            Some(end) => tokio::time::sleep_until(end.into()).await,
+            None => std::future::pending().await,
+        }
+    }
 }
 type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
 async fn execute(

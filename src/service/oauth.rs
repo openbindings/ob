@@ -158,11 +158,7 @@ impl Grant {
     }
 }
 pub(super) async fn acquire(annotation: &Value) -> Result<String> {
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false)
-        .build()
-        .map_err(|_| refused("cannot start the OAuth client"))?;
+    let client = fetch::client().map_err(|_| refused("cannot start the OAuth client"))?;
     let server = Server::resolve(annotation, &client).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
