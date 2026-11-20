@@ -145,6 +145,23 @@ impl BindingInvoker for Fixture {
                     };
                     io.send(count).await?;
                 }
+                // A challenge whose schema names no properties: the whole
+                // object is asked for at once.
+                "whole" => {
+                    let Some(count) = r
+                        .context
+                        .as_ref()
+                        .map(|c| c.value().value().view().members().unwrap().count())
+                    else {
+                        return Err(InvocationError::challenge(
+                            ContextChallenge::try_from(output(
+                                r#"{"message":"Give the settings.","schema":{"type":"object","minProperties":1}}"#,
+                            ))
+                            .unwrap(),
+                        ));
+                    };
+                    io.send(output(&count.to_string())).await?;
+                }
                 "wait" => std::future::pending::<()>().await,
                 "wait-after-output" => {
                     io.send(output("1")).await?;

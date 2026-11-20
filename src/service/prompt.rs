@@ -129,9 +129,9 @@ pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
 }
 
 /// Ask for the object a challenge's schema describes. An answer that fails
-/// the schema the challenge gives its property, or that is not the JSON its
-/// type needs, is never used or stored: ob says why, without the value, and
-/// asks for it again.
+/// the schema the challenge gives it, or that is not the JSON its type
+/// needs, is never used or stored: ob says why, without the value, and asks
+/// for it again.
 pub(super) async fn acquire(
     challenge: &ContextChallenge,
     document: &ConformantDocument,
@@ -143,7 +143,13 @@ pub(super) async fn acquire(
         loop {
             let answer = line("  context (JSON object; not echoed):", true).await?;
             match context::parse(answer.as_bytes()) {
-                Ok(context) => return Ok(context),
+                Ok(context) => match answers.problems(&at, &answer, document) {
+                    None => return Ok(context),
+                    Some(problems) => writeln!(
+                        io::stderr(),
+                        "  the context fails the challenge's schema: {problems}; enter it again"
+                    )?,
+                },
                 Err(e) => writeln!(io::stderr(), "  {}; enter it again", e.message)?,
             }
         }

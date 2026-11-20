@@ -145,7 +145,7 @@ async fn call(
             code: "ERR_OPERATION_NOT_FOUND".into(),
             ..p.into()
         };
-        // With no close match, the names there are show what to call.
+        // With no close match, the error lists what there is to call.
         if e.hints.is_empty() {
             e.details = operation_keys(&proof);
         }
