@@ -622,6 +622,31 @@ fn guard_is_per_rule_reports_alias_hints_and_allows_incremental_repair() {
     .code(3);
 }
 
+/// R3, as ruled: "an edit may not break a rule the document met". A draft that
+/// repeats a member name violates OBI-01, so OBI-02 to OBI-14 are not
+/// applicable (§10). Repairing the repetition surfaces findings the draft
+/// already had; it breaks no rule the document met (rv-docs m1).
+#[test]
+fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
+    let d = Dir::new();
+    let original = r#"{"openbindings":"0.2.0","x":{"a":1,"a":2},"summary":"s","operations":{}}"#;
+    d.put("draft.json", original);
+    let r = d.run(
+        &["patch", "draft.json", "-"],
+        r#"[{"op":"replace","path":"/x","value":{}}]"#,
+    );
+    r.code(0);
+    let warnings: Vec<_> = r
+        .err()
+        .lines()
+        .filter(|l| l.starts_with("warning: draft.json:1:"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{}", r.err());
+    assert!(warnings.iter().all(|l| l.contains(": OBI-02: ")));
+    assert!(r.err().ends_with("applied 1 change: replace /x\n"));
+    assert_ne!(d.get("draft.json"), original);
+}
+
 #[test]
 fn guard_checks_examples_against_an_edited_referenced_schema() {
     let d = Dir::new();
