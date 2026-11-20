@@ -1624,3 +1624,120 @@ fn registration_views_follow_the_show_and_list_forms() {
     );
     assert!(tokens(&jobs).contains(&tokens(INVOKE)) && tokens(&jobs).contains(&tokens(PULL)));
 }
+
+#[test]
+fn completion_offers_only_what_each_word_can_be() {
+    let s = Install::new();
+    let script = |shell: &str| text(&s.call(&["completion", shell], 0).stdout).to_owned();
+    // bash: options only for a word that starts with -, so file names come
+    // back everywhere else; URL schemes for fetch; no values after a flag
+    // whose value must follow = (e2e-ci).
+    if Command::new("bash").arg("--version").output().is_ok() {
+        s.file("ob.bash", script("bash"));
+        let mut calls = String::from("source ob.bash\n");
+        for (line, expected) in [
+            ("ob show ''", ""),
+            ("ob show x.json ''", ""),
+            ("ob validate x.json --examples ''", ""),
+            ("ob init x.json --force ''", ""),
+            ("ob fetch ''", "http:// https://"),
+            ("ob fetch ht", "http:// https://"),
+            ("ob completion ''", "bash zsh fish powershell"),
+            ("ob operation ''", "list show add example rename remove"),
+            ("ob show -", "-F -h --format --help"),
+        ] {
+            calls.push_str(&format!(
+                "COMP_WORDS=({line}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); \
+                 _ob ob \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
+                 [[ \"${{COMPREPLY[*]}}\" == '{expected}' ]] || {{ echo \"{line}: ${{COMPREPLY[*]}}\"; exit 1; }}\n"
+            ));
+        }
+        calls.push_str(
+            "COMP_WORDS=(ob help ''); COMP_CWORD=2; _ob ob '' help; \
+             case \" ${COMPREPLY[*]} \" in *' exit-codes '*) ;; *) echo 'help lacks topics'; exit 1;; esac; \
+             case \" ${COMPREPLY[*]} \" in *' -h '*|*' --help '*) echo 'help offers options'; exit 1;; esac\n",
+        );
+        s.file("words.bash", calls);
+        let run = Command::new("bash")
+            .current_dir(&s.0)
+            .arg("words.bash")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", text(&run.stdout));
+    }
+    let zsh = script("zsh");
+    assert!(
+        !zsh.contains("_urls"),
+        "zsh offers file:, ftp:// and gopher://"
+    );
+    assert!(zsh.contains(r#"{_wanted urls expl URL compadd -S "" -- http\:// https\://}"#));
+    assert!(
+        zsh.contains("'--examples[Check examples")
+            && !zsh.contains("'--examples=[Check examples")
+            && !zsh.contains("::BOOL:(true false)")
+    );
+    assert!(zsh.contains("'*:obi -- The documents") && !zsh.contains("'*::obi"));
+    let fish = script("fish");
+    assert!(
+        fish.lines()
+            .filter(|line| line.contains("-l examples -d 'Check") || line.contains("-l force"))
+            .all(|line| !line.contains(" -r")),
+        "fish offers values after a flag"
+    );
+    assert!(fish.contains(
+        "complete -c ob -n \"__fish_ob_using_subcommand fetch\" -f -a \"http:// https://\"\n"
+    ));
+    let powershell = script("powershell");
+    let model: Value = serde_json::from_str(
+        &powershell
+            .lines()
+            .find_map(|l| l.strip_prefix("$obCommands = ConvertFrom-Json -InputObject '"))
+            .unwrap()
+            .trim_end_matches('\'')
+            .replace("''", "'"),
+    )
+    .unwrap();
+    assert_eq!(model["ob fetch"]["values"], json!(["http://", "https://"]));
+    // A real interactive zsh, pressing Tab.
+    if cfg!(unix)
+        && Command::new("zsh").arg("--version").output().is_ok()
+        && Command::new("python3").arg("--version").output().is_ok()
+    {
+        fs::create_dir(s.0.join("functions")).unwrap();
+        s.file("functions/_ob", &zsh);
+        s.file("x.json", "{}");
+        let lines = [
+            "ob fetch ",
+            "ob validate x.json --exa",
+            "ob validate x.json -",
+        ];
+        let run = Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/completion_terminal.py"
+            ))
+            .arg(s.0.join("functions"))
+            .arg(&s.0)
+            .args(lines)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", text(&run.stderr));
+        let shown: Vec<String> = serde_json::from_slice(&run.stdout).unwrap();
+        assert!(
+            shown[0].contains("http://") && shown[0].contains("https://"),
+            "{}",
+            shown[0]
+        );
+        assert!(
+            !shown[0].contains("ftp://") && !shown[0].contains("file:"),
+            "{}",
+            shown[0]
+        );
+        assert!(
+            shown[1].contains("--examples ") && !shown[1].contains("true"),
+            "{}",
+            shown[1]
+        );
+        assert!(shown[2].contains("--kinds"), "{}", shown[2]);
+    }
+}
