@@ -232,7 +232,7 @@ fn format(allowed: &'static [&'static str]) -> Arg {
 }
 
 /// The shells `ob completion <shell>` prints a script for.
-pub(crate) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
+const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
 fn completion() -> Command {
     Command::new("completion")
