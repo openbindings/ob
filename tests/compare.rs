@@ -106,6 +106,11 @@ fn doc(operations: Value) -> Value {
     json!({"openbindings":"0.2.0","operations":operations})
 }
 
+/// The fixtures hold the SDK's verdicts under the pinned profile, not the
+/// draft's J8 transcript, which is stale (draft issue D1): createTask's
+/// alternatives, a Task and a Problem, are both objects, so union coverage
+/// makes it compatible; listTasks's Problem object has no counterpart in
+/// Acme's array, so it is incompatible, for that reason rather than `type`.
 #[test]
 fn j8_sample_text_json_quiet_and_missing_remedies() {
     let f = Files::sample();
@@ -262,6 +267,10 @@ fn j31_pattern_boundary_is_no_verdict() {
     );
     f.run(&["validate", "acme-tasks-next.obi.json"], 0);
 }
+/// As in J8, the fixtures hold the SDK's verdicts where the draft's J17
+/// transcript is stale (D1): after the copy, compat finds 2 compatible and
+/// 1 incompatible, and the --onto completeTask warning's cause is unresolved
+/// union coverage, not maxProperties, which only the receiving side has.
 #[test]
 fn j17_copy_and_claim_preview_preserve_bytes() {
     let f = Files::sample();
