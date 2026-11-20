@@ -763,6 +763,30 @@ fn json_reports_retain_submitted_tests_exact_numbers_and_the_applied_flag() {
     );
 }
 
+/// R7: messages say what went wrong in words, not the SDK's codes (rv-docs m6).
+#[test]
+fn patch_failures_name_the_problem_in_plain_words() {
+    let d = Dir::new();
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"x-a":{"b":{}}}"#;
+    // Admissible as a patch, two levels too deep inside the document.
+    let deep = "[".repeat(9998) + "0" + &"]".repeat(9998);
+    d.put(
+        "p",
+        format!(r#"[{{"op":"add","path":"/x-a/b/c","value":{deep}}}]"#),
+    );
+    d.run(&["patch", "-", "p"], doc).expect(
+        2,
+        "",
+        "error: the patched document nests deeper than the 10000 levels the SDK admits; nothing was written\n",
+    );
+    d.put("p", r#"[{"op":"remove","path":"/x-a/b/01"}]"#);
+    d.run(&["patch", "-", "p"], doc).expect(
+        2,
+        "",
+        "error: patch operation 1: /x-a/b/01 does not exist; nothing was written\n",
+    );
+}
+
 #[test]
 fn root_edits_are_sequential_and_only_the_final_state_is_judged() {
     let d = Dir::new();

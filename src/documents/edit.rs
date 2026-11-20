@@ -1,9 +1,18 @@
 //! Apply RFC 6902 operations in sequence to private SDK snapshots. Only the
 //! fully applied, guarded result can reach storage.
+//!
+//! Each operation becomes byte splices against one snapshot, and the splices
+//! are parsed together: one parse for a patch of independent changes, not
+//! one per operation. An operation that reads, encloses or reshapes the value
+//! a waiting splice changes settles the batch first, so every operation
+//! still applies to the result of the ones before it.
 use super::{Error, Result};
 use crate::{exit::Status, json::quoted, text};
-use openbindings::{Document, JsonKind, JsonRef, JsonValue, Pointer};
-use std::collections::BTreeMap;
+use openbindings::{Document, JsonKind, JsonLimits, JsonRef, JsonValue, Pointer};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+};
 
 pub(super) struct Changes<'a> {
     pub doc: Document,
@@ -115,7 +124,7 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
         .view()
         .elements()
         .ok_or_else(|| Error::usage("a JSON Patch must be an array of operations"))?;
-    let mut doc = Some(original.clone());
+    let mut batch = Batch::new(original.clone());
     let mut changes = Changes {
         doc: original.clone(),
         tests: 0,
@@ -129,22 +138,16 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
             .ok_or_else(|| invalid(n, "op must be a string"))?;
         match op {
             "test" => {
-                test(doc.as_ref(), path, field(item, "value", n)?, n)?;
+                test(batch.view(path)?, path, field(item, "value", n)?, n)?;
                 changes.tests += 1;
                 continue;
             }
-            "add" => {
-                doc = Some(add(doc.as_ref(), path, field(item, "value", n)?, n)?);
-            }
-            "replace" => {
-                let snapshot = current(&doc, n)?;
-                existing(snapshot, path, n)?;
-                doc = Some(set(snapshot, path, field(item, "value", n)?, n)?);
-            }
-            "remove" => doc = remove(current(&doc, n)?, path, n)?,
+            "add" => batch.add(path, field(item, "value", n)?, n)?,
+            "replace" => batch.replace(path, field(item, "value", n)?, n)?,
+            "remove" => batch.remove(path, n)?,
             "copy" | "move" => {
                 let from = pointer(item, "from", n)?;
-                let value = existing(current(&doc, n)?, from, n)?.to_owned();
+                let value = existing(batch.at(from, n)?, from, n)?.to_owned();
                 if op == "move" {
                     if path == from {
                         continue;
@@ -155,9 +158,9 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                     {
                         return Err(invalid(n, "cannot move a value inside itself"));
                     }
-                    doc = remove(current(&doc, n)?, from, n)?;
+                    batch.remove(from, n)?;
                 }
-                doc = Some(add(doc.as_ref(), path, value.view(), n)?);
+                batch.add(path, value.view(), n)?;
             }
             _ => {
                 return Err(invalid(
@@ -168,10 +171,302 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
         }
         changes.mutations.push((op, path));
     }
-    changes.doc = doc.ok_or_else(|| {
+    changes.doc = batch.finish()?.ok_or_else(|| {
         Error::refused("the patch removes the document root, so nothing was written")
     })?;
     Ok(changes)
+}
+
+/// Bytes waiting to replace a range of the snapshot.
+struct Splice {
+    range: Range<usize>,
+    text: String,
+}
+
+/// The patched document so far: a snapshot and the changes waiting on it.
+struct Batch {
+    doc: Option<Document>,
+    splices: Vec<Splice>,
+    /// Object members waiting for removal, by the object's pointer: the
+    /// offsets of their values. They are planned together when settled.
+    removed: BTreeMap<String, HashSet<usize>>,
+    /// Objects, by pointer, that gain a member in the waiting splices.
+    grown: HashSet<String>,
+    /// The pointers whose values waiting changes replace, add or remove, and
+    /// every pointer that encloses one of them.
+    scopes: HashSet<String>,
+    enclosing: HashSet<String>,
+    /// At least the snapshot's length with every waiting change applied: a
+    /// removal counts only its value until it is planned.
+    length: usize,
+}
+
+impl Batch {
+    fn new(doc: Document) -> Self {
+        Self {
+            length: doc.as_bytes().len(),
+            doc: Some(doc),
+            splices: Vec::new(),
+            removed: BTreeMap::new(),
+            grown: HashSet::new(),
+            scopes: HashSet::new(),
+            enclosing: HashSet::new(),
+        }
+    }
+
+    /// Settle the changes `path` reads, encloses or lies inside.
+    fn reach(&mut self, path: &str) -> Result<()> {
+        let inside = ancestors(path).any(|p| self.scopes.contains(p));
+        if inside || self.scopes.contains(path) || self.enclosing.contains(path) {
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// The document as every earlier operation left it at `path`.
+    fn view(&mut self, path: &str) -> Result<Option<&Document>> {
+        self.reach(path)?;
+        Ok(self.doc.as_ref())
+    }
+
+    fn at(&mut self, path: &str, n: usize) -> Result<&Document> {
+        self.reach(path)?;
+        current(&self.doc, n)
+    }
+
+    /// Record a change to the value at `scope`; every operation before it has
+    /// already been reached at that pointer.
+    fn wait(&mut self, scope: &str, removed: usize, added: usize, n: usize) -> Result<()> {
+        let limit = self.doc.as_ref().map_or(0, |d| d.limits().max_bytes);
+        self.length = self.length - removed + added;
+        if self.length > limit {
+            return Err(invalid(
+                n,
+                &format!("the result exceeds the SDK's limit of {limit} bytes"),
+            ));
+        }
+        self.scopes.insert(scope.to_owned());
+        for p in ancestors(scope) {
+            if !self.enclosing.insert(p.to_owned()) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn splice(&mut self, scope: &str, range: Range<usize>, text: String, n: usize) -> Result<()> {
+        self.wait(scope, range.len(), text.len(), n)?;
+        self.splices.push(Splice { range, text });
+        Ok(())
+    }
+
+    /// Parse the snapshot with every waiting change applied. Splices at one
+    /// offset are insertions into one object, kept in patch order.
+    fn settle(&mut self) -> Result<()> {
+        if self.scopes.is_empty() {
+            return Ok(());
+        }
+        let doc = self.doc.as_ref().expect("changes address a document");
+        let mut splices = std::mem::take(&mut self.splices);
+        for (object, values) in std::mem::take(&mut self.removed) {
+            let object = lookup(doc, &object, 0)?.expect("a waiting removal's object exists");
+            splices.extend(removals(object, &values));
+        }
+        splices.sort_by_key(|s| s.range.start);
+        let source = doc.as_bytes();
+        let mut bytes = Vec::with_capacity(self.length);
+        let mut from = 0;
+        for s in &splices {
+            bytes.extend_from_slice(&source[from..s.range.start]);
+            bytes.extend_from_slice(s.text.as_bytes());
+            from = s.range.end;
+        }
+        bytes.extend_from_slice(&source[from..]);
+        let limits = doc.limits();
+        let next = Document::parse_owned_with_limits(bytes, limits)
+            .map_err(|e| beyond_limits(e.code(), limits))?;
+        self.length = next.as_bytes().len();
+        self.doc = Some(next);
+        self.grown.clear();
+        self.scopes.clear();
+        self.enclosing.clear();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Option<Document>> {
+        self.settle()?;
+        Ok(self.doc)
+    }
+
+    fn replace(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<()> {
+        let range = span(existing(self.at(path, n)?, path, n)?);
+        self.splice(path, range, v.text().to_owned(), n)
+    }
+
+    fn remove(&mut self, path: &str, n: usize) -> Result<()> {
+        if path.is_empty() {
+            self.at(path, n)?;
+            self.doc = None;
+            return Ok(());
+        }
+        let (parent_path, token) = path.rsplit_once('/').expect("nonroot pointer");
+        if self.grown.contains(parent_path) {
+            self.settle()?;
+        }
+        self.reach(path)?;
+        let parent = existing(current(&self.doc, n)?, parent_path, n)?;
+        if parent.kind() == JsonKind::Array {
+            // Removing an element renumbers the ones after it.
+            self.reach(parent_path)?;
+        }
+        let doc = current(&self.doc, n)?;
+        let target = span(existing(doc, path, n)?);
+        let parent = existing(doc, parent_path, n)?;
+        if parent.kind() == JsonKind::Object {
+            self.removed
+                .entry(parent_path.to_owned())
+                .or_default()
+                .insert(target.start);
+            return self.wait(path, target.len(), 0, n);
+        }
+        let i: usize = token.parse().expect("an existing element's index");
+        let element = |i| parent.element(i).map(span);
+        let range = match (element(i + 1), i.checked_sub(1).and_then(element)) {
+            (Some(next), _) => target.start..next.start,
+            (None, Some(previous)) => previous.end..target.end,
+            (None, None) => target,
+        };
+        self.splice(parent_path, range, String::new(), n)
+    }
+
+    fn add(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<()> {
+        if path.is_empty() {
+            if self.view(path)?.is_none() {
+                self.doc = Some(Document::from_json(v.to_owned()));
+                return Ok(());
+            }
+            return self.replace(path, v, n);
+        }
+        let (parent_path, token) = path.rsplit_once('/').expect("nonempty valid pointer");
+        if self.removed.contains_key(parent_path) {
+            self.settle()?;
+        }
+        self.reach(path)?;
+        let doc = current(&self.doc, n)?;
+        let parent = existing(doc, parent_path, n)?;
+        let (scope, at, text) = match parent.kind() {
+            JsonKind::Object if lookup(doc, path, n)?.is_some() => {
+                return self.replace(path, v, n);
+            }
+            JsonKind::Object => {
+                let grown = !self.grown.insert(parent_path.to_owned());
+                let (at, text) = insert(parent, None, Some(&decode(token)), v, grown);
+                (path, at, text)
+            }
+            JsonKind::Array => {
+                // An insertion renumbers the elements after it.
+                self.reach(parent_path)?;
+                let doc = current(&self.doc, n)?;
+                let parent = existing(doc, parent_path, n)?;
+                let i = index(token, parent.len().unwrap_or(0), n)?;
+                let (at, text) = insert(parent, parent.element(i), None, v, false);
+                (parent_path, at, text)
+            }
+            _ => return Err(invalid(n, "the target parent is not an object or an array")),
+        };
+        self.splice(scope, at..at, text, n)
+    }
+}
+
+/// Every pointer that encloses `path`, nearest first: `/a/b` gives `/a`, then
+/// the root, the empty pointer.
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(path);
+    std::iter::from_fn(move || {
+        let (parent, _) = rest?.rsplit_once('/')?;
+        rest = Some(parent);
+        Some(parent)
+    })
+}
+
+/// Remove members of one object together, as the SDK plans a batch: each run
+/// of adjacent members takes the separator after it, a run that ends the
+/// object takes the one before it, and an object left empty keeps its
+/// whitespace.
+fn removals(object: JsonRef<'_>, values: &HashSet<usize>) -> Vec<Splice> {
+    let members: Vec<_> = object
+        .members()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let range = m.name.location().byte_offset..span(m.value).end;
+            (range, values.contains(&m.value.location().byte_offset))
+        })
+        .collect();
+    let last = members.len().saturating_sub(1);
+    let mut splices = Vec::new();
+    let mut i = 0;
+    while i < members.len() {
+        if !members[i].1 {
+            i += 1;
+            continue;
+        }
+        let first = i;
+        while i < last && members[i + 1].1 {
+            i += 1;
+        }
+        let range = if i < last {
+            members[first].0.start..members[i + 1].0.start
+        } else if first > 0 {
+            members[first - 1].0.end..members[i].0.end
+        } else {
+            members[0].0.start..members[last].0.end
+        };
+        splices.push(Splice {
+            range,
+            text: String::new(),
+        });
+        i += 1;
+    }
+    splices
+}
+
+/// An array index for add: an element's index, or the length to append.
+fn index(token: &str, len: usize, n: usize) -> Result<usize> {
+    let i = match token {
+        "-" => len,
+        "0" => 0,
+        s if s.starts_with(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
+            && s.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            s.parse::<usize>()
+                .map_err(|_| invalid(n, "array index is out of bounds"))?
+        }
+        _ => return Err(invalid(n, "invalid array index")),
+    };
+    if i > len {
+        return Err(invalid(n, "array index is out of bounds"));
+    }
+    Ok(i)
+}
+
+/// Why a patched document cannot be admitted, in the limit's own terms.
+fn beyond_limits(code: &str, limits: JsonLimits) -> Error {
+    let reason = match code {
+        "byte-limit" => format!("exceeds the SDK's limit of {} bytes", limits.max_bytes),
+        "node-limit" => format!(
+            "holds more than the {} values the SDK admits",
+            limits.max_nodes
+        ),
+        "depth-limit" => format!(
+            "nests deeper than the {} levels the SDK admits",
+            limits.max_depth
+        ),
+        _ => "is not valid JSON".to_owned(),
+    };
+    Error::usage(format!(
+        "the patched document {reason}; nothing was written"
+    ))
 }
 fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> Result<()> {
     let actual = doc.map(|d| lookup(d, path, n)).transpose()?.flatten();
@@ -213,152 +508,59 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
         ),
     ))
 }
-fn remove(doc: &Document, path: &str, n: usize) -> Result<Option<Document>> {
-    if path.is_empty() {
-        return Ok(None);
-    }
-    if doc.value().has_duplicate_names() {
-        let target = existing(doc, path, n)?;
-        let (parent, _) = path.rsplit_once('/').expect("nonroot pointer");
-        let parent = existing(doc, parent, n)?;
-        let children = parent
-            .members()
-            .into_iter()
-            .flatten()
-            .map(|m| (m.name, m.value))
-            .chain(parent.elements().into_iter().flatten().map(|v| (v, v)));
-        let mut items = children.peekable();
-        let mut previous_end = None;
-        while let Some((first, last)) = items.next() {
-            let end = end_of(last);
-            if last.text().as_ptr() == target.text().as_ptr() {
-                let start = first.location().byte_offset;
-                let range = match items.peek() {
-                    Some((next, _)) => start..next.location().byte_offset,
-                    None => previous_end.unwrap_or(start)..end,
-                };
-                return splice(doc, range, "", n).map(Some);
-            }
-            previous_end = Some(end);
-        }
-        return Err(invalid(n, "the target could not be located"));
-    }
-    doc.remove(path).map(Some).map_err(|e| {
-        invalid(
-            n,
-            &format!("cannot remove {} ({})", display_path(path), e.code()),
-        )
-    })
-}
-fn set(doc: &Document, path: &str, v: JsonRef<'_>, n: usize) -> Result<Document> {
-    if doc.value().has_duplicate_names() || v.to_owned().has_duplicate_names() {
-        let old = existing(doc, path, n)?;
-        return splice(doc, old.location().byte_offset..end_of(old), v.text(), n);
-    }
-    doc.set(path, &v.to_owned()).map_err(|e| {
-        invalid(
-            n,
-            &format!("cannot set {} ({})", display_path(path), e.code()),
-        )
-    })
-}
-fn add(doc: Option<&Document>, path: &str, v: JsonRef<'_>, n: usize) -> Result<Document> {
-    if path.is_empty() {
-        return match doc {
-            Some(doc) => set(doc, path, v, n),
-            None => Ok(Document::from_json(v.to_owned())),
-        };
-    }
-    let doc = doc.ok_or_else(|| invalid(n, "the document root is absent"))?;
-    let (parent, token) = path.rsplit_once('/').expect("nonempty valid pointer");
-    let parent = existing(doc, parent, n)?;
-    match parent.kind() {
-        JsonKind::Object if lookup(doc, path, n)?.is_some() => set(doc, path, v, n),
-        JsonKind::Object => {
-            let key = decode(token);
-            insert(doc, parent, None, Some(&key), v, n)
-        }
-        JsonKind::Array => {
-            let len = parent.len().unwrap_or(0);
-            let i = match token {
-                "-" => len,
-                "0" => 0,
-                s if s.starts_with(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
-                    && s.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    s.parse::<usize>()
-                        .map_err(|_| invalid(n, "array index is out of bounds"))?
-                }
-                _ => return Err(invalid(n, "invalid array index")),
-            };
-            if i > len {
-                return Err(invalid(n, "array index is out of bounds"));
-            }
-            insert(doc, parent, parent.element(i), None, v, n)
-        }
-        _ => Err(invalid(n, "the target parent is not an object or an array")),
-    }
-}
-
-/// New siblings inherit local separators. A splice before an indexed array
-/// element implements insertion, which Document::set deliberately does not.
+/// Where a new member or element goes and its text. New siblings inherit
+/// local separators; one before an indexed array element is an insertion,
+/// which Document::set deliberately does not offer. Only the parent's own
+/// text is read.
 fn insert(
-    doc: &Document,
     parent: JsonRef<'_>,
     before: Option<JsonRef<'_>>,
     key: Option<&str>,
     v: JsonRef<'_>,
-    n: usize,
-) -> Result<Document> {
-    let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
-    let open = parent.location().byte_offset + 1;
+    grown: bool,
+) -> (usize, String) {
+    let base = parent.location().byte_offset;
+    let source = parent.text();
+    let at = |v: JsonRef<'_>| v.location().byte_offset - base;
+    let after = |v: JsonRef<'_>| at(v) + v.text().len();
     let first = parent
         .members()
         .and_then(|mut items| items.next().map(|m| m.name))
         .or_else(|| parent.element(0));
-    let last = parent
-        .members()
-        .and_then(|items| items.last().map(|m| m.value))
-        .or_else(|| {
-            parent
-                .len()
-                .and_then(|len| len.checked_sub(1))
-                .and_then(|i| parent.element(i))
-        });
-    let sep = first
-        .map(|first| &source[open..first.location().byte_offset])
-        .unwrap_or("");
+    let sep = first.map_or("", |first| &source[1..at(first)]);
     let gap = if sep.is_empty()
-        && let Some(second) = parent.element(1)
+        && let (Some(first), Some(second)) = (parent.element(0), parent.element(1))
     {
-        let first = parent.element(0).expect("array has two elements");
-        let end = first.location().byte_offset + first.text().len();
-        source[end..second.location().byte_offset]
+        source[after(first)..at(second)]
             .split_once(',')
             .map_or("", |(_, ws)| ws)
     } else {
         sep
     };
     let mut inserted = String::new();
-    let at = match (before, last) {
-        (Some(item), _) => item.location().byte_offset,
-        (None, Some(item)) => {
+    let offset = match before {
+        Some(item) => at(item),
+        None if parent.is_empty() == Some(false) => {
             inserted.push(',');
             inserted.push_str(gap);
-            item.location().byte_offset + item.text().len()
+            // Only JSON whitespace follows the last member or element.
+            source[..source.len() - 1]
+                .trim_end_matches([' ', '\t', '\n', '\r'])
+                .len()
         }
-        (None, None) => open,
+        // An object that was empty and already gained a member in this batch.
+        None if grown => {
+            inserted.push(',');
+            1
+        }
+        None => 1,
     };
     if let Some(key) = key {
         inserted.push_str(&quoted(key));
         let colon = parent
             .members()
             .and_then(|mut m| m.next())
-            .map(|m| {
-                &source[m.name.location().byte_offset + m.name.text().len()
-                    ..m.value.location().byte_offset]
-            })
-            .unwrap_or(":");
+            .map_or(":", |m| &source[after(m.name)..at(m.value)]);
         inserted.push_str(colon);
     }
     inserted.push_str(v.text());
@@ -366,25 +568,61 @@ fn insert(
         inserted.push(',');
         inserted.push_str(gap);
     }
-    splice(doc, at..at, &inserted, n)
+    (base + offset, inserted)
 }
-fn end_of(v: JsonRef<'_>) -> usize {
-    v.location().byte_offset + v.text().len()
+
+fn span(v: JsonRef<'_>) -> Range<usize> {
+    let start = v.location().byte_offset;
+    start..start + v.text().len()
 }
-fn splice(
-    doc: &Document,
-    range: std::ops::Range<usize>,
-    inserted: &str,
-    n: usize,
-) -> Result<Document> {
-    let source = doc.as_bytes();
-    let length = source.len() - range.len() + inserted.len();
-    if length > doc.limits().max_bytes {
-        return Err(invalid(n, "the edited document exceeds the SDK byte limit"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(text: &str) -> JsonValue {
+        JsonValue::parse(text).unwrap()
     }
-    let mut bytes = Vec::with_capacity(length);
-    bytes.extend_from_slice(&source[..range.start]);
-    bytes.extend_from_slice(inserted.as_bytes());
-    bytes.extend_from_slice(&source[range.end..]);
-    Document::parse_owned(bytes).map_err(|e| invalid(n, e.code()))
+
+    #[test]
+    fn independent_operations_wait_for_one_parse() {
+        let original = Document::parse(
+            r#"{"openbindings":"0.2.0","operations":{"a":{},"b":{"description":"x"}},"x-l":[1,2,3],"x-o":{"k":1,"m":2}}"#,
+        )
+        .unwrap();
+        let mut batch = Batch::new(original.clone());
+        let yes = value("true");
+        batch
+            .replace("/operations/b/description", value(r#""y""#).view(), 1)
+            .unwrap();
+        batch.add("/operations/c", yes.view(), 2).unwrap();
+        batch.add("/operations/d", yes.view(), 3).unwrap();
+        batch.remove("/x-o/k", 4).unwrap();
+        batch.remove("/x-o/m", 5).unwrap();
+        batch.add("/x-l/1", yes.view(), 6).unwrap();
+        let snapshot = batch.doc.as_ref().unwrap().as_bytes();
+        assert_eq!(
+            snapshot,
+            original.as_bytes(),
+            "no operation was parsed alone"
+        );
+        assert_eq!(
+            std::str::from_utf8(batch.finish().unwrap().unwrap().as_bytes()).unwrap(),
+            r#"{"openbindings":"0.2.0","operations":{"a":{},"b":{"description":"y"},"c":true,"d":true},"x-l":[1,true,2,3],"x-o":{}}"#
+        );
+    }
+
+    #[test]
+    fn an_operation_on_a_waiting_value_applies_to_the_earlier_result() {
+        let mut batch = Batch::new(Document::parse(r#"{"x":[1,2,3],"y":{"a":1}}"#).unwrap());
+        batch.remove("/x/0", 1).unwrap();
+        batch.remove("/x/0", 2).unwrap();
+        batch.replace("/y/a", value("5").view(), 3).unwrap();
+        let five = batch.view("/y/a").unwrap().unwrap().value().at("/y/a");
+        assert_eq!(five.map(|v| v.text()), Some("5"));
+        batch.add("/y/b", value("6").view(), 4).unwrap();
+        batch.remove("/y/a", 5).unwrap();
+        let result = batch.finish().unwrap().unwrap();
+        assert_eq!(result.as_bytes(), br#"{"x":[3],"y":{"b":6}}"#);
+    }
 }
