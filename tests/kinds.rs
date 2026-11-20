@@ -643,8 +643,28 @@ async fn unnamed_operations_keep_stable_names_and_escaped_targets_across_pulls()
         paths[path] =
             json!({"get":{"operationId":"collision","responses":{"204":{"description":"done"}}}});
     }
+    // Readable when unique; the exact hex form when two unnamed operations,
+    // or an unnamed one and an operation ID, would offer the same name.
+    paths["/x-y"] = json!({"get":op});
+    paths["/x/y"] = json!({"get":op});
+    paths["/tasks/{id}/notes"] = json!({"get":op});
+    paths["/notes"] =
+        json!({"get":{"operationId":"getNotes","responses":{"204":{"description":"done"}}}});
+    paths["/notes/"] = json!({"get":op});
+    paths["/café"] = json!({"get":op});
     let (r, after) = pull(&v, "httpApi").await;
-    let key = "http.head.2f617e622f63.httpApi";
+    let operations = r["additions"]["operations"].as_object().unwrap();
+    for name in [
+        "getTasksIdNotes",
+        "getNotes",
+        "http.get.2f782d79",
+        "http.get.2f782f79",
+        "http.get.2f6e6f7465732f",
+        "http.get.2f636166c3a9",
+    ] {
+        assert!(operations.contains_key(name), "{name}: {operations:?}");
+    }
+    let key = "headABC.httpApi";
     assert_eq!(
         r["additions"]["bindings"][key]["data"],
         json!({"target":"#/paths/~1a~0b~1c/head"})

@@ -214,16 +214,57 @@ fn omitted(key: &str, original: &ConformantDocument, p: Problem) -> Result<JsonV
     }
     exact(&row)
 }
-fn key(op: &Operation) -> String {
-    if let Some(id) = op.id().filter(|s| openbindings::is_valid_name(s)) {
-        return id;
+fn id(op: &Operation) -> Option<String> {
+    op.id().filter(|s| openbindings::is_valid_name(s))
+}
+
+/// The method and each run of ASCII letters and digits in the path, each run
+/// capitalized: `GET /tasks/{id}/done` is `getTasksIdDone`. None for a path
+/// with other than ASCII characters.
+fn readable(op: &Operation) -> Option<String> {
+    let path = op.path();
+    if !path.is_ascii() {
+        return None;
     }
+    let mut name = op.method().as_str().to_ascii_lowercase();
+    for word in path.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            name.push(first.to_ascii_uppercase());
+            name.extend(chars);
+        }
+    }
+    Some(name)
+}
+
+/// The exact, collision-free fallback: the method and the path's UTF-8 bytes.
+fn hex(op: &Operation) -> String {
     use std::fmt::Write;
     let mut name = format!("http.{}.", op.method().as_str().to_ascii_lowercase());
     for byte in op.path().bytes() {
         let _ = write!(name, "{byte:02x}");
     }
     name
+}
+
+/// Offered names in document order: the operation ID, or else the readable
+/// name unless another operation offers it too, or else the hex fallback.
+fn names(doc: &Document) -> Vec<String> {
+    let mut offered: BTreeMap<String, usize> = BTreeMap::new();
+    for op in doc.operations() {
+        if let Some(name) = id(&op).or_else(|| readable(&op)) {
+            *offered.entry(name).or_default() += 1;
+        }
+    }
+    doc.operations()
+        .map(|op| {
+            id(&op).unwrap_or_else(|| {
+                readable(&op)
+                    .filter(|name| offered.get(name) == Some(&1))
+                    .unwrap_or_else(|| hex(&op))
+            })
+        })
+        .collect()
 }
 
 fn inventory(
@@ -244,17 +285,17 @@ fn inventory(
     let catalog = Catalog::read(doc, req.interface(), &mut report, control)?;
     let compare = Comparison::new(&catalog, control, &mut report)?;
     let mut matches = Matches::index(req, doc, &mut report)?;
+    let names = names(doc);
     let mut counts = BTreeMap::new();
-    for op in doc.operations() {
-        *counts.entry(key(&op)).or_insert(0usize) += 1;
+    for name in &names {
+        *counts.entry(name).or_insert(0usize) += 1;
     }
-    for op in doc.operations() {
+    for (op, name) in doc.operations().zip(&names) {
         if control.is_cancelled() {
             return Err(CARRIER);
         }
-        let name = key(&op);
-        let unique = counts.get(&name) == Some(&1);
-        let Some(bound) = matches.take(req.interface(), &op, &name, unique, &mut report)? else {
+        let unique = counts.get(name) == Some(&1);
+        let Some(bound) = matches.take(req.interface(), &op, name, unique, &mut report)? else {
             continue;
         };
         let offer = if unique {
@@ -265,13 +306,13 @@ fn inventory(
         let item = Item {
             req,
             op: &op,
-            key: &name,
+            key: name,
             compare: &compare,
         };
         match offer.and_then(|offer| Ok((catalog.closure(&offer.needs)?, offer))) {
             Ok((needs, offer)) => item.reconcile(&mut report, &offer, &needs, &bound)?,
             Err(p) => {
-                report.omit(omitted(&name, req.interface(), p)?)?;
+                report.omit(omitted(name, req.interface(), p)?)?;
                 for b in bound {
                     report.existing(unassessed("binding", b.key(), p)?)?;
                 }
