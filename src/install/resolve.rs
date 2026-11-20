@@ -22,18 +22,32 @@ struct Observation {
     adapter: Rc<Delegate>,
     kinds: std::result::Result<Vec<KindSummary>, Unasked>,
 }
-fn registrations(filter: Option<&str>) -> Result<Vec<Registration>> {
+/// The readable registrations for a job, or for any job, with a warning
+/// for each record skipped and the IDs of those that could not be read.
+struct Registrations {
+    rows: Vec<Registration>,
+    warnings: Vec<String>,
+    unreadable: Vec<String>,
+}
+fn registrations(filter: Option<&str>) -> Result<Registrations> {
     let store = Store::read()?;
-    let mut rows = Vec::new();
+    let mut found = Registrations {
+        rows: Vec::new(),
+        warnings: Vec::new(),
+        unreadable: Vec::new(),
+    };
     let mut budget = super::SnapshotBudget::default();
-    for id in store.ids()? {
-        let row = store.get(&id)?;
+    for id in store.scan(&mut found.warnings)? {
+        let Some(row) = store.listed(&id, &mut found.warnings) else {
+            found.unreadable.push(id);
+            continue;
+        };
         if filter.is_none_or(|j| row.settings.jobs.contains(j)) {
             budget.charge(row.document.document().retained_bytes() + row.metadata_bytes())?;
-            rows.push(row);
+            found.rows.push(row);
         }
     }
-    Ok(rows)
+    Ok(found)
 }
 async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
     let adapter = Rc::new(Delegate::new(
@@ -108,7 +122,17 @@ pub(crate) async fn installed(
     builtins: Registry,
     job: Option<&str>,
 ) -> Result<(Registry, Vec<String>)> {
-    assemble(builtins, registrations(job)?).await
+    let found = registrations(job)?;
+    let (mut registry, warnings) = assemble(builtins, found.rows).await?;
+    // A record ob cannot read might have supported a kind: like a delegate
+    // that cannot be asked, it leaves no verdict where it might have.
+    for id in found.unreadable {
+        registry.unavailable(id);
+    }
+    Ok((
+        registry,
+        found.warnings.into_iter().chain(warnings).collect(),
+    ))
 }
 pub(super) async fn assemble(
     mut registry: Registry,
@@ -342,11 +366,9 @@ pub(super) async fn resolve(
 pub(super) fn run(args: &ArgMatches, json: bool) -> Result<Answer> {
     let job = job(arg(args, "job")?)?;
     let kind = arg(args, "kind")?;
-    Ok(super::runtime()?.block_on(resolve(
-        kinds::registry(),
-        registrations(Some(job))?,
-        job,
-        kind,
-        json,
-    )))
+    let found = registrations(Some(job))?;
+    let mut answer =
+        super::runtime()?.block_on(resolve(kinds::registry(), found.rows, job, kind, json));
+    answer.warnings.splice(0..0, found.warnings);
+    Ok(answer)
 }

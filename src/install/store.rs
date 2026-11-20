@@ -140,39 +140,70 @@ impl Store {
         ))
     }
     pub fn get(&self, id: &str) -> Result<Registration> {
-        let file = File::open(self.require(id)?).map_err(|e| {
+        let path = self.require(id)?;
+        self.load(id, &path).map_err(|failure| match failure {
+            Unreadable::Missing => Self::unknown(id),
+            other => trouble(format!(
+                "cannot read registration {id}: {}",
+                other.reason(&path)
+            ))
+            .hint(format!("ob delegate remove {id} removes it")),
+        })
+    }
+    /// A registration to list. One that cannot be read is skipped with a
+    /// warning naming its file and the command that removes it: it must not
+    /// stop every other registration from being listed or asked.
+    pub fn listed(&self, id: &str, warnings: &mut Vec<String>) -> Option<Registration> {
+        let path = self.record(id)?;
+        match self.load(id, &path) {
+            Ok(row) => Some(row),
+            Err(Unreadable::Missing) => None,
+            Err(failure) => {
+                warnings.push(format!(
+                    "skipped registration {id}: {}; ob delegate remove {id} removes it",
+                    failure.reason(&path)
+                ));
+                None
+            }
+        }
+    }
+    fn load(&self, id: &str, path: &Path) -> std::result::Result<Registration, Unreadable> {
+        let file = File::open(path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
-                Self::unknown(id)
+                Unreadable::Missing
             } else {
-                Problem::from(e)
+                Unreadable::Io(e)
             }
         })?;
         let limit = JsonLimits::default().max_bytes;
         let mut bytes = Vec::new();
-        file.take((2 * limit + 2) as u64).read_to_end(&mut bytes)?;
-        let invalid = || {
-            trouble(format!(
-                "cannot read registration {id}: invalid stored record"
-            ))
-        };
-        let (head, body) =
-            bytes.split_at(bytes.iter().position(|b| *b == b'\n').ok_or_else(invalid)?);
+        file.take((2 * limit + 2) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(Unreadable::Io)?;
+        let (head, body) = bytes.split_at(
+            bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .ok_or(Unreadable::Invalid)?,
+        );
         if head.len() > limit || body.len() > limit + 1 {
-            return Err(invalid());
+            return Err(Unreadable::Invalid);
         }
-        let settings: Settings = serde_json::from_slice(head).map_err(|_| invalid())?;
-        settings.validate().map_err(|_| invalid())?;
+        let settings: Settings = serde_json::from_slice(head).map_err(|_| Unreadable::Invalid)?;
+        settings.validate().map_err(|_| Unreadable::Invalid)?;
         let document = validate_document(&body[1..])
             .ok()
             .and_then(|v| v.conformant())
-            .ok_or_else(invalid)?;
+            .ok_or(Unreadable::Invalid)?;
         Ok(Registration {
             id: id.to_owned(),
             settings,
             document,
         })
     }
-    pub fn ids(&self) -> Result<Vec<String>> {
+    /// The registration IDs in sequence order. A file that only looks like a
+    /// record, by its extension, is ignored with a warning naming it.
+    pub fn scan(&self, warnings: &mut Vec<String>) -> Result<Vec<String>> {
         if self.lock.is_none() {
             return Ok(Vec::new());
         }
@@ -181,17 +212,26 @@ impl Store {
         for item in self.dir.read_dir()? {
             let path = item?.path();
             if path.extension().is_some_and(|s| s == "obi") {
-                let id = path
+                let Some(id) = path
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .filter(|s| self.record(s).is_some())
-                    .ok_or_else(|| trouble("invalid registration filename"))?;
+                else {
+                    warnings.push(format!(
+                        "ignored {}: its name is not a registration ID, so ob did not write it",
+                        shown(&path)
+                    ));
+                    continue;
+                };
                 budget.charge(size_of::<String>() + id.len())?;
                 ids.push(id.to_owned());
             }
         }
         ids.sort_by_key(|id| sequence(id));
         Ok(ids)
+    }
+    fn ids(&self) -> Result<Vec<String>> {
+        self.scan(&mut Vec::new())
     }
     pub fn allocate(&self) -> Result<String> {
         let counter = self.dir.join("sequence");
@@ -280,6 +320,25 @@ impl Store {
         File::open(&self.dir)?.sync_all()?;
         Ok(())
     }
+}
+
+/// Why a stored record could not be read.
+enum Unreadable {
+    Missing,
+    Io(io::Error),
+    Invalid,
+}
+impl Unreadable {
+    fn reason(&self, path: &Path) -> String {
+        match self {
+            Self::Missing => format!("{} does not exist", shown(path)),
+            Self::Io(e) => format!("cannot read {}: {}", shown(path), crate::obi::reason(e)),
+            Self::Invalid => format!("{} is not a valid registration record", shown(path)),
+        }
+    }
+}
+fn shown(path: &Path) -> String {
+    crate::text::visible(&path.to_string_lossy()).into_owned()
 }
 
 fn sequence(id: &str) -> Option<u64> {

@@ -301,8 +301,11 @@ pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
         "JOBS".into(),
         "PREFERENCES".into(),
     ]];
-    for id in store.ids()? {
-        let row = store.get(&id)?;
+    let mut warnings = Vec::new();
+    for id in store.scan(&mut warnings)? {
+        let Some(row) = store.listed(&id, &mut warnings) else {
+            continue;
+        };
         if filter.is_some_and(|j| !row.settings.jobs.contains(j)) {
             continue;
         }
@@ -317,7 +320,7 @@ pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
             rows.push(vec![id, label, jobs, prefs]);
         }
     }
-    Ok(if json {
+    let answer = if json {
         Answer::report("delegates", Json::Array(entries))
     } else if rows.len() == 1 {
         Answer::text(filter.map_or_else(
@@ -326,5 +329,6 @@ pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
         ))
     } else {
         Answer::text(super::table(&rows, &[3, 3, 3]))
-    })
+    };
+    Ok(answer.warnings(warnings))
 }

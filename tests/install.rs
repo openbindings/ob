@@ -1083,20 +1083,50 @@ fn document_url_credentials_are_refused_without_disclosure() {
 }
 
 #[test]
-fn damaged_state_cannot_yield_a_partial_list_or_reassign_an_old_id() {
+fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     let s = Install::new();
     let first = s.add(INVOKE, "invoke");
     let second = s.add(INVOKE, "invoke");
     let dir = s.0.join("config/delegates");
-    fs::write(
-        dir.join(format!("{second}.obi")),
-        b"PRIVATE_CORRUPT_CONTENT",
-    )
-    .unwrap();
-    let list = s.call(&["delegate", "list", "-F", "json"], 2);
-    assert!(list.stdout.is_empty());
-    assert!(text(&list.stderr).contains("invalid stored record"));
-    assert!(!text(&list.stderr).contains("PRIVATE_CORRUPT_CONTENT"));
+    let damaged = dir.join(format!("{second}.obi"));
+    fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
+    fs::write(dir.join("stray.obi"), b"{}").unwrap();
+    let skipped = format!(
+        "warning: skipped registration {second}: {} is not a valid registration record; ob delegate remove {second} removes it\n",
+        damaged.display()
+    );
+    let stray = format!(
+        "warning: ignored {}: its name is not a registration ID, so ob did not write it\n",
+        dir.join("stray.obi").display()
+    );
+    // Every listing and every assembly of the installed kinds goes on.
+    for args in [
+        vec!["delegate", "list", "-F", "json"],
+        vec!["delegate", "resolve", "--job", "invoke", "--kind", "x@1"],
+        vec!["kind", "list"],
+    ] {
+        let out = s.call(&args, 0);
+        let err = text(&out.stderr);
+        assert!(
+            err.starts_with(&format!("{stray}{skipped}")),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains("PRIVATE_CORRUPT_CONTENT"));
+    }
+    assert_eq!(
+        s.json(&["delegate", "list"])["delegates"][0]["id"],
+        first.as_str()
+    );
+    // It might have supported the kind, so nothing supports it is no verdict.
+    s.call(&["kind", "describe", "x@1"], 4);
+    let show = s.call(&["delegate", "show", &second], 2);
+    assert_eq!(
+        text(&show.stderr),
+        format!(
+            "error: cannot read registration {second}: {} is not a valid registration record\nhint: ob delegate remove {second} removes it\n",
+            damaged.display()
+        )
+    );
     s.call(&["delegate", "remove", &first], 0);
     fs::remove_file(dir.join("sequence")).unwrap();
     let add = s.input(
@@ -1107,6 +1137,11 @@ fn damaged_state_cannot_yield_a_partial_list_or_reassign_an_old_id() {
     assert!(text(&add.stderr).contains("registration sequence is missing"));
     assert!(!dir.join(format!("{first}.obi")).exists());
     s.call(&["delegate", "remove", &second], 0);
+    assert!(
+        s.call(&["delegate", "list"], 0)
+            .stderr
+            .starts_with(stray.as_bytes())
+    );
 }
 
 /// A delegate OBI whose descriptor operations are bound through the
