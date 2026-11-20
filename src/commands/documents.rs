@@ -57,11 +57,11 @@ With --name "Task Manager" and --interface-version 1.0.0, ob init writes:
     "operations": {}
   }
 
-From there, write operations in your editor and check the result with
-ob validate (scripts use ob patch), or copy a shared contract's
-operations in with ob merge. To start from an existing description such
-as an OpenAPI document, add it as a source with ob source add and bring
-its operations in with ob source pull.
+From there, add operations with ob operation add, check the result with
+ob validate, or copy a shared contract's operations in with ob merge.
+To start from an existing description such as an OpenAPI document, add
+it as a source with ob source add and bring its operations in with
+ob source pull.
 
 Arguments:
   <obi>    The file to create, or - for standard output

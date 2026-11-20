@@ -1,10 +1,12 @@
 //! Operation, binding and dependency commands. Readers retain the SDK's
 //! document revision throughout selection, rendering and edit planning.
+mod add;
 mod binding;
 mod document;
 mod edit;
 mod list;
 mod operation;
+mod operation_add;
 mod show;
 
 use crate::{
@@ -29,7 +31,9 @@ pub(super) fn handles(id: CommandId) -> bool {
     use CommandId::*;
     matches!(
         id,
-        OperationList
+        OperationAdd
+            | OperationExampleAdd
+            | OperationList
             | OperationShow
             | OperationRename
             | OperationRemove
@@ -120,13 +124,18 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
 
 fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
     use CommandId::*;
-    let editing = matches!(id, OperationRename | OperationRemove | BindingAdd);
+    let editing = matches!(
+        id,
+        OperationAdd | OperationExampleAdd | OperationRename | OperationRemove | BindingAdd
+    );
     let argument = arg(m, "obi");
     let loaded = document::load(argument, editing)?;
     let parts = Parts::new(&loaded, argument, editing)?;
     match id {
         OperationList | BindingList | DependencyList => list::run(&parts, id, m),
         OperationShow | BindingShow | DependencyShow => show::run(&parts, id, m),
+        OperationAdd => edit::finish(&parts, m, operation_add::operation(&parts, m)?),
+        OperationExampleAdd => edit::finish(&parts, m, operation_add::example(&parts, m)?),
         OperationRename => edit::finish(&parts, m, operation::rename(&parts, m)?),
         OperationRemove => edit::finish(&parts, m, operation::remove(&parts, m)?),
         BindingAdd => {
@@ -230,40 +239,47 @@ fn words<'a>(items: impl IntoIterator<Item = &'a str>, empty: &str) -> String {
 
 /// A value on one line in ob's layout: `{ "a": 1 }`, `[1, 2]`, tokens exact.
 fn inline(v: JsonRef<'_>) -> String {
-    if let Some(members) = v.members() {
-        let items: Vec<_> = members
-            .map(|m| format!("{}: {}", m.name.text(), inline(m.value)))
-            .collect();
-        return if items.is_empty() {
-            "{}".into()
-        } else {
-            format!("{{ {} }}", items.join(", "))
-        };
-    }
-    if let Some(elements) = v.elements() {
-        return format!("[{}]", elements.map(inline).collect::<Vec<_>>().join(", "));
-    }
-    v.text().to_owned()
+    single_line(v, true)
 }
 
-/// Strip only inter-token JSON whitespace, preserving escape and number spellings.
+/// A compact spelling for a value in a text table.
 fn compact(value: JsonRef<'_>) -> String {
+    single_line(value, false)
+}
+
+// The SDK admits deeply nested values. Walk their tokens once, without
+// recursing or rebuilding every enclosing string on the way back out.
+fn single_line(v: JsonRef<'_>, spaces: bool) -> String {
+    let mut output = String::new();
     let mut quoted = false;
-    let mut escape = false;
-    value
-        .text()
-        .chars()
-        .filter(|&c| {
-            if escape {
-                escape = false;
+    let mut escaped = false;
+    let mut previous = None;
+    for c in v.text().chars() {
+        if quoted {
+            output.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
             } else if c == '"' {
-                quoted = !quoted;
-            } else if quoted && c == '\\' {
-                escape = true;
-            } else if !quoted && c.is_ascii_whitespace() {
-                return false;
+                quoted = false;
+                previous = Some('"');
             }
-            true
-        })
-        .collect()
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        if spaces
+            && ((previous == Some('{') && c != '}')
+                || (c == '}' && previous != Some('{'))
+                || matches!(previous, Some(':' | ',')))
+        {
+            output.push(' ');
+        }
+        output.push(c);
+        quoted = c == '"';
+        previous = Some(c);
+    }
+    output
 }

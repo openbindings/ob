@@ -13,17 +13,19 @@ pub(super) fn commands() -> Vec<Command> {
 pub(super) fn cmd_operation() -> Command {
     group(
         "operation",
-        "Read, rename, and remove operations",
+        "Read, add, rename, and remove operations",
         PAGE_OPERATION,
         "ob operation <command> [options]",
     )
     .subcommand(cmd_operation_list())
     .subcommand(cmd_operation_show())
+    .subcommand(operation_add::operation())
+    .subcommand(operation_add::examples())
     .subcommand(cmd_operation_rename())
     .subcommand(cmd_operation_remove())
     .override_help(PAGE_OPERATION)
 }
-const PAGE_OPERATION: &str = r####"Read, rename, and remove operations
+const PAGE_OPERATION: &str = r####"Read, add, rename, and remove operations
 
 Usage: ob operation <command> [options]
 
@@ -35,15 +37,15 @@ identifies the operation when it equals one of them (§5.1). Bindings
 declare realizations of an operation (§5.3), and dependencies name
 points where the software described consumes one (§5.4).
 
-Commands here read operations, and rename or remove one while accounting
-for every reference to it. You add an operation or change its fields
-(description, aliases, tags, deprecation, input, output, examples) in your
-editor, then run ob validate to check the result; scripts use ob patch,
-which refuses a change that breaks a rule the document met.
+Add an operation with ob operation add. Add a sample later with
+ob operation example add, and give the operation a realization with
+ob binding add. Rename and remove account for references to the operation.
 
 Commands:
   list      List operations, and how each is realized and consumed
   show      Show one operation, named by its key or an alias
+  add       Add an operation
+  example   Add an example to an operation
   rename    Change an operation's key and every reference to it
   remove    Remove an operation
 

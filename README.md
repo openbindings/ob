@@ -1,11 +1,11 @@
 # OpenBindings CLI (`ob`)
 
 Rust is the maintained CLI implementation on `release/0.2`, the repository
-default and integration branch. It implements the designed command surface and
-its first command, `ob validate`, on the maintained Rust SDK.
-**Help, argument parsing, version output, shell completion generation and
-`ob validate` work. The other 43 operational commands are placeholders.** They
-exit **3**, print an explicit message to stderr, and perform no operation.
+default and integration branch. This checkout implements document and part
+commands on the maintained Rust SDK. Use `ob operation add`
+to declare a capability and `ob operation example add` to add a named sample.
+Their [help pages](HELP.md) include examples. Commands awaiting implementation
+print a message to stderr and exit **3**.
 
 `ob validate` checks documents against the rules of OpenBindings 0.2, values
 against an operation's input and output schemas, and a document's examples,
@@ -39,16 +39,20 @@ cargo build --locked --release
 ./target/release/ob --help
 ```
 
-For example, `./target/release/ob init tasks.obi.json --name Tasks` checks the
-command syntax and exits 3; it does **not** create `tasks.obi.json`.
-`./target/release/ob validate tasks.obi.json` checks the document.
+To start a document, add its first operation and check it, run
+
+```sh
+./target/release/ob init tasks.obi.json --name Tasks
+./target/release/ob operation add tasks.obi.json createTask
+./target/release/ob validate tasks.obi.json
+```
 
 ## Command families
 
 | Area | Commands |
 | --- | --- |
 | Documents | `init`, `show`, `validate`, `diff`, `compat`, `merge`, `patch`, `fmt` |
-| Parts of a document | `operation` (`list`, `show`, `rename`, `remove`), `binding` (`list`, `show`, `add`), `dependency` (`list`, `show`), `schema` (`list`, `show`, `rename`, `remove`, `bundle`) |
+| Parts of a document | `operation` (`list`, `show`, `add`, `example add`, `rename`, `remove`), `binding` (`list`, `show`, `add`), `dependency` (`list`, `show`), `schema` (`list`, `show`, `rename`, `remove`, `bundle`) |
 | Sources | `source` (`list`, `show`, `add`, `pull`, `rename`, `remove`) |
 | Using a service | `fetch`, `invoke`, `context` (`set`, `list`, `show`, `remove`) |
 | This installation | `kind` (`list`, `describe`), `delegate` (`jobs`, `add`, `set`, `remove`, `list`, `show`, `resolve`), `describe` |
@@ -56,10 +60,9 @@ command syntax and exits 3; it does **not** create `tasks.obi.json`.
 
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,
-examples and exit status. Descriptions of operational behavior are the design
-target; except for `ob validate`, they are not implementation claims. Commands the design removed, such
-as `ob synthesize` and `ob kind check`, print the hint that names their
-replacement.
+examples and exit status. Help for commands awaiting implementation describes
+their intended behavior. Removed commands such as `ob synthesize` and
+`ob kind check` print a hint naming their replacement.
 
 ## Development
 

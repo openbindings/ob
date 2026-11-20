@@ -95,8 +95,8 @@ impl<'a> Node<'a> {
     }
 }
 
-fn index(root: JsonRef<'_>) -> Vec<Node<'_>> {
-    let mut nodes = vec![Node::new(None, root, Role::Root)];
+fn index(root: JsonRef<'_>, role: Role) -> Vec<Node<'_>> {
+    let mut nodes = vec![Node::new(None, root, role)];
     let mut i = 0;
     while i < nodes.len() {
         let value = nodes[i].value;
@@ -186,12 +186,29 @@ enum Action {
 }
 
 pub(super) fn format(doc: &Document) -> Result<String> {
-    let nodes = index(doc.value().view());
+    let mut out = render(doc.value().view(), &[], 0, false)?;
+    out.newline(0)?;
+    Ok(out.output)
+}
+
+/// Format only the value being authored, in its document role and starting column.
+pub(crate) fn fragment(
+    value: JsonRef<'_>,
+    path: &[&str],
+    column: usize,
+    comma: bool,
+) -> Result<String> {
+    Ok(render(value, path, column, comma)?.output)
+}
+
+fn render(value: JsonRef<'_>, path: &[&str], column: usize, comma: bool) -> Result<Writer> {
+    let role = path.iter().fold(Role::Root, |role, key| role.child(key));
+    let nodes = index(value, role);
     let mut out = Writer {
         output: String::new(),
-        column: 0,
+        column,
     };
-    let mut stack = vec![Action::Value(0, 0, false)];
+    let mut stack = vec![Action::Value(0, path.len(), comma)];
     while let Some(action) = stack.pop() {
         match action {
             Action::Value(i, depth, comma) => {
@@ -240,6 +257,5 @@ pub(super) fn format(doc: &Document) -> Result<String> {
             }
         }
     }
-    out.newline(0)?;
-    Ok(out.output)
+    Ok(out)
 }

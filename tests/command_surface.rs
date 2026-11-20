@@ -92,7 +92,7 @@ fn removed_commands_get_a_fixed_hint() {
             "ob kind list --supports",
         ),
         (
-            vec!["operation", "add", "x", "op"],
+            vec!["operation", "set", "x", "op"],
             "edit the document in your editor",
         ),
         (vec!["version"], "ob --version prints the version"),
@@ -108,7 +108,7 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 14] = [
+const IMPLEMENTED: [&str; 16] = [
     "ob validate",
     "ob init",
     "ob fmt",
@@ -116,6 +116,8 @@ const IMPLEMENTED: [&str; 14] = [
     "ob show",
     "ob operation list",
     "ob operation show",
+    "ob operation add",
+    "ob operation example add",
     "ob operation rename",
     "ob operation remove",
     "ob binding list",
@@ -167,7 +169,7 @@ fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
         assert!(expected.remove(path), "{path}");
     }
     assert_eq!(reached, expected);
-    assert_eq!(reached.len(), 44 - IMPLEMENTED.len());
+    assert_eq!(reached.len(), 46 - IMPLEMENTED.len());
 }
 
 #[test]

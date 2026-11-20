@@ -1,5 +1,9 @@
 # Rust command surface
 
+This note describes the original command-surface preview. The 2026-11-20
+authoring update adds `ob operation add` and `ob operation example add` to
+the original 44 paths. See the [operation authoring help](../HELP.md).
+
 This phase makes the designed CLI surface executable in Rust and implements
 its first command, `ob validate` (see [below](#ob-validate)). Help, argument
 parsing, shell completion and the argument grammar are real; every other
@@ -64,7 +68,7 @@ generated.
   delegate set's job changes, `-F json` on a document read from standard
   input, and more than one reader of standard input.
 - Removed and renamed commands (`ob synthesize`, `ob source status`,
-  `ob kind check`, `ob operation add`, `ob version`, ...) get the draft's
+  `ob kind check`, `ob operation set`, `ob version`, ...) get the draft's
   fixed hint and exit 2.
 - Version output and Bash, Zsh, Fish, and PowerShell completion scripts.
 

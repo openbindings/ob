@@ -10,6 +10,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "support/operation_add_cases.rs"]
+mod operation_add;
+
 const SAMPLE: &str = include_str!("fixtures/validate/tasks.obi.json");
 struct Work(TempDir);
 impl Work {
@@ -788,6 +791,29 @@ fn published_schemas_accept_the_actual_reports_and_reject_missing_members() {
                 "httpApi",
                 "--data",
                 "null",
+                "--dry-run",
+            ],
+        ),
+        (
+            "operation-add",
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "archiveTask",
+                "--dry-run",
+            ],
+        ),
+        (
+            "operation-example-add",
+            vec![
+                "operation",
+                "example",
+                "add",
+                "tasks.obi.json",
+                "archived",
+                "--operation",
+                "createTask",
                 "--dry-run",
             ],
         ),

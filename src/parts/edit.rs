@@ -168,11 +168,15 @@ impl<'a> ByteEdits<'a> {
 /// A patch value for a report: every token spelled as written, on one line in
 /// the report's own style, since the document's indentation would not fit it.
 pub(super) fn exact(raw: &str) -> Result<Json> {
-    let invalid = |e| Error::usage(format!("invalid JSON value: {e}"));
-    let value = JsonValue::parse(raw).map_err(invalid)?;
-    Ok(Json::Exact(
-        JsonValue::parse(inline(value.view())).map_err(invalid)?,
-    ))
+    let value =
+        JsonValue::parse(raw).map_err(|e| Error::usage(format!("invalid JSON value: {e}")))?;
+    exact_value(value.view())
+}
+
+pub(super) fn exact_value(value: JsonRef<'_>) -> Result<Json> {
+    JsonValue::parse(inline(value))
+        .map(Json::Exact)
+        .map_err(|e| Error::usage(format!("invalid JSON value: {e}")))
 }
 
 pub(super) fn finish(parts: &Parts<'_>, m: &ArgMatches, change: Change) -> Result<()> {

@@ -1,13 +1,12 @@
+use super::add::{answer, read_value};
 use super::*;
 use crate::{json::quoted, kinds};
 use clap::parser::ValueSource;
 use edit::{ByteEdits, Change};
-use openbindings::{
-    ExternalSchema, ExternalSchemas, JsonLimits, JsonValue, ValueOutcome, ValueProblemDetails,
-};
+use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome, ValueProblemDetails};
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
-use std::io::{BufRead, IsTerminal, Read};
+use std::io::{BufRead, IsTerminal};
 
 pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) -> Result<Change> {
     let key = arg(m, "key");
@@ -21,25 +20,16 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
         m.get_one::<String>("data").map(String::as_str),
         warnings,
     )?;
-    let map = parts.root().get("bindings");
-    if map.is_some_and(|v| v.members().is_none()) {
-        return Err(Error::refused("bindings is not an object"));
-    }
+    let map = add::entry_map(parts.root(), "bindings")?;
     let style = BindingLayout::at(parts, map);
     let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
     let raw = style.object(&fields, 2);
     let binding = JsonValue::parse(&raw)
         .map_err(|e| Error::usage(format!("cannot admit the binding: {e}")))?;
     let mut change = Change::new(parts.doc);
-    if let Some(existing) = map.and_then(|v| v.get(key)) {
-        if existing.to_owned().semantic_eq(&binding) == Some(true) {
-            change.fields.push(("added", Json::Array(vec![])));
-            return Ok(change);
-        }
-        return Err(Error::refused(format!(
-            "{} already names a different binding; nothing was written",
-            quoted(key)
-        )));
+    if add::already_present(map, key, &binding, "binding")? {
+        change.fields.push(("added", Json::Array(vec![])));
+        return Ok(change);
     }
     let (parent, name, raw, at) = if let Some(map) = map {
         (map, key, raw, path("/bindings", key))
@@ -219,7 +209,7 @@ fn binding_data(
                 text::visible(kind)
             )));
         };
-        let data = read_value(arg)?;
+        let data = read_value(arg, "--data")?;
         writeln!(
             warnings,
             "warning: no descriptor for {}; binding data is unchecked",
@@ -296,7 +286,7 @@ fn validate_data(kind: &str, schema: JsonValue, data: &JsonValue) -> Result<()> 
 
 fn supplied_or_prompt(arg: Option<&str>, schema: &JsonValue) -> Result<JsonValue> {
     if let Some(arg) = arg {
-        return read_value(arg);
+        return read_value(arg, "--data");
     }
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(Error::usage(
@@ -306,44 +296,6 @@ fn supplied_or_prompt(arg: Option<&str>, schema: &JsonValue) -> Result<JsonValue
     let mut tty = io::stdin().lock();
     let mut output = io::stderr().lock();
     prompt(Some(schema.view()), &mut tty, &mut output)
-}
-
-fn read_value(arg: &str) -> Result<JsonValue> {
-    let parsed =
-        if arg == "-" {
-            read_one(io::stdin().lock())?
-        } else if let Some(file) = arg.strip_prefix('@') {
-            read_one(std::fs::File::open(file).map_err(|e| {
-                Error::usage(format!("cannot read --data file: {}", obi::reason(&e)))
-            })?)?
-        } else {
-            JsonValue::parse(arg)
-                .map_err(|e| Error::usage(format!("--data needs one JSON value: {e}")))?
-        };
-    Ok(parsed)
-}
-fn read_one(reader: impl Read) -> Result<JsonValue> {
-    let limits = JsonLimits::default();
-    let mut input = Vec::new();
-    reader
-        .take(limits.max_bytes as u64 + 1)
-        .read_to_end(&mut input)?;
-    JsonValue::parse_owned_with_limits(input, limits)
-        .map_err(|e| Error::usage(format!("--data needs one JSON value: {e}")))
-}
-fn answer(input: &mut impl BufRead, out: &mut impl Write, label: &str) -> Result<String> {
-    write!(out, "{label}: ")?;
-    out.flush()?;
-    let mut line = String::new();
-    let limit = JsonLimits::default().max_bytes;
-    let n = input.take(limit as u64 + 1).read_line(&mut line)?;
-    if n == 0 {
-        return Err(Error::usage("binding data input ended before the answer"));
-    }
-    if n > limit {
-        return Err(Error::usage("binding data exceeds the byte limit"));
-    }
-    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 fn prompt(
@@ -365,7 +317,7 @@ fn prompt(
                 text::visible(field(*s, "title").unwrap_or("alternative"))
             )?;
         }
-        let n = answer(input, out, "Choose a form")?
+        let n = answer(input, out, "Choose a form", "binding data")?
             .parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1));
@@ -411,7 +363,7 @@ fn prompt_value(
     if optional {
         label.push_str(" [optional]");
     }
-    let raw = answer(input, out, &label)?;
+    let raw = answer(input, out, &label, "binding data")?;
     if optional && raw.is_empty() {
         return Ok(None);
     }

@@ -5,6 +5,7 @@ mod fmt;
 mod guard;
 
 mod layout;
+pub(crate) use layout::fragment;
 mod patch;
 mod show;
 use crate::{

@@ -10,6 +10,8 @@ Start here:
   ob init tasks.obi.json --name "Task Manager"
                                             start a document (ob fetch gets
                                             a published one)
+  ob operation add tasks.obi.json createTask
+                                            add an operation by hand
   ob source add tasks.obi.json httpApi      add a source, such as an OpenAPI
                                             description
   ob source pull tasks.obi.json             pull its operations in
@@ -31,7 +33,7 @@ Documents:
   fmt           Format documents
 
 Parts of a document:
-  operation     Read, rename, and remove operations
+  operation     Read, add, rename, and remove operations
   binding       Read bindings, and add one by hand
   dependency    Read dependencies
   schema        Read, rename, remove, and bundle schemas
@@ -608,7 +610,7 @@ Exit status:
 "####,
         ),
         "ob operation" => Some(
-            r####"Read, rename, and remove operations
+            r####"Read, add, rename, and remove operations
 
 Usage: ob operation <command> [options]
 
@@ -623,6 +625,8 @@ points where the software described consumes one (§5.4).
 Commands:
   list      List operations, and how each is realized and consumed
   show      Show one operation, named by its key or an alias
+  add       Add an operation
+  example   Add an example to an operation
   rename    Change an operation's key and every reference to it
   remove    Remove an operation
 
@@ -632,6 +636,9 @@ Options:
 Run 'ob operation <command> --help' for details.
 "####,
         ),
+        "ob operation add" => Some(super::operation_add::OPERATION_SHORT),
+        "ob operation example" => Some(super::operation_add::EXAMPLE_GROUP),
+        "ob operation example add" => Some(super::operation_add::EXAMPLE_SHORT),
         "ob operation list" => Some(
             r####"List operations, and how each is realized and consumed
 

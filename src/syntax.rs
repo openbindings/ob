@@ -35,6 +35,8 @@ fn edits_document(id: CommandId) -> bool {
         id,
         Merge
             | Patch
+            | OperationAdd
+            | OperationExampleAdd
             | OperationRename
             | OperationRemove
             | BindingAdd
@@ -75,6 +77,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                     && !matches!(id, ContextSet | ContextShow | ContextRemove if name == "obi")
             } else {
                 matches!(name, "obi" | "input" | "output" | "data" | "context")
+                    || (id == OperationAdd && name == "examples")
             };
             if source && value == "-" {
                 stdin += 1;
@@ -83,6 +86,14 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
     }
     if stdin > 1 {
         return usage("stdin (-) can supply only one input per command");
+    }
+    if matches!(id, OperationAdd | OperationExampleAdd) && (stdin != 0 || on(m, "yes")) {
+        if !present(m, "key") {
+            return usage("<key> is required when prompting is disabled");
+        }
+        if id == OperationExampleAdd && !present(m, "operation") {
+            return usage("--operation is required when prompting is disabled");
+        }
     }
     if edits_document(id)
         && values(m, "obi").first() == Some(&"-")

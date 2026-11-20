@@ -8,7 +8,7 @@
       "id": "init",
       "usage": "ob init [options] <obi>",
       "summary": "Create a new document",
-      "description": "Create an OBI that declares OpenBindings 0.2.0 and has an empty\noperations map, and write it to <obi>, laid out as ob fmt lays out a\ndocument. Given - as <obi>, it writes the document to standard output. It\nrefuses to replace an existing file unless --force is given.\n\nThe options fill in the document's own fields. --interface-version sets\nthe interface-version label, the \"version\" field: the author's label for\nthe interface, which neither the specification nor ob interprets. It is\nnot the OpenBindings version the document declares, which is always\n0.2.0. A label that is present must not be empty, so an empty\n--interface-version is refused.\n\nWith --name \"Task Manager\" and --interface-version 1.0.0, ob init writes:\n\n  {\n    \"openbindings\": \"0.2.0\",\n    \"name\": \"Task Manager\",\n    \"version\": \"1.0.0\",\n    \"operations\": {}\n  }\n\nFrom there, write operations in your editor and check the result with\nob validate (scripts use ob patch), or copy a shared contract's\noperations in with ob merge. To start from an existing description such\nas an OpenAPI document, add it as a source with ob source add and bring\nits operations in with ob source pull.",
+      "description": "Create an OBI that declares OpenBindings 0.2.0 and has an empty\noperations map, and write it to <obi>, laid out as ob fmt lays out a\ndocument. Given - as <obi>, it writes the document to standard output. It\nrefuses to replace an existing file unless --force is given.\n\nThe options fill in the document's own fields. --interface-version sets\nthe interface-version label, the \"version\" field: the author's label for\nthe interface, which neither the specification nor ob interprets. It is\nnot the OpenBindings version the document declares, which is always\n0.2.0. A label that is present must not be empty, so an empty\n--interface-version is refused.\n\nWith --name \"Task Manager\" and --interface-version 1.0.0, ob init writes:\n\n  {\n    \"openbindings\": \"0.2.0\",\n    \"name\": \"Task Manager\",\n    \"version\": \"1.0.0\",\n    \"operations\": {}\n  }\n\nFrom there, add operations with ob operation add, check the result with\nob validate, or copy a shared contract's operations in with ob merge.\nTo start from an existing description such as an OpenAPI document, add\nit as a source with ob source add and bring its operations in with\nob source pull.",
       "examples": "  # A document with a name and an interface-version label\n  ob init tasks.obi.json --name \"Task Manager\" --interface-version 1.0.0\n\n  # Print the new document instead of writing a file\n  ob init - --name \"Task Manager\" \\\n    --description \"Create, list and complete tasks.\"\n\n  # Start from the operations of a shared contract\n  ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json\n\n  # Start from an existing OpenAPI description\n  ob init tasks.obi.json --name \"Task Manager\" \\\n    && ob source add tasks.obi.json httpApi --kind example.openapi@1 \\\n         --data '{\"fetch\":\"https://api.example.com/openapi.json\"}' \\\n    && ob source pull tasks.obi.json httpApi\n\n  # Start over, replacing an existing file\n  ob init tasks.obi.json --name \"Task Manager\" --force",
       "exitStatus": "  0    the document was written\n  2    bad arguments, such as a URL as <obi> or an empty\n       --interface-version, or a file ob cannot write\n  3    refused: the file exists and --force was not given; nothing was\n       written\n  See 'ob help exit-codes'.",
       "arguments": [
@@ -488,8 +488,8 @@
       "path": "ob operation",
       "id": "",
       "usage": "ob operation <command> [options]",
-      "summary": "Read, rename, and remove operations",
-      "description": "An operation is a named, protocol-independent capability contract under a\nkey in operations: what a service can do, with an optional input contract\nand output contract that govern each value crossing its boundary (\u00a73,\n\u00a75.1). Its key and its aliases are its identifiers, and a name identifies\nthe operation when it equals one of them (\u00a75.1). Bindings declare\nrealizations of an operation (\u00a75.3), and dependencies name points where\nthe described component consumes one (\u00a75.5).\n\nCommands here read operations, and rename or remove one while accounting\nfor every reference to it. You add an operation or change its fields\n(description, aliases, tags, deprecation, input, output, examples) in your\neditor, then run ob validate to check the result; scripts use ob patch,\nwhich refuses a change that breaks a rule the document met.",
+      "summary": "Read, add, rename, and remove operations",
+      "description": "An operation is a named, protocol-independent capability under a key in\noperations: what a service can do, with optional input and output\nschemas that govern the values a caller sends it and receives from it\n(\u00a73, \u00a75.1). Its key and its aliases are its identifiers, and a name\nidentifies the operation when it equals one of them (\u00a75.1). Bindings\ndeclare realizations of an operation (\u00a75.3), and dependencies name\npoints where the software described consumes one (\u00a75.4).\n\nAdd an operation with ob operation add. Add a sample later with\nob operation example add, and give the operation a realization with\nob binding add. Rename and remove account for references to the operation.",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
@@ -567,6 +567,224 @@
             }
           ],
           "children": null
+        },
+        {
+          "path": "ob operation add",
+          "id": "operation-add",
+          "usage": "ob operation add [options] <obi> <key>",
+          "summary": "Add an operation",
+          "description": "Add a named capability under <key> in operations (\u00a75.1). The key alone\ncreates an empty operation. To give it a realization, add a binding\nthrough one of the document's sources with ob binding add.\n\nThe key and aliases must be unique across operations. Names start with an\nASCII letter, digit or underscore and can also contain dots and hyphens\n(OBI-04, OBI-05). A binding or dependency refers to the operation by its\nkey. Tags are documentation labels.\nOmitting --deprecated leaves the field absent. --deprecated=false records\nan explicit false. ob binding add accepts binding data with --data. At a\nterminal it can prompt from the kind's binding-data schema.\n\nInput and output each take one JSON Schema 2020-12 object or boolean.\nGive JSON inline, in @FILE or on standard input with -. The shorthand\n'#/schemas/Task' writes {\"$ref\":\"#/schemas/Task\"}. Omit a side to leave\nits schema unstated. true admits every JSON value and false admits none.\n\n--examples takes a JSON object keyed by example name. An example can\ngive a description, an input value and an output value. All three fields\nare optional. To add one sample to an existing operation, use\nob operation example add. ob validate --examples checks the samples.\n\nAt a terminal, ob asks for a missing key. --yes and inputs read from -\ndisable prompts. Only one argument can read standard input. The edit\nkeeps existing content and atomically replaces a file, or writes the\nedited document to standard output for <obi> -. A different operation\nunder the key is refused. An identical operation is no change.\n\n--dry-run prints a unified diff. With -F json the report holds the RFC\n6902 patch, added (the new key) and locations (its value in the resulting\ndocument). Both arrays are empty for no change. The guard checks the\nproposed document even for a preview. See 'ob help documents'.",
+          "examples": "  # In a new document created with ob init\n  ob operation add tasks.obi.json createTask\n  ob operation add tasks.obi.json archiveTask --alias acme.tasks.archive \\\n      --input @task-id.json --output '#/schemas/Task' --dry-run\n  ob operation add tasks.obi.json ping --output true \\\n      --examples '{\"ok\":{\"output\":\"pong\"}}' -F json\n  ob binding add tasks.obi.json ping.mcp --operation ping \\\n      --source mcpServer --data '{\"tool\":\"ping\"}'",
+          "exitStatus": "  0    added, or an identical operation was already under <key>\n  2    bad arguments, missing input, unreadable JSON or document, a URL\n       as <obi>, or -F json with <obi> - unless --dry-run is given\n  3    a different operation has the key, the target map is unreadable,\n       the result would newly violate a rule, the file changed during\n       the edit, or the document declares an unsupported version\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "obi",
+              "required": true,
+              "repeated": false,
+              "help": "The document to change, a path or -"
+            },
+            {
+              "name": "key",
+              "required": false,
+              "repeated": false,
+              "help": "The new entry's key (asked for at a terminal when omitted)"
+            }
+          ],
+          "flags": [
+            {
+              "name": "description",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "alias",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "tag",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "deprecated",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "input",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "output",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "examples",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "yes",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "dry-run",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
+        },
+        {
+          "path": "ob operation example",
+          "id": "",
+          "usage": "ob operation example <command> [options]",
+          "summary": "Add an example to an operation",
+          "description": "An operation's examples are named samples of its caller-facing input\nand output values (\u00a75.1). ob operation show --example reads one.",
+          "examples": "",
+          "exitStatus": "",
+          "arguments": [],
+          "flags": [],
+          "children": [
+            {
+              "path": "ob operation example add",
+              "id": "operation-example-add",
+              "usage": "ob operation example add [options] <obi> <key> --operation <name>",
+              "summary": "Add an example to an operation",
+              "description": "Add one named example under <key> in the operation's examples (\u00a75.1).\n--operation takes its key or an alias. Give the sample's description,\ninput or output, in any combination. An empty example is also valid.\n\nThe example key follows the same name grammar as an operation key\n(OBI-04). It is unique within this operation's examples.\n\nEach supplied side is one caller-facing JSON value. Explicit null is a\nvalue. Leaving out a side makes no claim about that side. A provided\nvalue claims to satisfy the corresponding schema when the operation has\none. ob validate --examples checks that claim separately from document\nconformance. ob operation show --example reads the example back.\n\nAt a terminal, ob asks for a missing example key or operation name.\n--yes and inputs read from - disable prompts. Only one argument can read\nstandard input. The edit creates the examples map when needed, keeps\nthe other examples and atomically replaces a file. With <obi> - it writes\nthe edited document to standard output. An identical example is no\nchange. A different example under the same key is refused.\n\n--dry-run prints a unified diff. With -F json the report holds the RFC\n6902 patch, added (the example key) and locations (its value in the\nresulting document). Both arrays are empty for no change. The guard\nchecks the proposed document even for a preview. See 'ob help documents'.",
+              "examples": "  ob operation example add tasks.obi.json receipts --operation createTask \\\n      --input '{\"title\":\"File receipts\"}' --output @created-task.json\n  ob operation example add tasks.obi.json first --operation listTasks \\\n      --output '[]' --dry-run -F json\n  ob operation show tasks.obi.json createTask --example receipts -F json",
+              "exitStatus": "  0    added, or an identical example was already under <key>\n  2    bad arguments, an unknown operation, missing input, unreadable JSON\n       or document, a URL as <obi>, or -F json with <obi> - unless\n       --dry-run is given\n  3    the name identifies two operations, a different example has the\n       key, the target is unreadable, the result would newly violate a\n       rule, the file changed during the edit, or the document declares\n       an unsupported version\n  See 'ob help exit-codes'.",
+              "arguments": [
+                {
+                  "name": "obi",
+                  "required": true,
+                  "repeated": false,
+                  "help": "The document to change, a path or -"
+                },
+                {
+                  "name": "key",
+                  "required": false,
+                  "repeated": false,
+                  "help": "The new entry's key (asked for at a terminal when omitted)"
+                }
+              ],
+              "flags": [
+                {
+                  "name": "operation",
+                  "short": null,
+                  "takesValue": true,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": null
+                },
+                {
+                  "name": "description",
+                  "short": null,
+                  "takesValue": true,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": null
+                },
+                {
+                  "name": "input",
+                  "short": null,
+                  "takesValue": true,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": null
+                },
+                {
+                  "name": "output",
+                  "short": null,
+                  "takesValue": true,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": null
+                },
+                {
+                  "name": "yes",
+                  "short": null,
+                  "takesValue": false,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": null
+                },
+                {
+                  "name": "dry-run",
+                  "short": null,
+                  "takesValue": false,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": null
+                },
+                {
+                  "name": "format",
+                  "short": "F",
+                  "takesValue": true,
+                  "optionalValue": false,
+                  "repeatable": false,
+                  "required": false,
+                  "default": "text"
+                }
+              ],
+              "children": null
+            }
+          ]
         },
         {
           "path": "ob operation rename",

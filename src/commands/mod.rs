@@ -3,6 +3,7 @@
 // the helpers they call and assembles the root.
 mod documents;
 mod help;
+mod operation_add;
 mod parts;
 mod service;
 mod sources;
