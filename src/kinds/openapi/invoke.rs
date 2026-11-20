@@ -191,6 +191,9 @@ fn prepare(
         }
         (_, None) => (),
     }
+    if let Some(accept) = projection::accept(d) {
+        req = req.header(dynamic_openapi_client::Header::new("Accept", accept));
+    }
     if let Some(body) = body {
         let media = &media.ok_or(INPUT)?.media_type;
         req = req.media(media);
@@ -202,6 +205,11 @@ fn prepare(
     }
     req.prepare().map_err(|_| INPUT)
 }
+
+const MEDIA: Problem = Problem(
+    "example.openapi.media",
+    "The response content type is not a declared media type this implementation can decode.",
+);
 
 fn decode(req: &PreparedRequest, outcome: &Outcome) -> Result<Option<JsonValue>> {
     complete(outcome)?;
@@ -226,12 +234,12 @@ fn decode(req: &PreparedRequest, outcome: &Outcome) -> Result<Option<JsonValue>>
         .next()
         .and_then(|h| std::str::from_utf8(h.value()).ok())
         .and_then(projection::media_essence)
-        .ok_or(HTTP)?;
+        .ok_or(MEDIA)?;
     let declared = content.members().into_iter().flatten().any(|(key, _)| {
         projection::media_essence(key).is_some_and(|key| key.eq_ignore_ascii_case(ty))
     });
     if types.next().is_some() || !declared {
-        return Err(HTTP);
+        return Err(MEDIA);
     }
     if projection::text_media(ty) {
         return exact(&std::str::from_utf8(raw).map_err(|_| HTTP)?).map(Some);

@@ -358,6 +358,9 @@ impl Item<'_> {
         }
         let operation = existing.as_ref().map_or(self.key, |op| op.key());
         let mut row = json!({"binding":binding,"operation":operation});
+        if !offer.lossy.is_empty() {
+            row["lossy"] = json!(offer.lossy);
+        }
         if existing.is_some() {
             row["reused"] = json!(true);
         } else {

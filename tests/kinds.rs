@@ -785,4 +785,44 @@ mod e2e {
             "{out:?}"
         );
     }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn json_plus_xml_response_is_offered_and_asks_for_json() {
+        let api = Api::start();
+        let (report, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        assert!(
+            report["additions"]["operations"].get("jsonOrXml").is_some(),
+            "operation with application/json + application/xml response omitted: {}",
+            report["report"]["omitted"]
+        );
+        let added = report["report"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["binding"] == "jsonOrXml.api")
+            .unwrap();
+        assert_eq!(
+            added["lossy"],
+            json!([{"reasonCode":"example.openapi.media",
+                "message":"Response media this implementation cannot decode are left out of the output and not requested.",
+                "details":{"status":"200","media":["application/xml"]}}])
+        );
+        let out = invoke(&after, "jsonOrXml.api", None, None).await;
+        assert!(out[0].starts_with("ERROR example.openapi.media"), "{out:?}");
+        let sent = api.seen().pop().unwrap();
+        assert_eq!(sent.header("accept"), Some("application/json"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn requests_name_the_media_they_accept() {
+        let api = Api::start();
+        let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        let out = invoke(&after, "listItems.api", None, None).await;
+        assert!(out[0].starts_with("OUTPUT"), "{out:?}");
+        let sent = api.seen().pop().unwrap();
+        assert_eq!(sent.target, "/api/items");
+        assert_eq!(sent.header("accept"), Some("application/json"));
+    }
 }

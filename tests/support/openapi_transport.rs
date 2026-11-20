@@ -556,6 +556,18 @@ async fn path_query_header_and_text_body_share_one_input_object() {
             .any(|h| h.name().eq_ignore_ascii_case("X-Note") && h.value() == b"a note")
     );
     assert_eq!(requests[0].body().unwrap().as_ref(), "café".as_bytes());
+    // Accept names the declared media the kind decodes, in declaration order.
+    let accept = |r: &PreparedRequest| {
+        r.headers()
+            .iter()
+            .filter(|h| h.name().eq_ignore_ascii_case("accept"))
+            .map(|h| String::from_utf8(h.value().to_vec()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        accept(&requests[0]),
+        ["text/plain, Application/Problem+Json"]
+    );
 }
 
 #[tokio::test]
