@@ -13,7 +13,7 @@ use crate::{command_id::CommandId, exit::Status, findings, json::quoted, obi, te
 use clap::ArgMatches;
 use obi::Loaded;
 use openbindings::{Conformance, Document, Evidence, JsonMember};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 pub(crate) enum Command {
     List,
@@ -152,7 +152,11 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             let mut http = http::Http::default();
+            let progress = io::stderr().is_terminal();
             bundle::plan(doc, path, &uris, |uri| {
+                if progress {
+                    writeln!(io::stderr(), "fetching {}", text::public_url(uri))?;
+                }
                 http.fetch(uri, http::Purpose::Schema).map_err(Into::into)
             })?
         }

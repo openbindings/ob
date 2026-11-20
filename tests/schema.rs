@@ -818,6 +818,47 @@ mod http {
         );
     }
 
+    /// Review rv-schema m2. At a terminal, bundle says what it fetches, on
+    /// standard error without a prefix (R7); a pipe gets no progress lines.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a loopback listener and python3 for a terminal"]
+    fn review_bundle_prints_progress_lines_at_a_terminal() {
+        let server = Open::new(|path| {
+            Some(match path {
+                "/a.json" => (200, String::new(), r#"{"$ref":"b.json?v=1"}"#.into()),
+                "/b.json?v=1" => (200, String::new(), "true".into()),
+                _ => (404, String::new(), String::new()),
+            })
+        });
+        let dir = dir();
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":format!("{}/a.json", server.url)}}}});
+        fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let args = ["schema", "bundle", "d.obi.json", "--dry-run"];
+        let (_, err) = output(ob(dir.path(), &args, ""), 0);
+        assert_eq!(err, "");
+        let terminal = Command::new("python3")
+            .current_dir(dir.path())
+            .args([
+                "-c",
+                "import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)",
+                env!("CARGO_BIN_EXE_ob"),
+            ])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(terminal.status.code(), Some(0));
+        let shown = String::from_utf8(terminal.stdout).unwrap();
+        assert!(
+            shown.starts_with(&format!(
+                "fetching {0}/a.json\r\nfetching {0}/b.json\r\n--- d.obi.json\r\n",
+                server.url
+            )),
+            "{shown}"
+        );
+    }
+
     /// Review rv-schema M1. RFC 3986 §5.1.3, to which JSON Schema 2020-12
     /// §9.1.1 defers: after a redirect, a schema without an absolute $id has
     /// the URI that served it as its base. Its relative references resolve

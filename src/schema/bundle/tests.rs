@@ -614,3 +614,35 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
         ["hint: ob schema bundle - <uri>... bundles the others without it"]
     );
 }
+
+/// Review rv-schema m2. An endless chain of references stops at the bound on
+/// fetches, before the document byte limit, and nothing is written.
+#[test]
+fn an_endless_reference_chain_stops_at_the_fetch_bound() {
+    let doc = Document::parse(
+        r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/0"}}}}"#,
+    )
+    .unwrap();
+    let mut n = 0;
+    let error = plan(&doc, "tasks.obi.json", &[], |uri| {
+        n += 1;
+        let next = uri.rsplit('/').next().unwrap().parse::<usize>().unwrap() + 1;
+        at(uri, format!(r#"{{"$ref":"{next}"}}"#))
+    })
+    .err()
+    .unwrap();
+    assert_eq!(n, MAX_FETCHES);
+    assert_eq!(error.status.code(), 3);
+    assert_eq!(
+        error.message,
+        format!(
+            "bundling stops at {MAX_FETCHES} external schemas, the most one run fetches, so nothing was written"
+        )
+    );
+    assert_eq!(
+        error.lines,
+        [
+            "hint: name some of them to bundle fewer at a time: ob schema bundle tasks.obi.json <uri>..."
+        ]
+    );
+}

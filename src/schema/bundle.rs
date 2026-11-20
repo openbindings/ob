@@ -12,6 +12,10 @@ use crate::{
 use openbindings::{Document, Edit, Evidence, JsonKind, JsonRef, JsonValue};
 use std::collections::{HashMap, HashSet};
 
+/// The most external schemas one run fetches. A closure is finite only when
+/// its servers are; this stops an endless chain of references early.
+pub(super) const MAX_FETCHES: usize = 100;
+
 pub(super) fn plan(
     doc: &Document,
     obi: &str,
@@ -54,6 +58,15 @@ pub(super) fn plan(
             break;
         };
         let uri = uri.clone();
+        if fetched.len() == MAX_FETCHES {
+            return Err(Error::refused(format!(
+                "bundling stops at {MAX_FETCHES} external schemas, the most one run fetches, so nothing was written"
+            ))
+            .hint(format!(
+                "name some of them to bundle fewer at a time: ob schema bundle {} <uri>...",
+                text::document_argument(obi)
+            )));
+        }
         if !fetched.insert(uri.clone()) {
             return Err(Error::refused(format!(
                 "the embedded schema did not resolve the reference to {}",
