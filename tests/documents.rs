@@ -248,6 +248,52 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     d.run(&["init", "absent/a"], "").code(2);
 }
 
+/// init takes -F json as every edit does (ut-docs friction 4): the report
+/// holds the patch that wrote the document. With -, the document is the output.
+#[test]
+fn init_reports_the_patch_that_wrote_the_document() {
+    let d = Dir::new();
+    let r = d.run(&["init", "new.obi.json", "--name", "N", "-F", "json"], "");
+    r.code(0);
+    assert_eq!(r.err(), "wrote new.obi.json\n");
+    let report: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({"formatVersion": 1, "document": "new.obi.json", "change": "changed", "applied": true,
+            "patch": [{"op": "add", "path": "", "value": {"openbindings": "0.2.0", "name": "N", "operations": {}}}]})
+    );
+    assert!(
+        r.out()
+            .contains(r#"{"openbindings":"0.2.0","name":"N","operations":{}}"#)
+    );
+    let mut schema: Value =
+        serde_json::from_str(include_str!("../docs/reports/v1/init.schema.json")).unwrap();
+    schema["$id"] = json!("https://test.example/init-report");
+    d.put(
+        "contract",
+        json!({"openbindings":"0.2.0","operations":{"report":{"input":schema}}}).to_string(),
+    );
+    d.put("report", &r.stdout);
+    d.run(
+        &[
+            "validate",
+            "contract",
+            "--operation",
+            "report",
+            "--input",
+            "@report",
+            "-q",
+        ],
+        "",
+    )
+    .code(0);
+    d.run(&["init", "-", "-F", "json"], "").expect(
+        2,
+        "",
+        "error: -F json needs a file as <obi>: with -, standard output carries the new document\nhint: ob init --help shows the syntax\n",
+    );
+}
+
 #[test]
 fn j10_patch_applies_the_five_diff_operations() {
     let d = Dir::new();

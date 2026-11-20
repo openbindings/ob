@@ -87,6 +87,9 @@ Options:
       --description <text>         The document's description
       --interface-version <label>  The interface-version label
       --force                      Replace an existing file
+  -F, --format <format>            Output format: text, or json for a report
+                                   holding the patch that wrote the
+                                   document [default: text]
   -h, --help                       Print help (see a summary with '-h')
 
 Examples:
@@ -111,8 +114,9 @@ Examples:
 
 Exit status:
   0    the document was written
-  2    bad arguments, such as a URL as <obi> or an empty
-       --interface-version, or a file ob cannot write
+  2    bad arguments, such as a URL as <obi>, an empty
+       --interface-version, or -F json when <obi> is -; or a file ob
+       cannot write
   3    refused: the file exists and --force was not given; nothing was
        written
   See 'ob help exit-codes'.

@@ -65,12 +65,11 @@ pub(crate) fn visible(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// A JSON value's exact spelling for a message: on one line, without the
-/// layout between its tokens, controls escaped, and cut to `max` characters.
-pub(crate) fn excerpt(json: &str, max: usize) -> String {
+/// JSON text without the layout between its tokens; every token keeps its
+/// exact spelling.
+pub(crate) fn compact(json: &str) -> String {
     let (mut quoted, mut escaped) = (false, false);
-    let compact: String = json
-        .chars()
+    json.chars()
         .filter(|&c| {
             let keep = quoted || !c.is_ascii_whitespace();
             if escaped {
@@ -82,7 +81,13 @@ pub(crate) fn excerpt(json: &str, max: usize) -> String {
             }
             keep
         })
-        .collect();
+        .collect()
+}
+
+/// A JSON value's exact spelling for a message: on one line, controls
+/// escaped, and cut to `max` characters.
+pub(crate) fn excerpt(json: &str, max: usize) -> String {
+    let compact = compact(json);
     let shown = visible(&compact);
     if shown.chars().count() <= max {
         return shown.into_owned();

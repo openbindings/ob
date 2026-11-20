@@ -149,6 +149,15 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("--onto takes exactly one --operation");
             }
         }
+        Init => {
+            if values(m, "obi").first() == Some(&"-")
+                && values(m, "format").first() == Some(&"json")
+            {
+                return usage(
+                    "-F json needs a file as <obi>: with -, standard output carries the new document",
+                );
+            }
+        }
         Fmt => {
             if on(m, "canonical") && (on(m, "check") || on(m, "dry-run")) {
                 let other = if on(m, "check") {

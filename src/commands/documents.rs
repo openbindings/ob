@@ -31,6 +31,7 @@ pub(super) fn cmd_init() -> Command {
     .arg(text("description", "The document's description").value_name("text"))
     .arg(text("interface-version", "The interface-version label").value_name("label"))
     .arg(boolean("force", "Replace an existing file"))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_INIT: &str = r####"Create a new document
 
@@ -47,6 +48,9 @@ the interface, which neither the specification nor ob interprets. It is
 not the OpenBindings version the document declares, which is always
 0.2.0. A label that is present must not be empty, so an empty
 --interface-version is refused.
+
+With -F json, ob init also prints the report every edit prints, holding
+the patch that wrote the document (see 'ob help output').
 
 With --name "Task Manager" and --interface-version 1.0.0, ob init writes:
 
@@ -71,6 +75,9 @@ Options:
       --description <text>         The document's description
       --interface-version <label>  The interface-version label
       --force                      Replace an existing file
+  -F, --format <format>            Output format: text, or json for a report
+                                   holding the patch that wrote the
+                                   document [default: text]
   -h, --help                       Print help (see a summary with '-h')
 
 Examples:
@@ -95,8 +102,9 @@ Examples:
 
 Exit status:
   0    the document was written
-  2    bad arguments, such as a URL as <obi> or an empty
-       --interface-version, or a file ob cannot write
+  2    bad arguments, such as a URL as <obi>, an empty
+       --interface-version, or -F json when <obi> is -; or a file ob
+       cannot write
   3    refused: the file exists and --force was not given; nothing was
        written
   See 'ob help exit-codes'."####;
