@@ -117,8 +117,28 @@ fn j28_advertise_register_inspect_and_resolve() {
             job["acceptedInterfaces"],
             json!([serde_json::from_str::<Value>(contract).unwrap()])
         );
+        // Prose for a program: no columns, no hard wraps inside a part.
+        let description = job["description"].as_str().unwrap();
+        assert!(!description.contains("  "), "{description}");
+        assert_eq!(
+            description
+                .lines()
+                .skip(1)
+                .map(|l| l.split(':').next().unwrap())
+                .collect::<Vec<_>>(),
+            ["eligible", "rank", "unreachable", "use"]
+        );
+        assert!(description.contains("checkSource is optional"));
         let obi = &job["acceptedInterfaces"][0];
         assert!(obi.get("bindings").is_none() && obi.get("dependencies").is_none());
+        // A slice of published interfaces claims no version of its own.
+        assert!(obi.get("version").is_none());
+        assert!(
+            obi["description"]
+                .as_str()
+                .unwrap()
+                .contains("No interface publishes this slice")
+        );
         assert!(
             openbindings::validate_document(obi.to_string().as_bytes())
                 .unwrap()
@@ -463,7 +483,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     );
     assert!(
         text(&change.stderr).contains(&format!(
-            "updated {id}: replaced its OBI with Source Puller with Kind Descriptor 0.1.0; removed job invoke\n"
+            "updated {id}: replaced its OBI with Source Puller with Kind Descriptor; removed job invoke\n"
         )),
         "{}",
         text(&change.stderr)
@@ -479,7 +499,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     assert!(removed.stdout.is_empty());
     assert_eq!(
         text(&removed.stderr),
-        format!("removed {id} (Source Puller with Kind Descriptor 0.1.0)\n")
+        format!("removed {id} (Source Puller with Kind Descriptor)\n")
     );
     assert_eq!(
         text(&s.call(&["delegate", "remove", &id], 0).stderr),
