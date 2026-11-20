@@ -101,12 +101,40 @@ impl Settings {
     }
 }
 
-fn admit(row: &Registration, jobs_to_check: impl Iterator<Item = String>) -> Result<Vec<String>> {
+/// Check each job's correspondence. `given` is the delegate OBI argument
+/// when this run read one, for the hint that shows every difference.
+fn admit(
+    row: &Registration,
+    jobs_to_check: impl Iterator<Item = String>,
+    given: Option<&str>,
+) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for j in jobs_to_check {
-        warnings.extend(jobs::admit(&row.document, &j)?);
+        let checked = jobs::admit(&row.document, &j).map_err(|problem| {
+            if problem.status == crate::exit::Status::Refused {
+                problem.hint(compare_hint(&j, given))
+            } else {
+                problem
+            }
+        })?;
+        warnings.extend(checked);
     }
     Ok(warnings)
+}
+/// The commands that save a job's accepted interface and compare the
+/// delegate's OBI with it (ob delegate jobs --help gives the same two).
+fn compare_hint(job: &str, given: Option<&str>) -> String {
+    let obi = given
+        .filter(|a| *a != "-" && !a.contains(['?', '#']))
+        .map_or_else(
+            || "<delegate-obi>".to_owned(),
+            |a| crate::text::document_argument(&visible(a)).into_owned(),
+        );
+    format!(
+        "compare the OBI with the job's accepted interface to see each difference:\n    \
+         ob delegate jobs -F json | jq '.jobs[] | select(.id == \"{job}\") | .acceptedInterfaces[0]' > {job}-job.obi.json\n    \
+         ob compat {obi} {job}-job.obi.json"
+    )
 }
 
 const UNREACHABLE: &str = "ob reaches a delegate only through a kind it invokes built in \
@@ -150,13 +178,14 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
         preferences: preferences(args)?,
     };
     settings.validate()?;
-    let document = read::document(super::arg(args, "delegate-obi")?)?;
+    let given = super::arg(args, "delegate-obi")?;
+    let document = read::document(given)?;
     let mut row = Registration {
         id: String::new(),
         settings,
         document,
     };
-    let warnings = admit(&row, row.settings.jobs.iter().cloned())?;
+    let warnings = admit(&row, row.settings.jobs.iter().cloned(), Some(given))?;
     let unreachable = reachability(&row.document)?;
     let store = Store::create()?;
     row.id = store.allocate()?;
@@ -197,7 +226,8 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
         changed |= doc.as_bytes() != row.document.as_bytes();
         row.document = doc;
     }
-    let warnings = admit(&row, to_check.into_iter())?;
+    let given = args.get_one::<String>("obi").map(String::as_str);
+    let warnings = admit(&row, to_check.into_iter(), given)?;
     let message = if changed {
         store.save(&row)?;
         format!("changed {id}")

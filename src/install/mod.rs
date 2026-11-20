@@ -41,8 +41,10 @@ impl SnapshotBudget {
 fn trouble(message: impl Into<String>) -> Problem {
     Problem::new(Status::Trouble, "ERR_DELEGATE", message.into())
 }
+/// A delegate that does not correspond to an accepted interface. None of
+/// R7's classes covers it, so its refusal carries no code.
 fn refused(message: impl Into<String>) -> Problem {
-    Problem::new(Status::Refused, "ERR_DELEGATE_INCOMPATIBLE", message.into())
+    Problem::new(Status::Refused, "", message.into())
 }
 impl From<io::Error> for Problem {
     fn from(e: io::Error) -> Self {

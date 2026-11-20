@@ -43,10 +43,13 @@ impl Problem {
         self
     }
 
-    /// The `error:` line's text.
+    /// The `error:` line's text. A refusal no drafted class covers carries
+    /// no code (an empty one).
     pub(crate) fn text(&self) -> String {
         match self.status {
-            Status::Refused | Status::NoVerdict => format!("{} ({})", self.message, self.code),
+            Status::Refused | Status::NoVerdict if !self.code.is_empty() => {
+                format!("{} ({})", self.message, self.code)
+            }
             _ => self.message.clone(),
         }
     }

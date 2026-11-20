@@ -344,7 +344,24 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         doc.to_string().as_bytes(),
         3,
     );
-    assert!(text(&no.stderr).contains("missing operation"));
+    // No code outside R7's classes, and a hint that shows every difference.
+    assert_eq!(
+        text(&no.stderr),
+        "error: cannot register for invoke: missing operation openbindings.kind-descriptor.describeKind\n\
+         hint: compare the OBI with the job's accepted interface to see each difference:\n    \
+         ob delegate jobs -F json | jq '.jobs[] | select(.id == \"invoke\") | .acceptedInterfaces[0]' > invoke-job.obi.json\n    \
+         ob compat <delegate-obi> invoke-job.obi.json\n"
+    );
+    s.file("-bridge.json", doc.to_string());
+    let named = s.call(
+        &["delegate", "add", "--job", "invoke", "--", "-bridge.json"],
+        3,
+    );
+    assert!(
+        text(&named.stderr).ends_with("    ob compat ./-bridge.json invoke-job.obi.json\n"),
+        "{}",
+        text(&named.stderr)
+    );
     let mut undecidable: Value = serde_json::from_str(INVOKE).unwrap();
     undecidable["operations"][key]["input"] =
         json!({"$ref":"https://schemas.example.invalid/missing"});
