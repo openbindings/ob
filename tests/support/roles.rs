@@ -97,7 +97,7 @@ impl KindDescriptor for Roles {
         }
         if self.0 != "empty@1" {
             doc["sourceData"] = if self.0 == "example.openapi@1" {
-                json!({"oneOf":[{"title":"Embedded","type":"object","properties":{"artifact":{}},"required":["artifact"]},{"title":"Fetched","type":"object","properties":{"fetch":{"type":"string"}},"required":["fetch"]}]})
+                json!({"oneOf":[{"title":"Embedded","description":"The document is the source. Nothing is fetched.","type":"object","properties":{"artifact":{}},"required":["artifact"]},{"title":"Fetched","description":"Read from the URL on every pull.","type":"object","properties":{"fetch":{"type":"string"}},"required":["fetch"]}]})
             } else {
                 json!(true)
             };

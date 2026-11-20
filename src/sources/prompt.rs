@@ -88,11 +88,23 @@ pub(super) fn consent(executes: bool, what: &str, yes_flag: bool) -> Result<()> 
     }
 }
 pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
+    choose_described(
+        &options.iter().map(|o| (*o, None)).collect::<Vec<_>>(),
+        label,
+    )
+}
+/// A numbered menu; each choice may carry the schema's own description of
+/// it, shown under its title.
+fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usize> {
     if options.is_empty() {
         return Err(Error::refuse("no choices are available"));
     }
-    for (i, word) in options.iter().enumerate() {
-        eprintln!("  {}  {}", i + 1, text::visible(word));
+    let width = options.len().to_string().len();
+    for (i, (word, description)) in options.iter().enumerate() {
+        eprintln!("  {:>width$}  {}", i + 1, text::visible(word));
+        if let Some(description) = description {
+            eprintln!("  {:width$}  {}", "", text::visible(description));
+        }
     }
     let answer = line(label, false)?;
     answer
@@ -100,11 +112,12 @@ pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
         .ok()
         .and_then(|n| n.checked_sub(1))
         .filter(|i| *i < options.len())
-        .or_else(|| options.iter().position(|o| *o == answer))
+        .or_else(|| options.iter().position(|(o, _)| *o == answer))
         .ok_or_else(|| Error::usage("choose a listed number or name"))
 }
+/// Source data from answers to the kind's schema: its titled forms as a
+/// menu, then its members, never the raw schema (ob kind describe shows it).
 pub(super) fn data(schema: &JsonValue) -> Result<JsonValue> {
-    eprintln!("Source data schema\n{}", schema.text());
     fill(schema.view(), "Data", false, 0)
 }
 fn fill(schema: JsonRef<'_>, label: &str, private: bool, depth: usize) -> Result<JsonValue> {
@@ -119,12 +132,15 @@ fn fill(schema: JsonRef<'_>, label: &str, private: bool, depth: usize) -> Result
             let titles = branches
                 .iter()
                 .map(|b| {
-                    b.get("title")
-                        .and_then(JsonRef::as_str)
-                        .unwrap_or("JSON value")
+                    (
+                        b.get("title")
+                            .and_then(JsonRef::as_str)
+                            .unwrap_or("JSON value"),
+                        b.get("description").and_then(JsonRef::as_str),
+                    )
                 })
                 .collect::<Vec<_>>();
-            let i = choose(&titles, "Choose a form:")?;
+            let i = choose_described(&titles, "Choose a form:")?;
             return fill(branches[i], label, private, depth + 1);
         }
         if let Some(properties) = schema.get("properties").and_then(JsonRef::members) {
@@ -216,6 +232,6 @@ pub(super) fn challenge(
         ))
         .hint(hint));
     }
-    eprintln!("{label}\n{}", schema.value().text());
+    eprintln!("{label}");
     context::object(fill(schema.value().view(), "Context", true, 0)?)
 }

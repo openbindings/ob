@@ -51,6 +51,15 @@ try:
             start = len(seen)
     if answers or proc.wait(timeout=2) != (3 if mode == "race" else 0):
         raise AssertionError("source command did not complete the expected terminal dialogue")
+    if mode == "choose":
+        menu = seen.split(b"Choose a form:")[0]
+        # The kind's forms, each with its own description, and no raw schema.
+        if b"Embedded" not in menu or b"The document is the source. Nothing is fetched." not in menu:
+            raise AssertionError("the form menu does not show the kind's titles and descriptions")
+        if b"oneOf" in seen or b"Source data schema" in seen:
+            raise AssertionError("the prompt printed the raw source-data schema")
+    if mode == "context" and b"writeOnly" in seen:
+        raise AssertionError("the context prompt printed the raw challenge schema")
     if mode == "race" and b"the document changed since it was read" not in seen:
         raise AssertionError("source command did not report the concurrent edit")
     if b"test-secret" in seen:
