@@ -60,12 +60,14 @@ pub(super) fn entry_map<'a>(parent: JsonRef<'a>, name: &str) -> Result<Option<Js
     Ok(map)
 }
 
-/// An exact-JSON retry is a no-op. A different value never replaces a named part.
+/// An exact-JSON retry is a no-op. A different value never replaces a named
+/// part; the refusal hints `show`, the command that shows the one there.
 pub(super) fn already_present(
     map: Option<JsonRef<'_>>,
     key: &str,
     value: &JsonValue,
     noun: &str,
+    show: &str,
 ) -> Result<bool> {
     let Some(existing) = map.and_then(|map| map.get(key)) else {
         return Ok(false);
@@ -74,9 +76,18 @@ pub(super) fn already_present(
         return Ok(true);
     }
     Err(Error::refused(format!(
-        "{} already names a different {noun}; nothing was written",
+        "{} already names a different {noun}; nothing was written\nhint: {show}",
         json::quoted(key)
     )))
+}
+
+/// `ob <group> show <obi> <key>`, for a hint.
+pub(super) fn show(parts: &Parts<'_>, group: &str, key: &str) -> String {
+    format!(
+        "ob {group} show {} {}",
+        hint_document(parts.argument),
+        text::shell(key)
+    )
 }
 
 pub(super) fn entry(
@@ -88,7 +99,7 @@ pub(super) fn entry(
 ) -> Result<Change> {
     let parent = entry_map(parts.root(), map)?;
     let mut change = Change::new(parts.doc);
-    if already_present(parent, key, value, noun)? {
+    if already_present(parent, key, value, noun, &show(parts, noun, key))? {
         change.fields.push(("added", Json::Array(vec![])));
         change.fields.push(("locations", Json::Array(vec![])));
         return Ok(change);

@@ -1327,3 +1327,80 @@ fn rename_refusals_state_the_grammar_and_whose_name_it_is() {
     }
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }
+
+// binding add decides a taken key first: before it consults the descriptor,
+// warns that data is unchecked, or would prompt.
+#[test]
+fn binding_add_decides_a_taken_key_before_the_data() {
+    let w = Work::new();
+    let base = [
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "createTask.mcp",
+        "--operation",
+        "createTask",
+        "--source",
+    ];
+    for extra in [
+        vec!["mcpServer"],
+        vec!["httpApi", "--data", "{}"],
+        vec!["mcpServer", "--data", r#"{"tool":"other"}"#],
+    ] {
+        let out = w.run(&[&base[..], &extra[..]].concat());
+        status(&out, 3);
+        assert_eq!(
+            stderr(&out),
+            "error: \"createTask.mcp\" already names a different binding; nothing was written\nhint: ob binding show tasks.obi.json createTask.mcp\n",
+            "{extra:?}"
+        );
+    }
+    let again = w.run(
+        &[
+            &base[..],
+            &["mcpServer", "--data", r#"{"tool":"create_task"}"#],
+        ]
+        .concat(),
+    );
+    status(&again, 0);
+    assert_eq!(stderr(&again), "no change\n");
+    // The other adds show the part that is there.
+    for (args, hint) in [
+        (
+            vec!["operation", "add", "tasks.obi.json", "createTask"],
+            "hint: ob operation show tasks.obi.json createTask\n",
+        ),
+        (
+            vec![
+                "operation",
+                "example",
+                "add",
+                "tasks.obi.json",
+                "basic",
+                "--operation",
+                "createTask",
+            ],
+            "hint: ob operation show tasks.obi.json createTask --example basic\n",
+        ),
+        (
+            vec![
+                "dependency",
+                "add",
+                "tasks.obi.json",
+                "assigneeNotifier",
+                "--operation",
+                "createTask",
+            ],
+            "hint: ob dependency show tasks.obi.json assigneeNotifier\n",
+        ),
+        (
+            vec!["schema", "add", "tasks.obi.json", "Task", "{}"],
+            "hint: ob schema show tasks.obi.json Task\n",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 3);
+        assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}

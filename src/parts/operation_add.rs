@@ -130,7 +130,15 @@ fn add_entry(
         .ok_or_else(|| Error::refused("the operation is not an object"))?;
     let map = add::entry_map(parent, map_name)?;
     let mut change = Change::new(parts.doc);
-    if add::already_present(map, key, &entry, noun)? {
+    let show = match parent_path {
+        ["operations", op] => format!(
+            "{} --example {}",
+            add::show(parts, "operation", op),
+            text::shell(key)
+        ),
+        _ => add::show(parts, noun, key),
+    };
+    if add::already_present(map, key, &entry, noun, &show)? {
         change.fields.push(("added", Json::Array(vec![])));
         change.fields.push(("locations", Json::Array(vec![])));
         return Ok(change);
