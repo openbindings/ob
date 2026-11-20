@@ -269,11 +269,35 @@ fn remove(key: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
         .join(", ");
     let cascade = flag(m, "cascade");
     if !cascade && !bindings.is_empty() {
-        return Err(Error::refuse(format!(
-            "source {} is named by {display}",
-            text::visible(key)
+        // The shape every remove refuses in (STYLE S4), with the command
+        // that removes the bindings too.
+        let named: Vec<_> = bindings
+            .iter()
+            .map(|k| {
+                format!(
+                    "binding {} (at {}/source)",
+                    text::visible(k),
+                    text::visible(&label("bindings", k))
+                )
+            })
+            .collect();
+        let mut again = format!(
+            "ob source remove {} {} --cascade",
+            text::hint_document(one(m, "obi")),
+            text::shell(key)
+        );
+        if flag(m, "dry-run") {
+            again.push_str(" --dry-run");
+        }
+        if one(m, "format") == "json" {
+            again.push_str(" -F json");
+        }
+        return Err(Error::refuse(crate::documents::still_named(
+            &format!("source {}", text::visible(key)),
+            &[("binding", bindings.len())],
+            &named,
         ))
-        .hint("give --cascade to remove those bindings too"));
+        .hint(format!("{again} removes them too")));
     }
     let locations: Vec<_> = bindings.iter().map(|k| label("bindings", k)).collect();
     let mut edits: Vec<_> = locations.iter().map(|s| (s.clone(), None)).collect();

@@ -1760,3 +1760,20 @@ fn operation_remove_names_what_still_names_it() {
     );
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }
+
+#[test]
+fn source_remove_refuses_in_the_shape_of_the_other_removes() {
+    let w = Work::new();
+    let out = w.run(&["source", "remove", "tasks.obi.json", "mcpServer"]);
+    status(&out, 3);
+    assert_eq!(
+        stderr(&out),
+        "error: source mcpServer is still named by 1 binding, so nothing was written\n  binding createTask.mcp (at /bindings/createTask.mcp/source)\nhint: ob source remove tasks.obi.json mcpServer --cascade removes them too\n"
+    );
+    let out = w.input(&["source", "remove", "-", "mcpServer", "--dry-run"], SAMPLE);
+    status(&out, 3);
+    assert!(stderr(&out).ends_with(
+        "hint: ob source remove <obi> mcpServer --cascade --dry-run removes them too\n"
+    ));
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
