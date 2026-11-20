@@ -359,7 +359,18 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
 
 /// Levenshtein distance in characters.
 fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
+    // Equal leading and trailing characters cannot affect the distance.
+    fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+        a.zip(b)
+            .take_while(|(left, right)| left == right)
+            .map(|(ch, _)| ch.len_utf8())
+            .sum()
+    }
+    let first = matching_bytes(a.chars(), b.chars());
+    let (a, b) = (&a[first..], &b[first..]);
+    let last = matching_bytes(a.chars().rev(), b.chars().rev());
+    let a = &a[..a.len() - last];
+    let b: Vec<char> = b[..b.len() - last].chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
         let mut previous = row[0];
@@ -697,4 +708,20 @@ fn strings(matches: &ArgMatches, name: &str) -> Vec<String> {
         .flatten()
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_distance_trims_equal_unicode_edges() {
+        let prefix = "窓/".repeat(10_000);
+        let suffix = "/🍎".repeat(10_000);
+        let name = format!("{prefix}get{suffix}");
+        let mistyped = format!("{prefix}got{suffix}");
+        assert_eq!(distance(&name, &mistyped), 1);
+        assert_eq!(distance("é", "é🍎"), 1);
+        assert_eq!(distance("xé", "yé"), 1);
+    }
 }
