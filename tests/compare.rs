@@ -876,7 +876,21 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
 #[test]
 fn report_schemas_accept_real_reports() {
     let f = Files::sample();
+    let mut claimed: Value = serde_json::from_str(TASKS).unwrap();
+    claimed["operations"]["completeTask"]["aliases"] = json!([DELETE]);
+    f.json("claimed.obi.json", claimed);
     for (command, input, schema, status) in [
+        (
+            "compat",
+            vec![
+                "claimed.obi.json",
+                "acme-tasks.obi.json",
+                "--operation",
+                DELETE,
+            ],
+            include_str!("../schemas/reports/v1/compat.schema.json"),
+            4,
+        ),
         (
             "diff",
             vec!["tasks.obi.json", "acme-tasks.obi.json"],
@@ -934,6 +948,58 @@ fn report_schemas_accept_real_reports() {
             1,
         );
     }
+    // The claim of J17's dry run leaves the union coverage unresolved: the
+    // schema lists that issue value, and only the values compat emits.
+    let out = f.run(
+        &[
+            "compat",
+            "claimed.obi.json",
+            "acme-tasks.obi.json",
+            "--operation",
+            DELETE,
+            "-F",
+            "json",
+        ],
+        4,
+    );
+    let mut r = report(&out);
+    assert_eq!(r["operations"][0]["issues"][0]["issue"], "unresolved");
+    r["operations"][0]["issues"][0]["issue"] = json!("undecided");
+    f.json("result", r);
+    let mut schema: Value =
+        serde_json::from_str(include_str!("../schemas/reports/v1/compat.schema.json")).unwrap();
+    schema["$id"] = json!("urn:openbindings:test:report");
+    f.json("schema", doc(json!({"check":{"input":schema}})));
+    f.run(
+        &[
+            "validate",
+            "schema",
+            "--operation",
+            "check",
+            "--input",
+            "@result",
+        ],
+        1,
+    );
+}
+/// Each issue value compat can emit is in the report schema (section 5).
+#[test]
+fn compat_schema_enumerates_issue_values() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../schemas/reports/v1/compat.schema.json")).unwrap();
+    let values = &schema["properties"]["operations"]["items"]["properties"]["issues"]["items"]["properties"]
+        ["issue"]["enum"];
+    assert_eq!(
+        values,
+        &json!([
+            "missing",
+            "input_incompatible",
+            "output_incompatible",
+            "outside-profile",
+            "unresolved",
+            "comparison-error"
+        ])
+    );
 }
 
 #[test]

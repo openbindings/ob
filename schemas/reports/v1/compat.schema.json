@@ -62,7 +62,14 @@
               "type": "object",
               "properties": {
                 "issue": {
-                  "type": "string"
+                  "enum": [
+                    "missing",
+                    "input_incompatible",
+                    "output_incompatible",
+                    "outside-profile",
+                    "unresolved",
+                    "comparison-error"
+                  ]
                 },
                 "detail": {
                   "type": "string"
