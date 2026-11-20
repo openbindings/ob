@@ -22,16 +22,10 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         && original.value().semantic_eq(changes.doc.value()) != Some(true);
     let doc = if changed { &changes.doc } else { original };
     if changed {
-        let validation = doc.validate().map_err(|r| Error::refused(format!(
-            "the patch would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written (ERR_UNSUPPORTED_VERSION)\nhint: ob help documents says which versions this ob reads",
-            text::visible(r.declared())
-        )))?;
-        let after = Loaded {
-            name: before.name.clone(),
-            text: doc.as_bytes().into(),
-            validation,
-        };
-        guard::check(&before, &after)?;
+        let mut err = io::stderr().lock();
+        for line in guard::Guard::patch().check(&before, doc)? {
+            writeln!(err, "{line}")?;
+        }
     }
     let json = arg(m, "format") == "json";
     if !dry && (changed || path == "-") {

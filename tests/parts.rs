@@ -1570,7 +1570,11 @@ fn every_name_argument_and_schema_reference_suggests_a_close_name() {
         let out = w.run(&args);
         status(&out, 3);
         let err = stderr(&out);
-        assert!(err.contains("OBI-12"), "{err}");
+        // The guard every edit command shares, in the draft's words (R3).
+        assert!(
+            err.starts_with("error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  tasks.obi.json:"),
+            "{err}"
+        );
         match hint {
             Some(hint) => assert!(
                 err.ends_with(&format!("\nhint: did you mean {hint}?\n")),

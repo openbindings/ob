@@ -1099,13 +1099,26 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
         s.cmd(&["pull", "doc", "s", "--apply"])
             .code(0)
             .stderr
-            .contains("warning: op example one input")
+            .contains(
+                "warning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  at /: "
+            )
     );
     d["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"]["input"] =
         json!({"type":"impossible"});
     s.put("doc", &d.to_string());
     let r = s.cmd(&["pull", "doc", "--apply"]).code(3);
     assert!(!r.stderr.contains("  applied"));
+    // The guard every edit command shares, in the draft's words (R3).
+    assert!(
+        r.stderr
+            .starts_with("error: the edit introduces a violation of OBI-"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr
+            .contains(", a rule the document met, so nothing was written\n  doc:")
+    );
     assert_eq!(s.doc(), d);
 }
 

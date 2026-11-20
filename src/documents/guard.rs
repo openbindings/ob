@@ -1,97 +1,310 @@
-//! The guard compares normative rule evidence, independent of how many
-//! explanatory findings the SDK retained. Examples are checked separately.
+//! The guard (R3), which every command that changes a document applies
+//! before it writes. It compares normative rule evidence, independent of how
+//! many explanatory findings the SDK retained: an edit may not break a rule
+//! the document met, so a rule met before that is violated or undecided
+//! after refuses the edit (exit 3), naming the rules and the findings that
+//! caused it. Every other new finding is written, with a warning in
+//! validate's format. Examples are author claims, checked apart: one that
+//! satisfied its schema before and fails after gets a warning, never a
+//! refusal, and only where both documents conform (§10).
 use super::*;
 use crate::values::{Outcome, Side};
-use openbindings::{ConformantDocument, Example, Operation};
+use openbindings::{ConformantDocument, Example, Finding, Operation};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::HashMap;
 
-pub(super) fn check(before: &Loaded, after: &Loaded) -> Result<()> {
-    let old = before.validation.report();
-    let new = after.validation.report();
-    // As ruled (R3): an edit may not break a rule the document met. A rule
-    // it did not meet, including one not applicable behind OBI-01, may gain
-    // findings, each written with a warning.
-    let broken: Vec<_> = new
-        .evidence
-        .iter()
-        .filter(|&(&rule, &e)| old.evidence.get(rule) == Some(&Evidence::Met) && unmet(e))
-        .map(|(&rule, &e)| (rule, e))
-        .collect();
-    let shown = findings::shown(after);
-    if !broken.is_empty() {
-        return Err(refusal(after, &broken, &shown));
-    }
-    let old_findings = findings::shown(before);
-    let mut prior_counts = HashMap::new();
-    for item in &old_findings {
-        *prior_counts.entry(identity(item)).or_insert(0usize) += 1;
-    }
-    let mut err = io::stderr().lock();
-    for item in shown.iter().filter(|s| unmet(s.finding.status)) {
-        if let Some(left) = prior_counts.get_mut(&identity(item))
-            && *left > 0
-        {
-            *left -= 1;
-            continue;
-        }
-        writeln!(err, "warning: {}", item.line(&after.name))?;
-        for hint in hints(item) {
-            writeln!(err, "hint: {hint}")?;
-        }
-    }
-    if new.findings_truncated {
-        writeln!(
-            err,
-            "warning: the SDK reached its diagnostic limit; additional findings may be omitted"
-        )?;
-    }
-    drop(err);
-    if let (Some(old), Some(new)) = (
-        before.validation.conformant(),
-        after.validation.conformant(),
-    ) {
-        examples(&old, &new)?;
-    }
-    Ok(())
+/// The line for a finding the edit wrote outside the document's own text.
+type Locate<'a> = &'a dyn Fn(&findings::Shown<'_>) -> Option<String>;
+
+/// One edit command's change, as the guard needs to know it.
+pub(crate) struct Guard<'a> {
+    /// What messages call the change: "patch" for ob patch, "edit" otherwise.
+    noun: &'static str,
+    /// A part the edit renamed, as its pointers before and after: findings
+    /// under the old pointer moved with it, and so did its examples.
+    renamed: Option<(String, String)>,
+    /// The line for a finding the edit wrote outside the document's own
+    /// text, such as inside a schema it fetched.
+    locate: Option<Locate<'a>>,
 }
-fn refusal(after: &Loaded, broken: &[(&str, Evidence)], shown: &[findings::Shown<'_>]) -> Error {
-    let named = |evidence: Evidence| {
-        broken
-            .iter()
-            .filter(move |(_, e)| *e == evidence)
-            .map(|(rule, _)| *rule)
-            .collect::<Vec<_>>()
-    };
-    let mut effects = Vec::new();
-    match named(Evidence::Violated).as_slice() {
-        [] => {}
-        [rule] => effects.push(format!("introduces a violation of {rule}")),
-        rules => effects.push(format!("introduces violations of {}", rules.join(", "))),
+
+impl<'a> Guard<'a> {
+    pub(crate) fn patch() -> Self {
+        Self::named("patch")
     }
-    let undecided = named(Evidence::Inconclusive);
-    if !undecided.is_empty() {
-        effects.push(format!("leaves {} undecided", undecided.join(", ")));
+    pub(crate) fn edit() -> Self {
+        Self::named("edit")
     }
-    let met = if broken.len() == 1 {
-        "a rule the document met"
-    } else {
-        "rules the document met"
-    };
-    let mut message = format!(
-        "the patch {}, {met}, so nothing was written",
-        effects.join(" and ")
-    );
-    for item in shown
-        .iter()
-        .filter(|s| unmet(s.finding.status) && broken.iter().any(|(r, _)| *r == s.finding.rule))
-    {
-        message.push_str("\n  ");
-        message.push_str(&item.line(&after.name));
-        for hint in hints(item) {
-            message.push_str(&format!("\nhint: {hint}"));
+    fn named(noun: &'static str) -> Self {
+        Self {
+            noun,
+            renamed: None,
+            locate: None,
         }
     }
-    Error::refused(message)
+    #[must_use]
+    pub(crate) fn renamed(mut self, from: String, to: String) -> Self {
+        self.renamed = Some((from, to));
+        self
+    }
+    #[must_use]
+    pub(crate) fn locate(mut self, locate: Locate<'a>) -> Self {
+        self.locate = Some(locate);
+        self
+    }
+
+    /// Judge `doc`, the edit of `before`. Ok holds the lines to print on
+    /// standard error once the edit is written: each warning and its hints.
+    pub(crate) fn check(&self, before: &Loaded, doc: &Document) -> Result<Vec<String>> {
+        let validation = doc.validate().map_err(|refusal| {
+            Error::refused(format!(
+                "the {} would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written (ERR_UNSUPPORTED_VERSION)\nhint: ob help documents says which versions this ob reads",
+                self.noun,
+                text::visible(refusal.declared())
+            ))
+        })?;
+        let after = Loaded {
+            name: before.name.clone(),
+            text: doc.as_bytes().into(),
+            validation,
+        };
+        self.judge(before, &after)
+    }
+
+    fn judge(&self, before: &Loaded, after: &Loaded) -> Result<Vec<String>> {
+        let old = before.validation.report();
+        let new = after.validation.report();
+        // As ruled (R3): an edit may not break a rule the document met. A
+        // rule it did not meet, including one not applicable behind OBI-01,
+        // may gain findings, each written with a warning.
+        let broken: Vec<_> = new
+            .evidence
+            .iter()
+            .filter(|&(&rule, &e)| old.evidence.get(rule) == Some(&Evidence::Met) && unmet(e))
+            .map(|(&rule, &e)| (rule, e))
+            .collect();
+        let shown = findings::shown(after);
+        let doc = after.validation.document();
+        if !broken.is_empty() {
+            return Err(self.refusal(after, doc, &broken, &shown));
+        }
+        let earlier = findings::shown(before);
+        let mut prior = HashMap::new();
+        for item in &earlier {
+            *prior.entry(self.identity(item, true)).or_insert(0usize) += 1;
+        }
+        let mut lines = Vec::new();
+        for item in shown.iter().filter(|s| unmet(s.finding.status)) {
+            if let Some(left) = prior.get_mut(&self.identity(item, false))
+                && *left > 0
+            {
+                *left -= 1;
+                continue;
+            }
+            lines.push(format!("warning: {}", self.line(item, &after.name)));
+            lines.extend(hints(item, doc).into_iter().map(|h| format!("hint: {h}")));
+        }
+        if new.findings_truncated {
+            lines.push(
+                "warning: the SDK reached its diagnostic limit; additional findings may be omitted"
+                    .to_owned(),
+            );
+        }
+        if let (Some(old), Some(new)) = (
+            before.validation.conformant(),
+            after.validation.conformant(),
+        ) {
+            self.examples(&old, &new, &mut lines);
+        }
+        Ok(lines)
+    }
+
+    fn refusal(
+        &self,
+        after: &Loaded,
+        doc: Option<&Document>,
+        broken: &[(&str, Evidence)],
+        shown: &[findings::Shown<'_>],
+    ) -> Error {
+        let named = |evidence: Evidence| {
+            broken
+                .iter()
+                .filter(move |(_, e)| *e == evidence)
+                .map(|(rule, _)| *rule)
+                .collect::<Vec<_>>()
+        };
+        let mut effects = Vec::new();
+        match named(Evidence::Violated).as_slice() {
+            [] => {}
+            [rule] => effects.push(format!("introduces a violation of {rule}")),
+            rules => effects.push(format!("introduces violations of {}", rules.join(", "))),
+        }
+        let undecided = named(Evidence::Inconclusive);
+        if !undecided.is_empty() {
+            effects.push(format!("leaves {} undecided", undecided.join(", ")));
+        }
+        let met = if broken.len() == 1 {
+            "a rule the document met"
+        } else {
+            "rules the document met"
+        };
+        let mut message = format!(
+            "the {} {}, {met}, so nothing was written",
+            self.noun,
+            effects.join(" and ")
+        );
+        for item in shown
+            .iter()
+            .filter(|s| unmet(s.finding.status) && broken.iter().any(|(r, _)| *r == s.finding.rule))
+        {
+            message.push_str("\n  ");
+            message.push_str(&self.line(item, &after.name));
+            for hint in hints(item, doc) {
+                message.push_str(&format!("\nhint: {hint}"));
+            }
+        }
+        Error::refused(message)
+    }
+
+    fn line(&self, item: &findings::Shown<'_>, document: &str) -> String {
+        self.locate
+            .and_then(|locate| locate(item))
+            .unwrap_or_else(|| item.line(document))
+    }
+
+    /// A finding, by what it says and where; one from before the edit is
+    /// placed where a rename moved it.
+    fn identity<'s>(
+        &self,
+        s: &'s findings::Shown<'s>,
+        earlier: bool,
+    ) -> (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        String,
+        &'s str,
+    ) {
+        let mut pointer = s
+            .place
+            .as_ref()
+            .and_then(|p| p.pointer.as_ref())
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        if earlier
+            && let Some((from, to)) = &self.renamed
+            && let Some(rest) = pointer.strip_prefix(from.as_str())
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            pointer = format!("{to}{rest}");
+        }
+        (
+            s.finding.rule,
+            s.finding.code,
+            s.finding.keyword,
+            pointer,
+            &s.message,
+        )
+    }
+
+    /// The key an operation had before the edit.
+    fn earlier<'k>(&self, key: &'k str) -> std::borrow::Cow<'k, str> {
+        if let Some((from, to)) = &self.renamed
+            && let (Some(from), Some(to)) = (
+                from.strip_prefix("/operations/"),
+                to.strip_prefix("/operations/"),
+            )
+            && to == escape(key)
+        {
+            return unescape(from).into();
+        }
+        key.into()
+    }
+
+    fn examples(
+        &self,
+        old: &ConformantDocument,
+        new: &ConformantDocument,
+        lines: &mut Vec<String>,
+    ) {
+        for op in new.operations() {
+            let Some(examples) = op.examples().filter(|items| !items.is_empty()) else {
+                continue;
+            };
+            let Some(prior) = old.operation(&self.earlier(op.key())) else {
+                continue;
+            };
+            for side in ["input", "output"] {
+                self.example_side((old, &prior), (new, &op), &examples, side, lines);
+            }
+        }
+    }
+
+    fn example_side(
+        &self,
+        (old, prior): (&ConformantDocument, &Operation),
+        (new, op): (&ConformantDocument, &Operation),
+        examples: &[Example],
+        name: &str,
+        lines: &mut Vec<String>,
+    ) {
+        let prepare: fn(&Operation) -> Side = if name == "input" {
+            Side::input
+        } else {
+            Side::output
+        };
+        let value: fn(&Example) -> Option<JsonValue> = if name == "input" {
+            Example::input
+        } else {
+            Example::output
+        };
+        let mut new_side = None;
+        let mut old_side = None;
+        for ex in examples {
+            let Some(now) = value(ex) else { continue };
+            let side = new_side.get_or_insert_with(|| prepare(op));
+            if !side.fails(&now) {
+                continue;
+            }
+            let Some(was) = prior.example(ex.key()).and_then(|ex| value(&ex)) else {
+                continue;
+            };
+            if !matches!(
+                old_side
+                    .get_or_insert_with(|| prepare(prior))
+                    .check(&was, old),
+                Outcome::Satisfies
+            ) {
+                continue;
+            }
+            let cause = if now.semantic_eq(&was) == Some(true) {
+                format!(
+                    "the {} changed the schema for its {name} value, which now fails the {name} schema",
+                    self.noun
+                )
+            } else {
+                format!(
+                    "the {} changed its {name} value, which now fails the {name} schema",
+                    self.noun
+                )
+            };
+            lines.push(format!(
+                "warning: example {} of {}: {cause}",
+                text::visible(ex.key()),
+                text::visible(op.key())
+            ));
+            if let Outcome::Fails(problems) = side.check(&now, new) {
+                for p in problems {
+                    lines.push(format!(
+                        "  at {}: {}: {}",
+                        text::at(&p.pointer),
+                        p.code,
+                        p.message
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// Evidence that a rule does not hold, or could not be shown to.
@@ -99,9 +312,10 @@ fn unmet(evidence: Evidence) -> bool {
     matches!(evidence, Evidence::Violated | Evidence::Inconclusive)
 }
 
-/// The alias hint (R3) and, for a field the specification does not define,
-/// the extension a field of the author's own would be.
-fn hints(item: &findings::Shown<'_>) -> Vec<String> {
+/// The alias hint (R3); for a field the specification does not define, the
+/// extension a field of the author's own would be; and for a reference to a
+/// named schema the document lacks, the closest one it has (R4).
+fn hints(item: &findings::Shown<'_>, doc: Option<&Document>) -> Vec<String> {
     let mut hints: Vec<_> = item.hint.iter().map(|h| h.message.clone()).collect();
     if item.finding.keyword == Some("additionalProperties")
         && let Some(p) = item
@@ -116,103 +330,66 @@ fn hints(item: &findings::Shown<'_>) -> Vec<String> {
             text::visible(&format!("{prefix}/x-{field}"))
         ));
     }
+    if let Some(doc) = doc
+        && let Some(hint) = schema_suggestion(doc, item.finding)
+    {
+        hints.push(hint);
+    }
     hints
 }
 
-fn identity<'a>(
-    s: &'a findings::Shown<'a>,
-) -> (
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    Option<&'a openbindings::Pointer>,
-    &'a str,
-) {
-    (
-        s.finding.rule,
-        s.finding.code,
-        s.finding.keyword,
-        s.place.as_ref().and_then(|p| p.pointer.as_ref()),
-        &s.message,
-    )
+/// For a reference to a named schema the document lacks, the reference to
+/// the closest name it has, such as #/schemas/Task for #/schemas/Tsk.
+fn schema_suggestion(doc: &Document, finding: &Finding) -> Option<String> {
+    if finding.code != "reference-target" {
+        return None;
+    }
+    let pointer = finding.location.as_ref()?.pointer.as_ref()?;
+    let reference = doc.value().at_pointer(pointer)?.as_str()?;
+    let fragment = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
+        .decode_utf8()
+        .ok()?;
+    let inside = fragment.strip_prefix("/schemas/")?;
+    let (token, rest) = inside
+        .find('/')
+        .map_or((inside, ""), |i| inside.split_at(i));
+    let name = unescape(token);
+    let schemas = doc.value().get("schemas");
+    if schemas.and_then(|s| s.get(&name)).is_some() {
+        return None;
+    }
+    let keys = schemas
+        .and_then(|s| s.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str());
+    let key = crate::validate::suggest_key(&name, keys)?;
+    Some(format!(
+        "did you mean {}?",
+        text::visible(&schema_reference(key, rest))
+    ))
 }
 
-fn examples(old: &ConformantDocument, new: &ConformantDocument) -> Result<()> {
-    for op in new.operations() {
-        let Some(examples) = op.examples().filter(|items| !items.is_empty()) else {
-            continue;
-        };
-        let Some(prior) = old.operation(op.key()) else {
-            continue;
-        };
-        for side in ["input", "output"] {
-            example_side((old, &prior), (new, &op), &examples, side)?;
-        }
-    }
-    Ok(())
+const FRAGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'~')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'-');
+
+/// The same-document reference to the named schema, then `rest` of a
+/// pointer inside it.
+pub(crate) fn schema_reference(name: &str, rest: &str) -> String {
+    // Escape the JSON Pointer token before URI encoding its fragment (§7.3).
+    let pointer = format!("/schemas/{}{rest}", escape(name));
+    format!("#{}", utf8_percent_encode(&pointer, FRAGMENT))
 }
-fn example_side(
-    (old, prior): (&ConformantDocument, &Operation),
-    (new, op): (&ConformantDocument, &Operation),
-    examples: &[Example],
-    name: &str,
-) -> Result<()> {
-    let prepare: fn(&Operation) -> Side = if name == "input" {
-        Side::input
-    } else {
-        Side::output
-    };
-    let value: fn(&Example) -> Option<JsonValue> = if name == "input" {
-        Example::input
-    } else {
-        Example::output
-    };
-    let mut new_side = None;
-    let mut old_side = None;
-    for ex in examples {
-        let Some(now) = value(ex) else { continue };
-        let side = new_side.get_or_insert_with(|| prepare(op));
-        if !side.fails(&now) {
-            continue;
-        }
-        let Some(was) = prior.example(ex.key()).and_then(|ex| value(&ex)) else {
-            continue;
-        };
-        if !matches!(
-            old_side
-                .get_or_insert_with(|| prepare(prior))
-                .check(&was, old),
-            Outcome::Satisfies
-        ) {
-            continue;
-        }
-        let cause = if now.semantic_eq(&was) == Some(true) {
-            format!(
-                "the patch changed the schema for its {name} value, which now fails the {name} schema"
-            )
-        } else {
-            format!("the patch changed its {name} value, which now fails the {name} schema")
-        };
-        let mut err = io::stderr().lock();
-        writeln!(
-            err,
-            "warning: example {} of {}: {cause}",
-            text::visible(ex.key()),
-            text::visible(op.key())
-        )?;
-        if let Outcome::Fails(problems) = side.check(&now, new) {
-            for p in problems {
-                writeln!(
-                    err,
-                    "  at {}: {}: {}",
-                    text::at(&p.pointer),
-                    p.code,
-                    p.message
-                )?;
-            }
-        }
-    }
-    Ok(())
+
+fn escape(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+fn unescape(token: &str) -> String {
+    token.replace("~1", "/").replace("~0", "~")
 }
 
 #[cfg(test)]
@@ -236,17 +413,58 @@ mod tests {
             "]".repeat(10_001)
         );
         let after = loaded(&deep);
-        assert_eq!(
-            after.validation.report().evidence["OBI-02"],
-            Evidence::Inconclusive
-        );
-        let Err(Error::Command(status, message)) = check(&before, &after) else {
+        let Err(Error::Command(status, message)) = Guard::patch().judge(&before, &after) else {
             panic!("an undecided rule the document met was written");
         };
         assert_eq!(status, Status::Refused);
         assert!(
             message.starts_with("the patch leaves OBI-01, OBI-02,")
                 && message.contains(" undecided, rules the document met, so nothing was written"),
+            "{message}"
+        );
+    }
+
+    // The documents review's m1, for every edit command: a rule the document
+    // already broke is not "met", so more of it is written with a warning.
+    #[test]
+    fn a_rule_the_document_already_broke_gains_a_warning_not_a_refusal() {
+        let before = loaded(r#"{"openbindings":"0.2.0","operations":{},"owner":1}"#);
+        let after =
+            Document::parse(r#"{"openbindings":"0.2.0","operations":{},"owner":1,"team":2}"#)
+                .unwrap();
+        let lines = Guard::edit().check(&before, &after).unwrap();
+        assert_eq!(
+            lines,
+            [
+                "warning: doc:1:51: OBI-02: the document has no field \"team\" (at /team)",
+                "hint: a field of your own is an extension, named with x- (spec §12), such as /x-team",
+            ]
+        );
+    }
+
+    #[test]
+    fn findings_a_rename_moved_are_not_new() {
+        let before = loaded(r#"{"openbindings":"0.2.0","operations":{"a":{"x":1}},"bindings":{}}"#);
+        let after =
+            Document::parse(r#"{"openbindings":"0.2.0","operations":{"b":{"x":1}},"bindings":{}}"#)
+                .unwrap();
+        let guard = Guard::edit().renamed("/operations/a".into(), "/operations/b".into());
+        assert_eq!(guard.check(&before, &after).unwrap(), Vec::<String>::new());
+        assert!(!Guard::edit().check(&before, &after).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_missing_schema_reference_suggests_the_closest_name() {
+        let before = loaded(r#"{"openbindings":"0.2.0","operations":{},"schemas":{"Task":{}}}"#);
+        let after = Document::parse(
+            r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"#/schemas/Tsk"}}},"schemas":{"Task":{}}}"##,
+        )
+        .unwrap();
+        let Err(Error::Command(_, message)) = Guard::edit().check(&before, &after) else {
+            panic!("a dangling reference was written");
+        };
+        assert!(
+            message.ends_with("\nhint: did you mean #/schemas/Task?"),
             "{message}"
         );
     }

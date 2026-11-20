@@ -3,6 +3,7 @@ mod canonical;
 mod edit;
 mod fmt;
 mod guard;
+pub(crate) use guard::{Guard, schema_reference};
 
 mod layout;
 pub(crate) use layout::{entry_layout, fragment, next_root_field};

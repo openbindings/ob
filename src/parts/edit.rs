@@ -1,12 +1,7 @@
 use super::*;
-use crate::{
-    findings,
-    json::quoted,
-    obi::Loaded,
-    values::{Outcome, Side},
-};
-use openbindings::{ConformantDocument, Document, Evidence, JsonValue};
-use std::{collections::HashSet, ops::Range};
+use crate::json::quoted;
+use openbindings::{Document, JsonValue};
+use std::ops::Range;
 
 pub(super) struct Change {
     pub doc: Document,
@@ -306,184 +301,20 @@ pub(super) fn finish_to(
     Ok(())
 }
 
+/// The shared guard (R3), told which operation a rename moved.
 fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()> {
-    let before = &parts.loaded.validation;
-    let after = change
-        .doc
-        .validate()
-        .map_err(|_| Error::refused("the edited document declares an unsupported version"))?;
-    let new_rules: HashSet<_> = after
-        .report()
-        .evidence
-        .iter()
-        .filter_map(|(&rule, e)| {
-            (*e == Evidence::Violated
-                && before.report().evidence.get(rule) != Some(&Evidence::Violated))
-            .then_some(rule)
-        })
-        .collect();
-    let loaded = Loaded {
-        name: parts.loaded.name.clone(),
-        text: change.doc.as_bytes().into(),
-        validation: after,
-    };
-    let shown = findings::shown(&loaded);
-    if !new_rules.is_empty() {
-        let mut rules: Vec<_> = new_rules.iter().copied().collect();
-        rules.sort_unstable();
-        let mut message = format!(
-            "the change would break {}; nothing was written",
-            rules.join(", ")
-        );
-        for f in shown.iter().filter(|f| new_rules.contains(f.finding.rule)) {
-            message.push_str(&format!("\n  {}", f.line(&loaded.name)));
-            if let Some(h) = &f.hint {
-                message.push_str(&format!("\nhint: {}", h.message));
-            }
-            if let Some(h) = schema_suggestion(&change.doc, f.finding) {
-                message.push_str(&format!("\nhint: {h}"));
-            }
-        }
-        return Err(Error::refused(message));
+    let mut guard = crate::documents::Guard::edit();
+    if let Some((old, new)) = &change.renamed {
+        guard = guard.renamed(path("/operations", old), path("/operations", new));
     }
-    if before.conformant().is_some() && loaded.validation.conformant().is_none() {
-        return Err(Error::refused(
-            "cannot establish conformance of the edited document; nothing was written",
-        ));
-    }
-    let existing: HashSet<_> = before
-        .report()
-        .findings
-        .iter()
-        .map(|f| {
-            let old = finding_path(f);
-            let new = change
-                .renamed
-                .as_ref()
-                .and_then(|(a, b)| remap(&old, a, b))
-                .unwrap_or(old);
-            (f.rule, f.code, f.keyword, new, f.message.as_str())
-        })
-        .collect();
-    for f in shown {
-        if !existing.contains(&(
-            f.finding.rule,
-            f.finding.code,
-            f.finding.keyword,
-            finding_path(f.finding),
-            f.finding.message.as_str(),
-        )) {
-            writeln!(err, "warning: {}", f.line(&loaded.name))?;
-            if let Some(h) = &f.hint {
-                writeln!(err, "hint: {}", h.message)?;
-            }
-            if let Some(h) = schema_suggestion(&change.doc, f.finding) {
-                writeln!(err, "hint: {h}")?;
-            }
-        }
-    }
-    if let (Some(old), Some(new)) = (before.conformant(), loaded.validation.conformant()) {
-        example_warnings(&old, &new, change, err)?;
+    for line in guard.check(parts.loaded, &change.doc)? {
+        writeln!(err, "{line}")?;
     }
     Ok(())
-}
-/// For a reference to a named schema the document lacks, the reference to the
-/// closest name it has (spine, R4), such as #/schemas/Task for #/schemas/Tsk.
-fn schema_suggestion(doc: &Document, finding: &openbindings::Finding) -> Option<String> {
-    if finding.code != "reference-target" {
-        return None;
-    }
-    let pointer = finding.location.as_ref()?.pointer.as_ref()?;
-    let reference = doc.value().at_pointer(pointer)?.as_str()?;
-    let fragment = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
-        .decode_utf8()
-        .ok()?;
-    let inside = fragment.strip_prefix("/schemas/")?;
-    let (token, rest) = inside
-        .find('/')
-        .map_or((inside, ""), |i| inside.split_at(i));
-    let name = token.replace("~1", "/").replace("~0", "~");
-    let schemas = doc.value().get("schemas");
-    if schemas.and_then(|s| s.get(&name)).is_some() {
-        return None;
-    }
-    let key = document::closest(&name, members(schemas).map(|(k, _)| k))?;
-    Some(format!(
-        "did you mean {}?",
-        text::visible(&super::schema_add::reference(key, rest))
-    ))
-}
-fn finding_path(f: &openbindings::Finding) -> String {
-    f.location
-        .as_ref()
-        .and_then(|l| l.pointer.as_ref())
-        .map(ToString::to_string)
-        .unwrap_or_default()
 }
 pub(super) fn remap(pointer: &str, old: &str, new: &str) -> Option<String> {
     let prefix = path("/operations", old);
     let suffix = pointer.strip_prefix(&prefix)?;
     (suffix.is_empty() || suffix.starts_with('/'))
         .then(|| format!("{}{suffix}", path("/operations", new)))
-}
-fn example_warnings(
-    old: &ConformantDocument,
-    new: &ConformantDocument,
-    change: &Change,
-    err: &mut impl Write,
-) -> Result<()> {
-    for op in new.operations() {
-        let examples = op.examples().unwrap_or_default();
-        if examples.is_empty() {
-            continue;
-        }
-        let old_key = change
-            .renamed
-            .as_ref()
-            .filter(|(_, to)| to == op.key())
-            .map_or(op.key(), |(from, _)| from);
-        let Some(old_op) = old.operation(old_key) else {
-            continue;
-        };
-        for (side, prepare, value) in [
-            (
-                "input",
-                Side::input as fn(&openbindings::Operation) -> Side,
-                openbindings::Example::input as fn(&openbindings::Example) -> Option<JsonValue>,
-            ),
-            (
-                "output",
-                Side::output as fn(&openbindings::Operation) -> Side,
-                openbindings::Example::output as fn(&openbindings::Example) -> Option<JsonValue>,
-            ),
-        ] {
-            let now = prepare(&op);
-            let previous = std::cell::LazyCell::new(|| prepare(&old_op));
-            for e in &examples {
-                let Some(v) = value(e) else {
-                    continue;
-                };
-                if !now.fails(&v) {
-                    continue;
-                }
-                let Some(before) = old_op.example(e.key()).and_then(|e| value(&e)) else {
-                    continue;
-                };
-                if matches!(previous.check(&before, old), Outcome::Satisfies)
-                    && let Outcome::Fails(problems) = now.check(&v, new)
-                {
-                    writeln!(
-                        err,
-                        "warning: example {} of {} now fails the {side} schema",
-                        text::visible(e.key()),
-                        text::visible(op.key())
-                    )?;
-                    for p in problems {
-                        writeln!(err, "  at {}: {}", text::at(&p.pointer), p.message)?;
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }

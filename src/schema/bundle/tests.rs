@@ -301,11 +301,13 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
             let error = result.unwrap_err();
             assert_eq!(error.status.code(), 3);
             // Review rv-schema m7: the draft's form of the guard's refusal.
+            let (first, findings) = error.message.split_once('\n').unwrap();
             assert_eq!(
-                error.message,
+                first,
                 "the edit introduces a violation of OBI-12, a rule the document met, so nothing was written"
             );
-            assert!(error.lines[0].contains("/operations/o/input/$ref"));
+            assert!(findings.starts_with("  tasks.obi.json:"));
+            assert!(findings.contains("/operations/o/input/$ref"));
         }
     }
 }
@@ -667,11 +669,11 @@ fn a_refusal_inside_a_fetched_schema_names_where_it_came_from() {
     let error = guard::check(&before, &change).unwrap_err();
     assert_eq!(error.status.code(), 3);
     let fetched: Vec<_> = error
-        .lines
-        .iter()
+        .message
+        .lines()
         .filter(|line| line.contains("/$defs/Local/$id"))
         .collect();
-    assert!(!fetched.is_empty(), "{:?}", error.lines);
+    assert!(!fetched.is_empty(), "{}", error.message);
     for line in fetched {
         assert!(
             line.starts_with("  in the schema fetched from https://test/collide.json: OBI-13: ")
@@ -680,11 +682,8 @@ fn a_refusal_inside_a_fetched_schema_names_where_it_came_from() {
         );
     }
     assert!(
-        !error
-            .lines
-            .iter()
-            .any(|line| line.contains("/schemas/collide")),
-        "{:?}",
-        error.lines
+        !error.message.contains("/schemas/collide"),
+        "{}",
+        error.message
     );
 }

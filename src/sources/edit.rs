@@ -1,6 +1,4 @@
 use super::*;
-use crate::values::{Outcome, Side};
-use openbindings::{ConformantDocument, Example};
 use std::collections::HashSet;
 
 pub(super) type Fields = Vec<(&'static str, Json)>;
@@ -8,12 +6,15 @@ pub(super) type Change = (String, Option<JsonValue>);
 pub(super) struct Plan {
     pub doc: Document,
     patch: Vec<Json>,
+    /// A source the plan renamed, as its pointers before and after.
+    renamed: Option<(String, String)>,
 }
 impl Plan {
     pub fn new(doc: &Document) -> Self {
         Self {
             doc: doc.clone(),
             patch: Vec::new(),
+            renamed: None,
         }
     }
     pub fn changed(&self) -> bool {
@@ -91,6 +92,7 @@ impl Plan {
             ("from", Json::string(label("sources", old))),
             ("path", Json::string(label("sources", new))),
         ]));
+        self.renamed = Some((label("sources", old), label("sources", new)));
         Ok(())
     }
 }
@@ -122,7 +124,13 @@ pub(super) fn finish(
     let dry = flag(m, "dry-run");
     let path = one(m, "obi");
     if changed {
-        guard(loaded, &plan.doc, io)?;
+        let mut guard = crate::documents::Guard::edit();
+        if let Some((old, new)) = &plan.renamed {
+            guard = guard.renamed(old.clone(), new.clone());
+        }
+        for line in guard.check(loaded, &plan.doc)? {
+            writeln!(io.err(), "{line}")?;
+        }
     }
     if !dry {
         if path == "-" {
@@ -178,120 +186,6 @@ fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bo
             Ok(())
         },
     )
-}
-
-fn guard(loaded: &Loaded, doc: &Document, io: &mut Output) -> Result<()> {
-    let validation = doc.validate().map_err(|e| Error::refuse(e.to_string()))?;
-    let edited = Loaded {
-        name: loaded.name.clone(),
-        text: doc.as_bytes().into(),
-        validation,
-    };
-    let before = loaded.validation.report();
-    let after = edited.validation.report();
-    let shown = findings::shown(&edited);
-    let broken: Vec<_> = after
-        .evidence
-        .iter()
-        .filter(|(rule, e)| {
-            **e == Evidence::Violated && before.evidence.get(**rule) != Some(&Evidence::Violated)
-        })
-        .map(|(rule, _)| *rule)
-        .collect();
-    if !broken.is_empty() {
-        let mut message = format!("the change would violate {}", broken.join(", "));
-        let mut hints = Vec::new();
-        for f in shown.iter().filter(|f| broken.contains(&f.finding.rule)) {
-            message.push_str("\n  ");
-            message.push_str(&f.line(&edited.name));
-            if let Some(h) = &f.hint
-                && !hints.contains(&h.message)
-            {
-                hints.push(h.message.clone());
-            }
-        }
-        return Err(Error {
-            status: Status::Refused,
-            message,
-            hints,
-        });
-    }
-    if before.conclusion == Conformance::Conformant && after.conclusion != Conformance::Conformant {
-        return Err(Error::refuse(
-            "could not establish conformance of the changed document",
-        ));
-    }
-    let known: HashSet<_> = before.findings.iter().map(finding_key).collect();
-    for f in shown
-        .iter()
-        .filter(|f| !known.contains(&finding_key(f.finding)))
-    {
-        writeln!(io.err(), "warning: {}", f.line(&edited.name))?;
-        if let Some(h) = &f.hint {
-            crate::output::diagnostic(&mut io.err(), "hint", &h.message)?;
-        }
-    }
-    if let (Some(a), Some(b)) = (
-        loaded.validation.conformant(),
-        edited.validation.conformant(),
-    ) {
-        example_warnings(&a, &b, io)?;
-    }
-    Ok(())
-}
-fn finding_key(
-    f: &openbindings::Finding,
-) -> (&'static str, &'static str, Option<&openbindings::Pointer>) {
-    (
-        f.rule,
-        f.code,
-        f.location.as_ref().and_then(|p| p.pointer.as_ref()),
-    )
-}
-fn example_warnings(
-    before: &ConformantDocument,
-    after: &ConformantDocument,
-    io: &mut Output,
-) -> Result<()> {
-    for op in after.operations() {
-        let Some(examples) = op.examples() else {
-            continue;
-        };
-        let Some(old) = before.operation(op.key()) else {
-            continue;
-        };
-        for (name, get, side) in [
-            (
-                "input",
-                Example::input as fn(&Example) -> _,
-                Side::input as fn(&openbindings::Operation) -> Side,
-            ),
-            ("output", Example::output, Side::output),
-        ] {
-            let new_side = side(&op);
-            let old_side = side(&old);
-            for example in &examples {
-                let Some(value) = get(example) else { continue };
-                let Some(previous) = old.example(example.key()).and_then(|e| get(&e)) else {
-                    continue;
-                };
-                if let Outcome::Fails(problems) = new_side.check(&value, after)
-                    && matches!(old_side.check(&previous, before), Outcome::Satisfies)
-                {
-                    for p in problems {
-                        writeln!(
-                            io.err(),
-                            "warning: {} example {} {name}: {}",
-                            text::visible(op.key()),
-                            text::visible(example.key()),
-                            p.message
-                        )?;
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn simple(
