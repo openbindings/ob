@@ -134,7 +134,26 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
     let cmd = ["diff", "tasks.obi.json", "tasks-next.obi.json"];
     let out = f.run(&cmd, 0);
     assert_eq!(stdout(&out), include_str!("fixtures/compare/j10.txt"));
-    assert!(out.stderr.is_empty());
+    // An operation changed, so diff points to the check for callers (the
+    // compare user test); the J10 transcript gains this line.
+    let hint =
+        "hint: ob compat tasks-next.obi.json tasks.obi.json checks whether this breaks callers\n";
+    assert_eq!(stderr(&out), hint);
+    assert_eq!(
+        stderr(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0)),
+        hint
+    );
+    let out = f.stdin(&["diff", "-", "tasks-next.obi.json"], TASKS, 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat tasks-next.obi.json <before> checks whether this breaks callers\n"
+    );
+    let mut relabelled: Value = serde_json::from_str(TASKS).unwrap();
+    relabelled["version"] = json!("1.4.1");
+    relabelled["operations"]["listTasks"]["tags"] = json!(["read"]);
+    f.json("relabelled.obi.json", relabelled);
+    let out = f.run(&["diff", "tasks.obi.json", "relabelled.obi.json"], 0);
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
     let out = f.run(&[&cmd[..], &["--patch", "--exit-code"]].concat(), 1);
     let ops = report(&out);
     let mut replay: Value = serde_json::from_str(TASKS).unwrap();

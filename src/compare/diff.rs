@@ -24,7 +24,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     if args.get_flag("patch") {
         report::write(guarded(&changes))?;
     } else {
-        list(args, &left, &right, entries(changes))?;
+        let changes = entries(changes);
+        list(args, &left, &right, &changes)?;
+        compat_hint(before, after, &changes)?;
     }
     Ok(if args.get_flag("exit-code") && differs {
         Status::No
@@ -37,9 +39,9 @@ fn list(
     args: &ArgMatches,
     left: &obi::Loaded,
     right: &obi::Loaded,
-    changes: Vec<Change>,
+    changes: &[Change],
 ) -> io::Result<()> {
-    let unreadable = draft_shapes(left, right, &changes);
+    let unreadable = draft_shapes(left, right, changes);
     if arg(args, "format") == "json" {
         let mut fields = vec![
             ("formatVersion", Json::Number(1)),
@@ -58,7 +60,7 @@ fn list(
         }
         return report::write(Json::Object(fields));
     }
-    show(&changes)?;
+    show(changes)?;
     let mut out = io::stdout().lock();
     for shape in unreadable {
         writeln!(
@@ -71,6 +73,42 @@ fn list(
         )?;
     }
     Ok(())
+}
+
+/// Whether a change reaches what compat checks: an operation's names or
+/// schemas, the operation itself, or a named schema.
+fn reaches_callers(c: &Change) -> bool {
+    match c.part {
+        _ if c.change == "reordered" => false,
+        "schema" => true,
+        "operation" => matches!(
+            c.pointer.split('/').nth(3),
+            None | Some("input" | "output" | "aliases")
+        ),
+        _ => false,
+    }
+}
+
+/// diff reports differences, not whether they matter to callers. When one
+/// may, point to the check that answers that.
+fn compat_hint(before: &str, after: &str, changes: &[Change]) -> io::Result<()> {
+    if !changes.iter().any(reaches_callers) {
+        return Ok(());
+    }
+    // Standard input cannot be read twice: name what to supply instead.
+    let operand = |argument: &str, placeholder: &str| {
+        if argument == "-" {
+            placeholder.to_owned()
+        } else {
+            text::document_argument(argument).into_owned()
+        }
+    };
+    writeln!(
+        io::stderr().lock(),
+        "hint: ob compat {} {} checks whether this breaks callers",
+        operand(after, "<after>"),
+        operand(before, "<before>")
+    )
 }
 
 /// A map added or removed whole is one patch operation, but the listing
