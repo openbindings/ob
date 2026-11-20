@@ -41,8 +41,9 @@ fn fixture_cli() {
     assert!(sources::handles(id));
     let mut output = sources::Output::default();
     let status = sources::execute(id, m, &kinds::registry(), &mut output);
-    std::io::stderr().write_all(&output.err).unwrap();
-    std::io::stdout().write_all(&output.out).unwrap();
+    output
+        .emit(&mut std::io::stdout().lock(), &mut std::io::stderr().lock())
+        .unwrap();
     std::process::exit(status.code() as i32)
 }
 
@@ -133,6 +134,36 @@ impl Session {
     fn put_result(&self, report: Value, additions: Value) {
         let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"report":report,"additions":additions}}}},"bindings":{"b":{"source":"s","operation":"op"}}});
         self.put("doc", &doc.to_string());
+    }
+    /// Standard output and standard error in the one order a terminal shows.
+    fn merged(&self, args: &[&str]) -> String {
+        let argv: Vec<_> = ["ob", "source"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let file = fs::File::create(self.path("merged")).unwrap();
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "source_cases::fixture_cli",
+                "--nocapture",
+                "--quiet",
+            ])
+            .env(
+                "OB_SOURCE_FIXTURE_ARGS",
+                serde_json::to_string(&argv).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .current_dir(self.dir.path())
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let raw = self.text("merged");
+        raw.strip_prefix("\nrunning 1 test\n")
+            .unwrap_or(&raw)
+            .into()
     }
 }
 #[test]
@@ -1109,4 +1140,25 @@ fn document_urls_and_discovery_use_distinct_statuses() {
             assert_eq!(r.json()["sources"], json!([]));
         }
     }
+}
+
+// Review findings M1 to M4 and m1 to m7 (rv-sources/REPORT.md).
+
+#[test]
+fn output_reaches_a_terminal_in_the_order_written() {
+    let s = Session::new();
+    s.put("tasks.obi.json", SAMPLE);
+    let merged = s.merged(&["pull", "tasks.obi.json", "--check"]);
+    assert_eq!(
+        merged,
+        format!(
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nhint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
+        )
+    );
+    s.put("draft.obi.json", DRAFT);
+    let merged = s.merged(&["list", "draft.obi.json"]);
+    assert!(
+        merged.starts_with("warning: draft.obi.json is non-conformant"),
+        "{merged}"
+    );
 }

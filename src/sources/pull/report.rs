@@ -29,7 +29,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         }
         if let Some((reason, e)) = &row.skipped {
             if !json_mode {
-                let output = if check { &mut io.out } else { &mut io.err };
+                let mut output = if check { io.out() } else { io.err() };
                 writeln!(
                     output,
                     "{:<width$}   {}   skipped: {}",
@@ -40,7 +40,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
                 )?;
             } else {
                 writeln!(
-                    io.err,
+                    io.err(),
                     "warning: {} skipped: {}",
                     text::visible(&row.key),
                     e.message
@@ -48,14 +48,14 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
             }
             for hint in &e.hints {
                 if *reason == "context-required" {
-                    writeln!(io.err, "hint: {hint}")?;
+                    writeln!(io.err(), "hint: {hint}")?;
                 }
             }
         }
         if let Some(p) = &row.pulled {
             if !json_mode {
-                let output = if check { &mut io.out } else { &mut io.err };
-                render_one(output, row, p, m, width)?;
+                let mut output = if check { io.out() } else { io.err() };
+                render_one(&mut output, row, p, m, width)?;
             }
             warnings(io, row, p, m)?;
             if check && (!p.proposals.is_empty() || p.report.added().len() > 0) {
@@ -64,12 +64,12 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         }
     }
     if rows.is_empty() && !json_mode {
-        let out = if check { &mut io.out } else { &mut io.err };
+        let mut out = if check { io.out() } else { io.err() };
         writeln!(out, "no sources to pull")?;
     }
     if check && !hint_keys.is_empty() {
         writeln!(
-            io.err,
+            io.err(),
             "hint: ob source pull {} {} applies the additions; --apply applies the proposals",
             text::shell(one(m, "obi")),
             hint_keys.join(" ")
@@ -124,7 +124,7 @@ fn completeness(p: &Pulled) -> String {
     )
 }
 fn render_one(
-    out: &mut Vec<u8>,
+    out: &mut impl Write,
     row: &Row,
     p: &Pulled,
     m: &ArgMatches,
@@ -237,10 +237,10 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
         .map(|(n, word)| edit::count(n, word))
         .collect()
 }
-fn line(out: &mut Vec<u8>, status: &str, detail: &str) -> Result<()> {
+fn line(out: &mut impl Write, status: &str, detail: &str) -> Result<()> {
     Ok(writeln!(out, "  {status:<12}{}", text::visible(detail))?)
 }
-fn existing_line(out: &mut Vec<u8>, p: &Pulled, e: &ExistingEntry, dry: bool) -> Result<()> {
+fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool) -> Result<()> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
     if p.applied.contains(&label) {
@@ -292,7 +292,7 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
             .map(|r| format!(" ({})", word(r)))
             .unwrap_or_default();
         writeln!(
-            io.err,
+            io.err(),
             "warning: {}: {}{}: {}{}",
             text::visible(&row.key),
             loss.status().as_str(),
@@ -304,7 +304,7 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
     for a in p.report.added() {
         for loss in a.lossy().into_iter().flatten() {
             writeln!(
-                io.err,
+                io.err(),
                 "warning: {}: {}: {} ({})",
                 text::visible(&row.key),
                 text::visible(&word(a.binding())),
@@ -316,7 +316,7 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
     for item in &p.proposals {
         if !item.contested.is_empty() {
             writeln!(
-                io.err,
+                io.err(),
                 "warning: {} is contested by {}; pull one source with --apply={}",
                 item.label,
                 item.contested
@@ -344,7 +344,7 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
                     effects.push(format!("{} consumes", a.dependencies.join(", ")));
                 }
                 writeln!(
-                    io.err,
+                    io.err(),
                     "warning: the proposal for {} {verb} {}'s {}, which {}; check that it still does",
                     item.label,
                     a.operation,
@@ -353,9 +353,10 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
                 )?;
             } else if item.breaking && many(m, "apply").contains(&"") {
                 writeln!(
-                    io.err,
+                    io.err(),
                     "hint: --apply={} applies this breaking change to {}",
-                    item.label, a.operation
+                    item.label,
+                    a.operation
                 )?;
             }
         }

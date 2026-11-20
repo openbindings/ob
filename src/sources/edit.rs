@@ -128,7 +128,7 @@ pub(super) fn finish(
     }
     if !dry {
         if path == "-" {
-            io.out.extend_from_slice(plan.doc.as_bytes());
+            io.out().write_all(plan.doc.as_bytes())?;
         } else if changed || !result.stored.is_empty() {
             let old = loaded
                 .validation
@@ -143,7 +143,7 @@ pub(super) fn finish(
             }
         }
         if !result.summary.is_empty() {
-            crate::output::summary(&mut io.err, result.summary)?;
+            crate::output::summary(&mut io.err(), result.summary)?;
         }
     }
     if one(m, "format") == "json" {
@@ -154,14 +154,14 @@ pub(super) fn finish(
             Json::Array(plan.patch),
             result.fields,
         );
-        json::write(&mut io.out, &report)?;
+        json::write(&mut io.out(), &report)?;
     } else if dry && changed {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let new = std::str::from_utf8(plan.doc.as_bytes())
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let name = text::visible(obi::name(path));
-        crate::storage::diff_to(&mut io.out, &name, old, new)?;
+        crate::storage::diff_to(&mut io.out(), &name, old, new)?;
     }
     Ok(())
 }
@@ -228,9 +228,9 @@ fn guard(loaded: &Loaded, doc: &Document, io: &mut Output) -> Result<()> {
         .iter()
         .filter(|f| !known.contains(&finding_key(f.finding)))
     {
-        writeln!(io.err, "warning: {}", f.line(&edited.name))?;
+        writeln!(io.err(), "warning: {}", f.line(&edited.name))?;
         if let Some(h) = &f.hint {
-            crate::output::diagnostic(&mut io.err, "hint", &h.message)?;
+            crate::output::diagnostic(&mut io.err(), "hint", &h.message)?;
         }
     }
     if let (Some(a), Some(b)) = (
@@ -282,7 +282,7 @@ fn example_warnings(
                 {
                     for p in problems {
                         writeln!(
-                            io.err,
+                            io.err(),
                             "warning: {} example {} {name}: {}",
                             text::visible(op.key()),
                             text::visible(example.key()),

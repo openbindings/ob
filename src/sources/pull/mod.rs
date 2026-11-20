@@ -121,7 +121,7 @@ pub(super) fn run(
     if flag(m, "check") {
         if one(m, "format") == "json" {
             json::write(
-                &mut io.out,
+                &mut io.out(),
                 &Json::Object(vec![
                     ("formatVersion", Json::Number(1)),
                     ("document", Json::string(one(m, "obi"))),
@@ -135,8 +135,7 @@ pub(super) fn run(
         result.fields.push(("sources", fields));
         edit::finish(loaded, m, plan, result, io)?;
     }
-    io.out.extend(rendered.out);
-    io.err.extend(rendered.err);
+    io.append(rendered);
     Ok(status)
 }
 fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>> {
@@ -224,7 +223,7 @@ fn orphan_hints(
     };
     for op in orphans {
         writeln!(
-            output.err,
+            output.err(),
             "hint: {op} {verb} no bindings left; ob operation remove {} {op} removes it",
             text::shell(one(m, "obi"))
         )?;

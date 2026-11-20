@@ -73,7 +73,11 @@ pub(super) fn list(
         if json_mode {
             write_list(io, unreadable(map, "/sources", doc, None))?;
         } else {
-            writeln!(io.out, "sources   {}", diagnostic(map, "/sources", doc, m))?;
+            writeln!(
+                io.out(),
+                "sources   {}",
+                diagnostic(map, "/sources", doc, m)
+            )?;
         }
         return Ok(Status::Done);
     }
@@ -149,14 +153,14 @@ pub(super) fn list(
 }
 fn write_list(io: &mut Output, list: Json) -> Result<()> {
     Ok(json::write(
-        &mut io.out,
+        &mut io.out(),
         &Json::Object(vec![("formatVersion", Json::Number(1)), ("sources", list)]),
     )?)
 }
 fn table(io: &mut Output, rows: &[[String; 5]]) -> Result<()> {
     let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
     for row in rows {
-        writeln!(io.out, "{}", crate::output::row(row, &widths))?;
+        writeln!(io.out(), "{}", crate::output::row(row, &widths))?;
     }
     Ok(())
 }
@@ -183,25 +187,25 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
                     .take_while(|b| matches!(b, b' ' | b'\t'))
                     .count()
             };
-            writeln!(io.out, "{}", &line[cut..])?;
+            writeln!(io.out(), "{}", &line[cut..])?;
         }
         return Ok(Status::Done);
     }
     if malformed(source) {
         writeln!(
-            io.out,
+            io.out(),
             "{}   {}",
             text::visible(key),
             diagnostic(source, &label("sources", key), doc, m)
         )?;
         return Ok(Status::Done);
     }
-    writeln!(io.out, "{}", text::visible(key))?;
+    writeln!(io.out(), "{}", text::visible(key))?;
     if let Some(desc) = source.get("description").and_then(JsonRef::as_str) {
-        writeln!(io.out, "{}", text::visible(desc))?;
+        writeln!(io.out(), "{}", text::visible(desc))?;
     }
     writeln!(
-        io.out,
+        io.out(),
         "\nKind       {}",
         text::visible(
             source
@@ -211,7 +215,7 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         )
     )?;
     if let Some(data) = source.get("data") {
-        writeln!(io.out, "Data       {}", compact(data.text()))?;
+        writeln!(io.out(), "Data       {}", compact(data.text()))?;
     }
     let bindings = names(doc, "bindings", "source", key)
         .into_iter()
@@ -219,7 +223,7 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         .collect::<Vec<_>>()
         .join(", ");
     writeln!(
-        io.out,
+        io.out(),
         "Bindings   {}",
         if bindings.is_empty() { "-" } else { &bindings }
     )?;
