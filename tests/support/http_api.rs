@@ -30,12 +30,15 @@ impl Seen {
     }
 }
 
+/// A document served at /custom: its content type and bytes.
+type Served = Arc<Mutex<Option<(&'static str, Vec<u8>)>>>;
+
 pub struct Api {
     pub main: u16,
     pub other: u16,
     moved: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<Seen>>>,
-    document: Arc<Mutex<Option<(&'static str, Vec<u8>)>>>,
+    document: Served,
 }
 
 impl Api {
@@ -94,7 +97,7 @@ struct Ctx {
     other: u16,
     moved: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<Seen>>>,
-    document: Arc<Mutex<Option<(&'static str, Vec<u8>)>>>,
+    document: Served,
 }
 
 pub fn document(server: &str) -> Value {
