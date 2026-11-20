@@ -1445,27 +1445,26 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
         1,
         "0\n1\n",
-        "using binding b\nerror: input value 3 fails the input schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: input 3 fails the input schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);
     assert_eq!(
         syntax.err,
-        "using binding b\nerror: input value 3 from standard input is not JSON (expected a quoted object member name at byte 5); ob cancelled the call (ERR_CANCELLED)\n"
+        "using binding b\nerror: value 3 in standard input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
     );
     assert!(
         syntax
             .out
             .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
     );
+    // A file's syntax is checked before the call opens: nothing is sent.
     fs::write(d.path("values"), "1\n[2,,3]").unwrap();
-    let file = echo(&["--input", "@values"], "");
-    assert_eq!(file.code, 1);
-    assert!(
-        file.err
-            .starts_with("using binding b\nerror: input value 2 from values is not JSON (")
+    echo(&["--input", "@values"], "").exact(
+        2,
+        "",
+        "error: value 2 in values is not JSON: expected a JSON value at byte 5; nothing was sent\n",
     );
-    assert!(file.err.contains(" at byte 5); ob cancelled the call"));
     d.echo(
         "invalid-output",
         "fixture.echo",
@@ -1474,7 +1473,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&[], "").exact(
         1,
         "1\n",
-        "using binding b\nerror: output value 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
 }
 /// A binding's failure names the binding and relays the kind's message after
@@ -1516,6 +1515,55 @@ fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
     );
     d.echo("preflight-refused", "fixture.echo", "");
     call(&["--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
+}
+/// Values are numbered one way, "input N" among every value written to the
+/// call, as validate numbers them; an argument ob cannot read is named as
+/// given, and a file ob cannot read stops the call before anything is sent.
+#[test]
+fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    fs::write(d.path("two.json"), "1 2\n").unwrap();
+    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n";
+    echo(&["--input", "@two.json", "--input", r#""x""#], "").exact(
+        3,
+        "",
+        &format!("error: input 3 fails {late}"),
+    );
+    // After standard input the value's place is not known yet.
+    echo(&["--input", "-", "--input", r#""x""#], "1").exact(
+        3,
+        "",
+        &format!("error: --input 2 fails {late}"),
+    );
+    echo(&["--input", r#"{"x":"#], "").exact(
+        2,
+        "",
+        "error: --input 1 is not JSON: expected a JSON value at byte 5\n",
+    );
+    echo(&["--input", "@nope.json"], "").exact(
+        2,
+        "",
+        "error: --input file nope.json does not exist\n",
+    );
+    fs::write(d.path("bad.json"), "1 {\"x\":}").unwrap();
+    echo(&["--input", "1", "--input", "@bad.json"], "").exact(
+        2,
+        "",
+        "error: value 2 in bad.json is not JSON: expected a JSON value at byte 7; nothing was sent\n",
+    );
+    fs::write(d.path("glued.json"), "[1][2]").unwrap();
+    echo(&["--input", "@glued.json"], "").exact(
+        2,
+        "",
+        "error: value 2 in glued.json needs whitespace before it, at byte 3; nothing was sent\n",
+    );
+    echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
 }
 /// A name that identifies no operation and is close to none: the names
 /// there are what can be called, so the error lists them.

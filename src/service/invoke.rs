@@ -263,7 +263,7 @@ async fn execute(
                 "the selected kind cannot invoke",
             )
         })?;
-    let mut inputs = input::prepare(&opts.inputs, &op)?;
+    let mut inputs = input::prepare(&opts.inputs, &op).await?;
     let call = Call {
         opts,
         binding,
@@ -772,7 +772,8 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     control.cancel();
                     error.status = 1;
                     error.code = "ERR_CANCELLED".into();
-                    error.message.push_str("; ob cancelled the call");
+                    error.message
+                        .push_str("; ob cancelled the call, which may have taken effect");
                     error
                 })?;
                 done = true;
@@ -843,7 +844,7 @@ fn invalid_value(
         1,
         e.code(),
         format!(
-            "{side} value {n} {problem} the {side} schema of {}; the call may have taken effect",
+            "{side} {n} {problem} the {side} schema of {}; the call may have taken effect",
             text::visible(op.key())
         ),
     );
