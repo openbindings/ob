@@ -80,11 +80,32 @@ impl<'a> Parts<'a> {
                 }
             }
         }
+        // A relation names an operation by its key, or, in a draft that breaks
+        // OBI-06 or OBI-08, by an alias: a name identifies the operation when it
+        // equals either (§5.1). A key wins over another operation's alias.
+        let operations: Vec<_> = members(doc.value().get("operations")).collect();
+        let keys: HashSet<&str> = operations.iter().map(|(k, _)| *k).collect();
+        let mut aliases = HashMap::<&str, Vec<&str>>::new();
+        for &(key, op) in &operations {
+            for alias in strings(op, "aliases") {
+                let named = aliases.entry(alias).or_default();
+                if named.last() != Some(&key) {
+                    named.push(key);
+                }
+            }
+        }
         let index = |map| {
             let mut index = HashMap::<&str, Vec<&str>>::new();
             for (key, entry) in members(doc.value().get(map)) {
-                if let Some(op) = field(entry, "operation") {
-                    index.entry(op).or_default().push(key);
+                let Some(name) = field(entry, "operation") else {
+                    continue;
+                };
+                if keys.contains(name) {
+                    index.entry(name).or_default().push(key);
+                } else {
+                    for op in aliases.get(name).into_iter().flatten() {
+                        index.entry(*op).or_default().push(key);
+                    }
                 }
             }
             index
@@ -105,6 +126,8 @@ impl<'a> Parts<'a> {
     pub fn entries(&self, map: &str) -> impl Iterator<Item = (&'a str, JsonRef<'a>)> {
         members(self.root().get(map))
     }
+    /// The bindings or dependencies that name the operation `key`, by its key
+    /// or by one of its aliases, in document order.
     pub fn related(&self, map: &str, key: &str) -> &[&'a str] {
         let index = if map == "bindings" {
             &self.bindings

@@ -970,3 +970,84 @@ fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
         stdout(&out)
     );
 }
+
+// Relations that name an operation by an alias, in a draft that breaks OBI-06
+// or OBI-08, name it as surely as its key does (§5.1).
+const ALIAS_NAMED: &str = r#"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "send": { "aliases": ["notifications.send"] },
+    "other": {}
+  },
+  "sources": { "s": { "kind": "k@1" } },
+  "bindings": {
+    "send.s": { "operation": "notifications.send", "source": "s" }
+  },
+  "dependencies": { "notifier": { "operation": "notifications.send" } }
+}
+"#;
+
+#[test]
+fn remove_refuses_while_relations_name_the_operation_by_an_alias() {
+    let w = Work::new();
+    w.write("d.obi.json", ALIAS_NAMED);
+    let out = w.run(&["operation", "remove", "d.obi.json", "send"]);
+    status(&out, 3);
+    let err = stderr(&out);
+    assert!(err.contains("send.s") && err.contains("notifier"), "{err}");
+    assert_eq!(w.read("d.obi.json"), ALIAS_NAMED);
+}
+
+#[test]
+fn cascade_removes_relations_that_name_the_operation_by_an_alias() {
+    let w = Work::new();
+    w.write("d.obi.json", ALIAS_NAMED);
+    let out = w.run(&["operation", "remove", "d.obi.json", "send", "--cascade"]);
+    status(&out, 0);
+    let next: Value = serde_json::from_str(&w.read("d.obi.json")).unwrap();
+    assert!(
+        next["bindings"].get("send.s").is_none(),
+        "dangling binding left"
+    );
+    assert!(
+        next["dependencies"].get("notifier").is_none(),
+        "dangling dependency left"
+    );
+}
+
+#[test]
+fn lists_and_show_count_relations_that_name_an_operation_by_an_alias() {
+    let w = Work::new();
+    w.write("d.obi.json", ALIAS_NAMED);
+    let list = report(&w.run(&["operation", "list", "d.obi.json", "-F", "json"]));
+    assert_eq!(list["operations"][0]["bindings"], json!(["send.s"]));
+    assert_eq!(list["operations"][0]["dependencies"], json!(["notifier"]));
+    assert_eq!(list["operations"][1]["bindings"], json!([]));
+    let show = w.run(&["operation", "show", "d.obi.json", "send"]);
+    status(&show, 0);
+    assert!(stdout(&show).contains("send.s") && stdout(&show).contains("notifier"));
+    for name in ["send", "notifications.send"] {
+        let bindings = report(&w.run(&[
+            "binding",
+            "list",
+            "d.obi.json",
+            "--operation",
+            name,
+            "-F",
+            "json",
+        ]));
+        assert_eq!(bindings["bindings"][0]["key"], "send.s", "{name}");
+    }
+    // A rename leaves them naming the operation by the alias, which still
+    // identifies it; a plain rename only renames.
+    let out = w.run(&["operation", "rename", "d.obi.json", "send", "post"]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out).lines().last(),
+        Some("renamed operation send to post")
+    );
+    assert_eq!(
+        w.read("d.obi.json"),
+        ALIAS_NAMED.replacen("\"send\"", "\"post\"", 1)
+    );
+}

@@ -48,12 +48,13 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         }
         return Ok(());
     }
+    let related: Option<std::collections::HashSet<&str>> = filter
+        .as_deref()
+        .map(|op| parts.related(map, op).iter().copied().collect());
     let entries = || {
-        parts.entries(map).filter(|(_, v)| {
-            filter
-                .as_deref()
-                .is_none_or(|op| field(*v, "operation") == Some(op))
-        })
+        parts
+            .entries(map)
+            .filter(|(key, _)| related.as_ref().is_none_or(|keys| keys.contains(key)))
     };
     if json {
         return Ok(json::write_list(

@@ -180,16 +180,22 @@ fn update_relations(
 ) -> Result<Vec<String>> {
     let mut counts = Vec::new();
     for (map, noun) in [("bindings", "binding"), ("dependencies", "dependency")] {
-        let keys = parts.related(map, old);
-        if !keys.is_empty() {
-            counts.push(count(keys.len(), noun));
-        }
-        for key in keys {
+        // One that names the operation by an alias still does after the rename.
+        let mut named = Vec::new();
+        for key in parts.related(map, old) {
             let at = format!("{}/operation", path(&format!("/{map}"), key));
             let v = parts
                 .root()
                 .at(&at)
                 .ok_or_else(|| Error::refused("cannot locate an operation field"))?;
+            if v.as_str() == Some(old) {
+                named.push((at, v));
+            }
+        }
+        if !named.is_empty() {
+            counts.push(count(named.len(), noun));
+        }
+        for (at, v) in named {
             splices.replace(v, json::quoted(new))?;
             change.record("replace", &at, Some(Json::string(new)));
             updated.push(at);
