@@ -1,9 +1,11 @@
 example.openapi@1 (built in)
-An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the
-document becomes an operation; its request body and parameters become the
-input, its declared responses the output; the binding's data points at the
-path item and method. An embedded document is the source: nothing is
-re-fetched for it. Specification: https://openbindings.com/kinds/openapi-3.1
+An OpenAPI 3.1 document and the HTTP API it describes, supported here as a
+preview: how its operations take input, report error responses and use
+credentials may change. Each operation in the document becomes an operation;
+its request body and parameters become the input, its declared responses the
+output; the binding's data points at the path item and method. An embedded
+document is the source: nothing is re-fetched for it.
+Specification: https://openbindings.com/kinds/openapi-3.1
 
 Supports   check, pull, invoke
 Check      fetches the OpenAPI document when asked to embed it, or confirms

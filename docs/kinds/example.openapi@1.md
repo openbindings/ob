@@ -1,5 +1,7 @@
 # example.openapi@1
 
+**Preview.** This kind is built into ob as a preview: how its operations take input, report declared error responses and use credentials may change in a later ob. Its descriptor's description says so, so `ob kind describe` shows it.
+
 This kind realizes an OpenBindings binding as one HTTP operation described by an OpenAPI 3.1 document in JSON or YAML. Its identifier is the exact string `example.openapi@1`. Case, punctuation and version-like segments are significant. There is no lookup at the identifier or at the specification link printed in J27. The machine-readable source and binding schemas and the execution disclosures are in [descriptor.json](../../src/kinds/openapi/descriptor.json).
 
 ## 1. Source data and check

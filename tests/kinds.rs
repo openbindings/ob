@@ -188,6 +188,30 @@ fn parser_and_help_cover_the_published_surface() {
     );
 }
 
+#[test]
+fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
+    let description = out(&["kind", "describe", KIND]);
+    assert!(description.starts_with(
+        "example.openapi@1 (built in)\nAn OpenAPI 3.1 document and the HTTP API it describes, supported here as a\npreview:"
+    ));
+    let report: Value =
+        serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    assert!(
+        report["description"]
+            .as_str()
+            .unwrap()
+            .contains("supported here as a preview")
+    );
+    // A definite no carries its fact in JSON too, as validate's does.
+    let result = ob(&["kind", "describe", "example.grpc@1", "-F", "json"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": []\n}\n"
+    );
+    assert_eq!(result.stderr, b"error: nothing supports example.grpc@1\n");
+}
+
 #[tokio::test]
 async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     let registry = kinds::registry();
