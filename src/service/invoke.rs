@@ -239,9 +239,19 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         if all.iter().any(|b| b.key() == name) {
             continue;
         }
-        let foreign = op.document().binding(name).is_some();
+        if let Some(other) = op.document().binding(name) {
+            return Error::new(
+                3,
+                code,
+                format!(
+                    "{} is a binding of {}, not of {key}",
+                    text::visible(name),
+                    text::visible(other.operation_key())
+                ),
+            );
+        }
         let mut err = Error::new(
-            if foreign { 3 } else { 2 },
+            2,
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
@@ -485,6 +495,13 @@ impl Call<'_> {
             return Ok(None);
         }
     }
+    /// The object --context gave this call, when it gave one.
+    fn one_call(&self) -> Option<String> {
+        self.opts.context.map(|arg| match arg.strip_prefix('@') {
+            Some(path) => format!("the object in {}", text::shell(path)),
+            None => "the object given on standard input".into(),
+        })
+    }
     fn preflight_note(&self, provided: bool) -> Result<()> {
         let source = text::visible(self.binding.source_key());
         let reason = if provided {
@@ -505,6 +522,9 @@ impl Call<'_> {
                 "configure context for delegate {} and source {source}",
                 text::visible(id)
             ),
+            _ if let Some(given) = self.one_call() => {
+                format!("the schema above describes the object to supply; correct {given}")
+            }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ => format!(
                 "supply it with ob context set {} {} - (an object the schema above describes), or for one call with --context @FILE",
@@ -537,14 +557,14 @@ impl Call<'_> {
             ),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
-                let supply = if self.opts.doc == "-" {
-                    "give --context @FILE for this call".into()
-                } else {
-                    format!(
+                let supply = match self.one_call() {
+                    Some(given) => format!("correct {given}"),
+                    None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+                    None => format!(
                         "ob context set {} {} - stores it",
                         text::shell(self.opts.doc),
                         text::shell(self.binding.source_key())
-                    )
+                    ),
                 };
                 (
                     if provided {

@@ -1449,3 +1449,71 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
         "warning: --context is not sent to delegate d_91c2, which acquires its own context\n",
     );
 }
+#[test]
+fn service_errors_say_where_the_problem_is_and_what_to_do() {
+    let d = Dir::new();
+    d.run(
+        &[
+            "fetch",
+            "https://api.example.com",
+            "-o",
+            "nodir/tasks.obi.json",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: cannot write nodir/tasks.obi.json: no such file\n",
+    );
+    let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
+    set("missing.json", "httpApi").exact(2, "", "error: cannot read missing.json: no such file\n");
+    set("tasks.obi.json", "htpApi").exact(
+        2,
+        "",
+        "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
+    );
+    set("tasks.obi.json", "billing").exact(
+        2,
+        "",
+        "error: no source named \"billing\" in tasks.obi.json\nhint: ob source add tasks.obi.json billing --context @FILE\n",
+    );
+    d.run(&["context", "show", "tasks.obi.json", "billing"], "")
+        .exact(
+            2,
+            "",
+            "error: no source named \"billing\" in tasks.obi.json\n",
+        );
+    d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
+        3,
+        "",
+        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\n",
+    );
+    fs::write(d.path("ci-context.json"), r#"{"other":"fixture"}"#).unwrap();
+    d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(
+        3,
+        "",
+        "error: listTasks.http needs different context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; correct the object in ci-context.json\n",
+    );
+    let preflight = d.invoke(&["listTasks", "--context", "@ci-context.json", "--preflight"]);
+    assert_eq!(preflight.code, 3);
+    assert_eq!(
+        preflight.err,
+        "listTasks.http needs different context for httpApi\nhint: the schema above describes the object to supply; correct the object in ci-context.json\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        d.store();
+        let store = d.path("config/contexts");
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = store.to_str().unwrap();
+        d.invoke(&["listTasks"]).exact(
+            2,
+            "",
+            &format!("error: {shown} is open to other users; the context store must allow only its owner\nhint: chmod 700 {shown}\n"),
+        );
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        d.invoke(&["listTasks"]).exact(0, LIST, "");
+    }
+}

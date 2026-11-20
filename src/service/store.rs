@@ -155,7 +155,7 @@ impl Store {
         if !create && !self.dir.try_exists()? {
             return Ok(None);
         }
-        check_private(&fs::symlink_metadata(&self.dir)?, true)?;
+        check_private(&fs::symlink_metadata(&self.dir)?, &self.dir, true)?;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&self.dir))?;
         let mut options = OpenOptions::new();
@@ -173,7 +173,7 @@ impl Store {
         let file = options.open(&lock)?;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&lock))?;
-        check_private(&file.metadata()?, false)?;
+        check_private(&file.metadata()?, &lock, false)?;
         file.lock()?;
         Ok(Some(file))
     }
@@ -197,7 +197,7 @@ impl Store {
             Err(e) => return Err(e.into()),
         };
         let meta = file.metadata()?;
-        check_private(&meta, false)?;
+        check_private(&meta, &path, false)?;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&path))?;
         // A source entry can occupy one full admitted document, and context
@@ -444,7 +444,7 @@ fn private_dir(dir: &Path) -> Result<()> {
     builder.create(dir)?;
     #[cfg(windows)]
     {
-        check_private(&fs::symlink_metadata(dir)?, true)?;
+        check_private(&fs::symlink_metadata(dir)?, dir, true)?;
         windows::private(&wide_path(dir))?;
     }
     Ok(())
@@ -459,7 +459,12 @@ fn no_reparse(options: &mut OpenOptions) {
     use std::os::windows::fs::OpenOptionsExt;
     options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
 }
-fn check_private(meta: &fs::Metadata, dir: bool) -> Result<()> {
+/// The store holds secrets: each part must be what it should be, and the
+/// user's alone. A refusal names the part and how to repair it.
+fn check_private(meta: &fs::Metadata, path: &Path, dir: bool) -> Result<()> {
+    let shown = text::visible(&path.to_string_lossy()).into_owned();
+    let what = if dir { "a directory" } else { "a regular file" };
+    let invalid = || Error::usage(format!("the context store expects {shown} to be {what}"));
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -467,19 +472,29 @@ fn check_private(meta: &fs::Metadata, dir: bool) -> Result<()> {
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
             != 0
         {
-            return Err(Error::usage("invalid context store path"));
+            return Err(invalid());
         }
     }
     if (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
-        return Err(Error::usage("invalid context store path"));
+        return Err(invalid());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(Error::usage(
-                "context store permissions must allow only its owner",
-            ));
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err(Error::usage(format!(
+                "{shown} belongs to another user; the context store must belong to the user running ob"
+            )));
+        }
+        if meta.mode() & 0o077 != 0 {
+            let mode = if dir { "700" } else { "600" };
+            return Err(Error::usage(format!(
+                "{shown} is open to other users; the context store must allow only its owner"
+            ))
+            .hint(format!(
+                "chmod {mode} {}",
+                text::shell(&path.to_string_lossy())
+            )));
         }
     }
     Ok(())

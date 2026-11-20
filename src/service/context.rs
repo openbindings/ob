@@ -31,20 +31,16 @@ fn read_context(arg: &str) -> Result<Context> {
     }
     parse(&data)
 }
-fn key(doc: &str, source: &str) -> Result<Key> {
+/// The entry stored context belongs to. Setting context for a source the
+/// document does not have yet points to ob source add, which takes it for
+/// the source it adds; a likely misspelling gets only its correction.
+fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
     document_name(doc)?;
-    let hint = || {
-        format!(
-            "ob source add {} {} --context @FILE",
-            text::shell(doc),
-            text::shell(source)
-        )
-    };
     let loaded = load(doc).map_err(|mut e| {
         if e.status != 3 {
             e.status = 2;
         }
-        e.hint(hint())
+        e
     })?;
     let valid_json = loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met);
     let root = loaded
@@ -56,7 +52,10 @@ fn key(doc: &str, source: &str) -> Result<Key> {
                 "cannot read a source entry from {}",
                 text::visible(doc)
             ))
-            .hint(hint())
+            .hint(format!(
+                "ob validate {} lists the findings",
+                text::shell(doc)
+            ))
         })?;
     let sources = root.value().get("sources");
     let entry = sources.and_then(|s| s.get(source)).ok_or_else(|| {
@@ -73,8 +72,14 @@ fn key(doc: &str, source: &str) -> Result<Key> {
         if let Some(name) = suggestion(source, names) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(name)));
+        } else if setting {
+            err.hints.push(format!(
+                "ob source add {} {} --context @FILE",
+                text::shell(doc),
+                text::shell(source)
+            ));
         }
-        err.hint(hint())
+        err
     })?;
     let kind = entry
         .get("kind")
@@ -111,7 +116,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     };
     match id {
         CommandId::ContextSet => {
-            let key = key(doc, source)?;
+            let key = key(doc, source, true)?;
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
@@ -121,7 +126,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             stored_message(store.set(&key, &value)?, doc, source)?;
         }
         CommandId::ContextShow => {
-            let key = key(doc, source)?;
+            let key = key(doc, source, false)?;
             let value = match store.lookup(&key)? {
                 Lookup::Found(value) => value,
                 Lookup::OtherEntry => {
