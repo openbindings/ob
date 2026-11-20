@@ -125,8 +125,14 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some((path, hint)) = removed_command(&args) {
+    let args: Vec<_> = std::env::args_os().collect();
+    // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
+    let words: Vec<_> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy())
+        .collect();
+    if let Some((path, hint)) = removed_command(&words) {
         writeln!(
             io::stderr(),
             "error: ob has no {path} command\nhint: {hint}"
@@ -134,11 +140,11 @@ fn run() -> io::Result<u8> {
         return Ok(2);
     }
     let mut command = commands::root();
-    if let Some(text) = short_help(&command, &args) {
+    if let Some(text) = short_help(&command, &words) {
         write!(io::stdout(), "{text}")?;
         return Ok(0);
     }
-    let matches = match command.try_get_matches_from_mut(std::env::args_os()) {
+    let matches = match command.try_get_matches_from_mut(args) {
         Ok(matches) => matches,
         Err(error) => {
             let code = if matches!(
@@ -211,7 +217,7 @@ fn run() -> io::Result<u8> {
 }
 
 /// A removed command typed as the leading words of the command line.
-fn removed_command(args: &[String]) -> Option<(&'static str, &'static str)> {
+fn removed_command(args: &[std::borrow::Cow<'_, str>]) -> Option<(&'static str, &'static str)> {
     REMOVED.iter().copied().find(|(path, _)| {
         let words: Vec<_> = path.split(' ').collect();
         args.len() >= words.len() && args.iter().zip(&words).all(|(a, w)| a == w)
@@ -221,7 +227,7 @@ fn removed_command(args: &[String]) -> Option<(&'static str, &'static str)> {
 /// `-h` prints the summary cut from the command's page (usage, first
 /// paragraph, commands, options, examples, exit status); `--help` and
 /// `ob help <command>` print the whole page.
-fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
+fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Option<String> {
     let mut words = args.iter();
     let mut path = String::from("ob");
     let mut current = root;
@@ -234,7 +240,7 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
         if word == "--" {
             return None;
         }
-        match current.find_subcommand(word) {
+        match current.find_subcommand(word.as_ref()) {
             Some(sub) if !word.starts_with('-') => {
                 path.push(' ');
                 path.push_str(word);

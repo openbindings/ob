@@ -1200,3 +1200,18 @@ fn json_identifies_stdin_by_the_argument() {
         assert_eq!(run.json()["documents"][0]["document"], "-");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_os_argument_is_a_usage_error() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let d = Dir::new();
+    let p = d
+        .command(&["validate"])
+        .arg(OsString::from_vec(vec![b'f', 0xff]))
+        .output()
+        .unwrap();
+    assert_eq!(p.status.code(), Some(2));
+    assert!(p.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&p.stderr).contains("panicked"));
+}
