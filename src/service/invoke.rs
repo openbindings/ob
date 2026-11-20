@@ -129,12 +129,40 @@ async fn call(
             "ERR_CANCELLED" => deadline_error(opts.preflight),
             _ => e,
         })?;
-    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
-        code: "ERR_OPERATION_NOT_FOUND".into(),
-        ..p.into()
+    if opts.operation.is_empty() {
+        let mut e = Error::usage("ob invoke needs <operation>");
+        e.details = operation_keys(&proof);
+        if e.details.is_empty() {
+            e.message.push_str(&format!(
+                "; {} has no operations",
+                text::visible(obi::name(opts.doc))
+            ));
+        }
+        return Err(e);
+    }
+    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| {
+        let mut e = Error {
+            code: "ERR_OPERATION_NOT_FOUND".into(),
+            ..p.into()
+        };
+        // With no close match, the names there are show what to call.
+        if e.hints.is_empty() {
+            e.details = operation_keys(&proof);
+        }
+        e
     })?;
     references::check(&op, opts.doc)?;
     execute(opts, op, &registry, control, deadline).await
+}
+/// Each operation's key, in document order, as detail lines.
+fn operation_keys(proof: &ConformantDocument) -> Vec<String> {
+    let root = proof.document().value().view();
+    root.get("operations")
+        .and_then(|ops| ops.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .collect()
 }
 fn deadline_error(preflight: bool) -> Error {
     Error {
@@ -817,6 +845,54 @@ fn invalid_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With no operation named, ob reads the document and lists what it can
+    /// call. The parser still requires <operation>, so this relaxes it.
+    #[test]
+    fn invoke_without_an_operation_lists_the_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.obi.json");
+        let none = dir.path().join("none.obi.json");
+        std::fs::write(
+            &path,
+            include_str!("../../tests/fixtures/validate/tasks.obi.json"),
+        )
+        .unwrap();
+        std::fs::write(&none, r#"{"openbindings":"0.2.0","operations":{}}"#).unwrap();
+        let root = crate::commands::root()
+            .mut_subcommand("invoke", |c| c.mut_arg("operation", |a| a.required(false)));
+        for (doc, details, message) in [
+            (
+                &path,
+                vec![
+                    "createTask",
+                    "listTasks",
+                    "completeTask",
+                    "notifications.send",
+                ],
+                "ob invoke needs <operation>".to_owned(),
+            ),
+            (
+                &none,
+                vec![],
+                format!(
+                    "ob invoke needs <operation>; {} has no operations",
+                    none.display()
+                ),
+            ),
+        ] {
+            let matches = root
+                .clone()
+                .try_get_matches_from(["ob", "invoke", doc.to_str().unwrap()])
+                .unwrap();
+            let (_, invoke) = matches.subcommand().unwrap();
+            let error = run(invoke, async || Ok(Registry::default())).unwrap_err();
+            assert_eq!(
+                (error.status, error.message, error.details),
+                (2, message, details.into_iter().map(String::from).collect())
+            );
+        }
+    }
 
     /// --timeout bounds everything the command waits on: a delegate that
     /// never answers while ob builds the registry ends with the deadline.

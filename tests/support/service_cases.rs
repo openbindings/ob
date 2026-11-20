@@ -239,7 +239,8 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n",
         "",
     );
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
     let absolute = d.path("tasks.obi.json");
     let path = absolute.to_str().unwrap();
     d.run(&["context", "list"], "").exact(
@@ -304,7 +305,11 @@ fn j21_j23_selection_validation_frames_and_delegate() {
         "--input",
         r#"{"title":""}"#,
     ])
-    .exact(0, "{\"problem\":\"title must not be empty\"}\n", "using binding createTask.http\n");
+    .exact(
+        0,
+        "{\"problem\":\"title must not be empty\"}\n",
+        "using binding createTask.http\n",
+    );
     d.invoke(&["createTask","--binding","createTask.http","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\n");
     let r = d.invoke(&["listTasks"]);
     let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
@@ -444,7 +449,8 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
         ],
     );
     r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  apiKey (Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
 }
 #[cfg(unix)]
 #[test]
@@ -479,15 +485,18 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
     let original = fs::read_to_string(d.path("echo")).unwrap();
     d.run(&set, secret)
         .exact(0, "", "stored context for echo s\n");
-    d.run(&args, "").exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    d.run(&args, "")
+        .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
     d.run(
         &["invoke", "echo", "echo", "--context", "-"],
         r#"{"new":"only"}"#,
     )
     .exact(0, "[\"new\"]\n", "using binding b\n");
-    d.run(&args, "").exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    d.run(&args, "")
+        .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
     fs::write(d.path("other"), &original).unwrap();
-    d.run(&["invoke", "other", "echo"], "").exact(0, "[]\n", "using binding b\n");
+    d.run(&["invoke", "other", "echo"], "")
+        .exact(0, "[]\n", "using binding b\n");
     d.run(&["invoke", "-", "echo"], &original)
         .exact(0, "[]\n", "using binding b\n");
     fs::write(
@@ -498,7 +507,8 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         ),
     )
     .unwrap();
-    d.run(&args, "").exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    d.run(&args, "")
+        .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
     for data in [
         "null",
         "9007199254740992",
@@ -594,7 +604,8 @@ fn context_admission_atomicity_and_explicit_reveal() {
     let typo = d.run(&["context", "set", "tasks.obi.json", "htpApi", "-"], "{}");
     assert_eq!(typo.code, 2);
     assert!(typo.err.contains("did you mean httpApi?"));
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
 }
 #[test]
 fn preflight_outcomes_execution_disclosure_and_frames() {
@@ -619,7 +630,11 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     assert_eq!(denied.code, 3);
     assert!(denied.err.contains("Runs the executable"));
     assert!(denied.out.contains("ERR_REFUSED"));
-    run(&["--yes", "--input", "1"]).exact(0, "1\n", "using binding b\nRuns the executable named by this source.\n");
+    run(&["--yes", "--input", "1"]).exact(
+        0,
+        "1\n",
+        "using binding b\nRuns the executable named by this source.\n",
+    );
     run(&["--preflight"]).exact(
         0,
         "{\"binding\":\"b\",\"source\":\"s\",\"challenge\":null}\n",
@@ -779,7 +794,10 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
     );
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130));
-    assert_eq!(out.stderr, b"using binding b\nerror: cancelled (ERR_CANCELLED)\n");
+    assert_eq!(
+        out.stderr,
+        b"using binding b\nerror: cancelled (ERR_CANCELLED)\n"
+    );
 }
 
 #[test]
@@ -931,7 +949,8 @@ fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
     assert!(!r.err.contains("fixture-key"));
     fs::remove_file(&entry).unwrap();
     d.store();
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
 }
 
 #[test]
@@ -1017,7 +1036,8 @@ fn service_documents_share_the_version_conformance_and_source_boundaries() {
         "",
         "stored context for https://api.example.com httpApi\n",
     );
-    d.run(&["invoke", url, "listTasks"], "").exact(0, LIST, "using binding listTasks.http\n");
+    d.run(&["invoke", url, "listTasks"], "")
+        .exact(0, LIST, "using binding listTasks.http\n");
     let distinct = d.run(&["invoke", direct, "listTasks", "--preflight"], "");
     assert_eq!(distinct.code, 3);
     assert!(distinct.out.contains(CHALLENGE.trim_end()));
@@ -1260,7 +1280,8 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
     assert_eq!(stored.code, 0, "{}", stored.err);
     assert!(stored.out.is_empty());
     assert!(!stored.err.contains("never-echo-this-fixture"));
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
     let one = terminal(
         &d,
         &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
@@ -1289,7 +1310,8 @@ fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
     );
     assert_ne!(text, reformatted);
     fs::write(d.path("tasks.obi.json"), reformatted).unwrap();
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
 }
 #[test]
 fn stored_context_for_an_origin_matches_every_spelling_of_it() {
@@ -1345,7 +1367,8 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
         "error: the context stored for tasks.obi.json httpApi was acquired when httpApi had a different kind or data\nhint: ob context set tasks.obi.json httpApi - stores it again for the source as it is now\n",
     );
     d.store();
-    d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
 }
 #[test]
 fn fetch_names_a_redirect_target_without_its_query() {
@@ -1454,6 +1477,22 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         "using binding b\nerror: output value 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
 }
+/// A name that identifies no operation and is close to none: the names
+/// there are what can be called, so the error lists them.
+#[test]
+fn an_unknown_operation_lists_the_operations_there_are() {
+    let d = Dir::new();
+    d.invoke(&["addNote"]).exact(
+        2,
+        "",
+        "error: no operation named \"addNote\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+    );
+    d.invoke(&["listTask"]).exact(
+        2,
+        "",
+        "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
+    );
+}
 #[test]
 fn context_given_for_a_delegate_binding_is_named_as_unused() {
     let d = Dir::new();
@@ -1542,7 +1581,8 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
             &format!("using binding listTasks.http\nerror: {shown} is open to other users; the context store must allow only its owner\nhint: chmod 700 {shown}\n"),
         );
         fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
-        d.invoke(&["listTasks"]).exact(0, LIST, "using binding listTasks.http\n");
+        d.invoke(&["listTasks"])
+            .exact(0, LIST, "using binding listTasks.http\n");
     }
 }
 #[cfg(unix)]
