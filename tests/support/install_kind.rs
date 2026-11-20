@@ -243,11 +243,21 @@ pub(crate) fn bridge_document(
         serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
     let pull: Value =
         serde_json::from_str(include_str!("../../src/install/contracts/pull.json")).unwrap();
+    // checkSource is optional for a delegate: carry it only where the bridge checks.
+    let check: Value =
+        serde_json::from_str(include_str!("../fixtures/install/check-source.json")).unwrap();
+    let optional = if supports.contains(&CHECK_SOURCE) {
+        Some(&check)
+    } else {
+        None
+    };
     for k in ["operations", "schemas"] {
-        doc[k]
-            .as_object_mut()
-            .unwrap()
-            .extend(pull[k].as_object().unwrap().clone());
+        for part in std::iter::once(&pull).chain(optional) {
+            doc[k]
+                .as_object_mut()
+                .unwrap()
+                .extend(part[k].as_object().unwrap().clone());
+        }
     }
     doc["name"] = name.into();
     doc["version"] = version.into();

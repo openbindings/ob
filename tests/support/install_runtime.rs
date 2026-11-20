@@ -812,3 +812,25 @@ fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
             panic!("missing terminal");
         });
 }
+
+// Review findings (rv-install), imported from the review's failing tests.
+#[test]
+fn review_an_invoke_delegate_without_check_source_is_admitted() {
+    // Kind Descriptor README: an implementation may carry listKinds and
+    // describeKind without checkSource; check is not a delegate job (choice 56).
+    let mut doc: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
+    doc["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("openbindings.kind-descriptor.checkSource");
+    let document = openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    assert!(
+        jobs::admit(&document, "invoke").is_ok(),
+        "a delegate without checkSource was refused"
+    );
+}
+

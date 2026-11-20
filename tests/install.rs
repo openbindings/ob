@@ -266,7 +266,7 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
     assert_eq!(show.stdout, out.stdout);
     assert!(
         text(&s.call(&["delegate", "show", &id], 0).stdout)
-            .contains("openbindings.kind-descriptor.checkSource")
+            .contains("openbindings.kind-descriptor.listKinds")
     );
     let record = fs::read(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
     assert!(record.ends_with(original.as_bytes()));
