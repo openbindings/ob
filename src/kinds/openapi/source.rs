@@ -186,6 +186,36 @@ impl<T: Transport> OpenApi<T> {
     }
 }
 
+/// The last embedded document read for a binding check, so the bindings of
+/// one source share one parse.
+#[derive(Default)]
+pub(super) struct Embedded(std::cell::RefCell<Option<(Vec<u8>, Document)>>);
+
+impl Embedded {
+    /// `f` of the document source data embeds; None for other source data,
+    /// or a document the kind does not admit (its source check says why).
+    pub(super) fn with<R>(&self, data: &JsonValue, f: impl FnOnce(&Document) -> R) -> Option<R> {
+        let mut members = data.view().members()?;
+        if members.len() != 1 {
+            return None;
+        }
+        let member = members.next()?;
+        if member.name.as_str() != Some("artifact") {
+            return None;
+        }
+        let artifact = member.value.to_owned();
+        let mut kept = self.0.borrow_mut();
+        if kept
+            .as_ref()
+            .is_none_or(|(bytes, _)| bytes != artifact.bytes())
+        {
+            let doc = admit(artifact.bytes(), None).ok()?;
+            *kept = Some((artifact.bytes().to_vec(), doc));
+        }
+        kept.as_ref().map(|(_, doc)| f(doc))
+    }
+}
+
 fn admit(bytes: &[u8], base: Option<&str>) -> Result<Document> {
     // The engine detects JSON or YAML and loads YAML through its
     // JSON-compatible profile.

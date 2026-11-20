@@ -34,6 +34,7 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
     }
     let data = binding_data(
         kind,
+        entry.get("data").map(|d| d.to_owned()).as_ref(),
         m.get_one::<String>("data").map(String::as_str),
         warnings,
     )?;
@@ -189,6 +190,7 @@ impl BindingLayout {
 
 fn binding_data(
     kind: &str,
+    source_data: Option<&JsonValue>,
     arg: Option<&str>,
     warnings: &mut impl Write,
 ) -> Result<Option<JsonValue>> {
@@ -250,6 +252,16 @@ fn binding_data(
     };
     let data = supplied_or_prompt(arg, &schema)?;
     validate_data(kind, schema, &data)?;
+    // The kind's rule beyond its schema, such as a target the source's
+    // embedded document must hold: the check ob validate --kinds makes.
+    if let Some(problem) = provider.binding_problem(source_data, &data) {
+        return Err(Error::usage(format!(
+            "{}: binding data does not satisfy the kind\n  at {}: {}",
+            text::visible(kind),
+            problem.at,
+            text::visible(&problem.message)
+        )));
+    }
     Ok(Some(data))
 }
 

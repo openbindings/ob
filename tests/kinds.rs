@@ -60,6 +60,105 @@ fn j27_description_and_j29_builtin_table() {
     }
 }
 
+/// ob with its per-user state in a fresh directory, run in that directory.
+fn ob_at(dir: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ob"))
+        .args(args)
+        .current_dir(dir)
+        .env("OB_CONFIG_DIR", dir.join("config"))
+        .output()
+        .unwrap()
+}
+
+/// A document binding `op` to the embedded fixture through each target.
+fn bound(targets: &[&str]) -> Value {
+    let mut v = original();
+    v["operations"]["op"] = json!({});
+    for (i, target) in targets.iter().enumerate() {
+        v["bindings"][format!("op{i}.httpApi")] =
+            json!({"operation":"op","source":"httpApi","data":{"target":target}});
+    }
+    v
+}
+
+#[test]
+fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
+    let registry = kinds::registry();
+    let provider = registry.get(KIND).unwrap();
+    let problem = |source: Value, target: &str| {
+        provider
+            .binding_problem(Some(&value(&source)), &value(&json!({"target":target})))
+            .map(|p| (p.at, p.message))
+    };
+    assert_eq!(
+        problem(data(), "#/paths/~1nope/get"),
+        Some((
+            "/target",
+            "the embedded OpenAPI document has no path /nope".to_owned()
+        ))
+    );
+    assert_eq!(
+        problem(data(), "#/paths/~1tasks/put"),
+        Some((
+            "/target",
+            "the embedded OpenAPI document has no PUT operation at /tasks".to_owned()
+        ))
+    );
+    assert_eq!(problem(data(), "#/paths/~1tasks/get"), None);
+    // A document at a URL is not read to check a binding.
+    assert_eq!(
+        problem(
+            json!({"origin":"https://api.example.com/openapi.json"}),
+            "#/paths/~1nope/get"
+        ),
+        None
+    );
+
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("tasks.obi.json");
+    std::fs::write(
+        &doc,
+        serde_json::to_string_pretty(&bound(&["#/paths/~1tasks/get", "#/paths/~1nope/get"]))
+            .unwrap(),
+    )
+    .unwrap();
+    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report = String::from_utf8(result.stdout).unwrap();
+    let finding = report.lines().next().unwrap();
+    assert!(
+        finding.starts_with("tasks.obi.json:")
+            && finding.ends_with(
+                ": example.openapi@1: binding data: the embedded OpenAPI document has no path /nope (at /bindings/op1.httpApi/data/target)"
+            ),
+        "{report}"
+    );
+    // ob binding add makes the same check, before it writes anything.
+    std::fs::write(&doc, serde_json::to_string_pretty(&bound(&[])).unwrap()).unwrap();
+    let before = std::fs::read(&doc).unwrap();
+    let result = ob_at(
+        dir.path(),
+        &[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "op.httpApi",
+            "--operation",
+            "op",
+            "--source",
+            "httpApi",
+            "--data",
+            r##"{"target":"#/paths/~1nope/get"}"##,
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "error: example.openapi@1: binding data does not satisfy the kind\n  at /target: the embedded OpenAPI document has no path /nope\n"
+    );
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
+}
+
 #[test]
 fn parser_and_help_cover_the_published_surface() {
     for args in [

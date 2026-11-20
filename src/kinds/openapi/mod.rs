@@ -17,10 +17,31 @@ type Job<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub(super) fn provider() -> Provider {
     let api = Rc::new(OpenApi(http::Native::default(), source::Kept::default()));
+    let embedded = source::Embedded::default();
     Provider::new(KIND, "built-in", api.clone())
         .with_checker(api.clone())
         .with_puller(api.clone(), 0)
         .with_invoker(api, 0)
+        .with_binding_check(Rc::new(move |source, data| {
+            binding_problem(&embedded, source, data)
+        }))
+}
+
+/// The binding-data rule the descriptor's schema cannot state: a binding
+/// whose source embeds its document targets an operation of that document.
+/// A document at a URL is not read for it.
+fn binding_problem(
+    embedded: &source::Embedded,
+    source: Option<&JsonValue>,
+    data: &JsonValue,
+) -> Option<super::BindingProblem> {
+    let (path, method) = invoke::address(Some(data)).ok()?;
+    let path = path.replace("~1", "/").replace("~0", "~");
+    let what = embedded.with(source?, |doc| invoke::absent(doc, &path, method))??;
+    Some(super::BindingProblem {
+        at: "/target",
+        message: format!("the embedded OpenAPI document {what}"),
+    })
 }
 
 struct OpenApi<T>(T, source::Kept);
