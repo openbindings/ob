@@ -660,6 +660,9 @@ mod http {
                             Err(e) => panic!("missing HTTP request: {e}"),
                         }
                     };
+                    // An accepted socket can inherit the listener's
+                    // non-blocking mode (BSD and macOS do).
+                    sock.set_nonblocking(false).unwrap();
                     sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
                         .unwrap();
                     let mut r = BufReader::new(&sock);
