@@ -681,7 +681,10 @@ fn scalar_values_secrets_and_invalid_arguments_do_not_write() {
             ],
             "path or -",
         ),
-        (vec!["operation", "add", "absent", "n"], "cannot read"),
+        (
+            vec!["operation", "add", "absent", "n"],
+            "absent does not exist",
+        ),
         (
             vec![
                 "operation",

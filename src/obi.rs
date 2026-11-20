@@ -181,11 +181,13 @@ fn unreadable(argument: &str, error: &io::Error) -> Problem {
     } else {
         argument
     };
-    Problem::new(
-        Status::Trouble,
-        "ERR_DOCUMENT_UNREADABLE",
-        format!("cannot read {source}: {}", reason(error)),
-    )
+    // A missing file reads one way in every command (J19, STYLE S4).
+    let message = if error.kind() == io::ErrorKind::NotFound && argument != "-" {
+        format!("{} does not exist", text::visible(argument))
+    } else {
+        format!("cannot read {source}: {}", reason(error))
+    };
+    Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
 }
 
 /// Why a file could not be read, in a few words.

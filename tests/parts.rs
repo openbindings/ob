@@ -666,7 +666,7 @@ fn no_change_filters_original_bytes_and_obeys_stdout_ownership() {
     }
     let out = w.run(&["operation", "list", "absent"]);
     status(&out, 2);
-    assert!(stderr(&out).contains("no such file"));
+    assert_eq!(stderr(&out), "error: absent does not exist\n");
 }
 #[test]
 #[cfg(unix)]
@@ -1776,4 +1776,27 @@ fn source_remove_refuses_in_the_shape_of_the_other_removes() {
         "hint: ob source remove <obi> mcpServer --cascade --dry-run removes them too\n"
     ));
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+// Round two (STYLE S4, J19): a missing document reads one way in every
+// command, the readers' lists included.
+#[test]
+fn a_missing_document_does_not_exist_in_every_reader() {
+    let w = Work::new();
+    for args in [
+        vec!["operation", "list", "nope.json"],
+        vec!["binding", "show", "nope.json", "k"],
+        vec!["schema", "list", "nope.json"],
+        vec!["show", "nope.json"],
+        vec!["validate", "nope.json"],
+        vec!["diff", "tasks.obi.json", "nope.json"],
+    ] {
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            "error: nope.json does not exist\n",
+            "{args:?}"
+        );
+    }
 }

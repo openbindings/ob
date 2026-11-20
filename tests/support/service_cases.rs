@@ -1495,7 +1495,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
         "error: cannot write nodir/tasks.obi.json: the directory nodir does not exist\n",
     );
     let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
-    set("missing.json", "httpApi").exact(2, "", "error: cannot read missing.json: no such file\n");
+    set("missing.json", "httpApi").exact(2, "", "error: missing.json does not exist\n");
     set("tasks.obi.json", "htpApi").exact(
         2,
         "",

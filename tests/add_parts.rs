@@ -541,7 +541,7 @@ fn refuses_unreadable_documents_urls_malformed_maps_and_unsupported_versions() {
     ] {
         let mut cmd = vec![g, "add", "absent", "key"];
         cmd.extend(tail);
-        w.refuse(&cmd, "", 2, "no such file");
+        w.refuse(&cmd, "", 2, "error: absent does not exist\n");
         cmd[2] = "https://example.invalid/obi";
         w.refuse(&cmd, "", 2, "must be a path or -");
         cmd[2] = "doc";
