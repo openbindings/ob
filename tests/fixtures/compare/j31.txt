@@ -1,0 +1,9 @@
+acme-tasks.obi.json (Acme Tasks 2.0.0): 3 operations, profile OB-2020-12
+
+PUBLISHED NAME          OPERATION               IDENTIFIED BY   CHECKED AS   VERDICT
+acme.tasks.createTask   acme.tasks.createTask   key             realized     compatible
+acme.tasks.deleteTask   acme.tasks.deleteTask   key             realized     indeterminate
+  input: pattern is outside the profile, at /properties/id
+acme.tasks.listTasks    acme.tasks.listTasks    key             realized     compatible
+
+verdict: indeterminate (2 compatible, 1 indeterminate)

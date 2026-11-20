@@ -1057,6 +1057,7 @@ dependencies = [
  "openbindings-invocation",
  "openbindings-json-schema-evaluator",
  "openbindings-kind-description",
+ "openbindings-schema-comparison",
  "openbindings-source-pull",
  "percent-encoding",
  "reqwest",
@@ -1161,6 +1162,16 @@ dependencies = [
  "openbindings",
  "openbindings-context",
  "openbindings-internal-cancellation",
+]
+
+[[package]]
+name = "openbindings-schema-comparison"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
+ "openbindings-internal-json",
+ "openbindings-internal-schema",
 ]
 
 [[package]]

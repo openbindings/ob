@@ -1,0 +1,453 @@
+use super::{profile::*, *};
+use crate::json::Json;
+use openbindings::Dependency;
+
+struct BindingRow {
+    key: String,
+    source: String,
+    kind: String,
+    meets: bool,
+}
+impl BindingRow {
+    fn json(&self) -> Json {
+        Json::Object(vec![
+            ("key", Json::string(&self.key)),
+            ("source", Json::string(&self.source)),
+            ("kind", Json::string(&self.kind)),
+            ("meetsKinds", Json::Bool(self.meets)),
+        ])
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Answer {
+    Cannot,
+    Undecided,
+    Serves,
+}
+impl Answer {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cannot => "cannot-serve",
+            Self::Undecided => "no-verdict",
+            Self::Serves => "serves",
+        }
+    }
+    fn status(self) -> Status {
+        match self {
+            Self::Cannot => Status::No,
+            Self::Undecided => Status::NoVerdict,
+            Self::Serves => Status::Done,
+        }
+    }
+}
+struct Entry {
+    row: Row,
+    remedies: Vec<Vec<String>>,
+    bindings: Vec<BindingRow>,
+    serving: Option<Answer>,
+}
+impl Entry {
+    fn new(row: Row, doc: &Side, dep: Option<&Dependency>, args: &ArgMatches) -> Self {
+        let mut result = Self {
+            row,
+            remedies: vec![],
+            bindings: vec![],
+            serving: None,
+        };
+        if let Some(d) = dep {
+            if let Some(op) = result
+                .row
+                .provided
+                .as_deref()
+                .and_then(|key| doc.doc.operation(key))
+            {
+                result.bindings = op
+                    .bindings()
+                    .into_iter()
+                    .map(|binding| {
+                        let source = binding.source();
+                        BindingRow {
+                            key: binding.key().into(),
+                            source: source.key().into(),
+                            kind: source.kind().into(),
+                            meets: d.accepts_kind(source.kind()),
+                        }
+                    })
+                    .collect();
+                result.serving = Some(
+                    match (result.bindings.iter().any(|b| b.meets), result.row.verdict) {
+                        (true, Verdict::Compatible) => Answer::Serves,
+                        (true, Verdict::Indeterminate) => Answer::Undecided,
+                        _ => Answer::Cannot,
+                    },
+                );
+            }
+        } else if result.row.provided.is_none()
+            && arg(args, "obi") != "-"
+            && !obi::is_url(arg(args, "obi"))
+        {
+            let base = [
+                "ob",
+                "merge",
+                arg(args, "obi"),
+                arg(args, "shared-contract"),
+                "--operation",
+                &result.row.required,
+            ];
+            for tail in [&["--no-bindings"][..], &["--onto", "<operation>"]] {
+                result
+                    .remedies
+                    .push(base.iter().chain(tail).map(|s| s.to_string()).collect());
+            }
+        }
+        result
+    }
+    fn identified(&self) -> &'static str {
+        match self.row.provided.as_deref() {
+            None => "-",
+            Some(_) if self.row.identified_by_key => "key",
+            _ => "alias",
+        }
+    }
+    fn label(&self) -> &'static str {
+        if self.row.provided.is_some() {
+            self.row.label()
+        } else {
+            "missing"
+        }
+    }
+    fn columns(&self) -> [String; 5] {
+        [
+            text::visible(&self.row.required).into(),
+            text::visible(self.row.provided.as_deref().unwrap_or("-")).into(),
+            self.identified().into(),
+            if self.row.roles.is_empty() {
+                "-".into()
+            } else {
+                self.row.checked_as()
+            },
+            self.label().into(),
+        ]
+    }
+    fn json(&self) -> Json {
+        let r = &self.row;
+        let mut object = vec![("publishedName", Json::string(&r.required))];
+        if let Some(key) = &r.provided {
+            object.extend([
+                ("operation", Json::string(key)),
+                ("identifiedBy", Json::string(self.identified())),
+                (
+                    "checkedAs",
+                    report::strings(r.roles.iter().copied().map(role_name)),
+                ),
+            ]);
+        }
+        object.extend([
+            ("verdict", Json::string(r.label())),
+            (
+                "issues",
+                Json::Array(
+                    r.issues
+                        .iter()
+                        .map(|i| {
+                            let mut fields = vec![
+                                ("issue", Json::string(i.kind)),
+                                ("detail", Json::string(&i.detail)),
+                            ];
+                            if let Some(role) = i.role
+                                && r.roles.len() > 1
+                            {
+                                fields.push(("checkedAs", Json::string(role_name(role))));
+                            }
+                            Json::Object(fields)
+                        })
+                        .collect(),
+                ),
+            ),
+        ]);
+        if !self.remedies.is_empty() {
+            object.push((
+                "remedies",
+                Json::Array(
+                    self.remedies
+                        .iter()
+                        .enumerate()
+                        .map(|(i, argv)| {
+                            Json::Object(vec![
+                                ("command", Json::string(report::command(argv, i == 1))),
+                                ("argv", report::strings(argv.iter().map(String::as_str))),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(serving) = self.serving {
+            object.push(("serving", Json::string(serving.as_str())));
+            object.push((
+                "bindings",
+                Json::Array(self.bindings.iter().map(BindingRow::json).collect()),
+            ));
+        }
+        Json::Object(object)
+    }
+}
+
+fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
+    if let Some(dep) = contract.doc.dependency(key) {
+        return Ok(dep);
+    }
+    let mut message = format!(
+        "no dependency named {} in {}",
+        crate::json::quoted(key),
+        text::visible(&contract.name)
+    );
+    let threshold = key.chars().count() / 3;
+    if let Some((_, name)) = contract
+        .doc
+        .dependencies()
+        .into_iter()
+        .flatten()
+        .map(|d| (validate::distance(key, d.key()), d.key().to_owned()))
+        .filter(|(distance, _)| *distance <= threshold)
+        .min()
+    {
+        message.push_str(&format!("\nhint: did you mean {}?", text::visible(&name)));
+    }
+    Err(trouble(message))
+}
+
+pub(super) fn run(args: &ArgMatches) -> Result<Status> {
+    let mut reader = obi::Reader::default();
+    let provided = Side::load(&mut reader, arg(args, "obi"), false)?;
+    let required = Side::load(&mut reader, arg(args, "shared-contract"), false)?;
+    let dep = args
+        .get_one::<String>("dependency")
+        .map(|key| dependency(&required, key))
+        .transpose()?;
+    let mut keys = selected(args, &required.doc, arg(args, "shared-contract"))?;
+    if let Some(d) = &dep {
+        keys.insert(d.operation_key().to_owned());
+    }
+    let roles = Roles::new(&provided.doc, arg(args, "check-as"));
+    let rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
+    let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
+    let entries: Vec<_> = rows
+        .into_iter()
+        .map(|r| Entry::new(r, &provided, dep.as_ref(), args))
+        .collect();
+    let answer = entries
+        .iter()
+        .filter_map(|e| e.serving)
+        .max()
+        .unwrap_or(Answer::Cannot);
+    let status = if dep.is_some() {
+        answer.status()
+    } else {
+        status(verdict)
+    };
+    if args.get_flag("quiet") {
+        return Ok(status);
+    }
+    if arg(args, "format") == "json" {
+        report::write(json(
+            &provided,
+            &required,
+            &entries,
+            verdict,
+            dep.as_ref(),
+            answer,
+        ))?;
+    } else {
+        show(&required, &entries, verdict, dep.as_ref(), answer)?;
+    }
+    let mut err = io::stderr().lock();
+    for e in &entries {
+        for (i, argv) in e.remedies.iter().enumerate() {
+            let label = if i == 0 {
+                "copy it in"
+            } else {
+                "or claim it for an existing operation"
+            };
+            writeln!(err, "hint: {label}: {}", report::command(argv, i == 1))?;
+        }
+    }
+    Ok(status)
+}
+fn json(
+    provided: &Side,
+    required: &Side,
+    entries: &[Entry],
+    verdict: Verdict,
+    dep: Option<&Dependency>,
+    answer: Answer,
+) -> Json {
+    let mut object = vec![
+        ("formatVersion", Json::Number(1)),
+        ("document", Json::string(&provided.name)),
+        ("sharedContract", Json::string(&required.name)),
+        ("profile", Json::string(PROFILE)),
+        ("verdict", Json::string(name(verdict))),
+        (
+            "operations",
+            Json::Array(entries.iter().map(Entry::json).collect()),
+        ),
+    ];
+    if let Some(d) = dep {
+        let mut fields = vec![
+            ("key", Json::string(d.key())),
+            ("operation", Json::string(d.operation_key())),
+        ];
+        if let Some(kinds) = d.kinds() {
+            fields.push(("kinds", report::strings(kinds)));
+        }
+        fields.push(("answer", Json::string(answer.as_str())));
+        object.push(("dependency", Json::Object(fields)));
+    }
+    Json::Object(object)
+}
+fn show(
+    required: &Side,
+    entries: &[Entry],
+    verdict: Verdict,
+    dep: Option<&Dependency>,
+    answer: Answer,
+) -> io::Result<()> {
+    let title = [required.doc.name(), required.doc.version()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let title = if title.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", text::visible(&title))
+    };
+    let count = entries
+        .iter()
+        .map(|e| &e.row.required)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let scope = dep.map_or_else(
+        || format!("{count} operation{}", if count == 1 { "" } else { "s" }),
+        |d| format!("dependency {}", text::visible(d.key())),
+    );
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "{}{title}: {scope}, profile {PROFILE}",
+        text::visible(&required.name)
+    )?;
+    if let Some(d) = dep {
+        write!(out, "consumes {}", text::visible(d.operation_key()))?;
+        if let Some(kinds) = d.kinds() {
+            write!(
+                out,
+                "; kinds {}",
+                text::visible(&kinds.collect::<Vec<_>>().join(", "))
+            )?;
+        }
+        writeln!(out)?;
+    }
+    show_operations(&mut out, entries)?;
+    let counts: Vec<_> = [
+        "compatible",
+        "incompatible",
+        "indeterminate",
+        "error",
+        "missing",
+    ]
+    .iter()
+    .filter_map(|label| {
+        let n = entries.iter().filter(|e| e.label() == *label).count();
+        (n != 0).then(|| format!("{n} {label}"))
+    })
+    .collect();
+    let count = if counts.is_empty() {
+        "0 operations".into()
+    } else {
+        counts.join(", ")
+    };
+    writeln!(out, "\nverdict: {} ({count})", name(verdict))?;
+    if let Some(d) = dep {
+        let key = text::visible(d.key());
+        if let Some(entry) = entries.iter().find(|e| e.serving == Some(Answer::Serves)) {
+            let bindings = entry
+                .bindings
+                .iter()
+                .filter(|b| b.meets)
+                .map(|b| b.key.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(
+                out,
+                "answer: {} serves {key}, through {}",
+                text::visible(entry.row.provided.as_deref().unwrap_or("-")),
+                text::visible(&bindings)
+            )?;
+        } else if answer == Answer::Undecided {
+            writeln!(out, "answer: no verdict for {key}")?;
+        } else {
+            writeln!(out, "answer: no operation can serve {key}")?;
+        }
+    }
+    Ok(())
+}
+fn show_operations(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
+    let header = [
+        "PUBLISHED NAME",
+        "OPERATION",
+        "IDENTIFIED BY",
+        "CHECKED AS",
+        "VERDICT",
+    ]
+    .map(String::from);
+    let rows: Vec<_> = std::iter::once(header)
+        .chain(entries.iter().map(Entry::columns))
+        .collect();
+    let widths = report::widths(&rows);
+    writeln!(out, "\n{}", report::row(&rows[0], &widths))?;
+    for (entry, cells) in entries.iter().zip(&rows[1..]) {
+        writeln!(out, "{}", report::row(cells, &widths))?;
+        for issue in &entry.row.issues {
+            if !issue.text.is_empty() {
+                let role = issue
+                    .role
+                    .filter(|_| entry.row.roles.len() > 1)
+                    .map(|r| format!(" (checked as {})", role_name(r)))
+                    .unwrap_or_default();
+                writeln!(out, "  {}{role}", text::visible(&issue.text))?;
+            }
+        }
+        show_bindings(out, &entry.bindings)?;
+    }
+    Ok(())
+}
+fn show_bindings(out: &mut impl Write, bindings: &[BindingRow]) -> io::Result<()> {
+    let rows: Vec<_> = bindings
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            [
+                if i == 0 {
+                    "bindings".into()
+                } else {
+                    String::new()
+                },
+                text::visible(&b.key).into(),
+                text::visible(&b.source).into(),
+                text::visible(&b.kind).into(),
+                if b.meets {
+                    "meets the kinds".into()
+                } else {
+                    "does not meet the kinds".into()
+                },
+            ]
+        })
+        .collect();
+    let widths = report::widths(&rows);
+    for row in rows {
+        writeln!(out, "  {}", report::row(&row, &widths))?;
+    }
+    Ok(())
+}

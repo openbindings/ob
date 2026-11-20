@@ -1,0 +1,9 @@
+acme-tasks.obi.json (Acme Tasks 2.0.0): 3 operations, profile OB-2020-12
+
+PUBLISHED NAME          OPERATION    IDENTIFIED BY   CHECKED AS   VERDICT
+acme.tasks.createTask   createTask   alias           realized     compatible
+acme.tasks.deleteTask   -            -               -            missing
+acme.tasks.listTasks    listTasks    alias           realized     incompatible
+  output: alternative 2 of listTasks's output has no compatible alternative in acme.tasks.listTasks's output
+
+verdict: incompatible (1 compatible, 1 incompatible, 1 missing)

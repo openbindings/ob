@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob compat report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "document": {
+      "type": "string"
+    },
+    "sharedContract": {
+      "type": "string"
+    },
+    "profile": {
+      "const": "OB-2020-12"
+    },
+    "verdict": {
+      "enum": [
+        "compatible",
+        "incompatible",
+        "indeterminate"
+      ]
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "publishedName": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "identifiedBy": {
+            "enum": [
+              "key",
+              "alias"
+            ]
+          },
+          "checkedAs": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "realized",
+                "consumed"
+              ]
+            }
+          },
+          "verdict": {
+            "enum": [
+              "compatible",
+              "incompatible",
+              "indeterminate",
+              "error"
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "issue": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "checkedAs": {
+                  "enum": [
+                    "realized",
+                    "consumed"
+                  ]
+                }
+              },
+              "required": [
+                "issue",
+                "detail"
+              ]
+            }
+          },
+          "remedies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                },
+                "argv": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "command",
+                "argv"
+              ]
+            }
+          },
+          "serving": {
+            "enum": [
+              "serves",
+              "cannot-serve",
+              "no-verdict"
+            ]
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "meetsKinds": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "key",
+                "source",
+                "kind",
+                "meetsKinds"
+              ]
+            }
+          }
+        },
+        "required": [
+          "publishedName",
+          "verdict",
+          "issues"
+        ],
+        "dependentRequired": {
+          "operation": [
+            "identifiedBy",
+            "checkedAs"
+          ],
+          "serving": [
+            "bindings",
+            "operation"
+          ]
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answer": {
+          "enum": [
+            "serves",
+            "cannot-serve",
+            "no-verdict"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "operation",
+        "answer"
+      ]
+    }
+  },
+  "required": [
+    "formatVersion",
+    "document",
+    "sharedContract",
+    "profile",
+    "verdict",
+    "operations"
+  ]
+}

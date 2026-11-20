@@ -1,5 +1,6 @@
 mod command_id;
 mod commands;
+mod compare;
 mod document_url;
 mod documents;
 mod error;
@@ -238,6 +239,9 @@ fn run() -> io::Result<u8> {
     }
     if id == CommandId::Validate {
         return validate::run(leaf);
+    }
+    if matches!(id, CommandId::Diff | CommandId::Compat | CommandId::Merge) {
+        return compare::run(id, leaf);
     }
     if parts::handles(id) {
         return parts::run(id, leaf);

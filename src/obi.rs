@@ -203,7 +203,7 @@ impl Reader {
 
 /// A judged document, or the refusal of one from another line, which is
 /// never judged by 0.2's rules (spine, R2).
-fn judge(
+pub(crate) fn judge(
     argument: &str,
     text: Arc<[u8]>,
     validation: Result<DocumentValidation, VersionRefusal>,

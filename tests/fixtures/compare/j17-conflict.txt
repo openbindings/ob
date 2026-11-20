@@ -1,0 +1,3 @@
+error: acme.tasks.deleteTask conflicts with deleteTask, which carries it as an alias; nothing was written
+  input: pattern is outside the profile, at /properties/id (indeterminate under OB-2020-12, checked as realized)
+hint: keep deleteTask as it is with --ours, or take acme-tasks-next.obi.json's version with --theirs

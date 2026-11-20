@@ -1,0 +1,1109 @@
+//! End-to-end contracts for the two-document commands. The two sample OBIs
+//! are shared with validate. Derived versions contain just the session edits.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
+const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
+const DELETE: &str = "acme.tasks.deleteTask";
+struct Files(tempfile::TempDir);
+impl Files {
+    fn new() -> Self {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/compare-tests");
+        fs::create_dir_all(&base).unwrap();
+        Self(tempfile::tempdir_in(base).unwrap())
+    }
+    fn sample() -> Self {
+        let f = Self::new();
+        f.write("tasks.obi.json", TASKS);
+        f.write("acme-tasks.obi.json", ACME);
+        f
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap()
+    }
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path(name), text).unwrap();
+    }
+    fn json(&self, name: &str, value: Value) {
+        self.write(name, &value.to_string());
+    }
+    fn cmd(&self, argv: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ob"));
+        cmd.current_dir(self.0.path())
+            .args(argv)
+            .env("NO_COLOR", "1");
+        cmd
+    }
+    fn run(&self, argv: &[&str], code: i32) -> Output {
+        checked(self.cmd(argv).output().unwrap(), code, argv)
+    }
+    fn stdin(&self, argv: &[&str], text: &str, code: i32) -> Output {
+        let mut child = self
+            .cmd(argv)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        checked(child.wait_with_output().unwrap(), code, argv)
+    }
+    fn next(&self) {
+        let mut doc: Value = serde_json::from_str(TASKS).unwrap();
+        doc["version"] = json!("1.5.0");
+        doc["operations"]["completeTask"]["input"]["properties"]["doneBy"] =
+            json!({"type":"string"});
+        doc["operations"]["completeTask"]["input"]["required"] = json!(["id", "doneBy"]);
+        doc["operations"]["archiveTask"] = json!({"description":"Archive a task."});
+        doc["bindings"]["archiveTask.http"] = json!({"operation":"archiveTask","source":"httpApi"});
+        self.json("tasks-next.obi.json", doc);
+    }
+    fn acme_next(&self) {
+        let mut doc: Value = serde_json::from_str(ACME).unwrap();
+        doc["version"] = json!("2.1.0");
+        doc["operations"][DELETE]["input"]["properties"]["id"]["pattern"] = json!("^t_");
+        self.json("acme-tasks-next.obi.json", doc);
+    }
+    fn two(&self, a: Value, b: Value) {
+        self.json("a", a);
+        self.json("b", b);
+    }
+}
+fn checked(output: Output, code: i32, argv: &[&str]) -> Output {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{argv:?}\nstdout {}\nstderr {}",
+        stdout(&output),
+        stderr(&output)
+    );
+    output
+}
+fn stdout(o: &Output) -> &str {
+    std::str::from_utf8(&o.stdout).unwrap()
+}
+fn stderr(o: &Output) -> &str {
+    std::str::from_utf8(&o.stderr).unwrap()
+}
+fn report(o: &Output) -> Value {
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+fn doc(operations: Value) -> Value {
+    json!({"openbindings":"0.2.0","operations":operations})
+}
+
+#[test]
+fn j8_sample_text_json_quiet_and_missing_remedies() {
+    let f = Files::sample();
+    let cmd = ["compat", "tasks.obi.json", "acme-tasks.obi.json"];
+    let out = f.run(&cmd, 1);
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j8.txt"));
+    assert_eq!(stderr(&out), include_str!("fixtures/compare/j8-hints.txt"));
+    let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 1);
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j8.json"));
+    assert_eq!(stderr(&out), include_str!("fixtures/compare/j8-hints.txt"));
+    let out = f.run(&[&cmd[..], &["-q"]].concat(), 1);
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+}
+#[test]
+fn j9_new_release_checks_only_the_old_operations() {
+    let f = Files::sample();
+    f.next();
+    let out = f.run(&["compat", "tasks-next.obi.json", "tasks.obi.json"], 1);
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j9.txt"));
+    assert!(out.stderr.is_empty());
+}
+#[test]
+fn j10_diff_groups_pointer_changes_and_patch_replays() {
+    let f = Files::sample();
+    f.next();
+    let cmd = ["diff", "tasks.obi.json", "tasks-next.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j10.txt"));
+    assert!(out.stderr.is_empty());
+    let out = f.run(&[&cmd[..], &["--patch", "--exit-code"]].concat(), 1);
+    let ops = report(&out);
+    let mut replay: Value = serde_json::from_str(TASKS).unwrap();
+    let rows: Vec<_> = ops
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["op"].as_str().unwrap(), v["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("replace", "/version"),
+            ("add", "/operations/completeTask/input/properties/doneBy"),
+            ("replace", "/operations/completeTask/input/required"),
+            ("add", "/operations/archiveTask"),
+            ("add", "/bindings/archiveTask.http")
+        ]
+    );
+    for op in ops.as_array().unwrap() {
+        let (parent, key) = op["path"].as_str().unwrap().rsplit_once('/').unwrap();
+        replay.pointer_mut(parent).unwrap()[key] = op["value"].clone();
+    }
+    assert_eq!(
+        replay,
+        serde_json::from_str::<Value>(&f.read("tasks-next.obi.json")).unwrap()
+    );
+}
+#[test]
+fn j31_pattern_boundary_is_no_verdict() {
+    let f = Files::sample();
+    f.acme_next();
+    let cmd = [
+        "compat",
+        "acme-tasks-next.obi.json",
+        "acme-tasks.obi.json",
+        "--check-as",
+        "realized",
+    ];
+    let out = f.run(&cmd, 4);
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j31.txt"));
+    let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 4);
+    assert_eq!(
+        report(&out)["operations"][1]["issues"],
+        json!([{"issue":"outside-profile","detail":"input, at /properties/id: pattern is outside the profile"}])
+    );
+    f.run(&["validate", "acme-tasks-next.obi.json"], 0);
+}
+#[test]
+fn j17_copy_and_claim_preview_preserve_bytes() {
+    let f = Files::sample();
+    let cmd = [
+        "merge",
+        "tasks.obi.json",
+        "acme-tasks.obi.json",
+        "--operation",
+        DELETE,
+    ];
+    let copy = f.run(&[&cmd[..], &["--no-bindings", "--dry-run"]].concat(), 0);
+    assert_eq!(
+        stdout(&copy),
+        include_str!("fixtures/compare/j17-copy.diff")
+    );
+    assert!(copy.stderr.is_empty());
+    let claim = f.run(
+        &[&cmd[..], &["--onto", "completeTask", "--dry-run"]].concat(),
+        0,
+    );
+    assert_eq!(
+        stdout(&claim),
+        include_str!("fixtures/compare/j17-onto.diff")
+    );
+    assert_eq!(
+        stderr(&claim),
+        include_str!("fixtures/compare/j17-onto.stderr")
+    );
+    assert_eq!(f.read("tasks.obi.json"), TASKS);
+    let out = f.run(&[&cmd[..], &["--no-bindings"]].concat(), 0);
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr(&out), "added operation acme.tasks.deleteTask\n");
+    let out = f.run(&["compat", "tasks.obi.json", "acme-tasks.obi.json"], 1);
+    assert_eq!(
+        stdout(&out),
+        include_str!("fixtures/compare/j17-checked.txt")
+    );
+    assert!(out.stderr.is_empty());
+    assert_eq!(stderr(&f.run(&cmd, 0)), "no change\n");
+}
+#[test]
+fn j17_claim_then_resolve_an_alias_conflict() {
+    let f = Files::sample();
+    f.acme_next();
+    let mut ours: Value = serde_json::from_str(TASKS).unwrap();
+    ours["operations"]["deleteTask"] =
+        serde_json::from_str::<Value>(ACME).unwrap()["operations"][DELETE].clone();
+    ours["bindings"]["deleteTask.httpApi"] = json!({"operation":"deleteTask","source":"httpApi"});
+    f.json("tasks.obi.json", ours);
+    let out = f.run(
+        &[
+            "merge",
+            "tasks.obi.json",
+            "acme-tasks.obi.json",
+            "--operation",
+            DELETE,
+            "--onto",
+            "deleteTask",
+        ],
+        0,
+    );
+    assert_eq!(
+        stderr(&out),
+        "added alias acme.tasks.deleteTask to deleteTask; compatible (checked as realized)\n"
+    );
+    let before = f.read("tasks.obi.json");
+    let cmd = [
+        "merge",
+        "tasks.obi.json",
+        "acme-tasks-next.obi.json",
+        "--operation",
+        DELETE,
+    ];
+    let out = f.run(&cmd, 3);
+    assert_eq!(
+        stderr(&out),
+        include_str!("fixtures/compare/j17-conflict.txt")
+    );
+    assert_eq!(before, f.read("tasks.obi.json"));
+    let out = f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases; added no alias\n"
+    );
+    let after: Value = serde_json::from_str(&f.read("tasks.obi.json")).unwrap();
+    assert_eq!(
+        after["operations"]["deleteTask"]["aliases"],
+        json!([DELETE])
+    );
+    assert_eq!(
+        after["operations"]["deleteTask"]["input"]["properties"]["id"]["pattern"],
+        "^t_"
+    );
+    assert_eq!(
+        after["bindings"]["deleteTask.httpApi"]["operation"],
+        "deleteTask"
+    );
+}
+
+fn notification_service() -> Value {
+    let sample: Value = serde_json::from_str(TASKS).unwrap();
+    let mut send = sample["operations"]["notifications.send"].clone();
+    send["aliases"] = json!(["notifications.send"]);
+    json!({"openbindings":"0.2.0","operations":{"send":send},
+        "sources":{"grpcApi":{"kind":"example.grpc@1"},"httpApi":{"kind":"example.openapi@1"}},
+        "bindings":{"send.grpc":{"operation":"send","source":"grpcApi"},"send.http":{"operation":"send","source":"httpApi"}}})
+}
+#[test]
+fn j26_candidate_serves_through_one_binding() {
+    let f = Files::sample();
+    f.json("notify", notification_service());
+    let cmd = [
+        "compat",
+        "notify",
+        "tasks.obi.json",
+        "--dependency",
+        "assigneeNotifier",
+    ];
+    let out = f.run(&cmd, 0);
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j26.txt"));
+    assert!(out.stderr.is_empty());
+    let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 0);
+    assert_eq!(report(&out)["dependency"]["answer"], "serves");
+}
+
+#[test]
+fn diff_keeps_exact_tokens_null_and_json_pointer_escapes() {
+    let f = Files::new();
+    let left = r#"{"openbindings":"0.2.0","operations":{},"x/a~b":{"a":1e100000,"b":null,"c":"\u0031","d":1e999998}}"#;
+    let right = r#"{"operations":{},"openbindings":"0.2.0","x/a~b":{"a":10e99999,"c":"1","d":1000000000000000128,"new":null}}"#;
+    f.write("l", left);
+    f.write("r", right);
+    let out = f.run(&["diff", "l", "r", "--exit-code", "-F", "json"], 1);
+    let raw = stdout(&out);
+    assert!(raw.contains(r#""oldValue": 1e999998"#));
+    assert!(raw.contains(r#""newValue": 1000000000000000128"#));
+    assert!(raw.contains(r#""pointer": "/x~1a~0b/b""#));
+    assert!(raw.contains(r#""oldValue": null"#));
+    assert!(raw.contains(r#""newValue": null"#));
+    assert!(!raw.contains("/a\"") && !raw.contains("/c\""));
+    let out = f.stdin(&["diff", "-", "l", "--exit-code", "--patch"], left, 0);
+    assert_eq!(stdout(&out), "[]\n");
+}
+#[test]
+fn diff_only_ignores_order_for_specified_metadata_arrays() {
+    let f = Files::new();
+    let mut a = doc(
+        json!({"x":{"tags":["a","b"],"aliases":["v","w"],"input":{"type":"array","x-ext":{"aliases":["a","b"]}}}}),
+    );
+    a["dependencies"] = json!({"d":{"operation":"x","kinds":["q","r"]}});
+    let mut b = a.clone();
+    b["operations"]["x"]["tags"] = json!(["b", "b", "a"]);
+    b["operations"]["x"]["aliases"] = json!(["w", "v"]);
+    b["dependencies"]["d"]["kinds"] = json!(["r", "q"]);
+    f.two(a.clone(), b.clone());
+    let out = f.run(&["diff", "a", "b", "--exit-code", "-F", "json"], 0);
+    let changes = report(&out)["changes"].as_array().unwrap().clone();
+    assert_eq!(changes.len(), 3);
+    assert!(changes.iter().all(|c| c["change"] == "reordered"));
+    assert_eq!(
+        report(&f.run(&["diff", "a", "b", "--patch", "--exit-code"], 0))
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    b["operations"]["x"]["input"]["x-ext"]["aliases"] = json!(["b", "a"]);
+    f.json("b", b);
+    let out = f.run(&["diff", "a", "b", "--exit-code", "-F", "json"], 1);
+    assert!(
+        report(&out)["changes"].as_array().unwrap().iter().any(
+            |c| c["change"] == "changed" && c["pointer"] == "/operations/x/input/x-ext/aliases"
+        )
+    );
+}
+#[test]
+fn conformance_gates_drafts_and_read_errors() {
+    let f = Files::new();
+    f.two(doc(json!({})), doc(json!({})));
+    for bad in ["{", "[]", r#"{"a":1,"a":2}"#, r#"{"name":"\udc00"}"#] {
+        let out = f.stdin(&["diff", "-", "a"], bad, 2);
+        assert!(stderr(&out).contains("ob validate -"));
+        assert!(out.stdout.is_empty());
+    }
+    f.write("b", "{}");
+    let out = f.run(&["diff", "b", "b", "-F", "json"], 0);
+    assert_eq!(stderr(&out).matches("warning:").count(), 2);
+    assert_eq!(report(&out)["changes"], json!([]));
+    for cmd in ["compat", "merge"] {
+        let out = f.run(&[cmd, "a", "b"], 3);
+        assert!(
+            stderr(&out).contains("ERR_DOCUMENT_NON_CONFORMANT") && stderr(&out).contains("OBI-02")
+        );
+    }
+    f.write("b", r#"{"openbindings":"0.3.0"}"#);
+    for cmd in ["diff", "compat", "merge"] {
+        assert!(stderr(&f.run(&[cmd, "a", "b"], 3)).contains("ERR_UNSUPPORTED_VERSION"));
+        f.run(&[cmd, "absent", "a"], 2);
+        f.run(&[cmd, "-", "-"], 2);
+    }
+    let deep = "[".repeat(10001) + &"]".repeat(10001);
+    for (cmd, status) in [("diff", 2), ("compat", 4), ("merge", 3)] {
+        f.stdin(&[cmd, "a", "-"], &deep, status);
+    }
+}
+#[test]
+fn syntax_selection_help_and_remedy_quoting() {
+    let f = Files::new();
+    f.two(
+        doc(json!({})),
+        doc(json!({"operation":{"aliases":["alias"]},"other":{}})),
+    );
+    for cmd in ["diff", "compat", "merge"] {
+        for option in ["-h", "--help"] {
+            let out = f.run(&[cmd, option], 0);
+            assert!(!stdout(&out).contains("not implemented"));
+            assert!(stdout(&out).contains("Usage:"));
+        }
+        assert_eq!(
+            f.run(&[cmd, "--help"], 0).stdout,
+            f.run(&["help", cmd], 0).stdout
+        );
+    }
+    f.run(&["compat", "a", "b", "--dependency", "absent"], 2);
+    f.run(
+        &[
+            "compat",
+            "a",
+            "b",
+            "--dependency",
+            "d",
+            "--check-as",
+            "both",
+        ],
+        2,
+    );
+    f.run(
+        &["compat", "a", "b", "--dependency", "d", "--operation", "x"],
+        2,
+    );
+    for cmd in ["compat", "merge"] {
+        let out = f.run(&[cmd, "a", "b", "--operation", "operatio"], 2);
+        assert!(stderr(&out).contains("did you mean operation"));
+    }
+    f.run(&["merge", "a", "b", "--ours", "--theirs"], 2);
+    f.run(&["merge", "a", "b", "--onto", "x"], 2);
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--onto",
+            "x",
+            "--operation",
+            "alias",
+            "--operation",
+            "other",
+        ],
+        2,
+    );
+    f.run(&["merge", "https://foo.invalid", "b"], 2);
+    f.run(&["merge", "-", "b", "-F", "json"], 2);
+    let local = "my docs' copy";
+    f.json(local, doc(json!({})));
+    let r = report(&f.run(
+        &[
+            "compat",
+            local,
+            "b",
+            "--operation",
+            "alias",
+            "--operation",
+            "operation",
+            "-F",
+            "json",
+        ],
+        1,
+    ));
+    assert_eq!(r["operations"].as_array().unwrap().len(), 1);
+    let rem = &r["operations"][0]["remedies"][1];
+    assert_eq!(rem["argv"][2], local);
+    assert_eq!(rem["argv"][7], "<operation>");
+    assert!(
+        rem["command"]
+            .as_str()
+            .unwrap()
+            .contains("'my docs'\\'' copy'")
+    );
+    let r = report(&f.stdin(
+        &["compat", "-", "b", "-F", "json"],
+        &doc(json!({})).to_string(),
+        1,
+    ));
+    assert!(r["operations"][0].get("remedies").is_none());
+}
+#[test]
+fn sdk_roles_skipped_slots_errors_and_dominance() {
+    let f = Files::new();
+    let mut a = doc(
+        json!({"local":{"aliases":["public"],"input":{"type":"number"},"output":{"$ref":"https://absent.invalid/out"}},"both":{"input":{"type":"string"}},"empty":{}}),
+    );
+    a["dependencies"] = json!({"d":{"operation":"both"}});
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"b":{"operation":"both","source":"s"}});
+    let b = doc(
+        json!({"public":{"input":{"type":"string"},"output":{"type":"string"}},"both":{"input":{"type":"number"}},"empty":{"output":{"$ref":"https://missing.invalid"}}}),
+    );
+    f.two(a, b);
+    let r = report(&f.run(
+        &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
+        1,
+    ));
+    let ops = r["operations"].as_array().unwrap();
+    assert_eq!(ops[0]["checkedAs"], json!(["realized", "consumed"]));
+    assert_eq!(ops[0]["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(ops[1]["verdict"], "compatible");
+    assert_eq!(ops[1]["issues"], json!([]));
+    assert_eq!(ops[2]["verdict"], "incompatible");
+    assert_eq!(ops[2]["issues"][0]["issue"], "comparison-error");
+    assert_eq!(ops[2]["issues"][1]["issue"], "input_incompatible");
+    f.two(
+        doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
+        doc(json!({"x":{"input":{"type":"string"}}})),
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 4));
+    assert_eq!(r["operations"][0]["verdict"], "error");
+    assert_eq!(r["verdict"], "indeterminate");
+    assert!(
+        r["operations"][0]["issues"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("cycle")
+    );
+}
+#[test]
+fn dependency_uses_any_correspondence_and_any_matching_kind() {
+    let f = Files::new();
+    let mut c = doc(json!({"contract":{"aliases":["second","third"],"input":{"type":"string"}}}));
+    c["dependencies"] = json!({"d":{"operation":"contract","kinds":["grpc"]}});
+    let mut a = doc(
+        json!({"one":{"aliases":["contract"],"input":{"type":"number"}},"second":{"input":{"type":"string","pattern":"a"}},"third":{"input":{"type":"string"}}}),
+    );
+    a["sources"] = json!({"g":{"kind":"grpc"},"h":{"kind":"http"}});
+    a["bindings"] = json!({"one.grpc":{"operation":"one","source":"g"},"second.grpc":{"operation":"second","source":"g"},"third.grpc":{"operation":"third","source":"g"}});
+    f.two(a.clone(), c.clone());
+    let cmd = ["compat", "a", "b", "--dependency", "d", "-F", "json"];
+    let r = report(&f.run(&cmd, 0));
+    assert_eq!(r["verdict"], "incompatible");
+    assert_eq!(r["dependency"]["answer"], "serves");
+    assert_eq!(r["operations"][1]["identifiedBy"], "key");
+    a["bindings"]["third.grpc"]["source"] = json!("h");
+    f.json("a", a.clone());
+    let r = report(&f.run(&cmd, 4));
+    assert_eq!(r["dependency"]["answer"], "no-verdict");
+    a["bindings"]["second.grpc"]["source"] = json!("h");
+    f.json("a", a);
+    let r = report(&f.run(&cmd, 1));
+    assert_eq!(r["dependency"]["answer"], "cannot-serve");
+    c["dependencies"]["d"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kinds");
+    f.json("b", c);
+    let r = report(&f.run(&cmd, 0));
+    assert!(r["dependency"].get("kinds").is_none());
+    f.json("a", doc(json!({})));
+    let out = f.run(&cmd, 1);
+    assert!(out.stderr.is_empty());
+    assert!(report(&out)["operations"][0].get("remedies").is_none());
+}
+
+#[test]
+fn merge_transitive_schema_closure_ignores_opaque_data_and_unused_maps() {
+    let f = Files::new();
+    f.write("a"," \n{\r\n  \"openbindings\" : \"0.2.0\",\r\n  \"x-raw\": [1e5, 1.000, \"\\u0031\"],\r\n  \"operations\": {}\r\n}\t\n");
+    let mut b = doc(json!({"x":{"input":{"$ref":"#/schemas/A"}},"unused":{}}));
+    b["schemas"] = json!({"A":{"$ref":"schema:b#thing"},"B":{"$id":"schema:b","$anchor":"thing","type":"string","x-data":{"$ref":"#/schemas/Unused"}},"Unused":{"type":"null"}});
+    b["sources"] =
+        json!({"s":{"kind":"k","data":{"$ref":"#/schemas/Unused"}},"other":{"kind":"q"}});
+    b["bindings"] = json!({"x.b":{"operation":"x","source":"s","data":{"$ref":"#/schemas/Unused"}},"unused.b":{"operation":"unused","source":"other"}});
+    b["dependencies"] = json!({"d":{"operation":"x"}});
+    f.json("b", b);
+    let original = f.read("a");
+    let cmd = ["merge", "a", "b", "--operation", "x", "-F", "json"];
+    let preview = report(&f.run(&[&cmd[..], &["--dry-run"]].concat(), 0));
+    assert_eq!(f.read("a"), original);
+    assert_eq!(preview["applied"], false);
+    let r = report(&f.run(&cmd, 0));
+    assert_eq!(r["applied"], true);
+    assert_eq!(r["patch"], preview["patch"]);
+    let written = f.read("a");
+    assert!(written.contains(r#""x-raw": [1e5, 1.000, "\u0031"]"#));
+    assert!(written.starts_with(" \n{\r\n"));
+    assert!(written.ends_with("}\t\n"));
+    let got: Value = serde_json::from_str(&written).unwrap();
+    assert!(got["operations"].get("unused").is_none());
+    assert!(got.get("dependencies").is_none());
+    assert_eq!(got["schemas"].as_object().unwrap().len(), 2);
+    assert!(got["schemas"].get("Unused").is_none());
+    assert_eq!(got["sources"].as_object().unwrap().len(), 1);
+    assert_eq!(
+        got["bindings"]["x.b"]["data"],
+        json!({"$ref":"#/schemas/Unused"})
+    );
+    for location in r["added"].as_array().unwrap() {
+        let pointer = location["pointer"].as_str().unwrap();
+        let offset = location["offset"].as_u64().unwrap() as usize;
+        assert!(got.pointer(pointer).is_some());
+        assert!(written[offset..].starts_with('{'));
+    }
+    let original = doc(json!({})).to_string();
+    let out = f.stdin(
+        &["merge", "-", "b", "--operation", "x", "--no-bindings"],
+        &original,
+        0,
+    );
+    let filtered = report(&out);
+    assert!(filtered.get("sources").is_none() && filtered.get("bindings").is_none());
+    let no = f.run(&cmd, 0);
+    let r = report(&no);
+    assert_eq!(r["change"], "no-change");
+    assert_eq!(r["patch"], json!([]));
+    assert!(stderr(&no).contains("no change"));
+}
+#[test]
+fn merge_protects_copied_references_and_transitive_local_users() {
+    let f = Files::new();
+    let mut a = doc(json!({"reader":{"input":{"$ref":"#/schemas/Wrapper"}}}));
+    a["schemas"] = json!({"Wrapper":{"$ref":"#/schemas/Id"},"Id":{"type":"number"}});
+    let mut b = doc(json!({"new":{"input":{"$ref":"#/schemas/Id"}}}));
+    b["schemas"] = json!({"Id":{"type":"string"}});
+    f.two(a.clone(), b.clone());
+    let before = f.read("a");
+    let cmd = ["merge", "a", "b", "--operation", "new"];
+    for (args, required) in [
+        (&[][..], "conflicts"),
+        (&["--ours"][..], "#/schemas/Id"),
+        (&["--theirs"][..], "reader"),
+    ] {
+        let out = f.run(&[&cmd[..], args].concat(), 3);
+        assert!(stderr(&out).contains(required));
+        assert!(stderr(&out).contains("ob schema rename"));
+        assert_eq!(f.read("a"), before);
+    }
+    a["operations"] = json!({});
+    f.json("a", a);
+    let r = report(&f.run(&[&cmd[..], &["--theirs", "-F", "json"]].concat(), 0));
+    assert_eq!(r["replaced"][0]["pointer"], "/schemas/Id");
+    // Identical by SDK normalization, even with different stored content.
+    b["schemas"]["Id"] = json!({"type":["string"],"description":"updated annotation"});
+    f.json("b", b);
+    f.run(&[&cmd[..], &["--ours"]].concat(), 0);
+}
+#[test]
+fn merge_checks_reference_targets_across_operations_and_embedded_ids() {
+    let f = Files::new();
+    let mut b = doc(
+        json!({"copy":{"input":{"$ref":"#/operations/carrier/output"}},"carrier":{"output":{"type":"string","$id":"schema:id"}}}),
+    );
+    f.two(
+        doc(json!({"carrier":{"output":{"type":"number"}}})),
+        b.clone(),
+    );
+    let cmd = ["merge", "a", "b", "--operation", "copy"];
+    let out = f.run(&cmd, 3);
+    assert!(stderr(&out).contains("#/operations/carrier/output"));
+    assert!(stderr(&out).contains("--operation carrier"));
+    let out = f.run(
+        &[&cmd[..], &["--operation", "carrier", "--ours"]].concat(),
+        3,
+    );
+    assert!(stderr(&out).contains("#/operations/carrier/output"));
+    f.run(
+        &[&cmd[..], &["--operation", "carrier", "--theirs"]].concat(),
+        0,
+    );
+    b["operations"]["copy"]["input"] = json!({"$ref":"schema:id"});
+    f.two(
+        doc(json!({"moved":{"input":{"$id":"schema:id","type":"string"}}})),
+        b.clone(),
+    );
+    f.run(&cmd, 0);
+    f.two(
+        doc(json!({"moved":{"input":{"$id":"schema:id","type":"number"}}})),
+        b,
+    );
+    let out = f.run(&cmd, 3);
+    assert!(stderr(&out).contains("schema:id"));
+}
+#[test]
+fn merge_preserves_external_targets_and_detects_local_capture() {
+    let f = Files::new();
+    let b = doc(json!({"copy":{"input":{"$ref":"https://not-fetched.invalid/schema"}}}));
+    f.two(doc(json!({})), b.clone());
+    f.run(&["merge", "a", "b"], 0);
+    f.two(doc(json!({"existing":{"input":{"$id":"https://not-fetched.invalid/schema","type":"string"}}})),b);
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert!(stderr(&out).contains("cannot keep an identical target"));
+}
+#[test]
+fn merge_alias_union_retargets_bindings_and_keeps_dependency_keys() {
+    let f = Files::new();
+    let mut a = doc(json!({"keep":{"aliases":["old","published"],"input":{"type":"string"}}}));
+    a["dependencies"] = json!({"need":{"operation":"keep"}});
+    let mut b = doc(json!({"published":{"aliases":["public","keep"],"input":{"type":"integer"}}}));
+    b["sources"] = json!({"s":{"kind":"k"}});
+    b["bindings"] =
+        json!({"binding":{"operation":"published","source":"s","data":{"operation":"published"}}});
+    f.two(a, b);
+    let r = report(&f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0));
+    let result: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(
+        result["operations"]["keep"]["aliases"],
+        json!(["old", "published", "public"])
+    );
+    assert_eq!(
+        result["bindings"]["binding"],
+        json!({"operation":"keep","source":"s","data":{"operation":"published"}})
+    );
+    assert_eq!(result["dependencies"]["need"]["operation"], "keep");
+    assert_eq!(
+        r["aliasesAdded"][0]["pointer"],
+        "/operations/keep/aliases/2"
+    );
+}
+#[test]
+fn merge_checks_both_directions_before_bringing_bindings() {
+    let f = Files::new();
+    let a = doc(json!({"local":{"input":{"type":"number"},"aliases":["public"]}}));
+    let mut b = doc(json!({"public":{"input":{"type":"integer"}}}));
+    b["sources"] = json!({"s":{"kind":"k"}});
+    b["bindings"] = json!({"b":{"operation":"public","source":"s"}});
+    f.two(a.clone(), b.clone());
+    let cmd = ["merge", "a", "b", "--check-as", "realized", "-F", "json"];
+    let out = f.run(&cmd, 0);
+    let r = report(&out);
+    assert_eq!(r["skipped"], json!(["local"]));
+    assert_eq!(r["bindingsSkipped"][0]["pointer"], "/bindings/b");
+    assert!(stderr(&out).contains("ob binding add"));
+    assert_eq!(r["patch"], json!([]));
+    let r = report(&f.run(&[&cmd[..], &["--theirs"]].concat(), 0));
+    assert!(r["bindingsSkipped"].as_array().unwrap().is_empty());
+    let result: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(
+        result["operations"]["local"]["input"],
+        json!({"type":"integer"})
+    );
+    assert_eq!(result["bindings"]["b"]["operation"], "local");
+    b["operations"]["public"]["input"] = json!({"type":"number"});
+    f.two(a, b);
+    let r = report(&f.run(&cmd, 0));
+    assert_eq!(r["skipped"], json!(["local"]));
+    assert_eq!(r["added"].as_array().unwrap().len(), 2);
+}
+#[test]
+fn merge_lists_independent_conflicts_and_never_swaps_a_sources_data() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{"input":{"type":"number"}},"y":{"output":{"type":"null"}}})),
+        doc(json!({"x":{"input":{"type":"string"}},"y":{"output":{"type":"boolean"}}})),
+    );
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert!(stderr(&out).contains("x conflicts") && stderr(&out).contains("y conflicts"));
+    let mut a = doc(json!({}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    let mut b = doc(json!({"y":{}}));
+    b["sources"] = json!({"s":{"kind":"k","data":null}});
+    b["bindings"] = json!({"b":{"operation":"y","source":"s"}});
+    for src in [json!({"kind":"k","data":null}), json!({"kind":"other"})] {
+        b["sources"]["s"] = src;
+        f.two(a.clone(), b.clone());
+        let original = f.read("a");
+        for extra in [&[][..], &["--ours"], &["--theirs"]] {
+            let refused = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
+            assert!(stderr(&refused).contains("ob source rename"));
+            assert_eq!(f.read("a"), original);
+        }
+        f.run(&["merge", "a", "b", "--no-bindings"], 0);
+    }
+}
+#[test]
+fn merge_onto_rejects_incompatible_and_ambiguous_names() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{"input":{"type":"string"}},"taken":{}})),
+        doc(json!({"public":{"input":{"type":"integer"},"aliases":["taken"]}})),
+    );
+    let before = f.read("a");
+    let out = f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--operation",
+            "public",
+            "--onto",
+            "x",
+            "--theirs",
+        ],
+        3,
+    );
+    assert!(stderr(&out).contains("ob patch a -"));
+    assert!(stderr(&out).contains("/operations/x/aliases"));
+    assert_eq!(f.read("a"), before);
+    f.run(
+        &["merge", "a", "b", "--operation", "taken", "--onto", "x"],
+        3,
+    );
+    f.two(
+        doc(json!({"x":{"aliases":["public"]},"taken":{}})),
+        doc(json!({"public":{"aliases":["taken"]}})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert!(stderr(&out).contains("taken, x"));
+}
+#[test]
+fn merge_preserves_retained_bytes_and_permissions() {
+    let f = Files::new();
+    let old = " {\n   \"openbindings\":\"0.2.0\",\n   \"operations\": {\n       \"old\": { \"description\":\"keep  me\",\n \n   \"x-spelling\" : \"\\u0031\",\t\"aliases\" : [ \"x\" ] }\n   }\n}  ";
+    f.write("a", old);
+    f.json("b", doc(json!({"new":{}})));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(f.path("a"), fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    f.run(&["merge", "a", "b", "--operation", "new", "--onto", "x"], 0);
+    assert_eq!(f.read("a"), old.replace("[ \"x\" ]", "[ \"x\", \"new\" ]"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(f.path("a")).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+}
+#[test]
+fn merge_warns_when_previously_satisfying_example_now_fails() {
+    let f = Files::new();
+    let a = doc(json!({"x":{"input":{"type":"number"},"examples":{"e":{"input":2}}}}));
+    let b = doc(json!({"x":{"input":{"type":"string"},"examples":{"e":{"input":2}}}}));
+    f.two(a, b);
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert!(stderr(&out).contains("warning: example e of x now fails its input schema"));
+    f.run(&["validate", "a", "--examples"], 1);
+}
+
+#[test]
+fn report_schemas_accept_real_reports() {
+    let f = Files::sample();
+    for (command, input, schema, status) in [
+        (
+            "diff",
+            vec!["tasks.obi.json", "acme-tasks.obi.json"],
+            include_str!("../schemas/reports/v1/diff.schema.json"),
+            0,
+        ),
+        (
+            "compat",
+            vec!["tasks.obi.json", "acme-tasks.obi.json"],
+            include_str!("../schemas/reports/v1/compat.schema.json"),
+            1,
+        ),
+        (
+            "merge",
+            vec![
+                "tasks.obi.json",
+                "acme-tasks.obi.json",
+                "--operation",
+                DELETE,
+                "--dry-run",
+            ],
+            include_str!("../schemas/reports/v1/merge.schema.json"),
+            0,
+        ),
+    ] {
+        let args = [&[command][..], &input, &["-F", "json"]].concat();
+        let out = f.run(&args, status);
+        let mut schema: Value = serde_json::from_str(schema).unwrap();
+        // Standalone report-schema fragments are relative to their schema
+        // resource. Keep that resource identity when embedding it in an OBI.
+        schema["$id"] = json!("urn:openbindings:test:report");
+        f.json("schema", doc(json!({"check":{"input":schema}})));
+        f.write("result", stdout(&out));
+        f.run(
+            &[
+                "validate",
+                "schema",
+                "--operation",
+                "check",
+                "--input",
+                "@result",
+            ],
+            0,
+        );
+        f.write("result", "{}");
+        f.run(
+            &[
+                "validate",
+                "schema",
+                "--operation",
+                "check",
+                "--input",
+                "@result",
+            ],
+            1,
+        );
+    }
+}
+
+#[test]
+fn merge_guard_rejects_duplicate_resource_identity_and_stale_claims() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"existing":{"output":{"$id":"urn:example:shared"}}})),
+        doc(json!({"incoming":{"input":{"$id":"urn:example:shared"}}})),
+    );
+    let before = f.read("a");
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert!(
+        stderr(&out).contains("OBI-13") && stderr(&out).contains("ERR_DOCUMENT_NON_CONFORMANT")
+    );
+    assert_eq!(f.read("a"), before);
+    f.two(
+        doc(json!({"existing":{"aliases":["incoming"],"input":{"type":"string"}}})),
+        doc(json!({"incoming":{"input":{"type":"number"}}})),
+    );
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--operation",
+            "incoming",
+            "--onto",
+            "existing",
+        ],
+        3,
+    );
+}
+
+#[test]
+fn merge_detects_competing_replacements_and_handles_exact_snapshots() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"local":{"aliases":["a","b"],"input":{"type":"boolean"}}})),
+        doc(json!({"a":{"input":{"type":"boolean"}},"b":{"input":{"type":"integer"}}})),
+    );
+    let before = f.read("a");
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert!(stderr(&out).contains("competing operations"));
+    assert_eq!(f.read("a"), before);
+    f.json(
+        "b",
+        doc(json!({"z":{"input":{"$ref":"https://example.invalid/schema"}}})),
+    );
+    let out = f.run(&["merge", "b", "b"], 0);
+    assert_eq!(stderr(&out), "no change\n");
+    f.run(&["compat", "b", "b"], 4);
+}
+
+#[test]
+fn deep_extension_patch_keeps_exact_json_without_a_serde_recursion_limit() {
+    let f = Files::new();
+    let before = r#"{"openbindings":"0.2.0","operations":{},"x-data":null}"#;
+    let literal = "[".repeat(1800) + "1.00e999" + &"]".repeat(1800);
+    f.write("a", before);
+    f.write("b", &before.replace("null", &literal));
+    let out = f.run(&["diff", "a", "b", "--patch", "--exit-code"], 1);
+    assert!(stdout(&out).contains(&literal));
+}
+#[test]
+fn credential_bearing_urls_are_refused_before_io() {
+    let f = Files::new();
+    f.json("doc", doc(json!({})));
+    for cmd in ["compat", "diff", "merge"] {
+        let out = f.run(
+            &[cmd, "doc", "https://example:synthetic@example.invalid/doc"],
+            2,
+        );
+        assert!(!stderr(&out).contains("synthetic"));
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires a loopback listener; run with cargo test --test compare -- --ignored"]
+fn http_origin_discovery_and_direct_document_urls() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::thread;
+    fn server(path: &'static str, status: u16, body: String) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&stream);
+            let mut line = String::new();
+            request.read_line(&mut line).unwrap();
+            assert!(line.starts_with(&format!("GET {path} HTTP/")));
+            loop {
+                line.clear();
+                if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+            }
+            write!(stream,"HTTP/1.1 {status} Status\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        (format!("http://{addr}"), handle)
+    }
+    let f = Files::sample();
+    let (url, server_thread) = server(
+        "/.well-known/openbindings",
+        200,
+        notification_service().to_string(),
+    );
+    let out = f.run(
+        &[
+            "compat",
+            &url,
+            "tasks.obi.json",
+            "--dependency",
+            "assigneeNotifier",
+        ],
+        0,
+    );
+    assert_eq!(stdout(&out), include_str!("fixtures/compare/j26.txt"));
+    server_thread.join().unwrap();
+    for (path, code, expected) in [
+        ("/revision", 200, 0),
+        ("/revision", 404, 2),
+        ("/revision", 403, 2),
+        ("/.well-known/openbindings", 404, 1),
+    ] {
+        let (url, server_thread) = server(path, code, ACME.into());
+        let arg = if path == "/revision" { url + path } else { url };
+        let out = f.run(
+            &["diff", "acme-tasks.obi.json", &arg, "--exit-code"],
+            expected,
+        );
+        if code == 403 {
+            assert!(stderr(&out).contains("sign in"));
+        }
+        server_thread.join().unwrap();
+    }
+}
+
+#[test]
+fn changed_ill_shaped_parts_keep_exact_values_and_locations() {
+    let f = Files::new();
+    f.two(doc(json!({"op":5})), doc(json!({"op":{}})));
+    let out = f.run(&["diff", "a", "b", "-F", "json"], 0);
+    let r = report(&out);
+    assert_eq!(r["changes"][0]["oldValue"], 5);
+    assert_eq!(r["unreadable"][0]["side"], "before");
+    assert_eq!(r["unreadable"][0]["location"]["pointer"], "/operations/op");
+    assert_eq!(r["unreadable"][0]["unreadable"], true);
+    assert_eq!(stderr(&out).matches("warning:").count(), 1);
+    let out = f.run(&["diff", "a", "b"], 0);
+    assert!(stdout(&out).contains("unreadable in a:1:"));
+}
+
+#[test]
+fn imported_bindings_are_checked_against_the_final_reference_target() {
+    let f = Files::new();
+    let a = doc(
+        json!({"keep":{"input":{"$ref":"#/operations/bridge/input"}},"bridge":{"input":{"type":"string"}}}),
+    );
+    let mut b =
+        doc(json!({"keep":{"input":{"type":"string"}},"bridge":{"input":{"type":"number"}}}));
+    b["sources"] = json!({"s":{"kind":"k"}});
+    b["bindings"] = json!({"wire":{"operation":"keep","source":"s"}});
+    f.two(a, b);
+    f.run(&["merge", "a", "b", "--theirs"], 0);
+    let actual: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(
+        actual["operations"]["keep"]["input"],
+        json!({"type":"string"})
+    );
+    assert_eq!(actual["bindings"]["wire"]["operation"], "keep");
+    assert_eq!(
+        actual["operations"]["bridge"]["input"],
+        json!({"type":"number"})
+    );
+}
+
+#[test]
+fn dependency_typo_and_explicit_unbound_roles() {
+    let f = Files::new();
+    let mut contract = doc(json!({"x":{"input":{"type":"integer"}}}));
+    contract["dependencies"] = json!({"notify":{"operation":"x"}});
+    f.two(doc(json!({"x":{"input":{"type":"number"}}})), contract);
+    assert!(
+        stderr(&f.run(&["compat", "a", "b", "--dependency", "notifz"], 2))
+            .contains("did you mean notify?")
+    );
+    for (role, code) in [("realized", 0), ("consumed", 1), ("both", 1)] {
+        f.run(&["compat", "a", "b", "--check-as", role, "-q"], code);
+    }
+}
+
+#[test]
+fn colliding_binding_keeps_its_original_source_or_brings_the_selected_replacement() {
+    let f = Files::new();
+    let mut a = doc(json!({"old":{}}));
+    a["bindings"] = json!({"b":{"operation":"old","source":"s"}});
+    a["sources"] = json!({"s":{"kind":"k"}});
+    let mut b = doc(json!({"new":{}}));
+    b["bindings"] = json!({"b":{"operation":"new","source":"t"}});
+    b["sources"] = json!({"t":{"kind":"k"}});
+    f.two(a.clone(), b.clone());
+    f.run(&["merge", "a", "b"], 3);
+    f.run(&["merge", "a", "b", "--ours"], 0);
+    let kept: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(kept["bindings"]["b"]["source"], "s");
+    assert!(kept["sources"].get("t").is_none());
+    f.two(a, b);
+    let r = report(&f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0));
+    assert_eq!(r["replaced"][0]["pointer"], "/bindings/b");
+    let taken: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(taken["bindings"]["b"]["source"], "t");
+}
