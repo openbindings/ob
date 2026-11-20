@@ -30,128 +30,97 @@ impl Change {
     }
 }
 
-/// Name-token edits and layout-sensitive insertions have no equivalent SDK edit.
-/// All offsets refer to the same SDK revision; SDK admission checks the result.
-struct Splice {
-    range: Range<usize>,
-    text: String,
-}
-impl Splice {
-    pub fn replace(v: JsonRef<'_>, text: String) -> Self {
-        let at = v.location().byte_offset;
-        Self {
-            range: at..at + v.text().len(),
-            text,
-        }
-    }
-
-    pub fn append(parent: JsonRef<'_>, name: Option<&str>, value: &str) -> Result<Self> {
-        let original = parent.text();
-        let base = parent.location().byte_offset;
-        let multiline = original.contains('\n');
-        let (first, last) = if let Some(mut m) = parent.members() {
-            let first = m.next();
-            (first.map(|x| x.name), m.last().or(first).map(|x| x.value))
-        } else if let Some(mut items) = parent.elements() {
-            let first = items.next();
-            (first, items.last().or(first))
+/// The text an appended member or element takes: its siblings' separators,
+/// so a compact container stays compact and an expanded one expanded.
+fn appended(parent: JsonRef<'_>, name: Option<&str>, value: &str) -> Result<(usize, String)> {
+    let original = parent.text();
+    let base = parent.location().byte_offset;
+    let multiline = original.contains('\n');
+    let (first, last) = if let Some(mut m) = parent.members() {
+        let first = m.next();
+        (first.map(|x| x.name), m.last().or(first).map(|x| x.value))
+    } else if let Some(mut items) = parent.elements() {
+        let first = items.next();
+        (first, items.last().or(first))
+    } else {
+        return Err(Error::refused("the destination is not an object or array"));
+    };
+    let at = last.map_or(base + 1, |x| x.location().byte_offset + x.text().len());
+    let separator = if multiline {
+        let newline = if original.contains("\r\n") {
+            "\r\n"
         } else {
-            return Err(Error::refused("the destination is not an object or array"));
+            "\n"
         };
-        let at = last.map_or(base + 1, |x| x.location().byte_offset + x.text().len());
-        let separator = if multiline {
-            let newline = if original.contains("\r\n") {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let indent = first
-                .map(|x| indent_before(original, x.location().byte_offset - base).to_owned())
-                .unwrap_or_else(|| format!("{}  ", indent_before(original, original.len() - 1)));
-            format!("{newline}{indent}")
-        } else if original == "{}" || original == "[]" {
-            "".into()
-        } else if original.as_bytes().get(1) == Some(&b' ')
-            || original.contains(", ")
-            || name.is_none()
-        {
-            " ".into()
-        } else {
-            "".into()
-        };
-        let comma = if last.is_some() { "," } else { "" };
-        let member = name
-            .map(|n| {
-                format!(
-                    "{}:{}",
-                    quoted(n),
-                    if separator.is_empty() { "" } else { " " }
-                )
-            })
-            .unwrap_or_default();
-        Ok(Self {
-            range: at..at,
-            text: format!("{comma}{separator}{member}{value}"),
+        let indent = first
+            .map(|x| indent_before(original, x.location().byte_offset - base).to_owned())
+            .unwrap_or_else(|| format!("{}  ", indent_before(original, original.len() - 1)));
+        format!("{newline}{indent}")
+    } else if original == "{}" || original == "[]" {
+        "".into()
+    } else if original.as_bytes().get(1) == Some(&b' ') || original.contains(", ") || name.is_none()
+    {
+        " ".into()
+    } else {
+        "".into()
+    };
+    let comma = if last.is_some() { "," } else { "" };
+    let member = name
+        .map(|n| {
+            format!(
+                "{}:{}",
+                quoted(n),
+                if separator.is_empty() { "" } else { " " }
+            )
         })
-    }
+        .unwrap_or_default();
+    Ok((at, format!("{comma}{separator}{member}{value}")))
 }
 fn indent_before(source: &str, offset: usize) -> &str {
     let prefix = source[..offset].rsplit('\n').next().unwrap_or("");
     &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()]
 }
 
-/// Indentation of the first root member and the document's line ending.
-pub(super) fn whitespace(root: JsonRef<'_>) -> (&str, &'static str) {
-    let source = root.text();
-    let newline = if source.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let indent = root
-        .members()
-        .and_then(|mut m| m.next())
-        .map(|first| {
-            indent_before(
-                source,
-                first.name.location().byte_offset - root.location().byte_offset,
-            )
-        })
-        .filter(|indent| !indent.is_empty())
-        .unwrap_or("  ");
-    (indent, newline)
-}
-
+/// Name-token edits and appends that follow a container's own separators,
+/// which the shared writer (documents::write) does not make: it lays every
+/// value it writes out as ob fmt does. They are byte edits on the shared
+/// splices, admitted once.
 pub(super) struct ByteEdits<'a> {
     doc: &'a Document,
-    edits: Vec<Splice>,
-    inserted_bytes: usize,
+    splices: crate::documents::Splices<'a>,
 }
 
 impl<'a> ByteEdits<'a> {
     pub fn new(doc: &'a Document) -> Self {
         Self {
             doc,
-            edits: Vec::new(),
-            inserted_bytes: 0,
+            splices: crate::documents::Splices::new(doc),
         }
     }
 
-    pub fn replace(&mut self, v: JsonRef<'_>, raw: String) -> Result<()> {
-        self.add(Splice::replace(v, raw))
+    pub fn replace(&mut self, v: JsonRef<'_>, raw: String) {
+        self.splices.replace(v, raw);
     }
     pub fn append(&mut self, parent: JsonRef<'_>, name: Option<&str>, raw: &str) -> Result<()> {
         if let Some(name) = name
-            && let Some(splice) = self.first_member(parent, name, raw)
+            && let Some((range, text)) = self.first_member(parent, name, raw)
         {
-            return self.add(splice);
+            self.splices.splice(range, text);
+            return Ok(());
         }
-        self.add(Splice::append(parent, name, raw)?)
+        let (at, text) = appended(parent, name, raw)?;
+        self.splices.insert(at, text);
+        Ok(())
     }
     /// An empty object written `{}` inside a container laid out one member per
     /// line takes its first member on a line of its own, one level deeper,
     /// as the rest of the document is laid out.
-    fn first_member(&self, parent: JsonRef<'_>, name: &str, raw: &str) -> Option<Splice> {
+    fn first_member(
+        &self,
+        parent: JsonRef<'_>,
+        name: &str,
+        raw: &str,
+    ) -> Option<(Range<usize>, String)> {
         if parent.members()?.len() != 0 || parent.text().contains('\n') {
             return None;
         }
@@ -163,64 +132,29 @@ impl<'a> ByteEdits<'a> {
         }
         let source = std::str::from_utf8(self.doc.as_bytes()).ok()?;
         let line = indent_before(source, at.byte_offset);
-        let (unit, newline) = whitespace(self.doc.value().view());
-        Some(Splice {
-            range: at.byte_offset..at.byte_offset + parent.text().len(),
-            text: format!(
+        let style = crate::documents::Style::of(self.doc);
+        let (unit, newline) = (&style.indent, style.newline);
+        Some((
+            at.byte_offset..at.byte_offset + parent.text().len(),
+            format!(
                 "{{{newline}{line}{unit}{}: {raw}{newline}{line}}}",
                 quoted(name)
             ),
-        })
+        ))
     }
     /// Insert a member before an existing name without moving any original bytes.
-    pub fn before_member(
-        &mut self,
-        parent: JsonRef<'_>,
-        next: JsonRef<'_>,
-        name: &str,
-        raw: &str,
-    ) -> Result<()> {
+    pub fn before_member(&mut self, parent: JsonRef<'_>, next: JsonRef<'_>, name: &str, raw: &str) {
         let start = next.location().byte_offset;
         let source = parent.text();
         let prefix = &source[..start - parent.location().byte_offset];
         let gap = &prefix[prefix.trim_end_matches([' ', '\t', '\r', '\n']).len()..];
         let colon = if gap.is_empty() { ":" } else { ": " };
-        self.add(Splice {
-            range: start..start,
-            text: format!("{}{colon}{raw},{gap}", quoted(name)),
-        })
-    }
-    fn add(&mut self, splice: Splice) -> Result<()> {
-        // Non-overlapping replacement texts all survive in the final document.
-        // Stop while planning if those texts alone cannot fit SDK admission.
-        self.inserted_bytes = self.inserted_bytes.saturating_add(splice.text.len());
-        if self.inserted_bytes > self.doc.limits().max_bytes {
-            return Err(Error::refused("the edited document exceeds the byte limit"));
-        }
-        self.edits.push(splice);
-        Ok(())
+        self.splices
+            .insert(start, format!("{}{colon}{raw},{gap}", quoted(name)));
     }
 
     pub fn apply(self) -> Result<Document> {
-        let Self { doc, mut edits, .. } = self;
-        edits.sort_by_key(|s| (s.range.start, s.range.end));
-        let old = doc.as_bytes();
-        let mut bytes = Vec::new();
-        let mut previous = 0;
-        for s in edits {
-            if s.range.start < previous {
-                return Err(Error::refused("the requested edits overlap"));
-            }
-            bytes.extend_from_slice(&old[previous..s.range.start]);
-            bytes.extend_from_slice(s.text.as_bytes());
-            previous = s.range.end;
-            if bytes.len() > doc.limits().max_bytes {
-                return Err(Error::refused("the edited document exceeds the byte limit"));
-            }
-        }
-        bytes.extend_from_slice(&old[previous..]);
-        Document::parse_owned_with_limits(bytes, doc.limits())
-            .map_err(|e| Error::refused(format!("cannot admit the edited document: {e}")))
+        Ok(self.splices.apply()?)
     }
 }
 

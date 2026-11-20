@@ -1616,3 +1616,52 @@ fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
         "renamed operation notifications.send to notify; updated 1 dependency\n"
     );
 }
+
+/// One writer for every edit command (documents::write): a removal that
+/// empties a map closes it up to {}, rather than leaving a line of
+/// whitespace, in a document laid out other than as ob fmt lays it out.
+#[test]
+fn removals_that_empty_a_map_close_it_up() {
+    let w = Work::new();
+    w.write(
+        "doc.json",
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {}\n    },\n    \"sources\": {\n        \"s\": { \"kind\": \"x@1\" }\n    },\n    \"bindings\": {\n        \"a.s\": { \"operation\": \"a\", \"source\": \"s\" }\n    },\n    \"schemas\": {\n        \"T\": true\n    }\n}\n",
+    );
+    status(
+        &w.run(&["operation", "remove", "doc.json", "a", "--cascade"]),
+        0,
+    );
+    status(&w.run(&["schema", "remove", "doc.json", "T"]), 0);
+    assert_eq!(
+        w.read("doc.json"),
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {},\n    \"sources\": {\n        \"s\": { \"kind\": \"x@1\" }\n    },\n    \"bindings\": {},\n    \"schemas\": {}\n}\n"
+    );
+}
+
+/// A new bindings map goes where ob's field order puts it, as every edit
+/// command's new root map does, in the document's own indent unit.
+#[test]
+fn a_new_bindings_map_goes_where_field_order_puts_it() {
+    let w = Work::new();
+    w.write(
+        "doc.json",
+        "{\n\t\"openbindings\": \"0.2.0\",\n\t\"operations\": {\n\t\t\"a\": {}\n\t},\n\t\"sources\": {\n\t\t\"s\": {\"kind\": \"x@1\"}\n\t},\n\t\"schemas\": {}\n}\n",
+    );
+    let args = [
+        "binding",
+        "add",
+        "doc.json",
+        "a.s",
+        "--operation",
+        "a",
+        "--source",
+        "s",
+        "--data",
+        "{}",
+    ];
+    status(&w.run(&args), 0);
+    assert_eq!(
+        w.read("doc.json"),
+        "{\n\t\"openbindings\": \"0.2.0\",\n\t\"operations\": {\n\t\t\"a\": {}\n\t},\n\t\"sources\": {\n\t\t\"s\": {\"kind\": \"x@1\"}\n\t},\n\t\"bindings\": {\n\t\t\"a.s\": {\n\t\t\t\"operation\": \"a\",\n\t\t\t\"source\": \"s\",\n\t\t\t\"data\": {}\n\t\t}\n\t},\n\t\"schemas\": {}\n}\n"
+    );
+}

@@ -2,9 +2,9 @@
 use super::*;
 use add::{answer, read_value};
 use clap::parser::ValueSource;
-use edit::{ByteEdits, Change};
+use edit::Change;
 use json::quoted;
-use openbindings::{Document, JsonValue};
+use openbindings::JsonValue;
 use std::io::IsTerminal;
 
 fn name(m: &ArgMatches, id: &str, option: &str, label: &str) -> Result<String> {
@@ -145,36 +145,15 @@ fn add_entry(
     }
 
     let entry_path = [map_path, &[key]].concat();
-    let (container, member, value, added_path) = if let Some(map) = map {
-        (map, key, entry, entry_path.as_slice())
+    // The writer every edit command shares (documents::write) lays the entry
+    // out where it goes, adds a missing map holding it, and lays an operation
+    // already in ob's layout out again as its examples grow.
+    let (added_path, value) = if map.is_some() {
+        (entry_path.as_slice(), entry)
     } else {
-        (
-            parent,
-            *map_name,
-            object(&[(key, entry.text().into())])?,
-            map_path,
-        )
+        (map_path, object(&[(key, entry.text().into())])?)
     };
-    let crlf = parts
-        .root()
-        .text()
-        .split_once('\n')
-        .is_some_and(|(line, _)| line.ends_with('\r'));
-    // As an operation's examples grow, reflow an operation already in ob's
-    // layout. Preserve custom layout around the insertion in other documents.
-    let format_path = if !parent_path.is_empty()
-        && formatted(parts.doc, parent_path, parent, crlf).is_ok_and(|raw| raw == parent.text())
-    {
-        parent_path
-    } else if container.is_empty() == Some(true) {
-        // Expand the first member of an empty map in the same way as ob fmt.
-        &added_path[..added_path.len() - 1]
-    } else {
-        added_path
-    };
-    let mut edits = ByteEdits::new(parts.doc);
-    edits.append(container, Some(member), value.text())?;
-    change.doc = layout_inserted(&edits.apply()?, format_path, crlf)?;
+    change.doc = crate::documents::write(parts.doc, &[(pointer(added_path), Some(value))])?;
     let added = change
         .doc
         .value()
@@ -194,28 +173,4 @@ fn add_entry(
     change.record("add", &patch_path, Some(edit::exact_value(written)?));
     change.summary = format!("added {noun} {}", text::visible(key));
     Ok(change)
-}
-
-fn formatted(doc: &Document, segments: &[&str], value: JsonRef<'_>, crlf: bool) -> Result<String> {
-    let loc = value.location();
-    let bytes = doc.as_bytes();
-    let column = text::column(bytes, &loc) - 1;
-    let end = loc.byte_offset + value.text().len();
-    let comma = bytes[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
-    let raw = crate::documents::fragment(value, segments, column, comma)?;
-    Ok(if crlf { raw.replace('\n', "\r\n") } else { raw })
-}
-
-fn layout_inserted(doc: &Document, segments: &[&str], crlf: bool) -> Result<Document> {
-    let value = doc
-        .value()
-        .at(&pointer(segments))
-        .ok_or_else(|| Error::refused("cannot locate the inserted value"))?;
-    let raw = formatted(doc, segments, value, crlf)?;
-    if raw == value.text() {
-        return Ok(doc.clone());
-    }
-    let mut edits = ByteEdits::new(doc);
-    edits.replace(value, raw)?;
-    edits.apply()
 }

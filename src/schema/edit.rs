@@ -4,7 +4,7 @@ use crate::{
     obi::Loaded,
     text,
 };
-use openbindings::{Document, Edit, JsonRef};
+use openbindings::{Document, JsonRef};
 use std::{io::Write, ops::Range};
 
 /// A single candidate snapshot and the RFC 6902 operations describing it.
@@ -36,37 +36,14 @@ pub(super) fn range(value: JsonRef<'_>) -> Range<usize> {
     start..start + value.text().len()
 }
 
-/// The SDK's set/remove preserve opaque tokens. For a key rename or formatted
-/// insertion, splice only SDK-located token ranges and readmit the exact bytes.
-pub(super) fn splice(doc: &Document, mut edits: Vec<(Range<usize>, String)>) -> Result<Document> {
-    edits.sort_by_key(|(r, _)| r.start);
-    let limit = doc.limits().max_bytes;
-    let mut size = doc.as_bytes().len();
-    for (r, _) in &edits {
-        size = size
-            .checked_sub(r.len())
-            .ok_or_else(|| Error::refused("overlapping schema edits"))?;
+/// For a key rename or formatted insertion, splice only SDK-located token
+/// ranges, on the splices every edit command shares, and readmit the bytes.
+pub(super) fn splice(doc: &Document, edits: Vec<(Range<usize>, String)>) -> Result<Document> {
+    let mut splices = crate::documents::Splices::new(doc);
+    for (range, text) in edits {
+        splices.splice(range, text);
     }
-    for (_, value) in &edits {
-        size = size
-            .checked_add(value.len())
-            .filter(|&n| n <= limit)
-            .ok_or_else(|| Error::refused("the edited document exceeds the SDK byte limit"))?;
-    }
-    let mut bytes = Vec::with_capacity(size);
-    let mut cursor = 0;
-    for (r, value) in edits {
-        let before = doc
-            .as_bytes()
-            .get(cursor..r.start)
-            .ok_or_else(|| Error::refused("overlapping schema edits"))?;
-        bytes.extend_from_slice(before);
-        bytes.extend_from_slice(value.as_bytes());
-        cursor = r.end;
-    }
-    bytes.extend_from_slice(&doc.as_bytes()[cursor..]);
-    Document::parse_owned_with_limits(bytes, doc.limits())
-        .map_err(|e| Error::refused(format!("cannot admit the edited document ({})", e.code())))
+    Ok(splices.apply()?)
 }
 
 pub(super) fn remove(loaded: &Loaded, doc: &Document, key: &str) -> Result<Change> {
@@ -95,9 +72,8 @@ pub(super) fn remove(loaded: &Loaded, doc: &Document, key: &str) -> Result<Chang
         ));
     }
 
-    let candidate = doc
-        .edit(&[Edit::remove(&["schemas", key])])
-        .map_err(|e| Error::refused(e.to_string()))?;
+    // The shared writer closes up a map the removal empties (documents::write).
+    let candidate = crate::documents::write(doc, &[(path.clone(), None)])?;
     let mut change = Change::new(candidate);
     change.patch.push(Json::Object(vec![
         ("op", Json::string("remove")),

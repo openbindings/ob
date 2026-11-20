@@ -1,8 +1,6 @@
 use super::*;
 use edit::{ByteEdits, Change, remap};
-use openbindings::{
-    Document, Edit, Reference, ReferenceReport, ReferenceResolution, is_valid_name,
-};
+use openbindings::{Document, Reference, ReferenceReport, ReferenceResolution, is_valid_name};
 use percent_encoding::percent_decode_str;
 
 fn primary<'a>(p: &Parts<'_>, m: &'a ArgMatches, action: &str) -> Result<&'a str> {
@@ -151,7 +149,7 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         .and_then(|mut it| it.find(|e| e.name.as_str() == Some(old)))
         .ok_or_else(|| Error::usage("operation has no key to rename"))?;
     let mut splices = ByteEdits::new(parts.doc);
-    splices.replace(member.name, json::quoted(new))?;
+    splices.replace(member.name, json::quoted(new));
     change.renamed = Some((old.into(), new.into()));
     let new_path = path("/operations", new);
     change.patch.push(Json::Object(vec![
@@ -238,7 +236,7 @@ fn update_relations(
             counts.push(count(named.len(), noun));
         }
         for (at, v) in named {
-            splices.replace(v, json::quoted(new))?;
+            splices.replace(v, json::quoted(new));
             change.record("replace", &at, Some(Json::string(new)));
             updated.push(at);
         }
@@ -277,7 +275,7 @@ fn update_references(
         let at = site.to_string();
         let at = remap(&at, old, new).unwrap_or(at);
         change.record("replace", &at, Some(edit::exact(&raw)?));
-        splices.replace(value, raw)?;
+        splices.replace(value, raw);
         updated.push(at);
     }
     Ok(updated.len() - previous)
@@ -338,7 +336,7 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         }
     }
     let mut change = Change::new(parts.doc);
-    let mut edits = vec![Edit::remove_at(&target)];
+    let mut edits = vec![(target.clone(), None)];
     let mut cascaded = Vec::new();
     let mut counts = Vec::new();
     for (map, noun) in [("bindings", "binding"), ("dependencies", "dependency")] {
@@ -358,15 +356,13 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             if !cascade {
                 relations.push(format!("  {}", text::visible(&at)));
             }
-            edits.push(Edit::remove_at(&at));
+            edits.push((at.clone(), None));
             change.record("remove", &at, None);
             cascaded.push(at);
         }
     }
-    change.doc = parts
-        .doc
-        .edit(&edits)
-        .map_err(|e| Error::refused(format!("cannot remove the operation: {e}")))?;
+    // The shared writer closes up a map the removal empties (documents::write).
+    change.doc = crate::documents::write(parts.doc, &edits)?;
     // A reference with a missing anchor or subschema can still name a resource
     // inside the operation. Ask the SDK whether deleting it lost the resource.
     let unresolved: std::collections::HashSet<_> = refs.iter().filter(|r| !inside(&r.location.pointer,&target) && matches!(&r.resolution,ReferenceResolution::Unresolved { detail } if detail.resource_uri.is_none())).map(|r|&r.location.pointer).collect();

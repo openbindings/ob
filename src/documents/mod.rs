@@ -6,7 +6,9 @@ mod guard;
 pub(crate) use guard::{Guard, schema_reference};
 
 mod layout;
-pub(crate) use layout::{entry_layout, fragment, next_root_field};
+#[cfg(test)]
+pub(crate) use layout::format;
+pub(crate) use layout::next_root_field;
 mod patch;
 mod show;
 mod write;
@@ -14,7 +16,7 @@ use crate::{
     error::{Error, Result},
     storage,
 };
-pub(crate) use write::write;
+pub(crate) use write::{Splices, Style, write};
 
 use crate::{
     command_id::CommandId,

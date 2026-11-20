@@ -1315,3 +1315,24 @@ fn init_creates_with_the_callers_umask() {
         0o640
     );
 }
+
+/// ob patch closes up a map or array its removals empty, as every edit
+/// command's writer does (documents::write), in a document laid out other
+/// than as ob fmt lays it out; every other byte stays as it was.
+#[test]
+fn a_patch_that_empties_a_map_or_array_closes_it_up() {
+    let d = Dir::new();
+    d.put(
+        "doc.json",
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {},\n    \"x-a\": {\n        \"k\": 1,\n        \"m\": 2\n    },\n    \"x-l\": [\n        1\n    ]\n}\n",
+    );
+    d.run(
+        &["patch", "doc.json", "-"],
+        r#"[{"op":"remove","path":"/x-a/k"},{"op":"remove","path":"/x-a/m"},{"op":"remove","path":"/x-l/0"}]"#,
+    )
+    .expect(0, "", "applied 3 changes: 3 remove\n");
+    assert_eq!(
+        d.get("doc.json"),
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {},\n    \"x-a\": {},\n    \"x-l\": []\n}\n"
+    );
+}

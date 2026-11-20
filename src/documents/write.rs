@@ -16,12 +16,8 @@ use std::ops::Range;
 pub(crate) type Change = (String, Option<JsonValue>);
 
 pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
-    if changes
-        .iter()
-        .any(|(_, v)| v.as_ref().is_some_and(JsonValue::has_duplicate_names))
-    {
-        return Err(Error::refused("a value to write repeats a member name"));
-    }
+    // A value that repeats a member name is written as given; the guard then
+    // refuses the OBI-01 violation, naming where it is (R3).
     let style = Style::of(doc);
     let reflow = parts_in_layout(doc, changes, &style)?;
     let doc = remove(doc, changes)?;
@@ -30,13 +26,14 @@ pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
     relayout(&doc, &reflow, &style)
 }
 
-struct Style {
-    indent: String,
-    newline: &'static str,
+/// A document's own whitespace: the indentation of its first root member
+/// (two spaces when it has none) and its line ending.
+pub(crate) struct Style {
+    pub(crate) indent: String,
+    pub(crate) newline: &'static str,
 }
 impl Style {
-    /// The indentation of the first root member, and the document's line ending.
-    fn of(doc: &Document) -> Self {
+    pub(crate) fn of(doc: &Document) -> Self {
         let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
         let root = doc.value().view();
         let indent = root
@@ -89,7 +86,20 @@ fn laid(
     let end = at.location().byte_offset + at.text().len();
     let comma = bytes[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
     let path: Vec<&str> = segments.iter().map(String::as_str).collect();
-    layout::fragment_in(value, &path, column, comma, &style.indent, style.newline)
+    lay(value, &path, column, comma, style)
+}
+
+/// `value` in ob's layout for its role. A layout past the SDK's byte limit
+/// is an edit ob declines (exit 3), as any result it cannot admit is.
+fn lay(
+    value: JsonRef<'_>,
+    path: &[&str],
+    column: usize,
+    comma: bool,
+    style: &Style,
+) -> Result<String> {
+    layout::fragment_in(value, path, column, comma, &style.indent, style.newline)
+        .map_err(|_| Error::refused("the formatted entry exceeds the SDK document byte limit"))
 }
 
 /// The column after `text` written from `column`.
@@ -236,13 +246,12 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
             let mut member = path.clone();
             member.push(key.clone());
             let segments: Vec<&str> = member.iter().map(String::as_str).collect();
-            let value = layout::fragment_in(
+            let value = lay(
                 value.view(),
                 &segments,
                 column,
                 i + 1 != members.len(),
-                &style.indent,
-                style.newline,
+                style,
             )?;
             column = advance(column, &value);
             raw.push_str(&value);
@@ -274,16 +283,7 @@ fn siblings<'a>(doc: &'a Document, object: JsonRef<'a>) -> ((usize, usize), &'a 
 fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> Result<Document> {
     let root = doc.value().view();
     let mut splices = Splices::new(doc);
-    let lay = |column, comma| {
-        layout::fragment_in(
-            value.view(),
-            &[key],
-            column,
-            comma,
-            &style.indent,
-            style.newline,
-        )
-    };
+    let lay = |column, comma| lay(value.view(), &[key], column, comma, style);
     if root.is_empty() == Some(true) {
         let whole = JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text()))
             .map_err(|e| Error::refused(format!("cannot compose the edit: {e}")))?;
@@ -320,26 +320,31 @@ fn relayout(doc: &Document, parts: &[Vec<String>], style: &Style) -> Result<Docu
     splices.apply()
 }
 
-/// Byte edits against one snapshot, admitted once.
-struct Splices<'a> {
+/// Byte edits against one snapshot, admitted once: every edit command's
+/// writer ends here, so a result past the SDK's limits is refused the same
+/// way whichever command composed it.
+pub(crate) struct Splices<'a> {
     doc: &'a Document,
     edits: Vec<(Range<usize>, String)>,
 }
 impl<'a> Splices<'a> {
-    fn new(doc: &'a Document) -> Self {
+    pub(crate) fn new(doc: &'a Document) -> Self {
         Self {
             doc,
             edits: Vec::new(),
         }
     }
-    fn replace(&mut self, v: JsonRef<'_>, text: String) {
+    pub(crate) fn replace(&mut self, v: JsonRef<'_>, text: String) {
         let at = v.location().byte_offset;
-        self.edits.push((at..at + v.text().len(), text));
+        self.splice(at..at + v.text().len(), text);
     }
-    fn insert(&mut self, at: usize, text: String) {
-        self.edits.push((at..at, text));
+    pub(crate) fn insert(&mut self, at: usize, text: String) {
+        self.splice(at..at, text);
     }
-    fn apply(mut self) -> Result<Document> {
+    pub(crate) fn splice(&mut self, range: Range<usize>, text: String) {
+        self.edits.push((range, text));
+    }
+    pub(crate) fn apply(mut self) -> Result<Document> {
         if self.edits.is_empty() {
             return Ok(self.doc.clone());
         }

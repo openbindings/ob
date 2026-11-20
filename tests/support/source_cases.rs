@@ -169,7 +169,7 @@ impl Session {
 /// The bytes ob fmt writes for a document.
 fn formatted(text: &str) -> String {
     let doc = openbindings::Document::parse(text).unwrap();
-    crate::documents::fragment(doc.value().view(), &[], 0, false).unwrap() + "\n"
+    crate::documents::format(&doc).unwrap()
 }
 #[test]
 fn j3_show_and_exact_source() {

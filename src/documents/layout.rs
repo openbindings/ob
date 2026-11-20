@@ -197,7 +197,7 @@ enum Action {
     Close(usize, bool, bool),
 }
 
-pub(super) fn format(doc: &Document) -> Result<String> {
+pub(crate) fn format(doc: &Document) -> Result<String> {
     let mut out = Writer::new("  ", "\n", 0);
     render(&mut out, doc.value().view(), Role::Root, 0, false)?;
     out.newline(0)?;
@@ -214,14 +214,6 @@ pub(super) fn kept(original: &Document, edited: &Document) -> Option<Document> {
     Document::parse_owned_with_limits(laid_out.into_bytes(), edited.limits()).ok()
 }
 
-pub(crate) fn fragment(
-    value: JsonRef<'_>,
-    path: &[&str],
-    column: usize,
-    comma: bool,
-) -> Result<String> {
-    fragment_in(value, path, column, comma, "  ", "\n")
-}
 /// A fragment in a document's own indent unit and line ending.
 pub(crate) fn fragment_in(
     value: JsonRef<'_>,
@@ -236,21 +228,6 @@ pub(crate) fn fragment_in(
     render(&mut out, value, role, path.len(), comma)?;
     Ok(out.output)
 }
-/// Lay out only a newly inserted value. Existing document bytes stay verbatim.
-pub(crate) fn entry_layout(
-    map: &'static str,
-    key: &str,
-    value: JsonRef<'_>,
-    indent: &str,
-    newline: &str,
-) -> Result<String> {
-    let column = 2 * indent.len() + crate::json::quoted(key).chars().count() + 2;
-    let mut out = Writer::new(indent, newline, column);
-    render(&mut out, value, Role::Entry(map), 2, false)
-        .map_err(|_| Error::refused("the formatted entry exceeds the SDK document byte limit"))?;
-    Ok(out.output)
-}
-
 /// The first root member that follows a new map in ob's field order.
 pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRef<'a>> {
     let fields = Role::Root.fields();

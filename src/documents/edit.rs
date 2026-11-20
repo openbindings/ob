@@ -334,7 +334,8 @@ impl Batch {
         let range = match (element(i + 1), i.checked_sub(1).and_then(element)) {
             (Some(next), _) => target.start..next.start,
             (None, Some(previous)) => previous.end..target.end,
-            (None, None) => target,
+            // The last element: the array closes up to [].
+            (None, None) => inside(parent),
         };
         self.splice(parent_path, range, String::new(), n)
     }
@@ -391,8 +392,8 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
 
 /// Remove members of one object together, as the SDK plans a batch: each run
 /// of adjacent members takes the separator after it, a run that ends the
-/// object takes the one before it, and an object left empty keeps its
-/// whitespace.
+/// object takes the one before it, and an object left empty closes up to
+/// `{}`, as every edit command's writer closes it (documents::write).
 fn removals(object: JsonRef<'_>, values: &HashSet<usize>) -> Vec<Splice> {
     let members: Vec<_> = object
         .members()
@@ -420,7 +421,7 @@ fn removals(object: JsonRef<'_>, values: &HashSet<usize>) -> Vec<Splice> {
         } else if first > 0 {
             members[first - 1].0.end..members[i].0.end
         } else {
-            members[0].0.start..members[last].0.end
+            inside(object)
         };
         splices.push(Splice {
             range,
@@ -574,6 +575,12 @@ fn insert(
 fn span(v: JsonRef<'_>) -> Range<usize> {
     let start = v.location().byte_offset;
     start..start + v.text().len()
+}
+
+/// Everything between a container's brackets.
+fn inside(container: JsonRef<'_>) -> Range<usize> {
+    let all = span(container);
+    all.start + 1..all.end - 1
 }
 
 #[cfg(test)]

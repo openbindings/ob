@@ -1,7 +1,7 @@
 //! Shared inputs and duplicate-key checks for adding named parts.
 use super::*;
 use crate::{documents, json::quoted};
-use edit::{ByteEdits, Change};
+use edit::Change;
 use openbindings::{JsonLimits, JsonValue};
 use std::{
     borrow::Cow,
@@ -130,6 +130,9 @@ pub(super) fn entry(
     Ok(change)
 }
 
+/// The entry under `map`, written in the document's layout by the writer
+/// every edit command shares (documents::write); a missing map is added
+/// holding it, where ob's field order puts it.
 fn insert(
     parts: &Parts<'_>,
     parent: Option<JsonRef<'_>>,
@@ -137,25 +140,14 @@ fn insert(
     key: &str,
     value: &JsonValue,
 ) -> Result<openbindings::Document> {
-    let mut edits = ByteEdits::new(parts.doc);
-    let (indent, newline) = edit::whitespace(parts.root());
-    let raw = documents::entry_layout(map, key, value.view(), indent, newline)?;
-    if let Some(entries) = parent.filter(|v| v.is_empty() != Some(true)) {
-        edits.append(entries, Some(key), &raw)?;
+    let change = if parent.is_some() {
+        (path(&path("", map), key), Some(value.clone()))
     } else {
-        let whole_map = format!(
-            "{{{newline}{indent}{indent}{}: {raw}{newline}{indent}}}",
-            quoted(key)
-        );
-        if let Some(empty) = parent {
-            edits.replace(empty, whole_map)?;
-        } else if let Some(next) = documents::next_root_field(parts.root(), map) {
-            edits.before_member(parts.root(), next, map, &whole_map)?;
-        } else {
-            edits.append(parts.root(), Some(map), &whole_map)?;
-        }
-    }
-    edits.apply()
+        let whole = JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text()))
+            .map_err(|e| Error::refused(format!("cannot compose the edit: {e}")))?;
+        (path("", map), Some(whole))
+    };
+    Ok(documents::write(parts.doc, &[change])?)
 }
 
 pub(super) fn required<'a>(

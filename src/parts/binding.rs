@@ -50,7 +50,12 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
         )
     };
     let mut edits = ByteEdits::new(parts.doc);
-    edits.append(parent, Some(name), &raw)?;
+    // A new bindings map goes where ob's field order puts it, as every edit
+    // command's new root map does.
+    match crate::documents::next_root_field(parent, name).filter(|_| map.is_none()) {
+        Some(next) => edits.before_member(parent, next, name, &raw),
+        None => edits.append(parent, Some(name), &raw)?,
+    }
     change.doc = edits.apply()?;
     change.record("add", &at, Some(edit::exact(&raw)?));
     change.fields.push(("added", array([key])));
@@ -104,7 +109,7 @@ struct BindingLayout {
 impl BindingLayout {
     fn at(parts: &Parts<'_>, map: Option<JsonRef<'_>>) -> Self {
         let doc = parts.root();
-        let (indent, newline) = edit::whitespace(doc);
+        let crate::documents::Style { indent, newline } = crate::documents::Style::of(parts.doc);
         let expanded = map
             .and_then(|m| m.members())
             .and_then(|m| m.last())
@@ -112,7 +117,7 @@ impl BindingLayout {
             .unwrap_or_else(|| doc.text().contains('\n'));
         Self {
             newline,
-            indent: indent.to_owned(),
+            indent,
             expanded,
         }
     }
