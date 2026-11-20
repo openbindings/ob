@@ -81,10 +81,7 @@ fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
                 "cannot read a source entry from {}",
                 text::visible(doc)
             ))
-            .hint(format!(
-                "ob validate {} lists the findings",
-                text::shell(doc)
-            ))
+            .hint(format!("ob validate {} lists the findings", copyable(doc)))
         })?;
     let sources = root.value().get("sources");
     let entry = sources.and_then(|s| s.get(source)).ok_or_else(|| {
@@ -104,7 +101,7 @@ fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
         } else if setting {
             err.hints.push(format!(
                 "ob source add {} {} --context @FILE",
-                text::shell(doc),
+                copyable(doc),
                 text::shell(source)
             ));
         }
@@ -221,7 +218,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                     ))
                     .hint(format!(
                         "ob context set {} {} - stores it again for the source as it is now",
-                        text::shell(doc),
+                        copyable(doc),
                         text::shell(source)
                     )));
                 }

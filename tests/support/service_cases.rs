@@ -694,9 +694,11 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
         "{\"id\":\"t_2\",\"title\":\"ok\",\"done\":false}\n",
         "using binding createTask.http\n",
     );
-    let unsupported = d.invoke(&["createTask", "--binding", "createTask.mcp"]);
-    assert_eq!(unsupported.code, 3);
-    assert!(unsupported.err.contains("ERR_BINDING_NOT_FOUND"));
+    d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
+        3,
+        "",
+        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind list shows the kinds this ob supports, and for what\n",
+    );
 }
 
 #[cfg(unix)]
@@ -816,7 +818,7 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
             run(&["--timeout", duration, extra]).exact(
                 2,
                 "",
-                "error: --timeout takes a positive duration, such as 30s\n",
+                "error: --timeout takes a positive duration, such as 30s\nhint: ob invoke --help shows the syntax\n",
             );
         }
     }
@@ -1696,6 +1698,32 @@ fn fetch_refuses_a_path_prints_for_dash_and_says_when_cancelled() {
         Run::from_output(child.wait_with_output().unwrap()).exact(130, "", err);
         assert!(!d.path("copy.json").exists());
     }
+}
+/// A document read from standard input cannot be read twice, so a command
+/// ob prints for copying names it by its placeholder, never - (STYLE S6).
+#[test]
+fn copyable_commands_name_standard_input_by_its_placeholder() {
+    let d = Dir::new();
+    d.run(&["invoke", "-", "createTask", "--input", r#"{"title":"Plan"}"#], TASKS)
+        .exact(
+            3,
+            "",
+            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http   httpApi     example.openapi@1   preference 10\n  createTask.mcp    mcpServer   example.mcp@1       through delegate d_91c2\nhint: ob invoke <obi> createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke <obi> createTask --binding createTask.mcp --input '{\"title\":\"Plan\"}'\n",
+        );
+    d.run(&["invoke", "-", "listTasks"], TASKS).exact(
+        3,
+        "",
+        "using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke <obi> listTasks --preflight prints what to supply; give --context @FILE for this call\n",
+    );
+    d.run(
+        &["invoke", "-", "missing"],
+        r#"{"openbindings":"0.2.0","operations":false}"#,
+    )
+    .exact(
+        3,
+        "",
+        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate <obi> lists the findings\n",
+    );
 }
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {

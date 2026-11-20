@@ -51,7 +51,7 @@ impl<'a> Options<'a> {
     fn command(&self, binding: Option<&str>) -> String {
         let mut cmd = format!(
             "ob invoke {} {}",
-            text::shell(self.doc),
+            copyable(self.doc),
             text::shell(self.operation)
         );
         if let Some(b) = binding {
@@ -78,10 +78,7 @@ async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocumen
             rules(&loaded.validation)
         ),
     )
-    .hint(format!(
-        "ob validate {} lists the findings",
-        text::shell(name)
-    )))
+    .hint(format!("ob validate {} lists the findings", copyable(name))))
 }
 /// `kinds` gives the registry the call selects from; asking delegates for it
 /// is part of what the deadline and Ctrl-C cover.
@@ -89,12 +86,15 @@ pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>)
     let opts = Options::new(m);
     let duration = m
         .get_one::<String>("timeout")
-        .map(|v| match crate::syntax::duration_nanos(v) {
-            Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
-            Ok(_) => Err(Error::usage(
-                "--timeout takes a positive duration, such as 30s",
-            )),
-            Err(e) => Err(Error::usage(e)),
+        .map(|v| {
+            match crate::syntax::duration_nanos(v) {
+                Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
+                Ok(_) => Err(Error::usage(
+                    "--timeout takes a positive duration, such as 30s",
+                )),
+                Err(e) => Err(Error::usage(e)),
+            }
+            .map_err(|e| e.hint("ob invoke --help shows the syntax"))
         })
         .transpose()?;
     let control = CancellationToken::new();
@@ -355,7 +355,12 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         } else {
             format!("this ob cannot invoke any of the named bindings of {key}")
         };
-        return Error::new(3, code, message);
+        let mut err = Error::new(3, code, message);
+        if !all.is_empty() {
+            err.hints
+                .push("ob kind list shows the kinds this ob supports, and for what".into());
+        }
+        return err;
     }
     let candidates: Vec<_> = all
         .iter()
@@ -612,7 +617,7 @@ impl Call<'_> {
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ => format!(
                 "supply it with ob context set {} {} - (an object the schema above describes), or for one call with --context @FILE",
-                text::shell(self.opts.doc),
+                copyable(self.opts.doc),
                 text::shell(self.binding.source_key())
             ),
         };
@@ -646,7 +651,7 @@ impl Call<'_> {
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
                     None => format!(
                         "ob context set {} {} - stores it",
-                        text::shell(self.opts.doc),
+                        copyable(self.opts.doc),
                         text::shell(self.binding.source_key())
                     ),
                 };

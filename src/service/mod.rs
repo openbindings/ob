@@ -175,6 +175,16 @@ impl Error {
         }
     }
 }
+/// A document argument in a command ob prints for copying: standard input,
+/// which cannot be read twice, as its placeholder, and a path that starts
+/// with - spelled so it is not read as an option (STYLE S6).
+fn copyable(doc: &str) -> std::borrow::Cow<'_, str> {
+    if doc == "-" {
+        "<obi>".into()
+    } else {
+        text::document_argument(doc)
+    }
+}
 fn arg<'a>(m: &'a ArgMatches, key: &str) -> &'a str {
     m.get_one::<String>(key)
         .map(String::as_str)
