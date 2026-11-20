@@ -1222,6 +1222,151 @@ fn an_added_source_and_an_emptied_map_follow_the_document_layout() {
 }
 
 #[test]
+fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"non-breaking","proposal":{"input":{"type":"object","properties":{"a":{"type":"string","title":"kind's"},"b":true},"description":"kind's"}}},
+        {"schema":"S","status":"stale","change":"dangerous","proposal":{"schema":{"type":"object","properties":{}}}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["operations"]["op"]["input"] = json!({"type":"object","description":"mine","x-note":"kept","properties":{"a":{"type":"string","title":"A"},"b":{"type":"string","examples":["x"]}},"required":["a"],"const":null});
+    d["schemas"] = json!({"S":{"type":"object","title":"S title","properties":{"gone":{"type":"string","description":"lost"}},"enum":[{"title":"data, not an annotation"}]}});
+    s.put("doc", &d.to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    let j = r.json();
+    assert_eq!(
+        j["sources"][0]["droppedAnnotations"],
+        json!([
+            {"entry":"bindings/b","pointer":"/operations/op/input/properties/b","keyword":"examples"},
+            {"entry":"schemas/S","pointer":"/schemas/S/properties/gone","keyword":"description"}])
+    );
+    assert!(r.stderr.contains("warning: the proposal for bindings/b has no place for the examples written at /operations/op/input/properties/b, so it was not kept\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept\n"));
+    let d = s.doc();
+    assert_eq!(
+        d["operations"]["op"]["input"],
+        json!({"type":"object","properties":{"a":{"type":"string","title":"A"},"b":true},"description":"mine","x-note":"kept"})
+    );
+    assert_eq!(
+        d["schemas"]["S"],
+        json!({"type":"object","properties":{},"title":"S title"})
+    );
+    // Applied once, the annotations are part of the document; pulling again
+    // finds nothing more to keep.
+    let j = s
+        .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["droppedAnnotations"], json!([]));
+    assert_eq!(j["change"], "no-change");
+}
+
+#[test]
+fn a_proposal_against_what_another_source_stands_behind_is_contested() {
+    let s = Session::new();
+    let result = |existing: Value, additions: Value, added: Value| json!({"kind":"test@1","data":{"result":{"additions":additions,"report":{"added":added,"exhaustive":true,"existing":existing}}}});
+    let stale = json!([
+        {"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}},
+        {"binding":"ba","status":"stale","change":"non-breaking","proposal":{"output":{"type":"string"}}}]);
+    let current = json!([{"schema":"Item","status":"current"},{"binding":"bz","status":"current"}]);
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"$ref":"#/schemas/Item"}}},
+        "schemas":{"Item":{"type":"integer"}},
+        "sources":{"a":result(stale.clone(),json!({}),json!([])),"z":result(current,json!({}),json!([])),"x":{"kind":"unsupported"}},
+        "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"},"bx":{"source":"x","operation":"op"}},
+        "dependencies":{"d":{"operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    let before = s.text("doc");
+    let r = s
+        .cmd(&["pull", "doc", "a", "z", "--apply", "-F", "json"])
+        .code(0);
+    let j = r.json();
+    assert_eq!(j["change"], "no-change");
+    assert_eq!(
+        j["sources"][0]["contested"],
+        json!([{"entry":"schemas/Item","sources":["a","z"]},{"entry":"bindings/ba","sources":["a","z"]}])
+    );
+    assert_eq!(
+        j["sources"][0]["affected"][0],
+        json!({"entry":"schemas/Item","operation":"op","bindings":["bx","bz"],"dependencies":["d"]})
+    );
+    assert!(r.stderr.contains(
+        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item\n"
+    ));
+    assert_eq!(s.text("doc"), before);
+    // Pulled alone, a's proposals apply, with a warning for each operation they change.
+    let r = s.cmd(&["pull", "doc", "a", "--apply"]).code(0);
+    assert!(r.stderr.contains("warning: the proposal for schemas/Item changed op's input, which bx, bz also realize and d consumes; check that it still does\n"), "{}", r.stderr);
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
+    // A source that adds an entry in the run stands behind it too. z is
+    // pulled first and adds Item, which a then finds and would change.
+    let z = result(
+        json!([{"binding":"bz","status":"current"}]),
+        json!({"operations":{"opz":{"input":{"$ref":"#/schemas/Item"}}},"schemas":{"Item":{"type":"integer"}},"bindings":{"bz2":{"operation":"opz","source":"z"}}}),
+        json!([{"binding":"bz2","operation":"opz"}]),
+    );
+    let a = result(
+        json!([stale[0].clone(), {"binding":"ba","status":"current"}]),
+        json!({}),
+        json!([]),
+    );
+    let text = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"op":{{}}}},"sources":{{"z":{z},"a":{a}}},"bindings":{{"ba":{{"source":"a","operation":"op"}},"bz":{{"source":"z","operation":"op"}}}}}}"#
+    );
+    s.put("doc", &text);
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        j["sources"][1]["contested"],
+        json!([{"entry":"schemas/Item","sources":["a","z"]}])
+    );
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    // Sources that propose the same schema agree, even while each binding of
+    // theirs is current: each report accounts for the schema itself.
+    let same = |binding: &str| {
+        result(
+            json!([stale[0].clone(), {"binding":binding,"status":"current"}]),
+            json!({}),
+            json!([]),
+        )
+    };
+    let agreeing = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"$ref":"#/schemas/Item"}}},
+        "schemas":{"Item":{"type":"integer"}},
+        "sources":{"a":same("ba"),"z":same("bz")},
+        "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"}}});
+    s.put("doc", &agreeing.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["contested"], json!([]));
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
+    // A current binding whose source does not account for the schema was
+    // judged through the reference, so it stands behind the schema's shape.
+    let mut unaccounted = agreeing;
+    unaccounted["sources"]["z"] = result(
+        json!([{"binding":"bz","status":"current"}]),
+        json!({}),
+        json!([]),
+    );
+    s.put("doc", &unaccounted.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        j["sources"][0]["contested"],
+        json!([{"entry":"schemas/Item","sources":["a","z"]}])
+    );
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+}
+
+#[test]
 fn a_kinds_operational_failure_says_why() {
     let s = Session::new();
     let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"fail":"the description server refused the request"}}}});

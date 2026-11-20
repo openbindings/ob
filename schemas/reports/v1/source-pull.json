@@ -109,6 +109,28 @@
                         "sources"
                       ]
                     }
+                  },
+                  "droppedAnnotations": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "pointer": {
+                          "type": "string"
+                        },
+                        "keyword": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "pointer",
+                        "keyword"
+                      ]
+                    }
                   }
                 },
                 "required": [
@@ -119,7 +141,8 @@
                   "pruned",
                   "withheld",
                   "affected",
-                  "contested"
+                  "contested",
+                  "droppedAnnotations"
                 ]
               },
               {
