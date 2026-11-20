@@ -171,7 +171,7 @@ impl<'a> Parts<'a> {
             // about this entry in isolation, once, before showing it as readable.
             let entry = path(&format!("/{map}"), key);
             let value = self.root().get(map).and_then(|m| m.get(key));
-            let units = value.and_then(|v| isolated_units(map, &entry, v));
+            let units = value.and_then(|v| isolated_pointers(map, &entry, v));
             let mut known = malformed.units.borrow_mut();
             for at in units.unwrap_or_else(|| vec![entry]) {
                 insert(&mut known, &at);
@@ -340,7 +340,7 @@ fn pointers(report: &ValidationReport, from: &str, to: &str) -> Vec<String> {
 
 /// An entry's OBI-02 finding pointers, from the same fixed schema asked about
 /// it alone, or `None` when even that leaves findings unretained.
-fn isolated_units(map: &str, entry: &str, value: JsonRef<'_>) -> Option<Vec<String>> {
+fn isolated_pointers(map: &str, entry: &str, value: JsonRef<'_>) -> Option<Vec<String>> {
     let mut stub = Document::new();
     if map != "operations" {
         let map_value = openbindings::JsonValue::parse("{}").ok()?;

@@ -739,9 +739,12 @@ fn direct_document_url_origin_and_http_errors() {
         &w.run(&["binding", "list", &format!("{origin}/missing")]),
         2,
     );
+    // R1: a URL that answers 401 or 403 is one ob cannot read; the hint says
+    // to fetch it with a tool that holds the credential.
     let gated = w.run(&["dependency", "list", &format!("{origin}/gate")]);
     status(&gated, 2);
-    assert!(stderr(&gated).contains("sign in"));
+    assert!(stderr(&gated).contains("asks for sign-in (401)"));
+    assert!(stderr(&gated).contains("\nhint: fetch it with a tool that holds the credential"));
     server.join().unwrap();
 }
 
