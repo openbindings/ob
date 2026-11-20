@@ -583,6 +583,25 @@ async fn unsupported_or_malformed_media_do_not_turn_an_operation_into_an_empty_r
 }
 
 #[tokio::test]
+async fn output_alternatives_keep_declaration_order_and_drop_json_equal_repeats() {
+    let mut v = original();
+    let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+    let media =
+        |schema: Value| json!({"description":"r","content":{"application/json":{"schema":schema}}});
+    paths["/tasks"]["get"]["responses"] = json!({
+        "200": media(json!({"type":"object","minProperties":1})),
+        "201": media(json!({"type":"array"})),
+        "400": media(json!({"minProperties":1.0,"type":"object"})),
+        "default": {"description":"r","content":{"application/problem+json":{"schema":{"type":"array"}}}}
+    });
+    let (r, _) = pull(&v, "httpApi").await;
+    assert_eq!(
+        r["additions"]["operations"]["listTasks"]["output"],
+        json!({"anyOf":[{"type":"object","minProperties":1},{"type":"array"}]})
+    );
+}
+
+#[tokio::test]
 async fn malformed_operation_and_component_schemas_leave_independent_offers_usable() {
     let mut v = original();
     let artifact = &mut v["sources"]["httpApi"]["data"]["artifact"];
@@ -643,8 +662,28 @@ async fn unnamed_operations_keep_stable_names_and_escaped_targets_across_pulls()
         paths[path] =
             json!({"get":{"operationId":"collision","responses":{"204":{"description":"done"}}}});
     }
+    // Readable when unique; the exact hex form when two unnamed operations,
+    // or an unnamed one and an operation ID, would offer the same name.
+    paths["/x-y"] = json!({"get":op});
+    paths["/x/y"] = json!({"get":op});
+    paths["/tasks/{id}/notes"] = json!({"get":op});
+    paths["/notes"] =
+        json!({"get":{"operationId":"getNotes","responses":{"204":{"description":"done"}}}});
+    paths["/notes/"] = json!({"get":op});
+    paths["/café"] = json!({"get":op});
     let (r, after) = pull(&v, "httpApi").await;
-    let key = "http.head.2f617e622f63.httpApi";
+    let operations = r["additions"]["operations"].as_object().unwrap();
+    for name in [
+        "getTasksIdNotes",
+        "getNotes",
+        "http.get.2f782d79",
+        "http.get.2f782f79",
+        "http.get.2f6e6f7465732f",
+        "http.get.2f636166c3a9",
+    ] {
+        assert!(operations.contains_key(name), "{name}: {operations:?}");
+    }
+    let key = "headABC.httpApi";
     assert_eq!(
         r["additions"]["bindings"][key]["data"],
         json!({"target":"#/paths/~1a~0b~1c/head"})
@@ -661,4 +700,285 @@ async fn unnamed_operations_keep_stable_names_and_escaped_targets_across_pulls()
     let (r, _) = pull(&after, "httpApi").await;
     assert_eq!(r["additions"], json!({}));
     assert_eq!(row(&r, "binding", key)["status"], "current");
+}
+
+// Loopback tests imported from the kind review (rv-kinds/ob/tests/review_e2e.rs),
+// driving check, pull and invoke through the public SDK roles against a real
+// local HTTP API (tests/support/http_api.rs).
+#[path = "support/http_api.rs"]
+mod http_api;
+mod e2e {
+    use super::{KIND, http_api::Api, value};
+    use openbindings::{ConformantDocument, Document};
+    use openbindings_cli::kinds;
+    use openbindings_context::Context;
+    use openbindings_invocation::{BindingInvokerExt, BindingRequest, OutputEvent};
+    use openbindings_kind_description::CancellationToken;
+    use openbindings_source_pull::{PullRequest, SourcePullerExt};
+    use serde_json::{Value, json};
+
+    pub(super) async fn pull(data: Value) -> (Value, ConformantDocument) {
+        let original = Document::parse(
+            json!({"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":KIND,"data":data}}})
+                .to_string(),
+        )
+        .unwrap()
+        .validate()
+        .unwrap()
+        .conformant()
+        .unwrap();
+        let registry = kinds::registry();
+        let (result, after) = registry
+            .get(KIND)
+            .unwrap()
+            .puller()
+            .unwrap()
+            .pull_source(PullRequest::new(original, "api"), CancellationToken::new())
+            .await
+            .unwrap();
+        (
+            serde_json::from_slice(result.value().value().bytes()).unwrap(),
+            after,
+        )
+    }
+
+    /// Output values and the terminal frame, as `OUTPUT <json>`, `COMPLETE`
+    /// or `ERROR <code> <data>`.
+    pub(super) async fn invoke(
+        after: &ConformantDocument,
+        binding: &str,
+        input: Option<Value>,
+        context: Option<Value>,
+    ) -> Vec<String> {
+        let registry = kinds::registry();
+        let mut req = BindingRequest::new(after.clone(), binding);
+        if let Some(c) = context {
+            req = req.with_context(Context::try_from(value(&c)).unwrap());
+        }
+        let (mut i, mut o) = registry
+            .get(KIND)
+            .unwrap()
+            .invoker()
+            .unwrap()
+            .invoke(req, CancellationToken::new())
+            .unwrap()
+            .split();
+        if let Some(v) = input {
+            let _ = i.send(value(&v)).await;
+        }
+        i.close();
+        let mut out = Vec::new();
+        while let Some(ev) = o.next().await {
+            out.push(match ev {
+                OutputEvent::Output(v) => format!("OUTPUT {}", v.text()),
+                OutputEvent::Complete => "COMPLETE".into(),
+                OutputEvent::Error(e) => format!(
+                    "ERROR {} {}",
+                    e.code(),
+                    e.data().map(|d| d.text().to_owned()).unwrap_or_default()
+                ),
+                _ => continue,
+            });
+        }
+        out
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn live_document_cannot_silently_move_anonymous_calls_to_another_host() {
+        let api = Api::start();
+        let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        api.move_server(true);
+        let out = invoke(
+            &after,
+            "listItems.api",
+            Some(json!({"X-Trace":"user-data"})),
+            None,
+        )
+        .await;
+        assert!(
+            api.seen().iter().all(|s| s.listener == "main"),
+            "call went to a host the user never saw: {out:?}"
+        );
+        assert!(out[0].starts_with("ERROR CONTEXT_REQUIRED"), "{out:?}");
+        assert!(out[0].contains("serverOrigin"), "{out:?}");
+        // Naming the other origin in context permits it, and only it.
+        let out = invoke(
+            &after,
+            "listItems.api",
+            None,
+            Some(json!({"serverOrigin": api.other_base()})),
+        )
+        .await;
+        assert!(out[0].contains("OTHER-HOST"), "{out:?}");
+        api.move_server(false);
+        let out = invoke(
+            &after,
+            "listItems.api",
+            None,
+            Some(json!({"serverOrigin": api.other_base()})),
+        )
+        .await;
+        assert!(
+            out[0].starts_with("ERROR example.openapi.server-origin"),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn json_plus_xml_response_is_offered_and_asks_for_json() {
+        let api = Api::start();
+        let (report, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        assert!(
+            report["additions"]["operations"].get("jsonOrXml").is_some(),
+            "operation with application/json + application/xml response omitted: {}",
+            report["report"]["omitted"]
+        );
+        let added = report["report"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["binding"] == "jsonOrXml.api")
+            .unwrap();
+        assert_eq!(
+            added["lossy"],
+            json!([{"reasonCode":"example.openapi.media",
+                "message":"Response media this implementation cannot decode are left out of the output and not requested.",
+                "details":{"status":"200","media":["application/xml"]}}])
+        );
+        let out = invoke(&after, "jsonOrXml.api", None, None).await;
+        assert!(out[0].starts_with("ERROR example.openapi.media"), "{out:?}");
+        let sent = api.seen().pop().unwrap();
+        assert_eq!(sent.header("accept"), Some("application/json"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn requests_name_the_media_they_accept() {
+        let api = Api::start();
+        let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        let out = invoke(&after, "listItems.api", None, None).await;
+        assert!(out[0].starts_with("OUTPUT"), "{out:?}");
+        let sent = api.seen().pop().unwrap();
+        assert_eq!(sent.target, "/api/items");
+        assert_eq!(sent.header("accept"), Some("application/json"));
+        let agent = format!("ob/{}", env!("CARGO_PKG_VERSION"));
+        assert!(
+            api.seen()
+                .iter()
+                .all(|s| s.header("user-agent") == Some(&agent))
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn yaml_documents_load_and_size_limit_hits_say_so() {
+        use openbindings_kind_description::{CheckSourceRequest, SourceCheckerExt};
+        let api = Api::start();
+        let server = format!("{}/api", api.base());
+        api.serve_document(
+            "application/yaml",
+            format!(
+                "openapi: 3.1.0\ninfo: {{title: YAML API, version: '1'}}\nservers: [{{url: '{server}'}}]\npaths:\n  /huge:\n    get:\n      operationId: huge\n      responses:\n        '200': {{description: big, content: {{application/json: {{}}}}}}\n"
+            ),
+        );
+        let url = format!("{}/custom", api.base());
+        let registry = kinds::registry();
+        let checked = registry
+            .get(KIND)
+            .unwrap()
+            .descriptor()
+            .check_source(
+                CheckSourceRequest::new(KIND, Some(value(&json!({"fetch": url}))), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(checked.description().unwrap().as_str(), Some("YAML API 1"));
+        let (_, after) = pull(json!({"origin": url})).await;
+        let out = invoke(&after, "huge.api", None, None).await;
+        assert_eq!(
+            out,
+            ["ERROR example.openapi.too-large \"The response body exceeds the 4 MiB limit.\""]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn diagnostics_name_their_cause() {
+        use openbindings_kind_description::{
+            CheckFailure, CheckSourceRequest, KindError, SourceCheckerExt,
+        };
+        let api = Api::start();
+        let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        for (binding, expected) in [
+            (
+                "malformed.api",
+                "ERROR example.openapi.malformed \"The response body is not well-formed for its content type.\"",
+            ),
+            (
+                "deep.api",
+                "ERROR example.openapi.too-deep \"The response body nests values more than 64 levels deep.\"",
+            ),
+            (
+                "undeclared.api",
+                "ERROR example.openapi.status \"The API returned HTTP status 500, which the operation does not declare.\"",
+            ),
+            (
+                "redirected.api",
+                "ERROR example.openapi.redirected \"The API redirected the call (HTTP 307), and this kind does not follow redirects.\"",
+            ),
+        ] {
+            assert_eq!(invoke(&after, binding, None, None).await, [expected]);
+        }
+        let registry = kinds::registry();
+        let data = json!({"origin": format!("{}/moved-spec.json", api.base())});
+        let KindError::Provider(CheckFailure::Operational(e)) = registry
+            .get(KIND)
+            .unwrap()
+            .descriptor()
+            .check_source(
+                CheckSourceRequest::new(KIND, Some(value(&data)), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+        else {
+            panic!("expected an operational failure")
+        };
+        assert_eq!(
+            e.to_string(),
+            "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to."
+        );
+    }
+
+    #[test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    fn ob_invoke_reads_a_live_document_once_per_call() {
+        let api = Api::start();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let doc = dir.path().join("review.obi.json");
+        std::fs::write(
+            &doc,
+            json!({"openbindings":"0.2.0","operations":{"listItems":{}},
+                "sources":{"api":{"kind":KIND,"data":{"origin":format!("{}/spec.json", api.base())}}},
+                "bindings":{"listItems.api":{"operation":"listItems","source":"api",
+                    "data":{"target":"#/paths/~1items/get"}}}})
+            .to_string(),
+        )
+        .unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(["invoke", doc.to_str().unwrap(), "listItems"])
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let seen = api
+            .seen()
+            .iter()
+            .map(|s| s.target.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(seen, ["/spec.json", "/api/items"]);
+    }
 }

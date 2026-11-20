@@ -16,16 +16,20 @@ const KIND: &str = "example.openapi@1";
 type Job<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub(super) fn provider() -> Provider {
-    let api = Rc::new(OpenApi(http::Native::default()));
+    let api = Rc::new(OpenApi(http::Native::default(), source::Kept::default()));
     Provider::new(KIND, "built-in", api.clone())
         .with_checker(api.clone())
         .with_puller(api.clone(), 0)
         .with_invoker(api, 0)
 }
 
-struct OpenApi<T>(T);
+struct OpenApi<T>(T, source::Kept);
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// The User-Agent every request of the kind sends; some APIs refuse requests
+/// without one.
+const AGENT: &str = concat!("ob/", env!("CARGO_PKG_VERSION"));
 
 fn engine_limits() -> Limits {
     Limits {
@@ -46,9 +50,14 @@ impl Problem {
         io::Error::other(self.1)
     }
     fn invocation(self) -> openbindings_invocation::InvocationError {
+        self.detailed(self.1)
+    }
+    /// This code with a message naming a detail from the document or the
+    /// status line, such as a parameter name or a status number; never a value.
+    fn detailed(self, message: &str) -> openbindings_invocation::InvocationError {
         openbindings_invocation::InvocationError::new(
             self.0,
-            Some(JsonValue::string(self.1).unwrap_or_else(|_| JsonValue::null())),
+            Some(JsonValue::string(message).unwrap_or_else(|_| JsonValue::null())),
         )
         .unwrap_or_else(|_| openbindings_invocation::InvocationError::execution_failed())
     }
@@ -60,7 +69,32 @@ const DATA: Problem = Problem(
 );
 const ARTIFACT: Problem = Problem(
     "example.openapi.document",
-    "Expected a self-contained OpenAPI 3.1 JSON document with info and paths, components or webhooks.",
+    "Expected a self-contained OpenAPI 3.1 JSON or YAML document with info and paths, components or webhooks.",
+);
+// Size-limit hits have their own code, for documents and responses alike.
+const DOCUMENT_TOO_LARGE: Problem = Problem(
+    "example.openapi.too-large",
+    "The OpenAPI document exceeds the 4 MiB limit.",
+);
+const RESPONSE_TOO_LARGE: Problem = Problem(
+    "example.openapi.too-large",
+    "The response body exceeds the 4 MiB limit.",
+);
+const DOCUMENT_TOO_DEEP: Problem = Problem(
+    "example.openapi.too-deep",
+    "The OpenAPI document nests values more than 64 levels deep.",
+);
+const RESPONSE_TOO_DEEP: Problem = Problem(
+    "example.openapi.too-deep",
+    "The response body nests values more than 64 levels deep.",
+);
+const REDIRECTED: Problem = Problem(
+    "example.openapi.redirected",
+    "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to.",
+);
+const MALFORMED: Problem = Problem(
+    "example.openapi.malformed",
+    "The response body is not well-formed for its content type.",
 );
 const TARGET: Problem = Problem(
     "example.openapi.target",

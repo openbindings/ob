@@ -3,7 +3,7 @@ use dynamic_openapi_client::{
     Credential,
     inspect::{
         EffectiveOperationDescription as Description, SecurityAlternative, SecurityRequirement,
-        SecurityScheme,
+        SecurityScheme, ServerDescription,
     },
 };
 use openbindings_context::{Context, ContextChallenge};
@@ -14,6 +14,10 @@ pub(super) enum Security {
     Ready {
         choice: Option<usize>,
         credentials: Vec<(String, Credential)>,
+        /// The one origin every request must go to, when the source is read
+        /// live or context names the API origin. An embedded document's own
+        /// servers are not restricted.
+        destination: Option<String>,
     },
     Missing(ContextChallenge),
 }
@@ -47,13 +51,59 @@ fn property(req: &SecurityRequirement) -> Value {
     {
         property["description"] = json!(description);
     }
-    if let SecurityScheme::OAuth2 { flows } = &req.scheme
-        && let Some(f) = flows.iter().find(|f| f.flow == "authorizationCode")
-        && let (Some(auth), Some(token)) = (&f.authorization_url, &f.token_url)
-    {
-        property["oauth2"] = json!({"authorizationUrl":auth,"tokenUrl":token,"scopes":f.scopes});
+    if let SecurityScheme::OAuth2 { flows } = &req.scheme {
+        // The authorization server's facts, preferring the authorization
+        // code flow, and the scopes this requirement needs (context README).
+        let rank = |flow: &str| {
+            [
+                "authorizationCode",
+                "implicit",
+                "clientCredentials",
+                "password",
+            ]
+            .iter()
+            .position(|f| *f == flow)
+            .unwrap_or(4)
+        };
+        let mut ordered = flows.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|f| rank(&f.flow));
+        let mut oauth2 = serde_json::Map::new();
+        if let Some(url) = ordered.iter().find_map(|f| f.authorization_url.as_ref()) {
+            oauth2.insert("authorizationUrl".into(), json!(url));
+        }
+        if let Some(url) = ordered.iter().find_map(|f| f.token_url.as_ref()) {
+            oauth2.insert("tokenUrl".into(), json!(url));
+        }
+        if !req.scopes.is_empty() {
+            let scopes = req
+                .scopes
+                .iter()
+                .map(|scope| {
+                    let about = ordered.iter().find_map(|f| f.scopes.get(scope));
+                    (scope, about.map_or("", String::as_str))
+                })
+                .collect::<BTreeMap<_, _>>();
+            oauth2.insert("scopes".into(), json!(scopes));
+        }
+        if !oauth2.is_empty() {
+            property["oauth2"] = Value::Object(oauth2);
+        }
     }
     property
+}
+
+/// A person's name for an alternative, from what each requirement is.
+fn title(alt: &SecurityAlternative) -> String {
+    alt.requirements
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match (&r.scheme, i) {
+            (SecurityScheme::ApiKey { .. }, _) => "API key",
+            (_, 0) => "Access token",
+            _ => "access token",
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
 
 pub(super) fn server_origin(context: Option<&Context>) -> Result<Option<&str>> {
@@ -73,13 +123,47 @@ pub(super) fn server_origin(context: Option<&Context>) -> Result<Option<&str>> {
 }
 
 pub(super) fn origin_challenge() -> Result<ContextChallenge> {
+    serve_challenge("Supply the HTTP API origin for this source.")
+}
+
+fn serve_challenge(message: &str) -> Result<ContextChallenge> {
     ContextChallenge::try_from(exact(&json!({
-        "message":"Supply the HTTP API origin for this source.",
+        "message":message,
         "schema":{"type":"object","required":["serverOrigin"],"properties":{
             "serverOrigin":{"type":"string","format":"uri","title":"HTTP API origin",
               "description":"The permitted scheme, host and optional port of the API."}}}
     }))?)
     .map_err(|_| CARRIER)
+}
+
+const SERVER_ORIGIN: Problem = Problem(
+    "example.openapi.server-origin",
+    "The supplied HTTP API origin does not match the selected server.",
+);
+
+/// A request bound outside the permitted origin: a live document's call asks
+/// for the API origin in context; one outside a supplied origin is refused.
+pub(super) fn elsewhere(explicit: bool) -> Result<ContextChallenge> {
+    if explicit {
+        return Err(SERVER_ORIGIN);
+    }
+    serve_challenge(
+        "The OpenAPI document sends this call to another origin than the one serving it. Supply the HTTP API origin to allow it.",
+    )
+}
+
+/// The origin the first server names, its variables at their defaults, as
+/// the engine substitutes them. Relative servers resolve against the
+/// permitted origin; the prepared request's target is checked regardless.
+fn named_origin(server: &ServerDescription) -> Option<String> {
+    let mut url = server.url.clone();
+    if let Some(variables) = server.variables.as_ref().and_then(|v| v.members()) {
+        for (name, variable) in variables {
+            let default = variable.get("default")?;
+            url = url.replace(&format!("{{{name}}}"), default.as_str()?);
+        }
+    }
+    dynamic_openapi_client::uri::origin(&url).ok()
 }
 
 pub(super) fn security(
@@ -92,10 +176,23 @@ pub(super) fn security(
     if source_origin.is_none() && explicit.is_none() && !server.url.contains("://") {
         return Ok(Security::Missing(origin_challenge()?));
     }
+    // A live document cannot choose where a call goes: every request stays
+    // on the document's origin unless context names the API origin.
+    let destination = explicit
+        .or(source_origin)
+        .map(dynamic_openapi_client::uri::origin)
+        .transpose()
+        .map_err(|_| PROFILE)?;
+    if let (Some(allowed), Some(target)) = (&destination, named_origin(server))
+        && allowed != &target
+    {
+        return elsewhere(explicit.is_some()).map(Security::Missing);
+    }
     if d.security.is_empty() {
         return Ok(Security::Ready {
             choice: None,
             credentials: Vec::new(),
+            destination,
         });
     }
     let alternatives = || d.security.iter().enumerate().filter(|(_, alt)| usable(alt));
@@ -108,36 +205,28 @@ pub(super) fn security(
     if let Some((index, alt)) =
         alternatives().find(|(_, alt)| alt.requirements.iter().all(|r| secret(&r.name).is_some()))
     {
+        // Credentials are scoped to the permitted origin, or to the origin an
+        // embedded document's server names; the engine checks it at dispatch.
+        let Some(allowed) = destination.clone().or_else(|| named_origin(server)) else {
+            return Ok(Security::Missing(origin_challenge()?));
+        };
         let mut credentials = Vec::new();
         for req in &alt.requirements {
-            // A live document cannot expand the destination of a credential.
-            let scope = explicit.or(source_origin).unwrap_or(&server.url);
-            let Ok(allowed) = dynamic_openapi_client::uri::origin(scope) else {
-                return Ok(Security::Missing(origin_challenge()?));
-            };
-            if let Ok(target) = dynamic_openapi_client::uri::origin(&server.url)
-                && allowed != target
-            {
-                if explicit.is_none() {
-                    return Ok(Security::Missing(origin_challenge()?));
-                }
-                return Err(Problem(
-                    "example.openapi.credential-origin",
-                    "The supplied HTTP API origin does not match the selected server.",
-                ));
-            }
             let value = secret(&req.name).ok_or(PROFILE)?;
             let credential = match &req.scheme {
-                SecurityScheme::ApiKey { .. } => Credential::api_key(value, vec![allowed]),
-                _ => Credential::bearer(value, vec![allowed]),
+                SecurityScheme::ApiKey { .. } => Credential::api_key(value, vec![allowed.clone()]),
+                _ => Credential::bearer(value, vec![allowed.clone()]),
             };
             credentials.push((req.name.clone(), credential));
         }
         return Ok(Security::Ready {
             choice: Some(index),
             credentials,
+            destination,
         });
     }
+    // Alternatives are oneOf branches, each with a title a person can choose
+    // by (interfaces/context README). Titles that would repeat name schemes.
     let mut branches = Vec::new();
     let mut bytes = 0usize;
     for (_, alt) in alternatives() {
@@ -148,23 +237,35 @@ pub(super) fn security(
             // Bound challenge expansion before cloning descriptions or scope maps.
             bytes = bytes
                 .saturating_add(req.declaration.target.raw().len().max(256))
-                .saturating_add(req.name.len().saturating_mul(3));
+                .saturating_add(req.name.len().saturating_mul(3))
+                .saturating_add(req.scopes.iter().map(String::len).sum());
             if bytes > MAX_BYTES {
                 return Err(CARRIER);
             }
             required.push(req.name.as_str());
             properties.insert(&req.name, property(req));
         }
-        branches.push(json!({"type":"object","title":required.join(" + "),
-            "required":required,"properties":properties}));
+        branches.push((title(alt), required, properties));
     }
     if branches.is_empty() {
         return Err(PROFILE);
     }
+    let titles = branches.iter().map(|b| b.0.clone()).collect::<Vec<_>>();
+    let mut branches = branches
+        .into_iter()
+        .map(|(title, required, properties)| {
+            let title = if titles.iter().filter(|t| **t == title).count() > 1 {
+                format!("{title} ({})", required.join(", "))
+            } else {
+                title
+            };
+            json!({"title":title,"type":"object","properties":properties,"required":required})
+        })
+        .collect::<Vec<_>>();
     let schema = if branches.len() == 1 {
         branches.pop().ok_or(PROFILE)?
     } else {
-        json!({"anyOf":branches})
+        json!({"oneOf":branches})
     };
     let challenge = ContextChallenge::try_from(exact(
         &json!({"message":"The HTTP API requires credentials.", "schema":schema}),

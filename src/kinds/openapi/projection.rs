@@ -64,6 +64,27 @@ pub(super) fn text_media(value: &str) -> bool {
     media_essence(value).is_some_and(|s| s.eq_ignore_ascii_case("text/plain"))
 }
 
+/// Named forms, whose fields the engine encodes from the input object.
+pub(super) fn form_media(value: &str) -> bool {
+    let essence = value.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        || essence.eq_ignore_ascii_case("multipart/form-data")
+}
+
+/// The Accept header: each representable response media type, once, in
+/// declaration order. None when no response declares content.
+pub(super) fn accept(d: &Description) -> Option<String> {
+    let mut media: Vec<&str> = Vec::new();
+    for m in d.responses.iter().flat_map(|r| &r.media) {
+        if let Some(essence) = media_essence(&m.media_type)
+            && !media.iter().any(|s| s.eq_ignore_ascii_case(essence))
+        {
+            media.push(essence);
+        }
+    }
+    (!media.is_empty()).then(|| media.join(", "))
+}
+
 pub(super) fn request_media(d: &Description) -> Result<Option<&MediaDescription>> {
     d.request_body
         .as_ref()
@@ -75,9 +96,9 @@ pub(super) fn request_media(d: &Description) -> Result<Option<&MediaDescription>
                         .is_some_and(|s| s.eq_ignore_ascii_case("application/json"))
                 })
                 .or_else(|| {
-                    b.media
-                        .iter()
-                        .find(|m| media_essence(&m.media_type).is_some())
+                    b.media.iter().find(|m| {
+                        media_essence(&m.media_type).is_some() || form_media(&m.media_type)
+                    })
                 })
                 .ok_or(PROFILE)
         })
@@ -107,11 +128,16 @@ pub(super) fn describe(op: &Operation) -> Result<Description> {
     {
         return Err(PROFILE);
     }
+    // Media the kind cannot decode are left out beside a representable one.
+    // A response that offers none of them could not yield its value.
     if d.responses.is_empty()
-        || d.responses
-            .iter()
-            .flat_map(|r| &r.media)
-            .any(|m| media_essence(&m.media_type).is_none())
+        || d.responses.iter().any(|r| {
+            !r.media.is_empty()
+                && !r
+                    .media
+                    .iter()
+                    .any(|m| media_essence(&m.media_type).is_some())
+        })
     {
         return Err(PROFILE);
     }
@@ -162,6 +188,8 @@ pub(super) struct Offer {
     pub input: JsonValue,
     pub output: Option<JsonValue>,
     pub needs: BTreeSet<String>,
+    /// Source-puller losses: response media left out of the output.
+    pub lossy: Vec<serde_json::Value>,
 }
 impl Offer {
     pub fn operation(&self) -> Result<JsonValue> {
@@ -176,17 +204,33 @@ impl Offer {
 pub(super) fn offer(d: &Description) -> Result<Offer> {
     let mut needs = BTreeSet::new();
     let input = input_schema(d, &mut needs)?;
-    let mut outputs = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut outputs: Vec<JsonValue> = Vec::new();
     let mut size: usize = input.bytes().len();
-    for media in d.responses.iter().flat_map(|r| &r.media) {
-        let schema = media_schema(media, &mut needs)?;
-        if seen.insert(schema.text().to_owned()) {
-            size = size.saturating_add(schema.bytes().len());
-            if size > MAX_BYTES {
-                return Err(CARRIER);
+    let mut lossy = Vec::new();
+    for response in &d.responses {
+        let mut dropped = Vec::new();
+        for media in &response.media {
+            if media_essence(&media.media_type).is_none() {
+                dropped.push(media.media_type.as_str());
+                continue;
             }
-            outputs.push(schema);
+            // Alternatives keep declaration order; one equal as JSON to an
+            // earlier alternative is not repeated.
+            let schema = media_schema(media, &mut needs)?;
+            if !outputs.iter().any(|o| o.semantic_eq(&schema) == Some(true)) {
+                size = size.saturating_add(schema.bytes().len());
+                if size > MAX_BYTES {
+                    return Err(CARRIER);
+                }
+                outputs.push(schema);
+            }
+        }
+        if !dropped.is_empty() {
+            lossy.push(json!({
+                "reasonCode": "example.openapi.media",
+                "message": "Response media this implementation cannot decode are left out of the output and not requested.",
+                "details": {"status": response.status, "media": dropped}
+            }));
         }
     }
     let output = match outputs.len() {
@@ -198,6 +242,7 @@ pub(super) fn offer(d: &Description) -> Result<Offer> {
         input,
         output,
         needs,
+        lossy,
     };
     validate_slots(offer.operation()?, &offer.needs)?;
     Ok(offer)

@@ -1,5 +1,5 @@
 use super::{http::*, *};
-use dynamic_openapi_client::{Document, inspect::Edition, source::SourceFormat};
+use dynamic_openapi_client::{Document, inspect::Edition};
 use openbindings_context::{Context, ContextChallenge};
 use serde_json::json;
 
@@ -7,6 +7,28 @@ pub(super) enum LoadError {
     Invalid(Problem),
     Operational(Problem),
     Challenge(ContextChallenge),
+}
+
+/// Whether a live document read is kept for the invocation that follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    /// Check and pull read afresh.
+    Fresh,
+    /// Preflight reads afresh and keeps the bytes.
+    Keep,
+    /// Invocation uses the kept read once if it is for the same URL and
+    /// document token, and otherwise reads afresh; it discards the kept read.
+    Take,
+}
+
+/// The document a preflight read, for the one invocation that follows it.
+#[derive(Default)]
+pub(super) struct Kept(std::cell::RefCell<Option<KeptRead>>);
+
+struct KeptRead {
+    url: String,
+    token: Option<String>,
+    bytes: Vec<u8>,
 }
 
 pub(super) struct Loaded {
@@ -23,6 +45,7 @@ impl<T: Transport> OpenApi<T> {
         data: Option<JsonValue>,
         context: Option<&Context>,
         embedded_base: Option<&str>,
+        read: Read,
     ) -> std::result::Result<Loaded, LoadError> {
         use LoadError::Invalid;
         if kind != KIND {
@@ -42,14 +65,17 @@ impl<T: Transport> OpenApi<T> {
             }
             Some(name @ ("origin" | "fetch")) => {
                 let url = member.value.as_str().ok_or(Invalid(DATA))?;
-                let bytes = self.read_url(url, context).await?;
+                let bytes = self.read_url(url, context, read).await?;
                 let keep_origin = name == "origin";
                 let base = Some(url);
                 let doc = admit(&bytes, base).map_err(Invalid)?;
                 let completed = if keep_origin {
                     data.clone()
                 } else {
-                    let artifact = JsonValue::parse(&bytes).map_err(|_| Invalid(ARTIFACT))?;
+                    // The engine's JSON representation: the exact JSON, or a
+                    // YAML document's JSON equivalent.
+                    let artifact =
+                        JsonValue::parse(doc.root().raw()).map_err(|_| Invalid(ARTIFACT))?;
                     object([("artifact", artifact)]).map_err(LoadError::Operational)?
                 };
                 loaded(doc, completed, base.map(str::to_owned)).map_err(Invalid)
@@ -62,12 +88,20 @@ impl<T: Transport> OpenApi<T> {
         &self,
         url: &str,
         context: Option<&Context>,
+        read: Read,
     ) -> std::result::Result<Vec<u8>, LoadError> {
         use LoadError::{Invalid, Operational};
         let secret = context
             .and_then(|ctx| ctx.value().value().get("documentToken"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
+        if read == Read::Take
+            && let Some(kept) = self.1.0.take()
+            && kept.url == url
+            && kept.token.as_deref() == secret
+        {
+            return Ok(kept.bytes);
+        }
         let attempt = Attempt::default();
         let request = artifact_request(url, secret, attempt.0.clone()).map_err(Invalid)?;
         let outcome = self
@@ -75,9 +109,20 @@ impl<T: Transport> OpenApi<T> {
             .send(&request, attempt.0.clone())
             .await
             .map_err(Operational)?;
-        complete(&outcome).map_err(Operational)?;
+        complete(&outcome, DOCUMENT_TOO_LARGE).map_err(Operational)?;
         match outcome.status() {
-            Some(200..=299) => Ok(outcome.raw().ok_or(Operational(HTTP))?.to_vec()),
+            Some(200..=299) => {
+                let bytes = outcome.raw().ok_or(Operational(HTTP))?.to_vec();
+                if read == Read::Keep {
+                    self.1.0.replace(Some(KeptRead {
+                        url: url.to_owned(),
+                        token: secret.map(str::to_owned),
+                        bytes: bytes.clone(),
+                    }));
+                }
+                Ok(bytes)
+            }
+            Some(300..=399) => Err(Operational(REDIRECTED)),
             Some(401) if secret.is_none() => {
                 let challenge = exact(&json!({"message":"Reading the OpenAPI document requires a bearer token.",
                     "schema":{"type":"object","required":["documentToken"],"properties":{
@@ -94,12 +139,14 @@ impl<T: Transport> OpenApi<T> {
 }
 
 fn admit(bytes: &[u8], base: Option<&str>) -> Result<Document> {
-    // Admit as JSON first. Do not enter the engine's YAML conversion lane.
-    if bytes.len() > MAX_BYTES || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err(ARTIFACT);
+    // The engine detects JSON or YAML and loads YAML through its
+    // JSON-compatible profile.
+    if bytes.len() > MAX_BYTES {
+        return Err(DOCUMENT_TOO_LARGE);
     }
-    let doc = Document::parse(bytes, base, engine_limits()).map_err(|_| ARTIFACT)?;
-    if doc.format() != SourceFormat::Json || doc.edition().ok() != Some(Edition::OpenApi31) {
+    let doc = Document::parse(bytes, base, engine_limits())
+        .map_err(|e| limit(&e, DOCUMENT_TOO_LARGE, DOCUMENT_TOO_DEEP, ARTIFACT))?;
+    if doc.edition().ok() != Some(Edition::OpenApi31) {
         return Err(ARTIFACT);
     }
     let root = doc.root();

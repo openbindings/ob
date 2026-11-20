@@ -32,7 +32,11 @@ impl Drop for Attempt {
     }
 }
 
-pub(super) fn complete(outcome: &Outcome) -> Result<()> {
+/// A complete response, or `too_large` when its body passed the byte limit.
+pub(super) fn complete(outcome: &Outcome, too_large: Problem) -> Result<()> {
+    if outcome.body_state() == Some(BodyState::Truncated) {
+        return Err(too_large);
+    }
     if outcome.cancelled()
         || outcome.error().is_some()
         || outcome.body_state() != Some(BodyState::Complete)
@@ -48,6 +52,28 @@ pub(super) fn complete(outcome: &Outcome) -> Result<()> {
         return Err(HTTP);
     }
     Ok(())
+}
+
+/// The problem an engine parse refusal stands for: a byte or depth limit,
+/// or else `other`.
+pub(super) fn limit(
+    e: &dynamic_openapi_client::Diagnostic,
+    too_large: Problem,
+    too_deep: Problem,
+    other: Problem,
+) -> Problem {
+    use dynamic_openapi_client::diagnostics::{DiagnosticReason::Limit, LimitKind};
+    match e.reason() {
+        Some(Limit {
+            kind: LimitKind::Depth,
+            ..
+        }) => too_deep,
+        Some(Limit {
+            kind: LimitKind::DocumentBytes | LimitKind::NormalizedBytes | LimitKind::BodyBytes,
+            ..
+        }) => too_large,
+        _ => other,
+    }
 }
 
 const URL: Problem = Problem(
@@ -104,7 +130,10 @@ pub(super) fn artifact_request(
     doc["paths"][path] = json!({"get":get});
     let read = Document::parse(doc.to_string(), None, limits).map_err(|_| URL)?;
     let op = read.operation(path, Method::Get).map_err(|_| URL)?;
-    let mut request = op.request().cancellation(cancel);
+    let mut request = op
+        .request()
+        .cancellation(cancel)
+        .header(dynamic_openapi_client::Header::new("User-Agent", AGENT));
     for (name, values) in &query {
         request = request.parameter(ParameterLocation::Query, name, values);
     }

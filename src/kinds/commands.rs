@@ -310,14 +310,21 @@ fn json_value(w: &mut impl Write, v: JsonRef<'_>, depth: usize) -> io::Result<()
     }
 }
 
+/// Fill lines to 76 columns. A line never ends on the first word of a new
+/// clause or sentence: when only that word would fit after a `,`, `;`, `:`,
+/// `.`, `!` or `?`, the line breaks at the punctuation instead.
 fn wrap(w: &mut impl Write, label: &str, words: &str) -> io::Result<()> {
+    const WIDTH: usize = 76;
     let indent = label.len();
     let mut line = label.to_owned();
-    for word in words.split_whitespace() {
-        if line.len() > indent
-            && (line.chars().count() + 1 + word.chars().count() > 76
-                || (line.ends_with(';') && line.len() >= 68))
-        {
+    let mut words = words.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let used = line.chars().count() + 1 + word.chars().count();
+        let lone = line.ends_with([',', ';', ':', '.', '!', '?'])
+            && words
+                .peek()
+                .is_some_and(|next| used + 1 + next.chars().count() > WIDTH);
+        if line.len() > indent && (used > WIDTH || lone) {
             writeln!(w, "{line}")?;
             line = " ".repeat(indent);
         }
