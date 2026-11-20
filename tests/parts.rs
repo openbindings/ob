@@ -1473,3 +1473,16 @@ fn unreadable_value_files_are_named() {
         );
     }
 }
+
+// A hint that repeats the document names standard input <obi>: the
+// document is not there to read again.
+#[test]
+fn dependency_show_on_standard_input_hints_a_document_placeholder() {
+    let w = Work::new();
+    let out = w.input(&["dependency", "show", "-", "assigneeNotifier"], SAMPLE);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat <candidate> <obi> --dependency assigneeNotifier\n"
+    );
+}

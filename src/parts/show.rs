@@ -96,7 +96,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         writeln!(
             io::stderr(),
             "hint: ob compat <candidate> {} --dependency {}",
-            text::shell(parts.argument),
+            hint_document(parts.argument),
             text::shell(&key)
         )?;
     }
