@@ -48,6 +48,30 @@
       "adopted": "2026-11-20",
       "copy": "HELP.md",
       "pageSha256": "b3bfd238aa853e5eabbce1eb0dab10c1df508687f39c3c34ee8d3388ac279d77"
+    },
+    "ob diff": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "faaae516dd2b6f113a2f752194f616049bab1184004d52caa746fb4469ace764",
+      "adopted": "2026-11-20",
+      "copy": "tests/fixtures/compare/diff-page.txt",
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior. One sentence is added to the --patch paragraph for the test operations --patch now emits (draft issue D3), pending the same sentence in the draft."
+    },
+    "ob compat": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "cd013e6813a6ec96c8615d29b6d82401eed9ed31f24534096b39c862c68de3c6",
+      "adopted": "2026-11-20",
+      "copy": "tests/fixtures/compare/compat-page.txt",
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
+    },
+    "ob merge": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "f0578f22a84c5b417849e0910947fbb03f5848805168f95b230026a2017a4193",
+      "adopted": "2026-11-20",
+      "copy": "tests/fixtures/compare/merge-page.txt",
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
     }
   }
 }

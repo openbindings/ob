@@ -1,6 +1,6 @@
 //! Adapt SDK slot outcomes to the report. No schema is compared by ob.
 use super::*;
-use openbindings::JsonRef;
+use openbindings::{JsonRef, ReferenceReport, ReferenceResolution};
 use openbindings_schema_comparison as sdk;
 pub(super) use sdk::{
     ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, Verdict,
@@ -89,6 +89,8 @@ pub(super) struct Row {
     pub roles: Vec<Role>,
     pub verdict: Verdict,
     pub issues: Vec<Issue>,
+    /// Commands that let a comparison decide, such as ob schema bundle.
+    pub hints: Vec<String>,
     error: bool,
 }
 impl Row {
@@ -100,6 +102,7 @@ impl Row {
             roles: vec![],
             verdict: Verdict::Compatible,
             issues: vec![],
+            hints: vec![],
             error: false,
         }
     }
@@ -130,11 +133,16 @@ impl Row {
             Ok(c) => (c.verdict(), issue(slot, c, pair, role)),
             Err(error) => {
                 self.error = true;
-                let origin = error
-                    .origin()
-                    .map(|o| format!(" at {}", text::at(&o.pointer)))
-                    .unwrap_or_default();
-                let detail = format!("{slot}: {error}{origin}");
+                let detail = if let Some((cause, hint)) = external(error, pair, role) {
+                    self.hints.push(hint);
+                    format!("{slot}: {cause}")
+                } else {
+                    let origin = error
+                        .origin()
+                        .map(|o| format!(" at {}", text::at(&o.pointer)))
+                        .unwrap_or_default();
+                    format!("{slot}: {error}{origin}")
+                };
                 (
                     Verdict::Indeterminate,
                     Issue {
@@ -281,6 +289,59 @@ pub(super) fn explicit(
         }
     }
     row
+}
+
+/// A target the SDK was not supplied is, in a conformant document, an
+/// external schema, which ob never fetches for a check (choice 33). Name it
+/// and the document that references it, and the command that embeds it.
+fn external(
+    error: &sdk::ComparisonFailure,
+    pair: &Pair<'_>,
+    role: Role,
+) -> Option<(String, String)> {
+    if error.kind() != sdk::ComparisonFailureKind::MissingReference {
+        return None;
+    }
+    let origin = error.origin().filter(|o| o.retrieval_uri.is_none())?;
+    // An explicit consumed check swaps the operands (see `explicit`).
+    let swapped = role == Role::Consumed;
+    let side = match error.side()? {
+        sdk::ComparisonSide::Required => pair.required,
+        sdk::ComparisonSide::Provided => pair.provided,
+        sdk::ComparisonSide::Target if swapped => pair.provided,
+        sdk::ComparisonSide::Target => pair.required,
+        sdk::ComparisonSide::Candidate if swapped => pair.required,
+        sdk::ComparisonSide::Candidate => pair.provided,
+        _ => return None,
+    };
+    let ReferenceReport::Complete { references } = side.doc.document().references() else {
+        return None;
+    };
+    let uri = references
+        .into_iter()
+        .find(|r| r.location.retrieval_uri.is_none() && r.location.pointer == origin.pointer)
+        .and_then(|r| match r.resolution {
+            ReferenceResolution::Unresolved { detail } => detail.resource_uri,
+            _ => None,
+        })?;
+    let cause = format!(
+        "{} references the external schema {} at {}, and ob does not fetch it",
+        text::visible(&side.name),
+        text::visible(&uri),
+        text::at(&origin.pointer)
+    );
+    let hint = if obi::is_url(&side.argument) {
+        format!(
+            "ob fetch {} -o <file>, then ob schema bundle <file> embeds it",
+            text::shell(&side.argument)
+        )
+    } else {
+        format!(
+            "ob schema bundle {} embeds it",
+            text::document_argument(&side.argument)
+        )
+    };
+    Some((cause, hint))
 }
 
 fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue {

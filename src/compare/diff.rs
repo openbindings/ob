@@ -22,46 +22,122 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     let changes = differences(left_doc, right_doc)?;
     let differs = changes.iter().any(|c| c.change != "reordered");
     if args.get_flag("patch") {
-        report::write(patch(&changes))?;
+        report::write(guarded(&changes))?;
     } else {
-        let unreadable = draft_shapes(&left, &right, &changes);
-        if arg(args, "format") == "json" {
-            let mut fields = vec![
-                ("formatVersion", Json::Number(1)),
-                ("before", Json::string(&left.name)),
-                ("after", Json::string(&right.name)),
-                (
-                    "changes",
-                    Json::Array(changes.iter().map(Change::json).collect()),
-                ),
-            ];
-            if !unreadable.is_empty() {
-                fields.push((
-                    "unreadable",
-                    Json::Array(unreadable.iter().map(Shape::json).collect()),
-                ));
-            }
-            report::write(Json::Object(fields))?;
-        } else {
-            show(&changes)?;
-            let mut out = io::stdout().lock();
-            for shape in unreadable {
-                writeln!(
-                    out,
-                    "  unreadable in {}:{}:{} (at {})",
-                    text::visible(&shape.doc.name),
-                    shape.at.line,
-                    text::column(&shape.doc.text, shape.at),
-                    text::visible(&shape.pointer)
-                )?;
-            }
-        }
+        let changes = entries(changes);
+        list(args, &left, &right, &changes)?;
+        compat_hint(before, after, &changes)?;
     }
     Ok(if args.get_flag("exit-code") && differs {
         Status::No
     } else {
         Status::Done
     })
+}
+
+fn list(
+    args: &ArgMatches,
+    left: &obi::Loaded,
+    right: &obi::Loaded,
+    changes: &[Change],
+) -> io::Result<()> {
+    let unreadable = draft_shapes(left, right, changes);
+    if arg(args, "format") == "json" {
+        let mut fields = vec![
+            ("formatVersion", Json::Number(1)),
+            ("before", Json::string(&left.name)),
+            ("after", Json::string(&right.name)),
+            (
+                "changes",
+                Json::Array(changes.iter().map(Change::json).collect()),
+            ),
+        ];
+        if !unreadable.is_empty() {
+            fields.push((
+                "unreadable",
+                Json::Array(unreadable.iter().map(Shape::json).collect()),
+            ));
+        }
+        return report::write(Json::Object(fields));
+    }
+    show(changes)?;
+    let mut out = io::stdout().lock();
+    for shape in unreadable {
+        writeln!(
+            out,
+            "  unreadable in {}:{}:{} (at {})",
+            text::visible(&shape.doc.name),
+            shape.at.line,
+            text::column(&shape.doc.text, shape.at),
+            text::visible(&shape.pointer)
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether a change reaches what compat checks: an operation's names or
+/// schemas, the operation itself, or a named schema.
+fn reaches_callers(c: &Change) -> bool {
+    match c.part {
+        _ if c.change == "reordered" => false,
+        "schema" => true,
+        "operation" => matches!(
+            c.pointer.split('/').nth(3),
+            None | Some("input" | "output" | "aliases")
+        ),
+        _ => false,
+    }
+}
+
+/// diff reports differences, not whether they matter to callers. When one
+/// may, point to the check that answers that.
+fn compat_hint(before: &str, after: &str, changes: &[Change]) -> io::Result<()> {
+    if !changes.iter().any(reaches_callers) {
+        return Ok(());
+    }
+    // Standard input cannot be read twice: name what to supply instead.
+    let operand = |argument: &str, placeholder: &str| {
+        if argument == "-" {
+            placeholder.to_owned()
+        } else {
+            text::document_argument(argument).into_owned()
+        }
+    };
+    writeln!(
+        io::stderr().lock(),
+        "hint: ob compat {} {} checks whether this breaks callers",
+        operand(after, "<after>"),
+        operand(before, "<before>")
+    )
+}
+
+/// A map added or removed whole is one patch operation, but the listing
+/// names each of its entries, as it names every other change.
+fn entries(changes: Vec<Change>) -> Vec<Change> {
+    let mut listed = Vec::with_capacity(changes.len());
+    for change in changes {
+        let members = change.whole_map_entries();
+        if members.is_empty() {
+            listed.push(change);
+            continue;
+        }
+        for (key, value) in members {
+            let (old, new) = if change.old.is_some() {
+                (Some(value), None)
+            } else {
+                (None, Some(value))
+            };
+            listed.push(Change {
+                pointer: format!("{}/{}", change.pointer, escape(&key)),
+                change: change.change,
+                part: change.part,
+                key: Some(key),
+                old,
+                new,
+            });
+        }
+    }
+    listed
 }
 
 struct Shape<'a> {
@@ -139,6 +215,20 @@ pub(super) struct Change {
     new: Option<JsonValue>,
 }
 impl Change {
+    /// The entries of one of the document's maps, added or removed whole.
+    fn whole_map_entries(&self) -> Vec<(String, JsonValue)> {
+        let value = match self.change {
+            "added" => self.new.as_ref(),
+            "removed" => self.old.as_ref(),
+            _ => None,
+        };
+        match value {
+            Some(map) if self.key.is_none() && self.part != "document" => names(map.view())
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect(),
+            _ => vec![],
+        }
+    }
     fn json(&self) -> Json {
         let mut object = vec![
             ("pointer", Json::string(&self.pointer)),
@@ -171,9 +261,30 @@ impl Change {
         }
         Json::Object(object)
     }
+    /// RFC 6902 test of the value a replace or remove expects to find.
+    fn test(&self) -> Option<Json> {
+        let old = self.old.as_ref()?;
+        Some(Json::Object(vec![
+            ("op", Json::string("test")),
+            ("path", Json::string(&self.pointer)),
+            ("value", Json::Exact(old.clone())),
+        ]))
+    }
 }
+/// The change as applied, as every edit's report records it.
 pub(super) fn patch(changes: &[Change]) -> Json {
     Json::Array(changes.iter().map(Change::patch).collect())
+}
+/// The change to carry elsewhere: each replace and remove first tests the
+/// value <before> holds there, so a copy that has diverged there fails the
+/// patch instead of being overwritten (RFC 6902 §4.6).
+fn guarded(changes: &[Change]) -> Json {
+    Json::Array(
+        changes
+            .iter()
+            .flat_map(|c| c.test().into_iter().chain([c.patch()]))
+            .collect(),
+    )
 }
 
 fn names(value: JsonRef<'_>) -> impl Iterator<Item = (&str, JsonRef<'_>)> {

@@ -106,6 +106,11 @@ fn doc(operations: Value) -> Value {
     json!({"openbindings":"0.2.0","operations":operations})
 }
 
+/// The fixtures hold the SDK's verdicts under the pinned profile, not the
+/// draft's J8 transcript, which is stale (draft issue D1): createTask's
+/// alternatives, a Task and a Problem, are both objects, so union coverage
+/// makes it compatible; listTasks's Problem object has no counterpart in
+/// Acme's array, so it is incompatible, for that reason rather than `type`.
 #[test]
 fn j8_sample_text_json_quiet_and_missing_remedies() {
     let f = Files::sample();
@@ -134,7 +139,26 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
     let cmd = ["diff", "tasks.obi.json", "tasks-next.obi.json"];
     let out = f.run(&cmd, 0);
     assert_eq!(stdout(&out), include_str!("fixtures/compare/j10.txt"));
-    assert!(out.stderr.is_empty());
+    // An operation changed, so diff points to the check for callers (the
+    // compare user test); the J10 transcript gains this line.
+    let hint =
+        "hint: ob compat tasks-next.obi.json tasks.obi.json checks whether this breaks callers\n";
+    assert_eq!(stderr(&out), hint);
+    assert_eq!(
+        stderr(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0)),
+        hint
+    );
+    let out = f.stdin(&["diff", "-", "tasks-next.obi.json"], TASKS, 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat tasks-next.obi.json <before> checks whether this breaks callers\n"
+    );
+    let mut relabelled: Value = serde_json::from_str(TASKS).unwrap();
+    relabelled["version"] = json!("1.4.1");
+    relabelled["operations"]["listTasks"]["tags"] = json!(["read"]);
+    f.json("relabelled.obi.json", relabelled);
+    let out = f.run(&["diff", "tasks.obi.json", "relabelled.obi.json"], 0);
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
     let out = f.run(&[&cmd[..], &["--patch", "--exit-code"]].concat(), 1);
     let ops = report(&out);
     let mut replay: Value = serde_json::from_str(TASKS).unwrap();
@@ -144,23 +168,83 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
         .iter()
         .map(|v| (v["op"].as_str().unwrap(), v["path"].as_str().unwrap()))
         .collect();
+    // Draft issue D3: each replace first tests the value it replaces, so the
+    // J10 transcript's jq listing gains the two test rows.
     assert_eq!(
         rows,
         vec![
+            ("test", "/version"),
             ("replace", "/version"),
             ("add", "/operations/completeTask/input/properties/doneBy"),
+            ("test", "/operations/completeTask/input/required"),
             ("replace", "/operations/completeTask/input/required"),
             ("add", "/operations/archiveTask"),
             ("add", "/bindings/archiveTask.http")
         ]
     );
     for op in ops.as_array().unwrap() {
-        let (parent, key) = op["path"].as_str().unwrap().rsplit_once('/').unwrap();
+        let path = op["path"].as_str().unwrap();
+        if op["op"] == "test" {
+            assert_eq!(replay.pointer(path), Some(&op["value"]));
+            continue;
+        }
+        let (parent, key) = path.rsplit_once('/').unwrap();
         replay.pointer_mut(parent).unwrap()[key] = op["value"].clone();
     }
     assert_eq!(
         replay,
         serde_json::from_str::<Value>(&f.read("tasks-next.obi.json")).unwrap()
+    );
+}
+/// A carried patch applies to a copy that matches <before> where it
+/// replaces or removes, and fails, writing nothing, on one that diverged.
+#[test]
+fn diff_patch_tests_what_it_replaces_or_removes() {
+    let f = Files::sample();
+    f.next();
+    let out = f.run(
+        &["diff", "tasks.obi.json", "tasks-next.obi.json", "--patch"],
+        0,
+    );
+    f.write("changes.json", stdout(&out));
+    f.write("copy.obi.json", TASKS);
+    let out = f.run(&["patch", "copy.obi.json", "changes.json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "applied 5 changes: 3 add, 2 replace (2 tests held)\n"
+    );
+    let mut diverged: Value = serde_json::from_str(TASKS).unwrap();
+    diverged["version"] = json!("1.4.1");
+    f.json("eu.obi.json", diverged);
+    let before = f.read("eu.obi.json");
+    let out = f.run(&["patch", "eu.obi.json", "changes.json"], 1);
+    assert!(
+        stderr(&out).contains("test failed at /version: the document has \"1.4.1\", the patch expects \"1.4.0\"; nothing was written"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(f.read("eu.obi.json"), before);
+    // The report of an edit records the change as applied, without tests.
+    let r = report(&f.run(
+        &[
+            "merge",
+            "tasks.obi.json",
+            "acme-tasks.obi.json",
+            "--operation",
+            DELETE,
+            "--no-bindings",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        0,
+    ));
+    assert!(
+        r["patch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["op"] != "test")
     );
 }
 #[test]
@@ -183,6 +267,10 @@ fn j31_pattern_boundary_is_no_verdict() {
     );
     f.run(&["validate", "acme-tasks-next.obi.json"], 0);
 }
+/// As in J8, the fixtures hold the SDK's verdicts where the draft's J17
+/// transcript is stale (D1): after the copy, compat finds 2 compatible and
+/// 1 incompatible, and the --onto completeTask warning's cause is unresolved
+/// union coverage, not maxProperties, which only the receiving side has.
 #[test]
 fn j17_copy_and_claim_preview_preserve_bytes() {
     let f = Files::sample();
@@ -308,6 +396,61 @@ fn j26_candidate_serves_through_one_binding() {
     assert_eq!(report(&out)["dependency"]["answer"], "serves");
 }
 
+/// A map added or removed whole is one patch operation, but the listing
+/// names each entry by part and key, in text and JSON, as for any change.
+#[test]
+fn diff_names_entries_of_a_whole_map() {
+    let f = Files::new();
+    let before = json!({"openbindings":"0.2.0","name":"A","version":"1.0.0",
+        "operations":{"a":{"input":{"$ref":"#/schemas/Thing"}}},
+        "dependencies":{"d/x":{"operation":"a"}},
+        "schemas":{"Thing":{"type":"string"}}});
+    let mut after = before.clone();
+    after["sources"] = json!({"api":{"kind":"example.openapi@1"}});
+    after["bindings"] = json!({"a.api":{"operation":"a","source":"api"}});
+    after.as_object_mut().unwrap().remove("dependencies");
+    f.two(before, after);
+    let out = f.run(&["diff", "a", "b"], 0);
+    assert_eq!(
+        stdout(&out),
+        "source api\n  added     /sources/api\nbinding a.api\n  added     /bindings/a.api\ndependency d/x\n  removed   /dependencies/d~1x\n"
+    );
+    let r = report(&f.run(&["diff", "a", "b", "-F", "json"], 0));
+    assert_eq!(
+        r["changes"],
+        json!([
+            {"pointer":"/sources/api","change":"added","part":"source","key":"api",
+                "newValue":{"kind":"example.openapi@1"}},
+            {"pointer":"/bindings/a.api","change":"added","part":"binding","key":"a.api",
+                "newValue":{"operation":"a","source":"api"}},
+            {"pointer":"/dependencies/d~1x","change":"removed","part":"dependency","key":"d/x",
+                "oldValue":{"operation":"a"}}
+        ])
+    );
+    let ops = report(&f.run(&["diff", "a", "b", "--patch"], 0));
+    let ops: Vec<_> = ops
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["op"].as_str().unwrap(), o["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            ("add", "/sources"),
+            ("add", "/bindings"),
+            ("test", "/dependencies"),
+            ("remove", "/dependencies")
+        ]
+    );
+    f.json("empty", doc(json!({})));
+    f.json(
+        "with",
+        json!({"openbindings":"0.2.0","operations":{},"sources":{}}),
+    );
+    let out = f.run(&["diff", "empty", "with"], 0);
+    assert_eq!(stdout(&out), "source\n  added     /sources\n");
+}
 #[test]
 fn diff_keeps_exact_tokens_null_and_json_pointer_escapes() {
     let f = Files::new();
@@ -342,12 +485,11 @@ fn diff_only_ignores_order_for_specified_metadata_arrays() {
     let changes = report(&out)["changes"].as_array().unwrap().clone();
     assert_eq!(changes.len(), 3);
     assert!(changes.iter().all(|c| c["change"] == "reordered"));
+    let ops = report(&f.run(&["diff", "a", "b", "--patch", "--exit-code"], 0));
+    let ops: Vec<_> = ops.as_array().unwrap().iter().map(|o| &o["op"]).collect();
     assert_eq!(
-        report(&f.run(&["diff", "a", "b", "--patch", "--exit-code"], 0))
-            .as_array()
-            .unwrap()
-            .len(),
-        3
+        ops,
+        ["test", "replace", "test", "replace", "test", "replace"]
     );
     b["operations"]["x"]["input"]["x-ext"]["aliases"] = json!(["b", "a"]);
     f.json("b", b);
@@ -478,6 +620,48 @@ fn syntax_selection_help_and_remedy_quoting() {
     ));
     assert!(r["operations"][0].get("remedies").is_none());
 }
+/// The cut -h prints: usage, first paragraph, options, examples, exit status.
+fn summary_cut(page: &str) -> String {
+    let lines: Vec<_> = page.lines().collect();
+    let first = 4 + lines[4..].iter().position(|l| l.is_empty()).unwrap();
+    let mut cut = lines[..first].join("\n");
+    for heading in ["Options:", "Examples:", "Exit status:"] {
+        let start = lines.iter().position(|l| *l == heading).unwrap();
+        let end = lines[start + 1..]
+            .iter()
+            .position(|l| l.ends_with(':') && !l.starts_with(' '))
+            .map_or(lines.len(), |n| start + 1 + n);
+        cut.push_str("\n\n");
+        cut.push_str(lines[start..end].join("\n").trim_end());
+    }
+    cut + "\n"
+}
+/// The pages are the draft's (help/documents.md, PROVENANCE.json): compat
+/// exits 1 when an incompatibility sits beside an indeterminate comparison
+/// (choice 35), and merge describes the both-ways binding rule and
+/// bindingsSkipped, in R12's words.
+#[test]
+fn help_prints_the_drafted_pages() {
+    let f = Files::new();
+    for (cmd, page) in [
+        ("diff", include_str!("fixtures/compare/diff-page.txt")),
+        ("compat", include_str!("fixtures/compare/compat-page.txt")),
+        ("merge", include_str!("fixtures/compare/merge-page.txt")),
+    ] {
+        assert_eq!(stdout(&f.run(&[cmd, "--help"], 0)), page, "{cmd} --help");
+        assert_eq!(
+            stdout(&f.run(&[cmd, "-h"], 0)),
+            summary_cut(page),
+            "{cmd} -h"
+        );
+        for retired in ["value contract", "described component", "exits 4, not 1"] {
+            assert!(!page.contains(retired), "{cmd}: {retired}");
+        }
+    }
+    assert!(include_str!("fixtures/compare/merge-page.txt").contains("bindingsSkipped"));
+    let topic = f.run(&["help", "exit-codes"], 0);
+    assert!(!stdout(&topic).contains("warns when that hides a definite no"));
+}
 #[test]
 fn sdk_roles_skipped_slots_errors_and_dominance() {
     let f = Files::new();
@@ -516,6 +700,36 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
             .unwrap()
             .contains("cycle")
     );
+}
+/// An external schema is an error ob names (choice 33): the document and
+/// the URI, with the command that embeds it, in text, JSON and merge.
+#[test]
+fn external_schema_error_names_the_resource() {
+    let f = Files::new();
+    f.json(
+        "c.json",
+        json!({"openbindings":"0.2.0","name":"C","version":"1.0.0",
+            "operations":{"c":{"input":{"$ref":"https://example.com/s.json"}}}}),
+    );
+    f.json(
+        "i.json",
+        json!({"openbindings":"0.2.0","name":"I","version":"1.0.0",
+            "operations":{"c":{"input":{"type":"object"}}}}),
+    );
+    let cause = "input: c.json references the external schema https://example.com/s.json at /operations/c/input/$ref, and ob does not fetch it";
+    let out = f.run(&["compat", "i.json", "c.json"], 4);
+    assert!(
+        stdout(&out).contains(&format!("\n  {cause} (checked as realized)\n")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(stderr(&out), "hint: ob schema bundle c.json embeds it\n");
+    let r = report(&f.run(&["compat", "i.json", "c.json", "-F", "json"], 4));
+    assert_eq!(r["operations"][0]["issues"][0]["issue"], "comparison-error");
+    assert_eq!(r["operations"][0]["issues"][0]["detail"], cause);
+    let out = f.run(&["merge", "i.json", "c.json"], 3);
+    assert!(stderr(&out).contains(&format!("\n  {cause} (error under")));
+    assert!(stderr(&out).contains("\nhint: ob schema bundle c.json embeds it\n"));
 }
 #[test]
 fn dependency_uses_any_correspondence_and_any_matching_kind() {
@@ -834,7 +1048,21 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
 #[test]
 fn report_schemas_accept_real_reports() {
     let f = Files::sample();
+    let mut claimed: Value = serde_json::from_str(TASKS).unwrap();
+    claimed["operations"]["completeTask"]["aliases"] = json!([DELETE]);
+    f.json("claimed.obi.json", claimed);
     for (command, input, schema, status) in [
+        (
+            "compat",
+            vec![
+                "claimed.obi.json",
+                "acme-tasks.obi.json",
+                "--operation",
+                DELETE,
+            ],
+            include_str!("../schemas/reports/v1/compat.schema.json"),
+            4,
+        ),
         (
             "diff",
             vec!["tasks.obi.json", "acme-tasks.obi.json"],
@@ -892,6 +1120,58 @@ fn report_schemas_accept_real_reports() {
             1,
         );
     }
+    // The claim of J17's dry run leaves the union coverage unresolved: the
+    // schema lists that issue value, and only the values compat emits.
+    let out = f.run(
+        &[
+            "compat",
+            "claimed.obi.json",
+            "acme-tasks.obi.json",
+            "--operation",
+            DELETE,
+            "-F",
+            "json",
+        ],
+        4,
+    );
+    let mut r = report(&out);
+    assert_eq!(r["operations"][0]["issues"][0]["issue"], "unresolved");
+    r["operations"][0]["issues"][0]["issue"] = json!("undecided");
+    f.json("result", r);
+    let mut schema: Value =
+        serde_json::from_str(include_str!("../schemas/reports/v1/compat.schema.json")).unwrap();
+    schema["$id"] = json!("urn:openbindings:test:report");
+    f.json("schema", doc(json!({"check":{"input":schema}})));
+    f.run(
+        &[
+            "validate",
+            "schema",
+            "--operation",
+            "check",
+            "--input",
+            "@result",
+        ],
+        1,
+    );
+}
+/// Each issue value compat can emit is in the report schema (section 5).
+#[test]
+fn compat_schema_enumerates_issue_values() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../schemas/reports/v1/compat.schema.json")).unwrap();
+    let values = &schema["properties"]["operations"]["items"]["properties"]["issues"]["items"]["properties"]
+        ["issue"]["enum"];
+    assert_eq!(
+        values,
+        &json!([
+            "missing",
+            "input_incompatible",
+            "output_incompatible",
+            "outside-profile",
+            "unresolved",
+            "comparison-error"
+        ])
+    );
 }
 
 #[test]
@@ -969,6 +1249,40 @@ fn credential_bearing_urls_are_refused_before_io() {
     }
 }
 
+/// A server that accepts and never answers fails the read (exit 2) once it
+/// has made no progress for 30 seconds, read as a document URL or an origin.
+#[test]
+#[ignore = "requires a loopback listener and waits 30s; run with cargo test --test compare -- --ignored"]
+fn a_stalled_server_times_out() {
+    use std::{net::TcpListener, thread, time::Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let held: Vec<_> = listener.incoming().take(2).collect();
+        thread::sleep(std::time::Duration::from_secs(120));
+        drop(held);
+    });
+    let f = Files::sample();
+    let start = Instant::now();
+    let children: Vec<_> = [format!("{origin}/doc.json"), origin.clone()]
+        .into_iter()
+        .map(|url| {
+            let child = f
+                .cmd(&["diff", &url, "tasks.obi.json"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (url, child)
+        })
+        .collect();
+    for (url, child) in children {
+        let out = checked(child.wait_with_output().unwrap(), 2, &[&url]);
+        assert!(stderr(&out).contains("timed out"), "{}", stderr(&out));
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(90));
+}
+
 #[test]
 #[ignore = "requires a loopback listener; run with cargo test --test compare -- --ignored"]
 fn http_origin_discovery_and_direct_document_urls() {
@@ -1026,7 +1340,7 @@ fn http_origin_discovery_and_direct_document_urls() {
             expected,
         );
         if code == 403 {
-            assert!(stderr(&out).contains("sign in"));
+            assert!(stderr(&out).contains("asks for sign-in (403)"));
         }
         server_thread.join().unwrap();
     }

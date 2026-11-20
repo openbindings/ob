@@ -741,7 +741,7 @@ fn direct_document_url_origin_and_http_errors() {
     );
     let gated = w.run(&["dependency", "list", &format!("{origin}/gate")]);
     status(&gated, 2);
-    assert!(stderr(&gated).contains("sign in"));
+    assert!(stderr(&gated).contains("asks for sign-in (401)"));
     server.join().unwrap();
 }
 
