@@ -178,7 +178,7 @@ fn run() -> io::Result<u8> {
         }
     };
     if let Some(("completion", sub)) = matches.subcommand()
-        && let Some((shell, _)) = sub.subcommand()
+        && let Some(shell) = sub.get_one::<String>("shell")
     {
         install::completion::write(shell, &mut command, &mut io::stdout().lock())?;
         return Ok(0);

@@ -42,7 +42,7 @@ pub(crate) fn no_core_dumps() {
 
 pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
     if id == CommandId::Invoke {
-        match crate::installed_kinds::registry() {
+        match crate::installed_kinds::registry_for("invoke") {
             Ok(registry) => run_using(id, m, || registry),
             Err(e) => Some(Error::from(e).print(m.get_flag("frames"))),
         }

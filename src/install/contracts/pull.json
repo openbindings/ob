@@ -1,7 +1,7 @@
 {
   "openbindings": "0.2.0",
   "name": "Source Puller with Kind Descriptor",
-  "version": "0.1.0",
+  "description": "The slice of Source Puller 0.1.0 and Kind Descriptor 0.1.0 that ob accepts for its pull job: pullSource, listKinds and describeKind, each with the schemas it references, copied unchanged. A delegate may also carry checkSource. No interface publishes this slice under a name or version of its own.",
   "operations": {
     "openbindings.source-puller.pullSource": {
       "description": "Pull the named source of the supplied interface document and return what it offers as additions, with a report of the same pull. source is the key of a sources entry in interface; a key that names no sources entry fails the call. The puller reads the source's data under the source's kind, and whatever that data refers to as the kind defines; what the data means and what the kind consults to read it is the kind's definition alone. A kind that needs values it was not given to read the source completes unsuccessfully with CONTEXT_REQUIRED, carrying the context document's challenge (message and schema), and a later call supplies them as context. The pull expresses each item the source offers as an operation, the schemas it needs and a binding naming the source, and adds what no current, stale or unassessed binding of that source already binds. It never adds a second binding for something already bound: a stale binding gets a proposal, and an unassessed one is left as it is, never duplicated. Only bindings naming the pulled source take part. When one of an offered operation's identifiers, its key or one of its aliases, already identifies an operation of the document, as its key or one of its aliases, the puller compares the offered input and output with the existing operation's: equal under the schema-comparison profile's identical mode with the reference rule in PullReport, the added binding realizes the existing operation, naming its own key, and its added entry says reused; otherwise the item is omitted as a conflict and the author decides, as it is when its identifiers identify two different operations of the document; a comparison that cannot finish (a reference cycle or a reference it cannot resolve) decides neither, and the item is omitted as implementation-unsupported. An item that needs a schemas entry, or another operation's input or output, that the document holds with another shape is omitted as a conflict too, since an addition never claims the author's shape, and so is an item whose additions would declare again an identifier the document declares, a $id or a plain name. Added operation keys are new to the document's operation identifier namespace, which holds operation keys and aliases; added schema and binding keys are new to their maps; added bindings name the pulled source. Inserting the additions into the input document gives the pulled document. The report's added entries account for each added binding exactly once, naming the operation it realizes, whether that operation already existed, the other additions its data needs and any disclosed loss of fidelity. Its existing entries report each binding naming the source, each schema the source offers under a key the document already has, and the source entry itself where the kind has something to report, as current, stale with a proposal and the kind's judgment of the change, unmatched, or unassessed when the puller could not judge the entry, a comparison that cannot finish among the reasons. current is judged as the schema-comparison profile's identical mode compares schemas, with the same reference rule in PullReport, so annotations, which are the author's, never make an entry stale. A proposal carries only what the kind owns: a binding's data, the input or output of the operation it realizes, what of those the puller would no longer write, and the additions the data needs; a schema; the source's data, or its removal. Its omitted entries report what the source offers that was not represented: excluded under a kind-defined rule, invalid, implementation-unsupported, or a conflict with what the document holds, each labelling the item it leaves out, a conflict also naming what the document holds and the item's version of it. exhaustive says whether the puller read the whole source; a non-exhaustive report carries limitation evidence. The result is a complete pull when exhaustive is true, no omitted entry is implementation-unsupported and no existing entry is unassessed; kind-defined exclusions, invalid parts, conflicts and lossy additions still meet it. Callers apply that condition or their own policy, and a partial result makes its gaps explicit without claiming a complete pull. Inspection is a pull whose result is read and discarded. To keep only some of the result, a caller keeps the chosen added entries, inserting each one, its operation when that operation is added, and what its uses name, then what those bring in: each addition a schema reference reaches and, for an added binding, its own operation and uses. Drift is read from existing and added. The report is an author claim that consumers may assess independently, and disclosure does not make an unsound binding faithful. Editing an added or existing entry afterward creates a new author claim. A pull changes neither the input document nor the source, and performs none of the source's operations; a kind whose pull runs what the data names, such as starting a server, discloses it in the kind descriptor's pull description, and an application asks before running it. Naming, composition, report construction, validation strategy and failure recovery remain implementation choices.",
@@ -573,77 +573,6 @@
                 "target"
               ]
             }
-          }
-        }
-      }
-    },
-    "openbindings.kind-descriptor.checkSource": {
-      "description": "Check a proposed source entry under its kind and return the entry the kind stands behind: the proposed data completed as the kind defines, for example fetched and embedded, defaults filled or normalized, with a description the kind derives from what it read. The output's kind equals the input's. An application records what the check returns; it never interprets the data itself. What the kind consults to check an entry, including anything outside the document that the data names, is the kind's definition, and describeKind's check member discloses it. A kind that needs values it was not given completes unsuccessfully with CONTEXT_REQUIRED, carrying the context document's challenge (message and schema), and a later call supplies them as context. An entry the kind rejects completes unsuccessfully with a message a person can read and a code the kind or the implementation defines; this interface owns no code for it. A kind this implementation does not check completes unsuccessfully. Checking changes no document and performs none of the source's operations.",
-      "input": {
-        "$ref": "#/schemas/CheckSourceInput"
-      },
-      "output": {
-        "$ref": "#/schemas/SourceEntry"
-      },
-      "examples": {
-        "textSource": {
-          "description": "A source of a kind whose sources carry no data. The check confirms the kind and derives the description.",
-          "input": {
-            "kind": "example.text@1"
-          },
-          "output": {
-            "kind": "example.text@1",
-            "description": "Text tools"
-          }
-        },
-        "openapiFetch": {
-          "description": "The fetch form of the illustrative OpenAPI kind: the check fetches the document once and returns the embedded form, with a description derived from the document. The URL is not kept, as this kind defines.",
-          "input": {
-            "kind": "example.openapi@1",
-            "data": {
-              "fetch": "https://api.example.com/openapi.json"
-            }
-          },
-          "output": {
-            "kind": "example.openapi@1",
-            "data": {
-              "artifact": {
-                "openapi": "3.1.0",
-                "info": {
-                  "title": "Example API",
-                  "version": "1.0.0"
-                },
-                "paths": {
-                  "/things": {
-                    "get": {
-                      "operationId": "listThings",
-                      "responses": {
-                        "200": {
-                          "description": "The things."
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            "description": "Example API 1.0.0"
-          }
-        },
-        "openapiReference": {
-          "description": "The reference form of the same kind: the check confirms the document is served at the origin and derives the description, and the entry stays a reference.",
-          "input": {
-            "kind": "example.openapi@1",
-            "data": {
-              "origin": "https://api.example.com/openapi.json"
-            }
-          },
-          "output": {
-            "kind": "example.openapi@1",
-            "data": {
-              "origin": "https://api.example.com/openapi.json"
-            },
-            "description": "Example API 1.0.0"
           }
         }
       }
@@ -1442,54 +1371,6 @@
         "description",
         "supports"
       ]
-    },
-    "CheckContext": {
-      "type": "object",
-      "description": "Opaque context supplied by value for one check, as the context document defines it: values the kind needs to reach what the source data names. Which values a kind needs and what they mean is the kind's; this interface defines none of them. A check that cannot proceed without a value it was not given completes unsuccessfully with CONTEXT_REQUIRED and the context document's challenge, message and schema, as its data, and a later call carries the values the schema described here.",
-      "additionalProperties": true
-    },
-    "CheckSourceInput": {
-      "type": "object",
-      "description": "A proposed source entry, as a sources entry would carry it, and context to apply.",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The exact kind the entry is proposed under."
-        },
-        "data": {
-          "description": "The proposed source data: any JSON value the kind's source schema accepts, absent for a kind whose sources carry no data."
-        },
-        "context": {
-          "$ref": "#/schemas/CheckContext"
-        }
-      },
-      "required": [
-        "kind"
-      ],
-      "additionalProperties": false
-    },
-    "SourceEntry": {
-      "type": "object",
-      "description": "A sources entry as an OpenBindings 0.2 document carries it: the kind, the data the kind stands behind, and a description the kind derives. Absent data and present JSON null are distinct. Only core source fields and x- extensions may appear; the open carrier schema does not fully check that boundary.",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The exact kind, equal to the kind checked."
-        },
-        "data": {
-          "description": "Source data read under the kind: any JSON value, absent when the source carries none."
-        },
-        "description": {
-          "type": "string",
-          "description": "Human-readable description of the source, as the kind derives it from what it read."
-        }
-      },
-      "required": [
-        "kind"
-      ],
-      "additionalProperties": true
     }
   }
 }

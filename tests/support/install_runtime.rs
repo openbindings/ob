@@ -812,3 +812,256 @@ fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
             panic!("missing terminal");
         });
 }
+
+// Review findings (rv-install), imported from the review's failing tests.
+#[test]
+fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
+    let mut row = registration(
+        "d_0001",
+        "Slow Bridge",
+        "1.0.0",
+        "example.slow@1",
+        &[INVOKE_BINDING],
+        &["invoke"],
+    );
+    let mut doc: serde_json::Value = serde_json::from_slice(row.document.as_bytes()).unwrap();
+    doc["bindings"]["openbindings.kind-descriptor.listKinds"]["data"] = "hang".into();
+    row.document = openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    // Adapted: paused time, and a bound well past ob's own deadline.
+    let answer = runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            tokio::time::pause();
+            tokio::time::timeout(
+                bridge::DEADLINE * 12,
+                resolve::resolve(
+                    install_fake::registry(Local::default()),
+                    vec![row],
+                    "invoke",
+                    "example.slow@1",
+                    false,
+                ),
+            )
+            .await
+        });
+    let answer = answer.unwrap_or_else(|_| {
+        panic!("resolve was still waiting on an unresponsive delegate past its deadline")
+    });
+    let (stdout, stderr) = output(answer);
+    assert!(stderr.contains("could not be asked"), "{stderr}");
+    assert!(stdout.contains("could not be asked"), "{stdout}");
+}
+
+#[test]
+fn a_describe_query_the_delegate_never_answers_is_cancelled_at_the_deadline() {
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        install_fake::bridge_document("Slow", "1", "example.slow@1", &[INVOKE_BINDING]).as_bytes(),
+    )
+    .unwrap();
+    doc["bindings"]["openbindings.kind-descriptor.describeKind"]["data"] = "hang".into();
+    let delegate = bridge::Delegate::new(
+        "d_0001".into(),
+        openbindings::validate_document(doc.to_string().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap(),
+        Rc::new(install_fake::registry(Local::default())),
+    );
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            tokio::time::pause();
+            let query = delegate.describe_kind(
+                DescribeKindRequest::new("example.slow@1").unwrap(),
+                CancellationToken::new(),
+            );
+            let failure = tokio::time::timeout(bridge::DEADLINE * 12, query)
+                .await
+                .expect("describeKind was still waiting past its deadline")
+                .err()
+                .unwrap();
+            assert!(matches!(
+                failure,
+                openbindings_kind_description::KindError::Provider(e) if e.code() == "ERR_CANCELLED"
+            ));
+        });
+}
+
+#[test]
+fn review_an_invoke_delegate_without_check_source_is_admitted() {
+    // Kind Descriptor README: an implementation may carry listKinds and
+    // describeKind without checkSource; check is not a delegate job (choice 56).
+    let mut doc: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
+    doc["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("openbindings.kind-descriptor.checkSource");
+    let document = openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    assert!(
+        jobs::admit(&document, "invoke").is_ok(),
+        "a delegate without checkSource was refused"
+    );
+}
+
+#[test]
+fn every_could_not_be_asked_warning_says_why() {
+    let unbound = |id: &str| store::Registration {
+        id: id.into(),
+        settings: store::Settings {
+            jobs: ["invoke".to_owned()].into(),
+            ..Default::default()
+        },
+        document: openbindings::validate_document(include_bytes!(
+            "../../src/install/contracts/invoke.json"
+        ))
+        .unwrap()
+        .conformant()
+        .unwrap(),
+    };
+    let bound = |id: &str, data: Option<&str>| {
+        let mut row = registration(
+            id,
+            "Bridge",
+            "1",
+            "example.x@1",
+            &[INVOKE_BINDING],
+            &["invoke"],
+        );
+        if let Some(data) = data {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(row.document.as_bytes()).unwrap();
+            doc["bindings"]["openbindings.kind-descriptor.listKinds"]["data"] = data.into();
+            row.document = openbindings::validate_document(doc.to_string().as_bytes())
+                .unwrap()
+                .conformant()
+                .unwrap();
+        }
+        row
+    };
+    let ask = |local: Local, rows: Vec<store::Registration>| {
+        let answer = runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(async {
+                tokio::time::pause();
+                resolve::resolve(
+                    install_fake::registry(local),
+                    rows,
+                    "invoke",
+                    "example.x@1",
+                    false,
+                )
+                .await
+            });
+        output(answer).1
+    };
+    let listing = "openbindings.kind-descriptor.listKinds";
+    assert_eq!(
+        ask(
+            Local::default(),
+            vec![
+                unbound("d_0001"),
+                bound("d_0002", Some("hang")),
+                bound("d_0003", Some("fail"))
+            ]
+        ),
+        format!(
+            "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
+             warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
+             warning: delegate d_0003 could not be asked: it answered with an error (ERR_EXECUTION_FAILED)\n"
+        )
+    );
+    let executing = Local {
+        executes: true,
+        ..Local::default()
+    };
+    let calls = executing.calls.clone();
+    assert_eq!(
+        ask(executing, vec![bound("d_0004", None)]),
+        format!(
+            "warning: delegate d_0004 could not be asked: its {listing} binding uses {}, whose calls execute, and ob runs nothing to ask a delegate\n",
+            install_fake::KIND
+        )
+    );
+    assert_eq!(
+        calls.get(),
+        0,
+        "an executing kind carried a descriptor query"
+    );
+}
+
+#[test]
+fn registration_warns_when_no_descriptor_call_can_be_made() {
+    let builtins = Rc::new(install_fake::registry(Local::default()));
+    let unbound =
+        openbindings::validate_document(include_bytes!("../../src/install/contracts/pull.json"))
+            .unwrap()
+            .conformant()
+            .unwrap();
+    let reachable = install_fake::bridge_document("Bridge", "1", "example.x@1", &[PULL_SOURCE]);
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let delegate = |doc: &ConformantDocument| {
+                bridge::Delegate::new(String::new(), doc.clone(), builtins.clone())
+            };
+            for op in [
+                openbindings_kind_description::LIST_KINDS,
+                openbindings_kind_description::DESCRIBE_KIND,
+            ] {
+                assert_eq!(
+                    delegate(&unbound)
+                        .unreachable(op)
+                        .await
+                        .map(|c| c.to_string()),
+                    Some(format!(
+                        "no binding of its {op} uses a kind this ob invokes built in"
+                    ))
+                );
+                assert!(delegate(&reachable).unreachable(op).await.is_none());
+            }
+        });
+}
+
+#[test]
+fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
+    let unbound = store::Registration {
+        id: "d_0001".into(),
+        settings: store::Settings {
+            jobs: ["invoke".to_owned()].into(),
+            ..Default::default()
+        },
+        document: openbindings::validate_document(include_bytes!(
+            "../../src/install/contracts/invoke.json"
+        ))
+        .unwrap()
+        .conformant()
+        .unwrap(),
+    };
+    let resolve = |rows| {
+        let answer = runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(resolve::resolve(
+                install_fake::registry(Local::default()),
+                rows,
+                "invoke",
+                "example.x@1",
+                false,
+            ));
+        output(answer).0
+    };
+    assert_eq!(
+        resolve(vec![unbound.clone()]),
+        "invoke example.x@1: nothing that could be asked supports the kind\n\n\
+         CANDIDATE                                       PREFERENCE    SUPPORTS THE KIND\n\
+         built in                                        0 (fixed)     no\n\
+         d_0001 (Binding Invoker with Kind Descriptor)   0 (not set)   could not be asked\n"
+    );
+    assert!(resolve(Vec::new()).starts_with("invoke example.x@1: nothing supports the kind\n"));
+}

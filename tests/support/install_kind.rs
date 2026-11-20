@@ -26,6 +26,8 @@ pub(crate) const KIND: &str = "example.openapi@1";
 pub(crate) struct Local {
     pub calls: Rc<Cell<usize>>,
     pub prompted: Rc<Cell<usize>>,
+    /// Whether the built-in kind's own calls execute what their data names.
+    pub executes: bool,
 }
 impl Local {
     fn context(
@@ -100,11 +102,12 @@ impl KindDescriptor for Local {
         _: CancellationToken,
     ) -> Self::Describe<'_> {
         assert_eq!(r.kind().as_str(), Some(KIND));
-        ready(Ok(KindDescription::from_json(description(
-            KIND,
-            &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING],
-        ))
-        .unwrap()))
+        let mut described: Value = serde_json::from_str(
+            description(KIND, &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING]).text(),
+        )
+        .unwrap();
+        described["invoke"]["executes"] = self.executes.into();
+        ready(Ok(KindDescription::from_json(exact(described)).unwrap()))
     }
 }
 impl SourceChecker for Local {
@@ -226,6 +229,11 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A delegate that accepts the call and never answers.
+                "hang" => {
+                    std::future::pending::<()>().await;
+                    return Err(InvocationError::execution_failed());
+                }
                 _ => return Err(InvocationError::frame_protocol()),
             };
             io.send(value).await
@@ -243,11 +251,21 @@ pub(crate) fn bridge_document(
         serde_json::from_str(include_str!("../../src/install/contracts/invoke.json")).unwrap();
     let pull: Value =
         serde_json::from_str(include_str!("../../src/install/contracts/pull.json")).unwrap();
+    // checkSource is optional for a delegate: carry it only where the bridge checks.
+    let check: Value =
+        serde_json::from_str(include_str!("../fixtures/install/check-source.json")).unwrap();
+    let optional = if supports.contains(&CHECK_SOURCE) {
+        Some(&check)
+    } else {
+        None
+    };
     for k in ["operations", "schemas"] {
-        doc[k]
-            .as_object_mut()
-            .unwrap()
-            .extend(pull[k].as_object().unwrap().clone());
+        for part in std::iter::once(&pull).chain(optional) {
+            doc[k]
+                .as_object_mut()
+                .unwrap()
+                .extend(part[k].as_object().unwrap().clone());
+        }
     }
     doc["name"] = name.into();
     doc["version"] = version.into();

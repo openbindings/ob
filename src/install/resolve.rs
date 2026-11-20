@@ -1,6 +1,6 @@
 use super::{
     Answer, Result, arg,
-    bridge::Delegate,
+    bridge::{Delegate, Unasked},
     job,
     store::{Registration, Store},
     table,
@@ -12,28 +12,42 @@ use crate::{
 };
 use clap::ArgMatches;
 use openbindings_internal_json::decimal::Decimal;
-use openbindings_invocation::{CancellationToken, INVOKE_BINDING};
-use openbindings_kind_description::{KindDescriptorExt, KindSummary};
+use openbindings_invocation::INVOKE_BINDING;
+use openbindings_kind_description::KindSummary;
 use openbindings_source_pull::PULL_SOURCE;
 use std::rc::Rc;
 
 struct Observation {
     row: Registration,
     adapter: Rc<Delegate>,
-    kinds: Option<Vec<KindSummary>>,
+    kinds: std::result::Result<Vec<KindSummary>, Unasked>,
 }
-fn registrations(filter: Option<&str>) -> Result<Vec<Registration>> {
+/// The readable registrations for a job, or for any job, with a warning
+/// for each record skipped and the IDs of those that could not be read.
+struct Registrations {
+    rows: Vec<Registration>,
+    warnings: Vec<String>,
+    unreadable: Vec<String>,
+}
+fn registrations(filter: Option<&str>) -> Result<Registrations> {
     let store = Store::read()?;
-    let mut rows = Vec::new();
+    let mut found = Registrations {
+        rows: Vec::new(),
+        warnings: Vec::new(),
+        unreadable: Vec::new(),
+    };
     let mut budget = super::SnapshotBudget::default();
-    for id in store.ids()? {
-        let row = store.get(&id)?;
+    for id in store.scan(&mut found.warnings)? {
+        let Some(row) = store.listed(&id, &mut found.warnings) else {
+            found.unreadable.push(id);
+            continue;
+        };
         if filter.is_none_or(|j| row.settings.jobs.contains(j)) {
             budget.charge(row.document.document().retained_bytes() + row.metadata_bytes())?;
-            rows.push(row);
+            found.rows.push(row);
         }
     }
-    Ok(rows)
+    Ok(found)
 }
 async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
     let adapter = Rc::new(Delegate::new(
@@ -41,17 +55,7 @@ async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
         row.document.clone(),
         builtins,
     ));
-    let kinds = adapter
-        .list_kinds(CancellationToken::new())
-        .await
-        .ok()
-        .filter(|items| {
-            // A routing key has to be a unique scalar string.
-            let mut seen = std::collections::BTreeSet::new();
-            items
-                .iter()
-                .all(|k| k.kind().as_str().is_some_and(|s| seen.insert(s)))
-        });
+    let kinds = adapter.ask().await;
     Observation {
         row,
         adapter,
@@ -74,7 +78,7 @@ fn preference<'a>(row: &'a Registration, job: &str) -> &'a str {
 }
 impl Observation {
     fn register(&self, registry: &mut Registry, budget: &mut super::SnapshotBudget) -> Result<()> {
-        let Some(advertised) = &self.kinds else {
+        let Ok(advertised) = &self.kinds else {
             return Ok(());
         };
         let rank = |j: &str| {
@@ -112,8 +116,23 @@ impl Observation {
         Ok(())
     }
 }
-pub(crate) async fn installed(builtins: Registry) -> Result<(Registry, Vec<String>)> {
-    assemble(builtins, registrations(None)?).await
+/// Built-in support and the delegates registered for `job`, or for any job.
+/// Only those delegates are asked which kinds they support.
+pub(crate) async fn installed(
+    builtins: Registry,
+    job: Option<&str>,
+) -> Result<(Registry, Vec<String>)> {
+    let found = registrations(job)?;
+    let (mut registry, warnings) = assemble(builtins, found.rows).await?;
+    // A record ob cannot read might have supported a kind: like a delegate
+    // that cannot be asked, it leaves no verdict where it might have.
+    for id in found.unreadable {
+        registry.unavailable(id);
+    }
+    Ok((
+        registry,
+        found.warnings.into_iter().chain(warnings).collect(),
+    ))
 }
 pub(super) async fn assemble(
     mut registry: Registry,
@@ -124,8 +143,8 @@ pub(super) async fn assemble(
     let mut warnings = Vec::new();
     for row in rows {
         let o = observe(builtins.clone(), row).await;
-        if o.kinds.is_none() {
-            warnings.push(format!("delegate {} could not be asked", o.row.id));
+        if let Err(cause) = &o.kinds {
+            warnings.push(format!("delegate {} could not be asked: {cause}", o.row.id));
             registry.unavailable(o.row.id.clone());
         }
         o.register(&mut registry, &mut budget)?;
@@ -141,6 +160,8 @@ struct Candidate {
     rank: Decimal,
     annotation: &'static str,
     supported: Option<bool>,
+    /// Why a delegate could not be asked, when it could not.
+    cause: Option<String>,
 }
 impl Candidate {
     fn builtin(registry: &Registry, job: &str, kind: &str) -> Self {
@@ -159,14 +180,21 @@ impl Candidate {
             rank: Decimal::parse("0"),
             annotation: " (fixed)",
             supported: Some(supported),
+            cause: None,
         }
     }
     fn delegate(o: Observation, job: &str, kind: &str) -> Self {
-        let supported = o.kinds.as_ref().map(|items| {
-            items
-                .iter()
-                .any(|k| k.kind().as_str() == Some(kind) && supports(k, job))
-        });
+        let (supported, cause) = match &o.kinds {
+            Ok(items) => (
+                Some(
+                    items
+                        .iter()
+                        .any(|k| k.kind().as_str() == Some(kind) && supports(k, job)),
+                ),
+                None,
+            ),
+            Err(cause) => (None, Some(cause.to_string())),
+        };
         let preference = preference(&o.row, job).to_owned();
         let annotation = if o.row.settings.preferences.contains_key(job) {
             ""
@@ -181,6 +209,7 @@ impl Candidate {
             preference,
             annotation,
             supported,
+            cause,
         }
     }
     fn label(&self, full: bool) -> String {
@@ -201,7 +230,7 @@ impl Candidate {
         let support = match self.supported {
             Some(true) => "yes",
             Some(false) => "no",
-            None => "could not be asked (delegate-unavailable)",
+            None => "could not be asked",
         };
         vec![
             self.label(false),
@@ -252,14 +281,17 @@ fn explain(job: &str, kind: &str, mut candidates: Vec<Candidate>, json: bool) ->
     let warnings = candidates
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.supported.is_none())
-        .map(|(i, c)| {
+        .filter_map(|(i, c)| Some((i, c, c.cause.as_ref()?)))
+        .map(|(i, c, cause)| {
             let detail = if winner.is_some_and(|(index, _)| i < index) {
                 "; it might have ranked above the provider chosen"
             } else {
                 ""
             };
-            format!("delegate {} could not be asked{detail}", c.provider)
+            format!(
+                "delegate {} could not be asked: {cause}{detail}",
+                c.provider
+            )
         })
         .collect();
     let choice = winner.map(|(_, c)| c).zip(why);
@@ -302,6 +334,9 @@ fn text_report(
     let mut text = format!("{job} {}: ", visible(kind));
     if let Some((candidate, reason)) = winner {
         text.push_str(&format!("{}\nreason: {reason}\n", candidate.label(true)));
+    } else if candidates.iter().any(|c| c.supported.is_none()) {
+        // A delegate that could not be asked might support it.
+        text.push_str("nothing that could be asked supports the kind\n");
     } else {
         text.push_str("nothing supports the kind\n");
     }
@@ -334,11 +369,9 @@ pub(super) async fn resolve(
 pub(super) fn run(args: &ArgMatches, json: bool) -> Result<Answer> {
     let job = job(arg(args, "job")?)?;
     let kind = arg(args, "kind")?;
-    Ok(super::runtime()?.block_on(resolve(
-        kinds::registry(),
-        registrations(Some(job))?,
-        job,
-        kind,
-        json,
-    )))
+    let found = registrations(Some(job))?;
+    let mut answer =
+        super::runtime()?.block_on(resolve(kinds::registry(), found.rows, job, kind, json));
+    answer.warnings.splice(0..0, found.warnings);
+    Ok(answer)
 }

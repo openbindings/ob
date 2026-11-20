@@ -122,27 +122,8 @@ pub(crate) struct Store {
 }
 impl Store {
     pub fn configured() -> Result<Self> {
-        let (root, forced_files) = if let Some(dir) = std::env::var_os("OB_CONFIG_DIR") {
-            if dir.is_empty() {
-                return Err(Error::usage("OB_CONFIG_DIR is empty"));
-            }
-            (PathBuf::from(dir), true)
-        } else {
-            #[cfg(not(windows))]
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            #[cfg(windows)]
-            let root = std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .ok_or_else(|| Error::usage("cannot locate the per-user config directory"))?
-                .join("ob");
-            #[cfg(not(windows))]
-            let root = std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| home.map(|h| h.join(".config")))
-                .ok_or_else(|| Error::usage("cannot locate the per-user config directory"))?
-                .join("ob");
-            (root, false)
-        };
+        // One base for all per-user state, shared with delegate registrations.
+        let (root, forced_files) = crate::install::state_dir().map_err(Error::usage)?;
         Ok(Self {
             dir: root.join("contexts"),
             forced_files,

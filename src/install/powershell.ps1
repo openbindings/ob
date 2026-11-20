@@ -34,7 +34,7 @@ Register-ArgumentCompleter -Native -CommandName 'ob' -ScriptBlock ({
         $items = $property.Value
     } else {
         $items = @($entry.flags)
-        if (!$positionals) { $items += @($entry.commands) }
+        if (!$positionals) { $items += @($entry.commands) + @($entry.values) }
     }
     foreach ($item in $items) {
         if (!$item.StartsWith($fragment, [StringComparison]::Ordinal)) { continue }

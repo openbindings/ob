@@ -1,7 +1,7 @@
 {
   "openbindings": "0.2.0",
   "name": "Binding Invoker with Kind Descriptor",
-  "version": "0.1.0",
+  "description": "The slice of Binding Invoker 0.1.0 and Kind Descriptor 0.1.0 that ob accepts for its invoke job: invokeBinding, preflightBinding, listKinds and describeKind, each with the schemas it references, copied unchanged. A delegate may also carry checkSource. No interface publishes this slice under a name or version of its own.",
   "operations": {
     "openbindings.binding-invoker.invokeBinding": {
       "description": "Invoke the named binding of the supplied interface document and exchange caller-facing values as the kind of the binding's source defines. The invoker reads the binding's data, the data of the source it names and whatever those refer to, and nothing else on the kind's behalf; in particular, it does not read the operation declaration. Adaptation that needs an operation's schemas is expressed in binding data, which may refer to them. The invoker selects no binding and validates no values. A key that names no binding in the document is ERR_BINDING_NOT_FOUND. The caller may send a smaller document that preserves the binding's meaning.\n\nThe caller sends an open frame carrying the invocation request, followed by input frames and an optional close. close means no further input values; input_closed reports that the invoked binding is no longer accepting input. Repeated close has the same meaning. A caller close is unnecessary when input has already closed or the invocation has ended. The service returns output and input_closed frames followed by one terminal complete or error. complete reports successful completion; error reports unsuccessful completion. No further frames belong to the invocation after its terminal frame. An output value alone does not report success. A late failure does not retract values already delivered or assert that no effects occurred.\n\nFrame schemas describe the messages. Handling malformed frames, late inputs or interrupted transports is implementation policy; ERR_FRAME_PROTOCOL and ERR_TRANSPORT_CLOSED identify those reported failures. The interface does not prescribe parser order, buffer admission, internal terminal-race arbitration, queue draining, polling or handle disposal. ERR_CANCELLED reports cancellation without promising rollback or that external work has stopped.\n\nCONTEXT_REQUIRED carries ContextRequiredDetails, the context document's challenge: why the attempt could not proceed and a JSON Schema of the context to supply on the next attempt. It means that the attempt produced neither operation output nor observable effects of the requested operation; this meaning also applies if supplied context proved unusable. The caller may acquire what the schema describes and make another attempt; the signal does not require or authorize automatic replay. The interface supplies no store, acquisition mechanism, trust decision or retry policy.\n\nERR_REFUSED means the requested operation had no observable effects; ERR_EXECUTION_FAILED makes no such claim. Other error codes retain the meanings described for them or by their defining kind. The interface does not prescribe how an implementation determines these outcomes.",
@@ -317,77 +317,6 @@
                 "target"
               ]
             }
-          }
-        }
-      }
-    },
-    "openbindings.kind-descriptor.checkSource": {
-      "description": "Check a proposed source entry under its kind and return the entry the kind stands behind: the proposed data completed as the kind defines, for example fetched and embedded, defaults filled or normalized, with a description the kind derives from what it read. The output's kind equals the input's. An application records what the check returns; it never interprets the data itself. What the kind consults to check an entry, including anything outside the document that the data names, is the kind's definition, and describeKind's check member discloses it. A kind that needs values it was not given completes unsuccessfully with CONTEXT_REQUIRED, carrying the context document's challenge (message and schema), and a later call supplies them as context. An entry the kind rejects completes unsuccessfully with a message a person can read and a code the kind or the implementation defines; this interface owns no code for it. A kind this implementation does not check completes unsuccessfully. Checking changes no document and performs none of the source's operations.",
-      "input": {
-        "$ref": "#/schemas/CheckSourceInput"
-      },
-      "output": {
-        "$ref": "#/schemas/SourceEntry"
-      },
-      "examples": {
-        "textSource": {
-          "description": "A source of a kind whose sources carry no data. The check confirms the kind and derives the description.",
-          "input": {
-            "kind": "example.text@1"
-          },
-          "output": {
-            "kind": "example.text@1",
-            "description": "Text tools"
-          }
-        },
-        "openapiFetch": {
-          "description": "The fetch form of the illustrative OpenAPI kind: the check fetches the document once and returns the embedded form, with a description derived from the document. The URL is not kept, as this kind defines.",
-          "input": {
-            "kind": "example.openapi@1",
-            "data": {
-              "fetch": "https://api.example.com/openapi.json"
-            }
-          },
-          "output": {
-            "kind": "example.openapi@1",
-            "data": {
-              "artifact": {
-                "openapi": "3.1.0",
-                "info": {
-                  "title": "Example API",
-                  "version": "1.0.0"
-                },
-                "paths": {
-                  "/things": {
-                    "get": {
-                      "operationId": "listThings",
-                      "responses": {
-                        "200": {
-                          "description": "The things."
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            "description": "Example API 1.0.0"
-          }
-        },
-        "openapiReference": {
-          "description": "The reference form of the same kind: the check confirms the document is served at the origin and derives the description, and the entry stays a reference.",
-          "input": {
-            "kind": "example.openapi@1",
-            "data": {
-              "origin": "https://api.example.com/openapi.json"
-            }
-          },
-          "output": {
-            "kind": "example.openapi@1",
-            "data": {
-              "origin": "https://api.example.com/openapi.json"
-            },
-            "description": "Example API 1.0.0"
           }
         }
       }
@@ -728,54 +657,6 @@
         "description",
         "supports"
       ]
-    },
-    "CheckContext": {
-      "type": "object",
-      "description": "Opaque context supplied by value for one check, as the context document defines it: values the kind needs to reach what the source data names. Which values a kind needs and what they mean is the kind's; this interface defines none of them. A check that cannot proceed without a value it was not given completes unsuccessfully with CONTEXT_REQUIRED and the context document's challenge, message and schema, as its data, and a later call carries the values the schema described here.",
-      "additionalProperties": true
-    },
-    "CheckSourceInput": {
-      "type": "object",
-      "description": "A proposed source entry, as a sources entry would carry it, and context to apply.",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The exact kind the entry is proposed under."
-        },
-        "data": {
-          "description": "The proposed source data: any JSON value the kind's source schema accepts, absent for a kind whose sources carry no data."
-        },
-        "context": {
-          "$ref": "#/schemas/CheckContext"
-        }
-      },
-      "required": [
-        "kind"
-      ],
-      "additionalProperties": false
-    },
-    "SourceEntry": {
-      "type": "object",
-      "description": "A sources entry as an OpenBindings 0.2 document carries it: the kind, the data the kind stands behind, and a description the kind derives. Absent data and present JSON null are distinct. Only core source fields and x- extensions may appear; the open carrier schema does not fully check that boundary.",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The exact kind, equal to the kind checked."
-        },
-        "data": {
-          "description": "Source data read under the kind: any JSON value, absent when the source carries none."
-        },
-        "description": {
-          "type": "string",
-          "description": "Human-readable description of the source, as the kind derives it from what it read."
-        }
-      },
-      "required": [
-        "kind"
-      ],
-      "additionalProperties": true
     }
   }
 }

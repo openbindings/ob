@@ -12,7 +12,7 @@ mod sources;
 pub(crate) use add_parts::schema_value_argument;
 pub(crate) use help::{ROOT_HELP, summary};
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, Command, ValueHint};
 
 const VALIDATE_NOTICE: &str =
     "PREVIEW: A URL is read only as an origin,\nlooked up at /.well-known/openbindings.";
@@ -43,11 +43,16 @@ pub(crate) fn topic(name: &str) -> Option<&'static str> {
         .find_map(|(key, text)| (*key == name).then_some(*text))
 }
 
+/// Every word of `ob help` names a command or a topic, so a parser error
+/// anywhere below it shows the drafted usage.
+const HELP_USAGE: &str = "ob help [<command>...]";
+
 fn help_branch(command: &Command) -> Command {
     // Model the help tree for shell generators without exposing topics as root commands.
     let mut rendered = command.clone();
     Command::new(command.get_name().to_owned())
         .about(command.get_about().cloned().unwrap_or_default())
+        .override_usage(HELP_USAGE)
         .override_help(rendered.render_long_help())
         .subcommands(command.get_subcommands().map(help_branch))
 }
@@ -62,26 +67,52 @@ pub(crate) fn root() -> Command {
     commands.push(completion());
     let help = Command::new("help")
         .about("Print help for a command or a topic")
+        .override_usage(HELP_USAGE)
         .override_help(include_str!("../install/help/help.txt").trim_end())
         .subcommand(
             Command::new("help")
                 .about("Print help for a command or a topic")
+                .override_usage(HELP_USAGE)
                 .override_help(include_str!("../install/help/help.txt").trim_end()),
         )
         .subcommands(commands.iter().map(help_branch))
         .subcommands(TOPICS.map(|(name, text)| {
             Command::new(name)
                 .about("Help topic")
+                .override_usage(HELP_USAGE)
                 .override_help(text.trim_end())
         }));
     commands.push(help);
-    Command::new("ob")
-        .disable_help_subcommand(true)
-        .version(env!("CARGO_PKG_VERSION"))
-        .about("Work with OpenBindings interface documents")
-        .override_usage("ob <command> [options]")
-        .override_help(ROOT_HELP)
-        .subcommands(commands)
+    value_hints(
+        Command::new("ob")
+            .disable_help_subcommand(true)
+            .version(env!("CARGO_PKG_VERSION"))
+            .about("Work with OpenBindings interface documents")
+            .override_usage("ob <command> [options]")
+            .override_help(ROOT_HELP)
+            .subcommands(commands),
+    )
+}
+
+/// What a shell offers for each value, so completion never offers a file
+/// name where a name, a kind, a number or a JSON value belongs: files for
+/// the arguments that take a document or a path to write, URLs for
+/// fetch's <url>, and nothing else. Fixed choices are offered either way.
+fn value_hints(command: Command) -> Command {
+    command
+        .mut_args(|arg| {
+            if !arg.get_action().takes_values() {
+                return arg;
+            }
+            let hint = match arg.get_id().as_str() {
+                "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
+                | "patch" | "out" => ValueHint::FilePath,
+                "url" => ValueHint::Url,
+                _ => ValueHint::Other,
+            };
+            arg.value_hint(hint)
+        })
+        .mut_subcommands(value_hints)
 }
 
 /// A command whose `--help` is its drafted page, printed as written. Clap
@@ -200,15 +231,18 @@ fn format(allowed: &'static [&'static str]) -> Arg {
         .default_value(allowed[0])
 }
 
+/// The shells `ob completion <shell>` prints a script for.
+const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
+
 fn completion() -> Command {
-    let mut command = Command::new("completion")
+    Command::new("completion")
         .about("Print a shell completion script")
-        .subcommand_required(true)
-        .override_help(include_str!("../install/help/completion.txt").trim_end());
-    for shell in ["bash", "fish", "powershell", "zsh"] {
-        command = command.subcommand(Command::new(shell).about("Print completion for this shell"));
-    }
-    command
+        .override_usage("ob completion <shell>")
+        .override_help(include_str!("../install/help/completion.txt").trim_end())
+        .arg(
+            positional("shell", "bash, zsh, fish, or powershell", true, false)
+                .value_parser(clap::builder::PossibleValuesParser::new(SHELLS)),
+        )
 }
 
 #[cfg(test)]
