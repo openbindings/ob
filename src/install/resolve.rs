@@ -1,6 +1,6 @@
 use super::{
     Answer, Result, arg,
-    bridge::Delegate,
+    bridge::{DEADLINE, Delegate},
     job,
     store::{Registration, Store},
     table,
@@ -41,10 +41,11 @@ async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
         row.document.clone(),
         builtins,
     ));
-    let kinds = adapter
-        .list_kinds(CancellationToken::new())
+    // A delegate that has not answered by the deadline could not be asked.
+    let kinds = tokio::time::timeout(DEADLINE, adapter.list_kinds(CancellationToken::new()))
         .await
         .ok()
+        .and_then(std::result::Result::ok)
         .filter(|items| {
             // A routing key has to be a unique scalar string.
             let mut seen = std::collections::BTreeSet::new();
@@ -112,8 +113,13 @@ impl Observation {
         Ok(())
     }
 }
-pub(crate) async fn installed(builtins: Registry) -> Result<(Registry, Vec<String>)> {
-    assemble(builtins, registrations(None)?).await
+/// Built-in support and the delegates registered for `job`, or for any job.
+/// Only those delegates are asked which kinds they support.
+pub(crate) async fn installed(
+    builtins: Registry,
+    job: Option<&str>,
+) -> Result<(Registry, Vec<String>)> {
+    assemble(builtins, registrations(job)?).await
 }
 pub(super) async fn assemble(
     mut registry: Registry,

@@ -101,7 +101,12 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
         id,
         CommandId::SourceAdd | CommandId::SourcePull | CommandId::SourceList
     ) {
-        match crate::installed_kinds::registry() {
+        let installed = if id == CommandId::SourcePull {
+            crate::installed_kinds::registry_for("pull")
+        } else {
+            crate::installed_kinds::registry()
+        };
+        match installed {
             Ok(r) => r,
             Err(e) => {
                 crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;

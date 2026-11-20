@@ -226,6 +226,11 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A delegate that accepts the call and never answers.
+                "hang" => {
+                    std::future::pending::<()>().await;
+                    return Err(InvocationError::execution_failed());
+                }
                 _ => return Err(InvocationError::frame_protocol()),
             };
             io.send(value).await

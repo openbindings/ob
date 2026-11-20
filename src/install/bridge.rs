@@ -15,7 +15,12 @@ use openbindings_kind_description::{
     LIST_KINDS, SourceChecker,
 };
 use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
-use std::{future::Future, pin::Pin, rc::Rc};
+use std::{future::Future, pin::Pin, rc::Rc, time::Duration};
+
+/// How long ob waits for a delegate to answer one descriptor query
+/// (listKinds, describeKind). A delegate that has not answered by then
+/// could not be asked: ob never waits on it indefinitely.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 type Call<T> = Result<T, InvocationError>;
@@ -194,13 +199,15 @@ impl KindDescriptor for Delegate {
         control: CancellationToken,
     ) -> Self::Describe<'_> {
         Box::pin(async move {
-            let value = self
-                .one(
-                    DESCRIBE_KIND,
-                    Some(request.value().value().clone()),
-                    control,
-                )
-                .await?;
+            let query = self.one(
+                DESCRIBE_KIND,
+                Some(request.value().value().clone()),
+                control,
+            );
+            // ob cancels a query its delegate has not answered by the deadline.
+            let value = tokio::time::timeout(DEADLINE, query)
+                .await
+                .map_err(|_| InvocationError::cancelled())??;
             KindDescription::from_json(value).map_err(|_| InvocationError::frame_protocol())
         })
     }

@@ -815,6 +815,82 @@ fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
 
 // Review findings (rv-install), imported from the review's failing tests.
 #[test]
+fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
+    let mut row = registration(
+        "d_0001",
+        "Slow Bridge",
+        "1.0.0",
+        "example.slow@1",
+        &[INVOKE_BINDING],
+        &["invoke"],
+    );
+    let mut doc: serde_json::Value = serde_json::from_slice(row.document.as_bytes()).unwrap();
+    doc["bindings"]["openbindings.kind-descriptor.listKinds"]["data"] = "hang".into();
+    row.document = openbindings::validate_document(doc.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    // Adapted: paused time, and a bound well past ob's own deadline.
+    let answer = runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            tokio::time::pause();
+            tokio::time::timeout(
+                bridge::DEADLINE * 12,
+                resolve::resolve(
+                    install_fake::registry(Local::default()),
+                    vec![row],
+                    "invoke",
+                    "example.slow@1",
+                    false,
+                ),
+            )
+            .await
+        });
+    let answer = answer.unwrap_or_else(|_| {
+        panic!("resolve was still waiting on an unresponsive delegate past its deadline")
+    });
+    let (stdout, stderr) = output(answer);
+    assert!(stderr.contains("could not be asked"), "{stderr}");
+    assert!(stdout.contains("could not be asked"), "{stdout}");
+}
+
+#[test]
+fn a_describe_query_the_delegate_never_answers_is_cancelled_at_the_deadline() {
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        install_fake::bridge_document("Slow", "1", "example.slow@1", &[INVOKE_BINDING]).as_bytes(),
+    )
+    .unwrap();
+    doc["bindings"]["openbindings.kind-descriptor.describeKind"]["data"] = "hang".into();
+    let delegate = bridge::Delegate::new(
+        "d_0001".into(),
+        openbindings::validate_document(doc.to_string().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap(),
+        Rc::new(install_fake::registry(Local::default())),
+    );
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            tokio::time::pause();
+            let query = delegate.describe_kind(
+                DescribeKindRequest::new("example.slow@1").unwrap(),
+                CancellationToken::new(),
+            );
+            let failure = tokio::time::timeout(bridge::DEADLINE * 12, query)
+                .await
+                .expect("describeKind was still waiting past its deadline")
+                .err()
+                .unwrap();
+            assert!(matches!(
+                failure,
+                openbindings_kind_description::KindError::Provider(e) if e.code() == "ERR_CANCELLED"
+            ));
+        });
+}
+
+#[test]
 fn review_an_invoke_delegate_without_check_source_is_admitted() {
     // Kind Descriptor README: an implementation may carry listKinds and
     // describeKind without checkSource; check is not a delegate job (choice 56).
@@ -833,4 +909,3 @@ fn review_an_invoke_delegate_without_check_source_is_admitted() {
         "a delegate without checkSource was refused"
     );
 }
-
