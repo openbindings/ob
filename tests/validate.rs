@@ -772,15 +772,38 @@ fn bad_values_and_names_are_bad_arguments() {
 }
 
 #[test]
-fn kinds_are_refused_in_this_build() {
+fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     let dir = Dir::new();
-    let run = dir.run(&["validate", "tasks.obi.json", "--kinds"]);
-    assert_eq!(run.code, 2);
-    assert!(run.stdout.is_empty());
-    assert_eq!(
-        run.stderr,
-        "error: this build of ob does not check kind data yet, so it cannot take --kinds\n"
+    dir.write("empty", r#"{"openbindings":"0.2.0","operations":{}}"#);
+    let empty = dir.run(&["validate", "empty", "--kinds", "-F", "json"]);
+    assert_eq!(empty.code, 0);
+    assert_eq!(empty.json()["documents"][0]["kinds"], serde_json::json!([]));
+
+    let unchecked = dir.run(&["validate", "tasks.obi.json", "--kinds", "-F", "json"]);
+    assert_eq!(unchecked.code, 4);
+    let report = unchecked.json();
+    let entry = &report["documents"][0];
+    assert_eq!(entry["conclusion"], "conformant");
+    let kinds = entry["kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 6);
+    for part in ["source", "binding"] {
+        assert!(kinds.iter().any(|row| row["part"] == part));
+    }
+    assert!(
+        kinds
+            .iter()
+            .all(|row| row["outcome"] == "no-verdict" && row["reason"] == "kind-unsupported")
     );
+    let refused = dir.run(&["validate", "draft.obi.json", "--kinds", "-F", "json"]);
+    assert_eq!(refused.code, 3);
+    assert_eq!(
+        refused.json()["documents"][0]["error"]["code"],
+        "ERR_DOCUMENT_NON_CONFORMANT"
+    );
+    dir.write("too-deep", too_deep());
+    let undetermined = dir.run(&["validate", "too-deep", "--kinds"]);
+    assert_eq!(undetermined.code, 4);
+    assert!(undetermined.stderr.contains("ERR_DOCUMENT_UNDETERMINED"));
 }
 
 // ---- Reading documents and values
@@ -1058,7 +1081,10 @@ fn help_prints_the_drafted_page() {
     let notice = help
         .strip_suffix(PAGE)
         .expect("the drafted page, as written");
-    assert!(notice.starts_with("PREVIEW: --kinds exits 2") && notice.ends_with(".\n\n"));
+    assert!(
+        notice.starts_with("PREVIEW: This build has no kind providers.")
+            && notice.ends_with(".\n\n")
+    );
     assert_eq!(dir.run(&["help", "validate"]).stdout, help);
     // -h prints the page's summary cut: usage, first paragraph, options,
     // examples and exit status.

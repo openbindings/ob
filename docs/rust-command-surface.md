@@ -123,9 +123,10 @@ on a Tokio runtime started only for the first URL.
 - `src/json.rs` writes reports in the layout the draft's sessions show;
   `src/exit.rs` combines statuses, most serious first: 2, 3, 1, 4, 0.
 
-Not in this build: `--kinds` exits 2 (ob has no kinds yet), and a URL that is
-not a bare origin exits 2 with a hint to fetch it another way, because the
-SDK's discovery reads only an origin's well-known document.
+This build has no kind providers, so `--kinds` gives each source and binding
+no verdict once the document conforms. A URL that is not a bare origin exits
+2 with a hint to fetch it another way, because the SDK's discovery reads only
+an origin's well-known document.
 
 ## Internal shape and next phase
 

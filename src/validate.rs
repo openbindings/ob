@@ -20,10 +20,7 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
             .is_some_and(|f| f == "json"),
         entries: Vec::new(),
     };
-    if flag(matches, "kinds") {
-        output.error("this build of ob does not check kind data yet, so it cannot take --kinds")?;
-        return Ok(Status::Trouble.code());
-    }
+    let kinds = flag(matches, "kinds");
     let documents = strings(matches, "obi");
     let mut reader = Reader::default();
     let mut status = Status::Done;
@@ -43,7 +40,7 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
         }
         (None, false) => {
             for document in &documents {
-                status = status.and(check_document(&mut reader, document, &mut output)?);
+                status = status.and(check_document(&mut reader, document, kinds, &mut output)?);
             }
         }
     }
@@ -115,7 +112,12 @@ impl Output {
 
 // ---- Documents
 
-fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> io::Result<Status> {
+fn check_document(
+    reader: &mut Reader,
+    argument: &str,
+    kinds: bool,
+    output: &mut Output,
+) -> io::Result<Status> {
     let loaded = match reader.read(argument) {
         Ok(loaded) => loaded,
         Err(problem) => {
@@ -126,6 +128,9 @@ fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> i
             return output.problem(entry, &problem);
         }
     };
+    if kinds {
+        return check_kind_data(argument, &loaded, output);
+    }
     let report = loaded.validation.report();
     let shown = findings::shown(&loaded);
     for finding in &shown {
@@ -135,33 +140,109 @@ fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> i
         }
     }
     output.line(&result(&loaded.name, report))?;
-    // Examples are author claims: a failing one is a warning, never a result.
-    if let Some(document) = loaded.validation.conformant().filter(|_| !output.quiet) {
-        let failing = values::failing_examples(&document);
-        let command = format!(
-            "ob validate {} --examples",
-            text::document_argument(argument)
-        );
-        match failing {
-            0 => {}
-            1 => output.note(
-                "warning",
-                &format!("an example value fails its schema; {command} lists it"),
-            )?,
-            n => output.note(
-                "warning",
-                &format!("{n} example values fail their schemas; {command} lists them"),
-            )?,
-        }
+    if let Some(document) = loaded.validation.conformant() {
+        warn_about_examples(argument, &document, output)?;
     }
     output
         .entries
-        .push(document_entry(argument, &loaded, &shown));
+        .push(Json::Object(document_entry(argument, &loaded, &shown)));
     Ok(match report.conclusion {
         Conformance::Conformant => Status::Done,
         Conformance::NonConformant => Status::No,
         Conformance::Undetermined => Status::NoVerdict,
     })
+}
+
+fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::Result<Status> {
+    let document = match require_conformant(loaded, argument, "its kind data cannot be checked") {
+        Ok(document) => document,
+        Err(problem) => {
+            return output.problem(
+                vec![
+                    ("document", Json::string(argument)),
+                    ("conclusion", Json::string("not-checked")),
+                ],
+                &problem,
+            );
+        }
+    };
+    let sources = document.sources().unwrap_or_default();
+    let bindings = document.bindings().unwrap_or_default();
+    let entries = sources
+        .iter()
+        .map(|s| ("source", s.key(), s.kind().to_owned()))
+        .chain(
+            bindings
+                .iter()
+                .map(|b| ("binding", b.key(), b.source().kind().to_owned())),
+        );
+    // No provider is configured in this installation. Each entry is unchecked.
+    let mut kinds = Vec::new();
+    for (part, key, kind) in entries {
+        let message = format!("no provider describes {kind}");
+        output.line(&format!(
+            "{}: {part} {key}: no-verdict (kind-unsupported): {message}",
+            loaded.name
+        ))?;
+        if output.json && !output.quiet {
+            kinds.push(Json::Object(vec![
+                ("part", Json::string(part)),
+                ("key", Json::string(key)),
+                ("kind", Json::string(kind)),
+                ("outcome", Json::string("no-verdict")),
+                ("reason", Json::string("kind-unsupported")),
+                ("message", Json::string(message)),
+            ]));
+        }
+    }
+    let count = sources.len() + bindings.len();
+    let report = loaded.validation.report();
+    let summary = if count == 0 {
+        "no kind data to check".to_owned()
+    } else {
+        format!("{count} kind checks without a verdict")
+    };
+    output.line(&format!(
+        "{}: conformant; {summary} (OpenBindings {}, {})",
+        loaded.name,
+        report.release,
+        short(report.revision)
+    ))?;
+    warn_about_examples(argument, &document, output)?;
+    if output.json && !output.quiet {
+        let mut entry = document_entry(argument, loaded, &[]);
+        entry.push(("kinds", Json::Array(kinds)));
+        output.entries.push(Json::Object(entry));
+    }
+    Ok(if count == 0 {
+        Status::Done
+    } else {
+        Status::NoVerdict
+    })
+}
+
+fn warn_about_examples(
+    argument: &str,
+    doc: &ConformantDocument,
+    output: &Output,
+) -> io::Result<()> {
+    if output.quiet {
+        return Ok(());
+    }
+    let failing = values::failing_examples(doc);
+    if failing == 0 {
+        return Ok(());
+    }
+    let command = format!(
+        "ob validate {} --examples",
+        text::document_argument(argument)
+    );
+    let warning = if failing == 1 {
+        format!("an example value fails its schema; {command} lists it")
+    } else {
+        format!("{failing} example values fail their schemas; {command} lists them")
+    };
+    output.note("warning", &warning)
 }
 
 /// The last line for a document: its result and the specification applied.
@@ -194,7 +275,11 @@ fn short(revision: &str) -> &str {
     revision.get(..7).unwrap_or(revision)
 }
 
-fn document_entry(argument: &str, loaded: &Loaded, shown: &[Shown<'_>]) -> Json {
+fn document_entry(
+    argument: &str,
+    loaded: &Loaded,
+    shown: &[Shown<'_>],
+) -> Vec<(&'static str, Json)> {
     let report = loaded.validation.report();
     let conclusion = match report.conclusion {
         Conformance::Conformant => "conformant",
@@ -214,7 +299,7 @@ fn document_entry(argument: &str, loaded: &Loaded, shown: &[Shown<'_>]) -> Json 
         members.push(("message", Json::string(&shown.message)));
         Json::Object(members)
     });
-    Json::Object(vec![
+    vec![
         ("document", Json::string(argument)),
         (
             "specification",
@@ -236,7 +321,7 @@ fn document_entry(argument: &str, loaded: &Loaded, shown: &[Shown<'_>]) -> Json 
         ),
         ("findings", Json::Array(findings.collect())),
         ("findingsTruncated", Json::Bool(report.findings_truncated)),
-    ])
+    ]
 }
 
 fn evidence(status: Evidence) -> &'static str {

@@ -10,8 +10,8 @@ exit **3**, print an explicit message to stderr, and perform no operation.
 `ob validate` checks documents against the rules of OpenBindings 0.2, values
 against an operation's input and output schemas, and a document's examples,
 from files, standard input or an origin's published document (HTTP Discovery).
-Two things its page describes are not in this build: `--kinds` exits 2, and a
-URL is read only as an origin.
+With `--kinds`, each source and binding in a conformant document gets no verdict
+because this build has no kind providers. A URL is read only as an origin.
 
 This is a source preview, not a released CLI or a working replacement for the
 Go implementation. It does not yet invoke operations, manage credentials, or

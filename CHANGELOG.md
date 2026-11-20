@@ -22,8 +22,8 @@ Go draft. The former Go 0.2 working-draft changelog is preserved on
   revision): documents checked against OBI-01 to OBI-14 with located findings
   and the alias hint, values checked against an operation's schemas, examples
   checked, `-q`, `-F json`, and the draft's exit statuses across several
-  documents. `--kinds` exits 2 in this build, and a URL is read only as an
-  origin. Its help page is brought up to the current draft.
+  documents. `--kinds` reports unsupported kinds per source and binding, and a
+  URL is read only as an origin. Its help page is brought up to the current draft.
 - A Rust `ob` binary with all 73 designed domain commands, help, argument
   parsing, version output, and Bash/Zsh/Fish/PowerShell completion generation.
   Operational commands exit 3 with an explicit unimplemented message and no

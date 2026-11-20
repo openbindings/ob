@@ -15,7 +15,7 @@ pub(crate) const NOTICE: &str = "COMMAND SURFACE ONLY: operational commands othe
 
 /// The notice on ob validate's page, the one implemented command: what this
 /// build does not do yet of what its page describes.
-const VALIDATE_NOTICE: &str = "PREVIEW: --kinds exits 2, since this build checks no kind data yet, and\na URL is read only as an origin, looked up at /.well-known/openbindings.";
+const VALIDATE_NOTICE: &str = "PREVIEW: This build has no kind providers. A URL is read only as an origin,\nlooked up at /.well-known/openbindings.";
 
 /// The notice printed above a command's help.
 pub(crate) fn notice(path: &str) -> &'static str {
