@@ -509,6 +509,7 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
     .unwrap();
     d.run(&args, "")
         .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
+    let earlier = "; replaced the context stored when s had a different kind or data";
     for data in [
         "null",
         "9007199254740992",
@@ -525,7 +526,7 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         .unwrap();
         d.run(&args, "").exact(0, "[]\n", "using binding b\n");
         d.run(&set, secret)
-            .exact(0, "", "stored context for echo s\n");
+            .exact(0, "", &format!("stored context for echo s{earlier}\n"));
     }
     fs::write(
         d.path("echo"),
@@ -533,7 +534,7 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
     )
     .unwrap();
     d.run(&set, secret)
-        .exact(0, "", "stored context for echo s\n");
+        .exact(0, "", &format!("stored context for echo s{earlier}\n"));
     d.run(&["invoke", "echo", "echo", "--context", "-"], secret)
         .exact(
             0,
@@ -1366,7 +1367,15 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
         "",
         "error: the context stored for tasks.obi.json httpApi was acquired when httpApi had a different kind or data\nhint: ob context set tasks.obi.json httpApi - stores it again for the source as it is now\n",
     );
-    d.store();
+    d.run(
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"fixture-key"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for tasks.obi.json httpApi; replaced the context stored when httpApi had a different kind or data\n",
+    );
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
 }
@@ -1464,6 +1473,86 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
         report["context"],
         serde_json::json!({"pin": "private-fixture-pin", "count": 2})
     );
+}
+/// Storing at a prompt adds what was acquired to what is stored, saying which
+/// members it kept or replaced and never their values; a record for an
+/// earlier entry of the source is replaced whole. ob context set stores the
+/// whole object it is given and says which members that removed.
+#[cfg(unix)]
+#[test]
+fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
+    let d = Dir::new();
+    let reveal = |d: &Dir| {
+        let show = d.run(
+            &["context", "show", "echo", "s", "--reveal", "-F", "json"],
+            "",
+        );
+        serde_json::from_str::<serde_json::Value>(&show.out).unwrap()["context"].clone()
+    };
+    d.echo("region", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"apiKey":"private-kept"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let region = [("runs in):", "eu-west"), ("[Y/n] ", "y")];
+    terminal(&d, &["invoke", "echo", "echo"], &region).exact(
+        0,
+        "\"eu-west\"\n",
+        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] y\nstored context for echo s; kept 1 member: apiKey\n",
+    );
+    assert_eq!(
+        reveal(&d),
+        serde_json::json!({"apiKey": "private-kept", "region": "eu-west"})
+    );
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"private-old","extra":"x"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; removed 2 members: apiKey, region\n",
+    );
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-new"),
+            ("count: ", "2"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
+    assert!(
+        r.err
+            .ends_with("stored context for echo s; replaced 1 member: pin; kept 1 member: extra\n")
+    );
+    assert!(!r.err.contains("private"));
+    assert_eq!(
+        reveal(&d),
+        serde_json::json!({"pin": "private-new", "extra": "x", "count": 2})
+    );
+    // The source's data changed: nothing stored for it before is kept.
+    fs::write(
+        d.path("echo"),
+        fs::read_to_string(d.path("echo"))
+            .unwrap()
+            .replace(
+                "\"kind\":\"fixture.echo\"",
+                "\"kind\":\"fixture.echo\",\"data\":2",
+            )
+            .replace("\"pin\"", "\"region\""),
+    )
+    .unwrap();
+    terminal(&d, &["invoke", "echo", "echo"], &region).exact(
+        0,
+        "\"eu-west\"\n",
+        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
+    );
+    assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
+    terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
 }
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {

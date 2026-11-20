@@ -1,4 +1,4 @@
-use super::store::{Key, Lookup, Store, document_name};
+use super::store::{Key, Lookup, Store, Stored, document_name};
 use super::*;
 use openbindings::{Evidence, JsonLimits, JsonRef, JsonValue};
 use openbindings_context::Context;
@@ -114,18 +114,72 @@ fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
         .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
     Key::new(doc, source, kind, entry.get("data"))
 }
-pub(super) fn stored_message(changed: bool, doc: &str, source: &str) -> Result<()> {
-    if changed {
-        writeln!(
-            io::stderr(),
-            "stored context for {} {}",
-            text::visible(doc),
-            text::visible(source)
-        )?;
-    } else {
+/// The summary of storing context (STYLE S7): what it changed, by member
+/// name, or "no change".
+pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result<()> {
+    if !stored.changed {
         writeln!(io::stderr(), "no change")?;
+        return Ok(());
     }
+    let source = text::visible(source);
+    let mut line = format!("stored context for {} {source}", text::visible(doc));
+    if stored.earlier {
+        line.push_str(&format!(
+            "; replaced the context stored when {source} had a different kind or data"
+        ));
+    }
+    for (verb, names) in [
+        ("replaced", &stored.replaced),
+        ("kept", &stored.kept),
+        ("removed", &stored.removed),
+    ] {
+        if !names.is_empty() {
+            let shown: Vec<_> = names.iter().map(|n| text::visible(n)).collect();
+            line.push_str(&format!(
+                "; {verb} {} member{}: {}",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                shown.join(", ")
+            ));
+        }
+    }
+    writeln!(io::stderr(), "{line}")?;
     Ok(())
+}
+/// Each member's decoded name, and its name and value as spelled.
+type Entry<'a> = (Option<openbindings::JsonStringRef<'a>>, &'a str, &'a str);
+fn entries(c: &Context) -> Vec<Entry<'_>> {
+    c.value()
+        .value()
+        .view()
+        .members()
+        .into_iter()
+        .flatten()
+        .map(|m| (m.name.as_string(), m.name.text(), m.value.text()))
+        .collect()
+}
+/// `acquired`'s members added to `base`: a member both have takes
+/// `acquired`'s value, in `base`'s place; the rest of `acquired` follows.
+/// Every name and value keeps its exact spelling.
+pub(super) fn merged(base: Option<&Context>, acquired: &Context) -> Result<Context> {
+    let Some(base) = base else {
+        return Ok(acquired.clone());
+    };
+    let (old, new) = (entries(base), entries(acquired));
+    let mut parts = vec![];
+    for (name, token, value) in &old {
+        let value = new
+            .iter()
+            .find(|(n, ..)| n == name)
+            .map_or(*value, |(_, _, v)| *v);
+        parts.push(format!("{token}:{value}"));
+    }
+    for (name, token, value) in &new {
+        if !old.iter().any(|(n, ..)| n == name) {
+            parts.push(format!("{token}:{value}"));
+        }
+    }
+    parse(format!("{{{}}}", parts.join(",")).as_bytes())
 }
 pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     let store = Store::configured()?;
@@ -150,7 +204,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                     value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
-            stored_message(store.set(&key, &value)?, doc, source)?;
+            stored_message(&store.set(&key, &value)?, doc, source)?;
         }
         CommandId::ContextShow => {
             let key = key(doc, source, false)?;
@@ -215,7 +269,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     }
     Ok(0)
 }
-fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'_>)> {
+pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'_>)> {
     let mut fields: Vec<_> = context
         .value()
         .value()

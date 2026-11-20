@@ -310,7 +310,7 @@ async fn execute(
             None => return Ok(0),
             Some(error) => match error.context_required() {
                 Some(challenge) => {
-                    context = Some(call.acquire(&challenge, context.is_some()).await?);
+                    context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
                 None => return Err(terminal(&error, false, call.binding.key())),
             },
@@ -550,7 +550,7 @@ impl Call<'_> {
             if let Some(ch) = &challenge
                 && prompt::interactive()
             {
-                *context = Some(self.acquire(ch, context.is_some()).await?);
+                *context = Some(self.acquire(ch, context.as_ref()).await?);
                 if !self.opts.preflight {
                     return Ok(None);
                 }
@@ -671,9 +671,13 @@ impl Call<'_> {
         err.data = Some(ch.value().value().clone());
         err
     }
-    async fn acquire(&self, ch: &ContextChallenge, provided: bool) -> Result<Context> {
+    /// Acquire what the challenge asks for, at a terminal. The next attempt
+    /// carries the call's context with the answers added, and storing adds
+    /// them to what is stored for the source: each challenge asks only for
+    /// what its binding lacks.
+    async fn acquire(&self, ch: &ContextChallenge, context: Option<&Context>) -> Result<Context> {
         if !prompt::interactive() {
-            return Err(self.missing(ch, provided));
+            return Err(self.missing(ch, context.is_some()));
         }
         let _asking = self.deadline.hold();
         let reason = text::visible(
@@ -707,12 +711,12 @@ impl Call<'_> {
             .await?
         {
             context::stored_message(
-                store::Store::configured()?.set(&key, &value)?,
+                &store::Store::configured()?.merge(&key, &value)?,
                 self.opts.doc,
                 &key.source,
             )?;
         }
-        Ok(value)
+        context::merged(context, &value)
     }
 }
 
