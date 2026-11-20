@@ -15,20 +15,27 @@ use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 use std::io::{self, Read};
 
 /// The values one `--input` or `--output` argument gives: inline JSON, or the
-/// whitespace-separated values of `@FILE` or `-`. `option` names the argument
-/// in messages, as `--input 2`; a value is never repeated back.
-pub(crate) fn read(argument: &str, option: &str) -> Result<Vec<JsonValue>, String> {
+/// whitespace-separated values of `@FILE` or `-`. `option` names the flag and
+/// `position` its place among that flag's arguments, from 1, so messages say
+/// `--input 2`; a value is never repeated back.
+pub(crate) fn read(
+    argument: &str,
+    option: &str,
+    position: usize,
+) -> Result<Vec<JsonValue>, String> {
     if argument == "-" {
         return sequence(io::stdin().lock(), "standard input");
     }
     if let Some(path) = argument.strip_prefix('@').filter(|p| !p.is_empty()) {
-        let file = std::fs::File::open(path)
-            .map_err(|error| format!("cannot read {path}: {}", obi::reason(&error)))?;
+        let file = std::fs::File::open(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
+            _ => format!("cannot read {path}: {}", obi::reason(&error)),
+        })?;
         return sequence(file, path);
     }
     JsonValue::parse(argument)
         .map(|value| vec![value])
-        .map_err(|error| admission(option, &error))
+        .map_err(|error| admission(&format!("{option} {position}"), &error))
 }
 
 /// Frame input with a per-value byte allowance. Completed values own their
@@ -161,7 +168,9 @@ impl Outcome {
 }
 
 /// A failing value's problem, at a pointer into the value; its place, when
-/// the SDK locates it, counts in the text the value was read from.
+/// the SDK locates it, counts in the text the value was read from: the
+/// argument or file for a value given to check, the document for an
+/// example, where an editor or a CI annotation finds it.
 pub(crate) struct Problem {
     pub(crate) pointer: Pointer,
     pub(crate) place: Option<Place>,
@@ -203,26 +212,6 @@ impl Side {
                 ValueOutcome::NoVerdict { detail } => no_verdict(&detail, document),
             },
         }
-    }
-
-    /// Example locations refer to the example value rather than its containing OBI.
-    pub(crate) fn check_example(
-        &self,
-        value: &JsonValue,
-        document: &ConformantDocument,
-    ) -> Outcome {
-        let mut outcome = self.check(value, document);
-        if let Outcome::Fails(problems) = &mut outcome {
-            let start = Place::new(value.original_source(), &value.location());
-            for place in problems.iter_mut().filter_map(|p| p.place.as_mut()) {
-                place.offset -= start.offset;
-                place.line -= start.line - 1;
-                if place.line == 1 {
-                    place.column -= start.column - 1;
-                }
-            }
-        }
-        outcome
     }
 
     /// Whether the value is established to fail; the cheap check.

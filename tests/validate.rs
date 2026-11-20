@@ -357,12 +357,17 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, c1419c9)
         dir.console(&["validate", "tasks.obi.json", "-q"]),
         (String::new(), 0)
     );
-    // The example's root is also the origin of its JSON coordinates.
+    // The pointer is within the example's value; line, column and offset
+    // are the document's, where an editor or a CI annotation finds it.
+    let text = edited_in_j14("listTasks");
+    let at = text.find(r#""output": { "id": "t_1" }"#).unwrap() + r#""output": "#.len();
+    let line = text[..at].lines().count();
+    let column = text[..at].rsplit('\n').next().unwrap().chars().count() + 1;
     let run = dir.run(&["validate", "tasks.obi.json", "--examples", "-F", "json"]);
     let problem = &run.json()["documents"][0]["results"][1]["problems"][0];
     assert_eq!(
         problem["location"],
-        serde_json::json!({"pointer": "", "line": 1, "column": 1, "offset": 0})
+        serde_json::json!({"pointer": "", "line": line, "column": column, "offset": at})
     );
 }
 
@@ -513,22 +518,24 @@ fn examples_report_every_word_and_no_schema_leaves_the_status() {
   "operations": {
     "b": {
       "input": { "type": "integer" },
-      "examples": { "one": { "input": 1, "output": null }, "two": { "input": null } }
+      "examples": { "two": { "input": null }, "one": { "input": 1, "output": null } }
     },
     "a": { "examples": { "only": { "input": {} } } }
   }
 }"#,
     );
+    // Operations and their examples in document order, as ob show and ob
+    // operation list give them, not sorted by key.
     let (text, code) = dir.console(&["validate", "examples.obi.json", "--examples"]);
     assert_eq!(
         text,
-        "a
-  example only, input    no-schema
-b
-  example one, input     satisfies
-  example one, output    no-schema
+        "b
   example two, input     fails
                          at /: type: null is not an integer
+  example one, input     satisfies
+  example one, output    no-schema
+a
+  example only, input    no-schema
 "
     );
     assert_eq!(code, 1);
@@ -573,7 +580,7 @@ acme-tasks.obi.json: no examples
     let results = &run.json()["documents"][0]["results"];
     assert_eq!(results.as_array().unwrap().len(), 4);
     assert_eq!(
-        results[0],
+        results[3],
         serde_json::json!({"operation": "a", "example": "only", "side": "input", "outcome": "no-schema"})
     );
 }
@@ -674,9 +681,8 @@ fn values_and_examples_need_a_conformant_document() {
     let run = values("deep.obi.json");
     assert_eq!(run.code, 4);
     assert!(
-        run.stderr.starts_with(
-            "error: the conformance of deep.obi.json is undetermined (OBI-01, OBI-02,"
-        ),
+        run.stderr
+            .starts_with("error: deep.obi.json is undetermined (OBI-01, OBI-02,"),
         "{run:?}"
     );
     assert!(
@@ -716,13 +722,18 @@ fn bad_values_and_names_are_bad_arguments() {
         ),
         (
             &["--output", "@absent.json"][..],
-            "error: cannot read absent.json: no such file\n",
+            "error: --output file absent.json does not exist\n",
         ),
     ] {
         let run = check(args);
         assert_eq!((run.code, run.stderr.as_str()), (2, error), "{args:?}");
         assert!(run.stdout.is_empty());
         assert!(!run.stderr.contains("secret-value"));
+        // A bad argument is not a document left unchecked: -F json prints
+        // no report at all (STYLE S12), not an empty documents array.
+        let run = check(&[args, &["-F", "json"]].concat());
+        assert_eq!((run.code, run.stderr.as_str()), (2, error), "{args:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
     }
     let run = dir.run(&[
         "validate",
@@ -798,16 +809,83 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
                 row["outcome"] == "no-verdict" && row["reason"] == "kind-unsupported"
             })
     );
-    let refused = dir.run(&["validate", "draft.obi.json", "--kinds", "-F", "json"]);
-    assert_eq!(refused.code, 3);
+    // Entries in document order, members in section 5's order.
+    let order: Vec<_> = kinds
+        .iter()
+        .map(|row| row["key"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        refused.json()["documents"][0]["error"]["code"],
-        "ERR_DOCUMENT_NON_CONFORMANT"
+        order,
+        [
+            "httpApi",
+            "mcpServer",
+            "createTask.http",
+            "createTask.mcp",
+            "listTasks.http",
+            "completeTask.http"
+        ]
     );
+    // The member names of the row for `key`, as written.
+    let members = |key: &str| -> Vec<&str> {
+        let text = &unchecked.stdout;
+        let at = text.find(&format!("\"key\": \"{key}\"")).unwrap();
+        let start = text[..at].rfind('{').unwrap();
+        let end = at + text[at..].find("\n        }").unwrap();
+        text[start..end]
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.split_once('"'))
+            .map(|(name, _)| name)
+            .collect()
+    };
+    assert_eq!(
+        members("mcpServer"),
+        ["part", "key", "kind", "outcome", "reason", "message"]
+    );
+    assert_eq!(
+        members("httpApi"),
+        ["part", "key", "kind", "provider", "outcome"]
+    );
+    // A no-verdict entry is located like a finding (R7), in prose words.
+    let (text, code) = dir.console(&["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(code, 4);
+    assert_eq!(
+        text,
+        "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
+tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
+tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, c1419c9)
+"
+    );
+}
+
+/// Kind data is checked once a document conforms (choice 60). One that does
+/// not keeps its findings and status, and says its kind data was not
+/// checked, so adding --kinds to a CI check never hides a finding.
+#[test]
+fn kinds_on_a_draft_keeps_its_findings_and_skips_the_kind_data() {
+    let dir = Dir::new();
+    let run = dir.run(&["validate", "draft.obi.json", "--kinds"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        DRAFT_TEXT.replace(
+            "4 findings (OpenBindings",
+            "4 findings; kind data not checked (OpenBindings"
+        )
+    );
+    assert_eq!(run.stderr, "");
+    let run = dir.run(&["validate", "draft.obi.json", "--kinds", "-F", "json"]);
+    assert_eq!(run.code, 1);
+    let plain = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
+    assert_eq!(run.stdout, plain.stdout);
+    assert!(run.json()["documents"][0].get("kinds").is_none());
     dir.write("too-deep", too_deep());
     let undetermined = dir.run(&["validate", "too-deep", "--kinds"]);
     assert_eq!(undetermined.code, 4);
-    assert!(undetermined.stderr.contains("ERR_DOCUMENT_UNDETERMINED"));
+    assert!(
+        undetermined.stdout.contains("conformance undetermined, ")
+            && undetermined.stdout.contains("; kind data not checked ("),
+        "{undetermined:?}"
+    );
 }
 
 #[test]
@@ -858,11 +936,14 @@ fn standard_input_is_named_stdin() {
     );
     assert_eq!(run.json()["documents"][1]["document"], "-");
     assert_eq!(run.code, 0);
+    // Standard input cannot be read twice: a copyable command names the
+    // argument's placeholder (STYLE S6).
     let run = dir.run_with(&["validate", "-", "--examples"], DRAFT.as_bytes());
     assert_eq!(run.code, 3);
     assert!(
         run.stderr
-            .ends_with("hint: ob validate - lists the findings\n")
+            .ends_with("hint: ob validate <obi> lists the findings\n"),
+        "{run:?}"
     );
 }
 
@@ -1482,27 +1563,31 @@ fn ambiguous_operation_refusal_names_the_matching_keys() {
     }
 }
 
+/// An example's problem is located where an editor or a CI annotation finds
+/// it: line, column and offset in the document, which holds the value, with
+/// the pointer within the value (the e2e CI test could annotate only the
+/// file).
 #[test]
-fn example_problem_positions_index_the_value_itself() {
+fn example_problem_positions_are_the_documents_with_a_pointer_into_the_value() {
     let dir = Dir::new();
     let doc = r#"{
         "openbindings":"0.2.0",
         "operations":{"op":{"input":{"properties":{"é":{"type":"string"}}},
         "examples":{"one":{"input":{"é":5}},"two":{"input":{
-          "é":5}}}}}
+          "é":6}}}}}
     }"#;
     dir.write("samples", doc);
     let run = dir.run(&["validate", "samples", "--examples", "-F", "json"]);
     assert_eq!(run.code, 1, "{run:?}");
     let report = run.json();
     let results = report["documents"][0]["results"].as_array().unwrap();
-    for (result, value) in results.iter().zip(["{\"é\":5}", "{\n          \"é\":5}"]) {
+    for (result, digit) in results.iter().zip(['5', '6']) {
         let location = &result["problems"][0]["location"];
-        let offset = value.find('5').unwrap();
-        let line = value[..offset].rsplit('\n').next().unwrap();
+        let offset = doc.find(digit).unwrap();
+        let line = doc[..offset].rsplit('\n').next().unwrap();
         assert_eq!(location["pointer"], "/é");
         assert_eq!(location["offset"], offset);
-        assert_eq!(location["line"], value.lines().count());
+        assert_eq!(location["line"], doc[..offset].lines().count());
         assert_eq!(location["column"], line.chars().count() + 1);
     }
 }

@@ -11,7 +11,10 @@ use crate::{
 };
 use clap::ArgMatches;
 use openbindings::{Conformance, ConformantDocument, Evidence, Operation, ValidationReport};
-use std::io::{self, Write};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
 
 pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
     let quiet = flag(matches, "quiet");
@@ -129,8 +132,11 @@ fn check_document(
             return output.problem(entry, &problem);
         }
     };
-    if kinds {
-        return check_kind_data(argument, &loaded, output);
+    // Kind data is checked once the document conforms (choice 60); a
+    // document that does not still gets its findings, and the result line
+    // says its kind data was not checked.
+    if kinds && let Some(document) = loaded.validation.conformant() {
+        return check_kind_data(argument, &loaded, &document, output);
     }
     let report = loaded.validation.report();
     let shown = findings::shown(&loaded);
@@ -140,7 +146,8 @@ fn check_document(
             output.note("hint", &hint.message)?;
         }
     }
-    output.line(&result(&loaded.name, report))?;
+    let skipped = kinds.then_some("kind data not checked");
+    output.line(&result(&loaded.name, report, skipped))?;
     let failing = match loaded.validation.conformant() {
         Some(document) => warn_about_examples(argument, &document, output)?,
         None => 0,
@@ -153,19 +160,12 @@ fn check_document(
     })
 }
 
-fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::Result<Status> {
-    let document = match require_conformant(loaded, argument, "its kind data cannot be checked") {
-        Ok(document) => document,
-        Err(problem) => {
-            return output.problem(
-                vec![
-                    ("document", Json::string(argument)),
-                    ("conclusion", Json::string("not-checked")),
-                ],
-                &problem,
-            );
-        }
-    };
+fn check_kind_data(
+    argument: &str,
+    loaded: &Loaded,
+    document: &ConformantDocument,
+    output: &mut Output,
+) -> io::Result<Status> {
     let registry = match crate::installed_kinds::registry() {
         Ok(registry) => registry,
         Err(e) => {
@@ -178,20 +178,18 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
             );
         }
     };
-    let checks = kind_checks::Checks::run(&document, loaded, output, &registry)?;
+    let checks = kind_checks::Checks::run(document, loaded, output, &registry)?;
     let summary = checks.summary(
         document.sources().map_or(0, |s| s.len()),
         document.bindings().map_or(0, |s| s.len()),
     );
     let status = checks.status();
-    let report = loaded.validation.report();
-    output.line(&format!(
-        "{}: conformant; {summary} (OpenBindings {}, {})",
-        loaded.name,
-        report.release,
-        short(report.revision)
+    output.line(&result(
+        &loaded.name,
+        loaded.validation.report(),
+        Some(&summary),
     ))?;
-    let failing = warn_about_examples(argument, &document, output)?;
+    let failing = warn_about_examples(argument, document, output)?;
     output.entry(|| {
         let mut entry = document_entry(argument, loaded, &[], failing);
         entry.push(("kinds", Json::Array(checks.rows)));
@@ -212,10 +210,7 @@ fn warn_about_examples(
     if failing == 0 {
         return Ok(0);
     }
-    let command = format!(
-        "ob validate {} --examples",
-        text::document_argument(argument)
-    );
+    let command = format!("ob validate {} --examples", operand(argument, "<obi>"));
     let warning = if failing == 1 {
         format!("an example value fails its schema; {command} lists it")
     } else {
@@ -225,8 +220,9 @@ fn warn_about_examples(
     Ok(failing)
 }
 
-/// The last line for a document: its result and the specification applied.
-fn result(name: &str, report: &ValidationReport) -> String {
+/// The last line for a document: its result, with --kinds what the kind
+/// check found, and the specification applied.
+fn result(name: &str, report: &ValidationReport, kinds: Option<&str>) -> String {
     let applied = format!(
         "OpenBindings {}, {}",
         report.release,
@@ -242,13 +238,13 @@ fn result(name: &str, report: &ValidationReport) -> String {
             ""
         }
     );
-    match report.conclusion {
-        Conformance::Conformant => format!("{name}: conformant ({applied})"),
-        Conformance::NonConformant => format!("{name}: non-conformant, {findings} ({applied})"),
-        Conformance::Undetermined => {
-            format!("{name}: conformance undetermined, {findings} ({applied})")
-        }
-    }
+    let state = match report.conclusion {
+        Conformance::Conformant => "conformant".to_owned(),
+        Conformance::NonConformant => format!("non-conformant, {findings}"),
+        Conformance::Undetermined => format!("conformance undetermined, {findings}"),
+    };
+    let kinds = kinds.map(|kinds| format!("; {kinds}")).unwrap_or_default();
+    format!("{name}: {state}{kinds} ({applied})")
 }
 
 fn short(revision: &str) -> &str {
@@ -402,7 +398,7 @@ fn require_conformant(
         _ => (
             Status::NoVerdict,
             "ERR_DOCUMENT_UNDETERMINED",
-            format!("the conformance of {} is undetermined", loaded.name),
+            format!("{} is undetermined", loaded.name),
             Evidence::Inconclusive,
         ),
     };
@@ -419,8 +415,19 @@ fn require_conformant(
     )
     .hint(format!(
         "ob validate {} lists the findings",
-        text::document_argument(argument)
+        operand(argument, "<obi>")
     )))
+}
+
+/// A document argument in a copyable command (STYLE S6): quoted for the
+/// shell, or for standard input, whose bytes cannot be read twice, the
+/// placeholder of the argument it was given as.
+pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, str> {
+    if argument == "-" {
+        Cow::Borrowed(placeholder)
+    } else {
+        text::document_argument(argument)
+    }
 }
 
 /// An operation named by key or alias (spine, R4).
@@ -533,10 +540,13 @@ fn check_values(
     for side in ["input", "output"] {
         let mut values = Vec::new();
         for (index, value) in strings(matches, side).iter().enumerate() {
-            match values::read(value, &format!("--{side} {}", index + 1)) {
+            match values::read(value, &format!("--{side}"), index + 1) {
                 Ok(read) => values.extend(read),
                 Err(message) => {
+                    // A bad argument, before any document was read: the run
+                    // prints no report (STYLE S12), as for a usage error.
                     output.error(&message)?;
+                    output.report = None;
                     return Ok(Status::Trouble);
                 }
             }
@@ -625,7 +635,7 @@ fn check_examples(
         Err(problem) => return output.problem(entry, &problem),
     };
     let operations = match name {
-        None => document.operations(),
+        None => in_order(&document),
         Some(name) => match operation(&document, name, argument) {
             Ok(operation) => vec![operation],
             Err(problem) => return output.problem(entry, &problem),
@@ -635,7 +645,7 @@ fn check_examples(
     let mut has_examples = false;
     for operation in &operations {
         let (mut inputs, mut outputs) = (None, None);
-        for example in operation.examples().unwrap_or_default() {
+        for example in examples_in_order(operation) {
             has_examples = true;
             let given = [
                 ("input", example.input(), &mut inputs),
@@ -663,7 +673,7 @@ fn check_examples(
                         width: format!("example {}, output", text::visible(key))
                             .chars()
                             .count(),
-                        outcome: schema.check_example(&value, &document),
+                        outcome: schema.check(&value, &document),
                     },
                 ));
             }
@@ -714,6 +724,28 @@ fn check_examples(
             _ => Status::Done,
         })
         .fold(Status::Done, Status::and))
+}
+
+/// The operations in document order, as ob show and ob operation list give
+/// them (the SDK's list is sorted by key).
+fn in_order(document: &ConformantDocument) -> Vec<Operation> {
+    names(document.document().value().get("operations"))
+        .filter_map(|key| document.operation(key))
+        .collect()
+}
+
+/// An operation's examples in document order.
+fn examples_in_order(operation: &Operation) -> Vec<openbindings::Example> {
+    names(operation.value().get("examples"))
+        .filter_map(|key| operation.example(key))
+        .collect()
+}
+
+fn names(map: Option<openbindings::JsonRef<'_>>) -> impl Iterator<Item = &str> {
+    map.and_then(|m| m.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
 }
 
 fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {
@@ -792,7 +824,7 @@ fn bundle_hint<'a>(
         "hint",
         &format!(
             "ob schema bundle {} embeds {pronoun}",
-            text::document_argument(argument)
+            operand(argument, "<obi>")
         ),
     )
 }
