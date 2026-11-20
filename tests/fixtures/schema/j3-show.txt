@@ -1,0 +1,12 @@
+Problem
+
+Referenced at   /operations/createTask/output/anyOf/1/$ref
+                /operations/listTasks/output/anyOf/1/$ref
+                /operations/completeTask/output/anyOf/1/$ref
+
+{
+  "type": "object",
+  "properties": { "problem": { "type": "string" } },
+  "required": ["problem"],
+  "additionalProperties": false
+}

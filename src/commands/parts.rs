@@ -873,6 +873,7 @@ pub(super) fn cmd_schema() -> Command {
         PAGE_SCHEMA,
         "ob schema <command> [options]",
     )
+    .override_help(PAGE_SCHEMA)
     .subcommand(cmd_schema_list())
     .subcommand(cmd_schema_show())
     .subcommand(cmd_schema_rename())
@@ -884,7 +885,7 @@ const PAGE_SCHEMA: &str = r####"Read, rename, remove, and bundle schemas
 Usage: ob schema <command> [options]
 
 The schemas map holds named JSON Schemas, which operations and other
-schemas reference, as in {"$ref": "#/schemas/Task"} (§5.2). Every schema
+schemas reference, as in {"$ref": "#/schemas/Task"} (§5.5). Every schema
 the document contains is read as JSON Schema 2020-12, and its references
 resolve as §7 defines. An external schema is one a reference in the
 document identifies, once resolved (against the enclosing $id, inside a
@@ -915,6 +916,7 @@ pub(super) fn cmd_schema_list() -> Command {
         PAGE_SCHEMA_LIST,
         "ob schema list [options] <obi>",
     )
+    .override_help(PAGE_SCHEMA_LIST)
     .arg(positional(
         "obi",
         "The document: a path, - for standard input, or a URL",
@@ -967,8 +969,9 @@ Examples:
 
 Exit status:
   0    listed
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, or <obi> cannot be read or fetched
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL
+       that is not found included)
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'."####;
 
@@ -979,6 +982,7 @@ pub(super) fn cmd_schema_show() -> Command {
         PAGE_SCHEMA_SHOW,
         "ob schema show [options] <obi> <key>",
     )
+    .override_help(PAGE_SCHEMA_SHOW)
     .arg(positional(
         "obi",
         "The document: a path, - for standard input, or a URL",
@@ -1019,9 +1023,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, or no
-       schema has the key <key>
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), or no schema has the key <key>
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'."####;
 
@@ -1032,6 +1036,7 @@ pub(super) fn cmd_schema_rename() -> Command {
         PAGE_SCHEMA_RENAME,
         "ob schema rename [options] <obi> <key> <new-key>",
     )
+    .override_help(PAGE_SCHEMA_RENAME)
     .arg(positional(
         "obi",
         "The document to change: a path, or - for standard input",
@@ -1064,8 +1069,9 @@ References inside a schema that declares $id are untouched: they resolve
 against that schema's own base, not against the document (§7.2, §7.4).
 References through the schema's $id, or through a plain name it declares,
 do not contain its key and keep working. Other documents reach a schema
-only through an $id, which the rename does not change (§7.5). Content,
-examples, descriptions and extension fields are left alone.
+only through an $id, which the rename does not change (§7.5). The
+schema's own members, examples, descriptions and extension fields are
+left alone.
 
 It refuses a <new-key> that another schema already has, or one that does
 not match the name grammar (OBI-04).
@@ -1111,6 +1117,7 @@ pub(super) fn cmd_schema_remove() -> Command {
         PAGE_SCHEMA_REMOVE,
         "ob schema remove [options] <obi> <key>",
     )
+    .override_help(PAGE_SCHEMA_REMOVE)
     .arg(positional(
         "obi",
         "The document to change: a path, or - for standard input",
@@ -1159,7 +1166,7 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Refused in the sample: three output contracts reference Problem
+  # Refused in the sample: three output schemas reference Problem
   ob schema remove tasks.obi.json Problem
   ob schema remove draft.obi.json Unused --dry-run -F json
 
@@ -1180,6 +1187,7 @@ pub(super) fn cmd_schema_bundle() -> Command {
         PAGE_SCHEMA_BUNDLE,
         "ob schema bundle [options] <obi> [<uri>...]",
     )
+    .override_help(PAGE_SCHEMA_BUNDLE)
     .arg(positional(
         "obi",
         "The document to change: a path, or - for standard input",
@@ -1209,8 +1217,8 @@ arguments, it bundles only those, and what they reference in turn.
 
 This is the one command that fetches external schemas, and it embeds
 what it fetches. Checks never fetch one, so bundling is what lets them
-decide, and lets ob invoke call an operation whose value contracts
-reference one.
+decide, and lets ob invoke call an operation whose input or output
+schema references one.
 
 ob fetches https and http URIs, sending no credentials of its own.
 

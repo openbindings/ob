@@ -436,6 +436,16 @@ pub(crate) fn operation(
 }
 
 /// The identifier closest to a mistyped name, when one is close.
+pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let len = name.chars().count();
+    let threshold = len / 3;
+    keys.filter(|key| key.chars().count().abs_diff(len) <= threshold)
+        .map(|key| (distance(name, key), key))
+        .filter(|(d, _)| *d <= threshold)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, key)| key)
+}
+
 fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
     for operation in document.operations() {

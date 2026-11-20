@@ -36,5 +36,11 @@ dynamic-openapi-client = { path = "../in20/openapi-client/rust/client" }
 ob-openapi-native = { path = "src/kinds/native" }
 serde = "1.0.229"
 
+fluent-uri = "0.4.1"
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", default-features = false }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "rustls-platform-verifier", "tls12"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
+
 [dev-dependencies]
 sha2 = "0.10.9"

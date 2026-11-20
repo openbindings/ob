@@ -14,6 +14,8 @@ mod kind_data;
 mod obi;
 mod output;
 mod parts;
+mod resource_http;
+mod schema;
 mod storage;
 mod syntax;
 mod text;
@@ -212,7 +214,9 @@ fn run() -> io::Result<u8> {
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand, or a help topic: print its page.
         definition.print_long_help()?;
-        writeln!(io::stdout())?;
+        if path != "ob schema" {
+            writeln!(io::stdout())?;
+        }
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
@@ -232,6 +236,9 @@ fn run() -> io::Result<u8> {
             "ob: {message}\nRun '{path} --help' for the intended syntax."
         )?;
         return Ok(2);
+    }
+    if let Some(command) = schema::Command::from_id(id) {
+        return schema::run(command, leaf);
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
