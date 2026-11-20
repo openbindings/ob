@@ -357,12 +357,12 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, c1419c9)
         dir.console(&["validate", "tasks.obi.json", "-q"]),
         (String::new(), 0)
     );
-    // An example's problem is located in the document.
+    // The example's root is also the origin of its JSON coordinates.
     let run = dir.run(&["validate", "tasks.obi.json", "--examples", "-F", "json"]);
     let problem = &run.json()["documents"][0]["results"][1]["problems"][0];
     assert_eq!(
         problem["location"],
-        serde_json::json!({"pointer": "", "line": 21, "column": 21, "offset": 613})
+        serde_json::json!({"pointer": "", "line": 1, "column": 1, "offset": 0})
     );
 }
 
@@ -1441,5 +1441,30 @@ fn ambiguous_operation_refusal_names_the_matching_keys() {
         assert!(run.stderr.contains(r#""beta" identifies "alpha", "beta""#));
         assert!(run.stderr.contains("ERR_DOCUMENT_NON_CONFORMANT"));
         assert!(!run.stderr.contains("gamma"));
+    }
+}
+
+#[test]
+fn example_problem_positions_index_the_value_itself() {
+    let dir = Dir::new();
+    let doc = r#"{
+        "openbindings":"0.2.0",
+        "operations":{"op":{"input":{"properties":{"é":{"type":"string"}}},
+        "examples":{"one":{"input":{"é":5}},"two":{"input":{
+          "é":5}}}}}
+    }"#;
+    dir.write("samples", doc);
+    let run = dir.run(&["validate", "samples", "--examples", "-F", "json"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    let report = run.json();
+    let results = report["documents"][0]["results"].as_array().unwrap();
+    for (result, value) in results.iter().zip(["{\"é\":5}", "{\n          \"é\":5}"]) {
+        let location = &result["problems"][0]["location"];
+        let offset = value.find('5').unwrap();
+        let line = value[..offset].rsplit('\n').next().unwrap();
+        assert_eq!(location["pointer"], "/é");
+        assert_eq!(location["offset"], offset);
+        assert_eq!(location["line"], value.lines().count());
+        assert_eq!(location["column"], line.chars().count() + 1);
     }
 }

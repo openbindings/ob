@@ -158,6 +158,26 @@ impl Side {
         }
     }
 
+    /// Example locations refer to the example value rather than its containing OBI.
+    pub(crate) fn check_example(
+        &self,
+        value: &JsonValue,
+        document: &ConformantDocument,
+    ) -> Outcome {
+        let mut outcome = self.check(value, document);
+        if let Outcome::Fails(problems) = &mut outcome {
+            let start = Place::new(value.original_source(), &value.location());
+            for place in problems.iter_mut().filter_map(|p| p.place.as_mut()) {
+                place.offset -= start.offset;
+                place.line -= start.line - 1;
+                if place.line == 1 {
+                    place.column -= start.column - 1;
+                }
+            }
+        }
+        outcome
+    }
+
     /// Whether the value is established to fail; the cheap check.
     pub(crate) fn fails(&self, value: &JsonValue) -> bool {
         matches!(&self.0, Some(Ok(prepared))

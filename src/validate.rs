@@ -663,7 +663,7 @@ fn check_examples(
                         width: format!("example {}, output", text::visible(key))
                             .chars()
                             .count(),
-                        outcome: schema.check(&value, &document),
+                        outcome: schema.check_example(&value, &document),
                     },
                 ));
             }
