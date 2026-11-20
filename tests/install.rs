@@ -1545,6 +1545,13 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
         let out = s.call(&args, 2);
         assert_eq!(text(&out.stderr), format!("error: {error}\n{add}"));
     }
+    // S3: an ID that identifies nothing is quoted as typed.
+    for command in ["show", "set"] {
+        assert_eq!(
+            text(&s.call(&["delegate", command, "d_00ff"], 2).stderr),
+            "error: no registration with ID \"d_00ff\"\n"
+        );
+    }
     let id = s.add(INVOKE, "invoke");
     let set = "hint: ob delegate set --help shows the syntax\n";
     for (flags, expected) in [

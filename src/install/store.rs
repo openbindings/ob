@@ -147,9 +147,10 @@ impl Store {
             .ok_or_else(|| Self::unknown(id))
     }
     fn unknown(id: &str) -> Problem {
+        // An ID the user typed that identifies nothing is quoted (S3).
         trouble(format!(
             "no registration with ID {}",
-            crate::text::visible(id)
+            crate::json::quoted(id)
         ))
     }
     pub fn get(&self, id: &str) -> Result<Registration> {
