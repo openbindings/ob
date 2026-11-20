@@ -191,7 +191,7 @@ fn prepare(
         (InputShape::Path, None) => return Err(missing(d.parameters[0].name())),
         (InputShape::Fields, v) => {
             let members = match v {
-                Some(v) => Some(v.members().ok_or(INPUT.invocation())?),
+                Some(v) => Some(v.members().ok_or_else(|| INPUT.invocation())?),
                 None => None,
             };
             let mut given = Vec::new();
@@ -233,12 +233,12 @@ fn prepare(
         req = req.header(dynamic_openapi_client::Header::new("User-Agent", AGENT));
     }
     if let Some(body) = body {
-        let media = &media.ok_or(INPUT.invocation())?.media_type;
+        let media = &media.ok_or_else(|| INPUT.invocation())?.media_type;
         req = req.media(media);
         req = if projection::text_media(media) {
-            req.raw_body(body.as_str().ok_or(INPUT.invocation())?.as_bytes())
+            req.raw_body(body.as_str().ok_or_else(|| INPUT.invocation())?.as_bytes())
         } else if projection::form_media(media) {
-            let fields = body.members().ok_or(INPUT.invocation())?;
+            let fields = body.members().ok_or_else(|| INPUT.invocation())?;
             req.form_fields(fields.map(|(name, value)| FormField::exact(name, value)))
         } else {
             req.json_exact(&body)
@@ -258,7 +258,7 @@ const MEDIA: Problem = Problem(
 
 fn decode(req: &PreparedRequest, outcome: &Outcome) -> Invoke<Option<JsonValue>> {
     complete(outcome, RESPONSE_TOO_LARGE).map_err(Problem::invocation)?;
-    let status = outcome.status().ok_or(HTTP.invocation())?;
+    let status = outcome.status().ok_or_else(|| HTTP.invocation())?;
     let Some((_, decl)) = req.response_declaration(status) else {
         return Err(if (300..400).contains(&status) {
             REDIRECTED.detailed(&format!(
