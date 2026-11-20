@@ -70,8 +70,13 @@ impl Checks {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let sources = doc.sources().unwrap_or_default();
-        let bindings = doc.bindings().unwrap_or_default();
+        // In document order, as every list ob prints (the SDK's are sorted).
+        let sources: Vec<_> = keys(doc, "sources")
+            .filter_map(|key| doc.source(key))
+            .collect();
+        let bindings: Vec<_> = keys(doc, "bindings")
+            .filter_map(|key| doc.binding(key))
+            .collect();
         let entries = sources
             .iter()
             .map(|s| ("source", s.key(), s.kind().to_owned(), s.value()))
@@ -125,7 +130,8 @@ impl Checks {
             if let Some(id) = &schemas.origin {
                 fields.push(("provider", Json::string(id)));
             }
-            let outcome = if let Some(reason) = reason {
+            // Members in section 5's order: outcome, then what explains it.
+            if let Some(reason) = reason {
                 checks.unchecked += 1;
                 let message = match reason {
                     "kind-unsupported" => format!("no provider describes {kind}"),
@@ -134,24 +140,25 @@ impl Checks {
                     }
                     _ => format!("the descriptor schema for {kind} could not decide"),
                 };
+                // The finding shape (R7), so every --kinds line locates its
+                // entry: no verdict in prose, its reason in parentheses.
+                let at = Place::new(&loaded.text, &entry.location());
+                let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                 output.line(&format!(
-                    "{}: {part} {key}: no-verdict ({reason}): {message}",
-                    loaded.name
+                    "{}:{}:{}: {kind}: {part} data: no verdict ({reason}): {message} (at {pointer})",
+                    loaded.name, at.line, at.column
                 ))?;
+                fields.push(("outcome", Json::string("no-verdict")));
                 fields.push(("reason", Json::string(reason)));
                 fields.push(("message", Json::string(message)));
-                "no-verdict"
             } else if issues.is_empty() {
-                "satisfies"
+                fields.push(("outcome", Json::string("satisfies")));
             } else {
                 checks.failed += 1;
-                fields.push((
-                    "problems",
-                    report_problems(loaded, output, part, &kind, issues)?,
-                ));
-                "fails"
-            };
-            fields.push(("outcome", Json::string(outcome)));
+                let problems = report_problems(loaded, output, part, &kind, issues)?;
+                fields.push(("outcome", Json::string("fails")));
+                fields.push(("problems", problems));
+            }
             if output.report.is_some() {
                 checks.rows.push(Json::Object(fields));
             }
@@ -191,6 +198,17 @@ impl Checks {
             ),
         }
     }
+}
+
+/// The keys of one of the document's maps, in document order.
+fn keys<'a>(doc: &'a ConformantDocument, map: &str) -> impl Iterator<Item = &'a str> {
+    doc.document()
+        .value()
+        .get(map)
+        .and_then(|v| v.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
 }
 
 fn report_problems(

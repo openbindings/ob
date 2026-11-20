@@ -16,9 +16,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     let (before, after) = (arg(args, "before"), arg(args, "after"));
     let mut reader = obi::Reader::default();
     let left = read(&mut reader, before)?;
-    let left_doc = readable(&left, before)?;
+    let left_doc = readable(&left, before, "<before>")?;
     let right = read(&mut reader, after)?;
-    let right_doc = readable(&right, after)?;
+    let right_doc = readable(&right, after, "<after>")?;
     let changes = differences(left_doc, right_doc)?;
     let differs = changes.iter().any(|c| c.change != "reordered");
     if args.get_flag("patch") {
@@ -26,7 +26,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     } else {
         let changes = entries(changes);
         list(args, &left, &right, &changes)?;
-        compat_hint(before, after, &changes)?;
+        compat_hint((before, &left.name), (after, &right.name), &changes)?;
     }
     Ok(if args.get_flag("exit-code") && differs {
         Status::No
@@ -90,24 +90,20 @@ fn reaches_callers(c: &Change) -> bool {
 }
 
 /// diff reports differences, not whether they matter to callers. When one
-/// may, point to the check that answers that.
-fn compat_hint(before: &str, after: &str, changes: &[Change]) -> io::Result<()> {
+/// may, point to the check that answers that. compat takes the new document
+/// first and the old one as the shared contract, the reverse of diff's
+/// order, so the hint says which document serves which.
+fn compat_hint(before: (&str, &str), after: (&str, &str), changes: &[Change]) -> io::Result<()> {
     if !changes.iter().any(reaches_callers) {
         return Ok(());
     }
-    // Standard input cannot be read twice: name what to supply instead.
-    let operand = |argument: &str, placeholder: &str| {
-        if argument == "-" {
-            placeholder.to_owned()
-        } else {
-            text::document_argument(argument).into_owned()
-        }
-    };
     writeln!(
         io::stderr().lock(),
-        "hint: ob compat {} {} checks whether this breaks callers",
-        operand(after, "<after>"),
-        operand(before, "<before>")
+        "hint: ob compat {} {} checks whether {} still serves the callers of {}",
+        validate::operand(after.0, "<after>"),
+        validate::operand(before.0, "<before>"),
+        text::visible(after.1),
+        text::visible(before.1)
     )
 }
 
@@ -239,10 +235,10 @@ impl Change {
             object.push(("key", Json::string(key)));
         }
         if let Some(old) = &self.old {
-            object.push(("oldValue", Json::Exact(old.clone())));
+            object.push(("oldValue", Json::Indented(old.clone())));
         }
         if let Some(new) = &self.new {
-            object.push(("newValue", Json::Exact(new.clone())));
+            object.push(("newValue", Json::Indented(new.clone())));
         }
         Json::Object(object)
     }
@@ -257,7 +253,7 @@ impl Change {
             ("path", Json::string(&self.pointer)),
         ];
         if let Some(new) = &self.new {
-            object.push(("value", Json::Exact(new.clone())));
+            object.push(("value", Json::Indented(new.clone())));
         }
         Json::Object(object)
     }
@@ -267,7 +263,7 @@ impl Change {
         Some(Json::Object(vec![
             ("op", Json::string("test")),
             ("path", Json::string(&self.pointer)),
-            ("value", Json::Exact(old.clone())),
+            ("value", Json::Indented(old.clone())),
         ]))
     }
 }

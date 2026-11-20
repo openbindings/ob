@@ -49,7 +49,6 @@ fn operations(args: &ArgMatches) -> impl Iterator<Item = &str> {
         .map(String::as_str)
 }
 pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
-    let quiet = id == CommandId::Compat && args.get_flag("quiet");
     let result = match id {
         CommandId::Diff => diff::run(args),
         CommandId::Compat => compat::run(args),
@@ -59,10 +58,10 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
     match result {
         Ok(status) => Ok(status.code()),
         Err(Error::Io(error)) => Err(error),
+        // compat -q hides the report, warnings and hints, never an error:
+        // an error is not an answer (grep -q, git diff --quiet; STYLE S11).
         Err(Error::Diagnostic(status, message)) => {
-            if !quiet {
-                crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
-            }
+            crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
             Ok(status.code())
         }
     }
@@ -91,17 +90,31 @@ fn rules(loaded: &obi::Loaded, evidence: Evidence) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
-fn proof(loaded: &obi::Loaded, argument: &str, edit: bool) -> Result<ConformantDocument> {
+/// How a command names one of its document arguments: the placeholder a
+/// copyable command shows for standard input (STYLE S6), and what cannot be
+/// done with that document when it does not conform (STYLE S4).
+#[derive(Clone, Copy)]
+pub(super) struct Operand {
+    pub placeholder: &'static str,
+    pub consequence: &'static str,
+}
+fn proof(
+    loaded: &obi::Loaded,
+    argument: &str,
+    edit: bool,
+    operand: Operand,
+) -> Result<ConformantDocument> {
     if let Some(proof) = loaded.validation.conformant() {
         return Ok(proof);
     }
     let name = text::visible(&loaded.name);
+    let consequence = operand.consequence;
     let (status, code, message) = match loaded.validation.report().conclusion {
         Conformance::NonConformant => (
             Status::Refused,
             "ERR_DOCUMENT_NON_CONFORMANT",
             format!(
-                "{name} is non-conformant ({})",
+                "{name} is non-conformant ({}), so {consequence}",
                 rules(loaded, Evidence::Violated)
             ),
         ),
@@ -113,7 +126,7 @@ fn proof(loaded: &obi::Loaded, argument: &str, edit: bool) -> Result<ConformantD
             },
             "ERR_DOCUMENT_UNDETERMINED",
             format!(
-                "the conformance of {name} is undetermined ({})",
+                "{name} is undetermined ({}), so {consequence}",
                 rules(loaded, Evidence::Inconclusive)
             ),
         ),
@@ -121,17 +134,24 @@ fn proof(loaded: &obi::Loaded, argument: &str, edit: bool) -> Result<ConformantD
     Err(obi::Problem::new(status, code, message)
         .hint(format!(
             "ob validate {} lists the findings",
-            text::shell(argument)
+            validate::operand(argument, operand.placeholder)
         ))
         .into())
 }
-fn readable<'a>(loaded: &'a obi::Loaded, argument: &str) -> Result<&'a Document> {
+fn readable<'a>(
+    loaded: &'a obi::Loaded,
+    argument: &str,
+    placeholder: &str,
+) -> Result<&'a Document> {
     let report = loaded.validation.report();
     let doc = loaded.validation.document().filter(|doc| {
         doc.value().view().members().is_some()
             && report.evidence.get("OBI-01") == Some(&Evidence::Met)
     });
-    let hint = format!("ob validate {} lists the findings", text::shell(argument));
+    let hint = format!(
+        "ob validate {} lists the findings",
+        validate::operand(argument, placeholder)
+    );
     let Some(doc) = doc else {
         let mut message = format!(
             "cannot read {} as a JSON object meeting OBI-01",
@@ -152,7 +172,7 @@ fn readable<'a>(loaded: &'a obi::Loaded, argument: &str) -> Result<&'a Document>
         let state = if report.conclusion == Conformance::NonConformant {
             "is non-conformant"
         } else {
-            "has undetermined conformance"
+            "is undetermined"
         };
         writeln!(
             io::stderr().lock(),
