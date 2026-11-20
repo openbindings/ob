@@ -21,7 +21,7 @@ pub(super) fn operation() -> Command {
 pub(super) fn examples() -> Command {
     group(
         "example",
-        "Add an example to an operation",
+        "Add examples to operations",
         EXAMPLE_GROUP,
         "ob operation example <command> [options]",
     )
@@ -29,7 +29,7 @@ pub(super) fn examples() -> Command {
         edit(
             "Add an example to an operation",
             EXAMPLE_HELP,
-            "ob operation example add [options] <obi> <key> --operation <name>",
+            "ob operation example add [options] --operation <name> <obi> <key>",
         )
         .arg(text("operation", "The operation's key or an alias").value_name("name"))
         .arg(text("input", "One caller-facing input value").value_name("value"))
@@ -41,119 +41,112 @@ fn edit(about: &'static str, page: &'static str, usage: &'static str) -> Command
     leaf("add", about, page, usage)
         .arg(positional(
             "obi",
-            "The document to change: a path or - for standard input",
+            "The document to change: a path, or - for standard input",
             true,
             false,
         ))
         .arg(positional(
             "key",
-            "The new entry's key (asked for at a terminal when omitted)",
+            "The new entry's key (required without a terminal)",
             false,
             false,
         ))
         .arg(text("description", "A human-readable description").value_name("text"))
         .arg(boolean(
             "yes",
-            "Use the supplied arguments without prompting",
+            "Never prompt; a value not given is an error",
         ))
-        .arg(boolean("dry-run", "Write nothing and print the change"))
+        .arg(boolean("dry-run", "Write nothing; print the change"))
         .arg(format(&["text", "json"]))
 }
 
-// Both cuts keep the same syntax, options, examples and exit statuses.
-macro_rules! page {
-    ($full:ident, $short:ident, $intro:literal, $detail:literal, $usage:literal) => {
-        pub(super) const $full: &str = concat!($intro, $detail, $usage);
-        pub(super) const $short: &str = concat!($intro, $usage);
-    };
-}
-
-page!(
-    OPERATION_HELP,
-    OPERATION_SHORT,
-    r#"Add an operation
+pub(super) const OPERATION_HELP: &str = r##"Add an operation
 
 Usage: ob operation add [options] <obi> <key>
 
-Add a named capability under <key> in operations (§5.1). The key alone
-creates an empty operation. To give it a realization, add a binding
-through one of the document's sources with ob binding add.
-"#,
-    r##"
-The key and aliases must be unique across operations. Names start with an
-ASCII letter, digit or underscore and can also contain dots and hyphens
-(OBI-04, OBI-05). A binding or dependency refers to the operation by its
-key. Tags are documentation labels.
-Omitting --deprecated leaves the field absent. --deprecated=false records
-an explicit false. ob binding add accepts binding data with --data. At a
-terminal it can prompt from the kind's binding-data schema.
+Add an operation under <key> in operations: a named capability, with
+optional input and output schemas, aliases and examples (§5.1). The key
+alone adds an empty operation; ob binding add then gives it a
+realization through one of the document's sources.
 
-Input and output each take one JSON Schema 2020-12 object or boolean.
-Give JSON inline, in @FILE or on standard input with -. The shorthand
-'#/schemas/Task' writes {"$ref":"#/schemas/Task"}. Omit a side to leave
-its schema unstated. true admits every JSON value and false admits none.
+<key> and each --alias follow the name grammar (OBI-04) and must not
+identify another operation (OBI-05); bindings and dependencies name the
+operation by its key. --input and --output each take one JSON Schema
+2020-12, an object or a boolean, as JSON, @FILE or -; the shorthand
+'#/schemas/Task' writes {"$ref": "#/schemas/Task"}. A side left out
+states no schema. --examples takes an object of named examples, each
+with an optional description, input and output; ob operation example add
+adds one later, and ob validate --examples checks them. --tag adds a
+documentation label. --deprecated recommends migrating away, and
+--deprecated=false records an explicit false.
 
---examples takes a JSON object keyed by example name. An example can
-give a description, an input value and an output value. All three fields
-are optional. To add one sample to an existing operation, use
-ob operation example add. ob validate --examples checks the samples.
+At a terminal, ob asks for <key> when it is not given. --yes, or a value
+read from -, turns prompts off, and only one argument may read standard
+input. An identical operation already under <key> is no change; a
+different one is refused. To change an operation that exists, such as
+its description or its aliases, edit the document in your editor, then
+run ob validate; scripts use ob patch (see 'ob help obi').
 
-At a terminal, ob asks for a missing key. --yes and inputs read from -
-disable prompts. Only one argument can read standard input. The edit
-keeps existing content and atomically replaces a file, or writes the
-edited document to standard output for <obi> -. A different operation
-under the key is refused. An identical operation is no change.
+Like every edit, it changes <obi> in place, or filters - to standard
+output, keeps the bytes it does not change, refuses a result that breaks
+a rule the document met, and warns about an example it makes fail (see
+'ob help documents'). --dry-run prints the change instead of writing it.
+With -F json, the report adds the arrays added (the new key) and
+locations (where the new operation is).
 
---dry-run prints a unified diff. With -F json the report holds the RFC
-6902 patch, added (the new key) and locations (its value in the resulting
-document). Both arrays are empty for no change. The guard checks the
-proposed document even for a preview. See 'ob help documents'.
-"##,
-    r##"
 Arguments:
-  <obi>                    The document to change, a path or -
-  <key>                    The new operation's key
+  <obi>    The document to change: a path, or - for standard input
+  <key>    The new operation's key (required without a terminal)
 
 Options:
-      --description <text> Describe the capability
-      --alias <name>       An additional name for the operation (repeatable)
-      --tag <text>         A documentation label (repeatable)
-      --deprecated         Recommend migration away from the operation
-      --input <schema>     Input schema as JSON, @FILE, - or '#/schemas/Task'
-      --output <schema>    Output schema in the same forms as --input
-      --examples <value>   Map of named examples as JSON, @FILE or -
-      --yes                Use the supplied arguments without prompting
-      --dry-run            Preview the change
-  -F, --format <format>    Output format, text or json [default: text]
-  -h, --help               Print help (see a summary with '-h')
+      --description <text>    The operation's description
+      --alias <name>          Another name that identifies the operation
+                              (repeatable)
+      --tag <text>            A documentation label (repeatable)
+      --deprecated            Recommend migrating away from this operation
+      --input <schema>        The input schema: JSON, @FILE, -, or a
+                              reference such as '#/schemas/Task'
+      --output <schema>       The output schema, in the same forms
+      --examples <value>      The operation's examples, an object keyed by
+                              name: JSON, @FILE, or -
+      --yes                   Never prompt; a value not given is an error
+      --dry-run               Write nothing; print the change
+  -F, --format <format>       Output format: text (with --dry-run, a
+                              unified diff) or json (a report holding the
+                              RFC 6902 patch that would apply, or that was
+                              applied) [default: text]
+  -h, --help                  Print help (see a summary with '-h')
 
 Examples:
-  # In a new document created with ob init
+  # An empty operation, to bind later
   ob operation add tasks.obi.json createTask
+
+  # With an alias and schemas, previewed
   ob operation add tasks.obi.json archiveTask --alias acme.tasks.archive \
       --input @task-id.json --output '#/schemas/Task' --dry-run
+
+  # With an example, reported as JSON
   ob operation add tasks.obi.json ping --output true \
-      --examples '{"ok":{"output":"pong"}}' -F json
-  ob binding add tasks.obi.json ping.mcp --operation ping \
-      --source mcpServer --data '{"tool":"ping"}'
+      --examples '{"ok":{"output":true}}' -F json
 
 Exit status:
   0    added, or an identical operation was already under <key>
-  2    bad arguments, missing input, unreadable JSON or document, a URL
-       as <obi>, or -F json with <obi> - unless --dry-run is given
-  3    a different operation has the key, the target map is unreadable,
-       the result would newly violate a rule, the file changed during
-       the edit, or the document declares an unsupported version
-  See 'ob help exit-codes'.
-"##
-);
+  2    bad arguments, such as no <key> without a terminal, or -F json
+       without --dry-run when <obi> is -; a value that is not JSON or a
+       file that does not exist; <obi> is a URL or cannot be read
+  3    refused: <key> already names a different operation, operations is
+       not an object, the result would break a rule, the file changed
+       since ob read it, or the document declares a version outside the
+       0.2 line; nothing was written
+  See 'ob help exit-codes'."##;
 
-pub(super) const EXAMPLE_GROUP: &str = r#"Add an example to an operation
+pub(super) const EXAMPLE_GROUP: &str = r#"Add examples to operations
 
 Usage: ob operation example <command> [options]
 
-An operation's examples are named samples of its caller-facing input
-and output values (§5.1). ob operation show --example reads one.
+An operation's examples are named samples of the values a caller sends
+it and receives from it (§5.1). ob operation show --example reads one,
+and ob validate --examples checks them.
 
 Commands:
   add    Add an example to an operation
@@ -161,73 +154,75 @@ Commands:
 Options:
   -h, --help    Print help (see a summary with '-h')
 
-Run 'ob operation example add --help' for details.
-"#;
+Run 'ob operation example add --help' for details."#;
 
-page!(
-    EXAMPLE_HELP,
-    EXAMPLE_SHORT,
-    r#"Add an example to an operation
+pub(super) const EXAMPLE_HELP: &str = r#"Add an example to an operation
 
-Usage: ob operation example add [options] <obi> <key> --operation <name>
+Usage: ob operation example add [options] --operation <name> <obi> <key>
 
-Add one named example under <key> in the operation's examples (§5.1).
---operation takes its key or an alias. Give the sample's description,
-input or output, in any combination. An empty example is also valid.
-"#,
-    r#"
-The example key follows the same name grammar as an operation key
-(OBI-04). It is unique within this operation's examples.
+Add an example under <key> to the examples of the operation --operation
+names, by its key or an alias: a named sample of the values a caller
+sends and receives, with an optional description (§5.1).
 
-Each supplied side is one caller-facing JSON value. Explicit null is a
-value. Leaving out a side makes no claim about that side. A provided
-value claims to satisfy the corresponding schema when the operation has
-one. ob validate --examples checks that claim separately from document
-conformance. ob operation show --example reads the example back.
+Each of --input and --output is one value, as JSON, @FILE or -, which
+claims to satisfy the operation's schema for that side; a side left out
+makes no claim, and null is a value. Conformance does not judge the
+claims: ob validate --examples checks them, and ob operation show
+--example reads an example back. <key> follows the name grammar
+(OBI-04) and is unique among the operation's examples.
 
-At a terminal, ob asks for a missing example key or operation name.
---yes and inputs read from - disable prompts. Only one argument can read
-standard input. The edit creates the examples map when needed, keeps
-the other examples and atomically replaces a file. With <obi> - it writes
-the edited document to standard output. An identical example is no
-change. A different example under the same key is refused.
+At a terminal, ob asks for <key> and --operation when they are not
+given. --yes, or a value read from -, turns prompts off, and only one
+argument may read standard input. An identical example already under
+<key> is no change; a different one is refused. To change or remove an
+example, edit the document in your editor, then run ob validate; scripts
+use ob patch (see 'ob help obi').
 
---dry-run prints a unified diff. With -F json the report holds the RFC
-6902 patch, added (the example key) and locations (its value in the
-resulting document). Both arrays are empty for no change. The guard
-checks the proposed document even for a preview. See 'ob help documents'.
-"#,
-    r#"
+Like every edit, it changes <obi> in place, or filters - to standard
+output, keeps the bytes it does not change, refuses a result that breaks
+a rule the document met, and warns about an example it makes fail (see
+'ob help documents'). --dry-run prints the change instead of writing it.
+With -F json, the report adds the arrays added (the example's key) and
+locations (where the new example is).
+
 Arguments:
-  <obi>                    The document to change, a path or -
-  <key>                    The new example's key within the operation
+  <obi>    The document to change: a path, or - for standard input
+  <key>    The new example's key (required without a terminal)
 
 Options:
-      --operation <name>   The operation's key or an alias (required)
-      --description <text> Describe this sample
-      --input <value>      One input value as JSON, @FILE or -
-      --output <value>     One output value as JSON, @FILE or -
-      --yes                Use the supplied arguments without prompting
-      --dry-run            Preview the change
-  -F, --format <format>    Output format, text or json [default: text]
-  -h, --help               Print help (see a summary with '-h')
+      --operation <name>      The operation, by key or alias (required
+                              without a terminal)
+      --description <text>    The example's description
+      --input <value>         An input value: JSON, @FILE, or -
+      --output <value>        An output value: JSON, @FILE, or -
+      --yes                   Never prompt; a value not given is an error
+      --dry-run               Write nothing; print the change
+  -F, --format <format>       Output format: text (with --dry-run, a
+                              unified diff) or json (a report holding the
+                              RFC 6902 patch that would apply, or that was
+                              applied) [default: text]
+  -h, --help                  Print help (see a summary with '-h')
 
 Examples:
+  # A sample input and the output it gives
   ob operation example add tasks.obi.json receipts --operation createTask \
       --input '{"title":"File receipts"}' --output @created-task.json
-  ob operation example add tasks.obi.json first --operation listTasks \
+
+  # An output alone, previewed as JSON
+  ob operation example add tasks.obi.json empty --operation listTasks \
       --output '[]' --dry-run -F json
+
+  # Read it back
   ob operation show tasks.obi.json createTask --example receipts -F json
 
 Exit status:
   0    added, or an identical example was already under <key>
-  2    bad arguments, an unknown operation, missing input, unreadable JSON
-       or document, a URL as <obi>, or -F json with <obi> - unless
-       --dry-run is given
-  3    the name identifies two operations, a different example has the
-       key, the target is unreadable, the result would newly violate a
-       rule, the file changed during the edit, or the document declares
-       an unsupported version
-  See 'ob help exit-codes'.
-"#
-);
+  2    bad arguments, such as no --operation without a terminal;
+       --operation identifies no operation; a value that is not JSON or a
+       file that does not exist; <obi> is a URL or cannot be read
+  3    refused: --operation identifies two operations (OBI-05), <key>
+       already names a different example, the examples are not an
+       object, the result would break a rule, the file changed since ob
+       read it, or the document declares a version outside the 0.2 line;
+       nothing was written
+  See 'ob help exit-codes'."#;

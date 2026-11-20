@@ -403,7 +403,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
     d.run(&["fmt", "--check", "tasks.obi.json", "packed.obi.json"], "")
         .expect(0, "", "");
     assert_eq!(canonical(), original);
-    d.run(&["fmt","--canonical","--check","packed.obi.json"],"").expect(2,"","error: --canonical cannot be used with --check: it writes nothing and prints other bytes\n");
+    d.run(&["fmt","--canonical","--check","packed.obi.json"],"").expect(2,"","error: --canonical cannot be used with --check: it writes nothing and prints other bytes\nhint: ob fmt --help shows the syntax\n");
     d.put(
         "billing.obi.json",
         "{\"openbindings\":\"0.2.0\",\"name\":\"Billing\",\"operations\":{}}\n",
@@ -457,14 +457,17 @@ fn fmt_refuses_several_canonical_documents_and_a_format_option_helpfully() {
         "",
         "error: --canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in tasks.obi.json packed.obi.json; do ob fmt --canonical \"$f\" | shasum -a 256; done\n",
     );
-    for args in [
-        &["fmt", "tasks.obi.json", "-F", "json"][..],
-        &["fmt", "--format=json", "tasks.obi.json"],
+    // The refusal names the option as typed (STYLE S4).
+    for (args, option) in [
+        (&["fmt", "tasks.obi.json", "-F", "json"][..], "-F"),
+        (&["fmt", "--format=json", "tasks.obi.json"], "--format"),
     ] {
         d.run(args, "").expect(
             2,
             "",
-            "error: ob fmt takes no -F option\nhint: ob fmt --help lists its options\n",
+            &format!(
+                "error: ob fmt takes no {option} option\nhint: ob fmt --help shows the syntax\n"
+            ),
         );
     }
 }

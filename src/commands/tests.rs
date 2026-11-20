@@ -37,7 +37,10 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
                 CommandId::from_path(path).is_some(),
                 "dispatch missing for {path}"
             );
-            assert!(summary(path).is_some(), "no -h summary for {path}");
+            assert!(
+                page_summary(cmd).contains("Print help (see more with '--help')"),
+                "no -h summary for {path}"
+            );
             let flags = reference["flags"].as_array().unwrap();
             let actual: Vec<_> = cmd
                 .get_arguments()
@@ -346,4 +349,47 @@ fn duration_syntax_is_exact_and_bounded() {
     ] {
         assert!(syntax::duration(value).is_err(), "{value}");
     }
+}
+
+/// Every `-h` is the cut of its full page (choice 42): the summary's help
+/// row points to `--help`, it has no Arguments, it ends with one newline,
+/// and it keeps the page's own lines in the page's order.
+#[test]
+fn every_summary_is_the_cut_of_its_full_page() {
+    fn walk(command: &Command, path: &str, count: &mut usize) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path == "ob help" {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            let page = page.render_long_help().to_string();
+            let short = page_summary(sub);
+            assert!(
+                short.contains("Print help (see more with '--help')")
+                    && !short.contains("see a summary with '-h'"),
+                "{path}: {short}"
+            );
+            assert!(!short.contains("\nArguments:"), "{path}");
+            assert!(short.ends_with('\n') && !short.ends_with("\n\n"), "{path}");
+            assert!(short.len() < page.len(), "{path}");
+            let full: Vec<&str> = page.lines().collect();
+            let mut at = 0;
+            for line in short.lines().filter(|l| !l.is_empty()) {
+                let line = line.replace("see more with '--help'", "see a summary with '-h'");
+                at += full[at..]
+                    .iter()
+                    .position(|l| *l == line)
+                    .unwrap_or_else(|| panic!("{path}: {line} is not on the page in order"));
+            }
+            *count += 1;
+            walk(sub, &path, count);
+        }
+    }
+    let mut count = 0;
+    walk(&root(), "ob", &mut count);
+    assert!(count > 55, "{count}");
+    let root_short = root_summary();
+    assert!(root_short.ends_with("for the full help.\n"));
+    assert!(root_short.contains("Print help (see more with '--help')"));
 }

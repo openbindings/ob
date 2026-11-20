@@ -709,39 +709,38 @@ fn help_topics_and_full_and_short_command_pages() {
     }
     s.call(&["help", "absent", "-h"], 2);
     s.call(&["completion", "unknown"], 2);
-    // Parser errors show the drafted usage: <shell> is one argument with
-    // four values, and every word after help names a command or a topic.
+    // Parser errors are ob's own lines (STYLE S4): <shell> is one argument
+    // with four values, and every word after help names a command or a
+    // topic.
     for (args, expected) in [
-        (vec!["completion"], "Usage: ob completion <shell>"),
+        (
+            vec!["completion"],
+            "error: ob completion needs <shell>\nhint: ob completion --help shows the syntax\n",
+        ),
         (
             vec!["completion", "tcsh"],
-            "invalid value 'tcsh' for '<shell>'\n  [possible values: bash, zsh, fish, powershell]",
+            "error: <shell> takes bash, zsh, fish or powershell, not \"tcsh\"\nhint: ob completion --help shows the syntax\n",
         ),
-        (vec!["help", "nonexistent"], "Usage: ob help [<command>...]"),
+        (
+            vec!["help", "nonexistent"],
+            "error: ob help has no topic or command named \"nonexistent\"\nhint: ob help lists them\n",
+        ),
         (
             vec!["help", "source", "nonexistent"],
-            "Usage: ob help [<command>...]",
+            "error: ob help has no topic or command named \"source nonexistent\"\nhint: ob help lists them\n",
         ),
         (
             vec!["help", "completion", "bash"],
-            "Usage: ob help [<command>...]",
+            "error: ob help has no topic or command named \"completion bash\"\nhint: ob help lists them\n",
         ),
         (
             vec!["help", "obi", "extra"],
-            "Usage: ob help [<command>...]",
+            "error: ob help has no topic or command named \"obi extra\"\nhint: ob help lists them\n",
         ),
     ] {
         let out = s.call(&args, 2);
         assert!(out.stdout.is_empty());
-        let err = text(&out.stderr);
-        assert!(
-            err.starts_with("error: ") && err.contains(expected),
-            "{args:?}: {err}"
-        );
-        assert!(
-            !err.contains("COMMAND") && !err.contains("requires a subcommand"),
-            "{err}"
-        );
+        assert_eq!(text(&out.stderr), expected, "{args:?}");
     }
 }
 

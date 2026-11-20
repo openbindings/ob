@@ -77,6 +77,26 @@ const REMOVED: &[(&str, &str)] = &[
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
+        "operation example list",
+        "edit the document in your editor, then run ob validate; scripts use ob patch",
+    ),
+    (
+        "operation example show",
+        "edit the document in your editor, then run ob validate; scripts use ob patch",
+    ),
+    (
+        "operation example set",
+        "edit the document in your editor, then run ob validate; scripts use ob patch",
+    ),
+    (
+        "operation example rename",
+        "edit the document in your editor, then run ob validate; scripts use ob patch",
+    ),
+    (
+        "operation example remove",
+        "edit the document in your editor, then run ob validate; scripts use ob patch",
+    ),
+    (
         "binding set",
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
@@ -149,6 +169,9 @@ fn run() -> io::Result<u8> {
         return Ok(2);
     }
     let mut command = commands::root();
+    if let Some(usage) = syntax::misread_dash(&command, &words) {
+        return usage_error(usage);
+    }
     let short = short_help(&command, &words);
     let matches = match command.try_get_matches_from_mut(json_value_arguments(args.clone())) {
         Ok(matches) => matches,
@@ -159,28 +182,11 @@ fn run() -> io::Result<u8> {
                 write!(io::stdout(), "{text}")?;
                 return Ok(0);
             }
-            let code = if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) {
-                0
-            } else {
-                2
-            };
-            if let Some(path) = format_option_unknown(&command, &words, &error) {
-                let mut err = io::stderr().lock();
-                output::diagnostic(&mut err, "error", format_args!("{path} takes no -F option"))?;
-                output::diagnostic(
-                    &mut err,
-                    "hint",
-                    format_args!("{path} --help lists its options"),
-                )?;
-            } else if error.use_stderr() {
-                parser_error(&error)?;
-            } else {
-                write!(io::stdout(), "{error}")?;
+            if error.use_stderr() {
+                return usage_error(syntax::parser_error(&command, &words, &error));
             }
-            return Ok(code);
+            write!(io::stdout(), "{error}")?;
+            return Ok(0);
         }
     };
     if let Some(("completion", sub)) = matches.subcommand()
@@ -211,16 +217,16 @@ fn run() -> io::Result<u8> {
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
-        let mut err = io::stderr().lock();
-        output::diagnostic(&mut err, "error", message)?;
-        if id != CommandId::Fmt {
-            output::diagnostic(
-                &mut err,
-                "hint",
-                format_args!("{path} --help shows the syntax"),
-            )?;
-        }
-        return Ok(2);
+        // A message that carries its own hint keeps it in place of the
+        // syntax hint.
+        let (message, hint) = match message.split_once("\nhint: ") {
+            Some((message, hint)) => (message.to_owned(), hint.to_owned()),
+            None => (message, syntax::syntax_hint(&path)),
+        };
+        return usage_error(syntax::Usage {
+            message,
+            hint: Some(hint),
+        });
     }
     if let Some(command) = schema::Command::from_id(id) {
         return schema::run(command, leaf);
@@ -262,46 +268,14 @@ fn run() -> io::Result<u8> {
     Ok(3)
 }
 
-/// The command a `-F` was given to when that command has no `-F`: clap's
-/// tip would tell the user to pass `-F` as a value.
-fn format_option_unknown(
-    root: &clap::Command,
-    args: &[std::borrow::Cow<'_, str>],
-    error: &clap::Error,
-) -> Option<String> {
-    use clap::error::{ContextKind, ContextValue};
-    let Some(ContextValue::String(arg)) = error.get(ContextKind::InvalidArg) else {
-        return None;
-    };
-    if error.kind() != ErrorKind::UnknownArgument
-        || !(arg.starts_with("-F") || arg.starts_with("--format"))
-    {
-        return None;
+/// A usage error: ob's `error:` line and its hint, exit 2 (STYLE S4).
+fn usage_error(usage: syntax::Usage) -> io::Result<u8> {
+    let mut err = io::stderr().lock();
+    output::diagnostic(&mut err, "error", usage.message)?;
+    if let Some(hint) = usage.hint {
+        output::diagnostic(&mut err, "hint", hint)?;
     }
-    let mut path = String::from("ob");
-    let mut current = root;
-    for word in args.iter().take_while(|word| *word != "--") {
-        if let Some(sub) = current.find_subcommand(word.as_ref()) {
-            path.push(' ');
-            path.push_str(word);
-            current = sub;
-        }
-    }
-    Some(path)
-}
-
-/// Preserve the parser's layout while rendering terminal controls visibly.
-fn parser_error(error: &clap::Error) -> io::Result<()> {
-    let mut stderr = io::stderr().lock();
-    let rendered = error.to_string();
-    for line in rendered.split_inclusive('\n') {
-        if let Some(line) = line.strip_suffix('\n') {
-            writeln!(stderr, "{}", text::visible(line))?;
-        } else {
-            write!(stderr, "{}", text::visible(line))?;
-        }
-    }
-    Ok(())
+    Ok(2)
 }
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
@@ -365,12 +339,14 @@ fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Optio
         return None;
     }
     let mut words = args.iter().map(|word| word.as_ref()).peekable();
-    let mut path = String::from("ob");
     let mut current = root;
     if words.peek() == Some(&"help") {
         words.next();
         match words.peek() {
-            Some(&"-h") => return commands::summary("ob help").map(str::to_owned),
+            Some(&"-h") => {
+                let help = root.find_subcommand("help").expect("ob help exists");
+                return Some(commands::page_summary(help));
+            }
             Some(topic) if commands::topic(topic).is_some() => {
                 return commands::topic(topic).map(str::to_owned);
             }
@@ -381,14 +357,11 @@ fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Optio
         let Some(sub) = current.find_subcommand(word) else {
             break;
         };
-        path.push(' ');
-        path.push_str(word);
         current = sub;
     }
-    let text = if path == "ob" {
-        commands::ROOT_HELP
+    Some(if std::ptr::eq(current, root) {
+        commands::root_summary()
     } else {
-        commands::summary(&path)?
-    };
-    Some(text.to_owned())
+        commands::page_summary(current)
+    })
 }

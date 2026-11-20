@@ -1133,6 +1133,11 @@ fn help_prints_the_drafted_page() {
         cut.push_str("\n\n");
         cut.push_str(lines[start..end].join("\n").trim_end());
     }
+    // The summary's help row points to the full page (choice 42).
+    let cut = cut.replace(
+        "Print help (see a summary with '-h')",
+        "Print help (see more with '--help')",
+    );
     assert_eq!(dir.run(&["validate", "-h"]).stdout, format!("{cut}\n"));
     // The frozen surface records the same page.
     let surface: serde_json::Value =
@@ -1292,7 +1297,7 @@ fn validate_short_help_respects_argument_roles() {
         let missing = dir.run(&["validate", "tasks.obi.json", option, "-h"]);
         assert_eq!(missing.code, 2, "{option}: {missing:?}");
         assert!(missing.stdout.is_empty());
-        assert!(missing.stderr.contains("a value is required"));
+        assert!(missing.stderr.contains("needs a value"));
     }
     assert_eq!(dir.run(&["validate", "tasks.obi.json", "-h"]).code, 0);
 }
@@ -1323,7 +1328,7 @@ fn separate_negative_numbers_are_json_operands() {
     for flag in ["--help", "--examples"] {
         let missing = dir.run(&["validate", "numbers", "--input", flag]);
         assert_eq!(missing.code, 2, "{missing:?}");
-        assert!(missing.stderr.contains("a value is required"));
+        assert!(missing.stderr.contains("needs a value"));
     }
 }
 

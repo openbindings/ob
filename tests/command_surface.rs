@@ -145,3 +145,178 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("expected a JSON value"));
 }
+
+fn stderr_of(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = ob().args(args).output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// Usage errors are ob's own error: and hint: lines, never the parser's
+/// layout (STYLE S4; INVENTORY S4-1 to S4-4, S15-3).
+#[test]
+fn usage_errors_are_obs_own_lines() {
+    for (args, expected) in [
+        (
+            vec!["show", "tasks.obi.json", "-q"],
+            "error: ob show takes no -q option\nhint: ob show --help shows the syntax\n",
+        ),
+        (
+            vec!["show", "tasks.obi.json", "-F", "yaml"],
+            "error: -F takes text or json, not \"yaml\"\nhint: ob show --help shows the syntax\n",
+        ),
+        (
+            vec!["fetch"],
+            "error: ob fetch needs <url>\nhint: ob fetch --help shows the syntax\n",
+        ),
+        (vec!["nope"], "error: ob has no nope command\n"),
+        (
+            vec!["operaton", "list"],
+            "error: ob has no operaton command\nhint: did you mean operation?\n",
+        ),
+        (
+            vec!["operation", "lst"],
+            "error: ob has no operation lst command\nhint: did you mean operation list?\n",
+        ),
+        (
+            vec!["shwo", "x"],
+            "error: ob has no shwo command\nhint: did you mean show?\n",
+        ),
+        (
+            vec!["completion", "tcsh"],
+            "error: <shell> takes bash, zsh, fish or powershell, not \"tcsh\"\nhint: ob completion --help shows the syntax\n",
+        ),
+        (
+            vec!["help", "nope"],
+            "error: ob help has no topic or command named \"nope\"\nhint: ob help lists them\n",
+        ),
+        (
+            vec!["schema", "add", "tasks.obi.json", "Q", "--yes"],
+            "error: <schema> is required without a terminal\nhint: ob schema add --help shows the syntax\n",
+        ),
+        (
+            vec!["dependency", "add", "tasks.obi.json", "q", "--yes"],
+            "error: --operation is required without a terminal\nhint: ob dependency add --help shows the syntax\n",
+        ),
+        (
+            vec!["operation", "add", "tasks.obi.json", "--yes"],
+            "error: <key> is required without a terminal\nhint: ob operation add --help shows the syntax\n",
+        ),
+        (
+            vec![
+                "operation",
+                "example",
+                "add",
+                "tasks.obi.json",
+                "k",
+                "--yes",
+            ],
+            "error: --operation is required without a terminal\nhint: ob operation example add --help shows the syntax\n",
+        ),
+        (
+            vec!["operation", "example", "list"],
+            "error: ob has no operation example list command\nhint: edit the document in your editor, then run ob validate; scripts use ob patch\n",
+        ),
+        (
+            vec!["fmt", "-F", "json", "tasks.obi.json"],
+            "error: ob fmt takes no -F option\nhint: ob fmt --help shows the syntax\n",
+        ),
+        (
+            vec!["init", "new.obi.json", "--interface-version", ""],
+            "error: --interface-version must not be empty\nhint: ob init --help shows the syntax\n",
+        ),
+        (
+            vec!["init", "https://example.com/x.json"],
+            "error: <obi> must be a path or -, not a URL\nhint: ob init --help shows the syntax\n",
+        ),
+        (
+            vec!["invoke", "tasks.obi.json", "listTasks", "--timeout", "0s"],
+            "error: --timeout takes a positive duration, such as 30s\nhint: ob invoke --help shows the syntax\n",
+        ),
+        (
+            vec!["invoke", "tasks.obi.json", "listTasks", "--timeout", "soon"],
+            "error: --timeout takes a duration, such as 30s, 500ms or 1m30s\nhint: ob invoke --help shows the syntax\n",
+        ),
+        (
+            vec!["validate", "-", "--operation", "createTask", "--input", "-"],
+            "error: only one argument can read standard input (-)\nhint: ob validate --help shows the syntax\n",
+        ),
+        (
+            vec!["validate", "tasks.obi.json", "--input"],
+            "error: --input needs a value\nhint: ob validate --help shows the syntax\n",
+        ),
+        (
+            vec!["show", "a", "b"],
+            "error: ob show takes no further argument \"b\"\nhint: ob show --help shows the syntax\n",
+        ),
+        (
+            vec!["show", "x", "-F", "json", "-F", "text"],
+            "error: -F can be given only once\nhint: ob show --help shows the syntax\n",
+        ),
+        (
+            vec!["binding", "add", "x", "b", "--operation", "op"],
+            "error: ob binding add needs --source <key>\nhint: ob binding add --help shows the syntax\n",
+        ),
+        (
+            vec!["operation", "rename", "x", "a", "b", "--dryrun"],
+            "error: ob operation rename takes no --dryrun option\nhint: did you mean --dry-run?\n",
+        ),
+        (
+            vec!["show", "--json", "x"],
+            "error: ob show takes no --json option\nhint: did you mean -F json?\n",
+        ),
+        (
+            vec!["init", "x", "--description", "-x"],
+            "error: --description needs a value\nhint: write a value that starts with - as --description=<value>\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = stderr_of(&args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr, expected, "{args:?}");
+    }
+}
+
+/// A file named like an option is never taken as one: -h.obi.json is not
+/// -h (e2e-ci friction 1), and the error says how to name such a file.
+#[test]
+fn a_file_named_like_an_option_is_an_error_never_help() {
+    for args in [
+        vec!["fmt", "--check", "-h.obi.json"],
+        vec!["validate", "-q", "-h.obi.json"],
+        vec!["validate", "-h.obi.json"],
+    ] {
+        let (code, stdout, stderr) = stderr_of(&args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        let command = args[0];
+        assert_eq!(
+            stderr,
+            format!(
+                "error: ob {command} takes no -h.obi.json option\nhint: to name the file -h.obi.json, write ./-h.obi.json or put -- before it\n"
+            ),
+            "{args:?}"
+        );
+    }
+    // -h itself is still the summary, and a negative number is a value.
+    let (code, stdout, _) = stderr_of(&["validate", "x", "-h"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("Print help (see more with '--help')"));
+    let (code, _, stderr) = stderr_of(&[
+        "binding",
+        "add",
+        "absent.json",
+        "b",
+        "--operation",
+        "o",
+        "--source",
+        "s",
+        "--preference",
+        "-7",
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(!stderr.contains("option"), "{stderr}");
+}

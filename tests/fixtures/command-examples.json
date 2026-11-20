@@ -531,24 +531,9 @@
       "--output",
       "true",
       "--examples",
-      "{\"ok\":{\"output\":\"pong\"}}",
+      "{\"ok\":{\"output\":true}}",
       "-F",
       "json"
-    ]
-  },
-  {
-    "source_path": "ob operation add",
-    "args": [
-      "binding",
-      "add",
-      "tasks.obi.json",
-      "ping.mcp",
-      "--operation",
-      "ping",
-      "--source",
-      "mcpServer",
-      "--data",
-      "{\"tool\":\"ping\"}"
     ]
   },
   {
@@ -574,7 +559,7 @@
       "example",
       "add",
       "tasks.obi.json",
-      "first",
+      "empty",
       "--operation",
       "listTasks",
       "--output",
@@ -821,9 +806,9 @@
       "dependency",
       "add",
       "tasks.obi.json",
-      "queue",
+      "assigneeNotifier",
       "--operation",
-      "createTask"
+      "notifications.send"
     ]
   },
   {
@@ -832,26 +817,13 @@
       "dependency",
       "add",
       "tasks.obi.json",
-      "inbox",
+      "assigneeNotifier",
       "--operation",
-      "acme.tasks.listTasks",
+      "notifications.send",
       "--kind",
       "example.openapi@1",
-      "--kind",
-      "example.mcp@1",
       "--description",
-      "Inbox view"
-    ]
-  },
-  {
-    "source_path": "ob dependency add",
-    "args": [
-      "dependency",
-      "add",
-      "tasks.obi.json",
-      "audit",
-      "--operation",
-      "completeTask",
+      "Tells an assignee about a new task.",
       "--dry-run",
       "-F",
       "json"
@@ -1111,6 +1083,21 @@
     ]
   },
   {
+    "source_path": "ob source add",
+    "args": [
+      "source",
+      "add",
+      "tasks.obi.json",
+      "httpApi",
+      "--kind",
+      "example.openapi@1",
+      "--data",
+      "{\"fetch\":\"https://api.example.com/openapi.json\"}",
+      "--context",
+      "@ci-context.json"
+    ]
+  },
+  {
     "source_path": "ob source pull",
     "args": [
       "source",
@@ -1155,6 +1142,17 @@
       "pull",
       "tasks.obi.json",
       "httpApi",
+      "--add",
+      "deleteTask.httpApi"
+    ]
+  },
+  {
+    "source_path": "ob source pull",
+    "args": [
+      "source",
+      "pull",
+      "tasks.obi.json",
+      "httpApi",
       "--prune"
     ]
   },
@@ -1175,6 +1173,17 @@
       "tasks.obi.json",
       "httpApi",
       "--dry-run"
+    ]
+  },
+  {
+    "source_path": "ob source pull",
+    "args": [
+      "source",
+      "pull",
+      "tasks.obi.json",
+      "httpApi",
+      "--context",
+      "@ci-context.json"
     ]
   },
   {

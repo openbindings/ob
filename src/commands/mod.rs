@@ -10,7 +10,15 @@ mod service;
 mod sources;
 
 pub(crate) use add_parts::schema_value_argument;
-pub(crate) use help::{ROOT_HELP, summary};
+pub(crate) use help::{ROOT_HELP, root_summary};
+
+/// The summary `-h` prints for a command: the cut of its full page.
+pub(crate) fn page_summary(command: &Command) -> String {
+    // Rendered on its own, a command would gain clap's help subcommand,
+    // which the root turns off for the whole tree.
+    let mut page = command.clone().disable_help_subcommand(true);
+    help::summary(&page.render_long_help().to_string())
+}
 
 use clap::{Arg, ArgAction, Command, ValueHint};
 
