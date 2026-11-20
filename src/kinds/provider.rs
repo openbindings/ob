@@ -1,3 +1,4 @@
+use openbindings::JsonValue;
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
@@ -21,6 +22,17 @@ type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
+type BindingCheck = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<BindingProblem>>;
+
+/// Binding data that breaks a rule of its kind the descriptor's schema
+/// cannot state, such as a target its source's document does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingProblem {
+    /// A JSON Pointer into the binding's data.
+    pub at: &'static str,
+    /// What is wrong, in ob's words: lowercase, no final period.
+    pub message: String,
+}
 
 #[derive(Clone)]
 pub struct Provider {
@@ -33,6 +45,7 @@ pub struct Provider {
     pull: Option<(Decimal, Call<PullRequest, Pull>)>,
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
+    binding_check: Option<BindingCheck>,
 }
 
 pub trait ProviderError {
@@ -80,7 +93,29 @@ impl Provider {
             pull: None,
             invoke: None,
             preflight: None,
+            binding_check: None,
         }
+    }
+
+    /// Attach the check of a built-in kind's binding data against its
+    /// source. No interface carries one, so a delegate's provider has none.
+    #[must_use]
+    pub(super) fn with_binding_check(mut self, check: BindingCheck) -> Self {
+        self.binding_check = Some(check);
+        self
+    }
+
+    /// The kind's rule for binding data beyond its descriptor's schema,
+    /// given the data of the binding's source: a problem, or None when the
+    /// data meets it or the provider cannot tell without reading the source.
+    pub fn binding_problem(
+        &self,
+        source_data: Option<&JsonValue>,
+        data: &JsonValue,
+    ) -> Option<BindingProblem> {
+        self.binding_check
+            .as_ref()
+            .and_then(|check| check(source_data, data))
     }
 
     #[must_use]

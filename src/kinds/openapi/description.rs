@@ -54,7 +54,7 @@ impl From<LoadError> for CheckFailure<io::Error> {
     fn from(e: LoadError) -> Self {
         match e {
             LoadError::Challenge(c) => Self::ContextRequired(c),
-            LoadError::Operational(p) => Self::Operational(p.into()),
+            LoadError::Operational(_, message) => Self::Operational(io::Error::other(message)),
             LoadError::Invalid(p) => {
                 match exact(&json!({"code":p.0,"message":p.1}))
                     .and_then(|v| CheckRejection::from_json(v).map_err(|_| CARRIER))

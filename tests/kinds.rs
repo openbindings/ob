@@ -60,6 +60,105 @@ fn j27_description_and_j29_builtin_table() {
     }
 }
 
+/// ob with its per-user state in a fresh directory, run in that directory.
+fn ob_at(dir: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ob"))
+        .args(args)
+        .current_dir(dir)
+        .env("OB_CONFIG_DIR", dir.join("config"))
+        .output()
+        .unwrap()
+}
+
+/// A document binding `op` to the embedded fixture through each target.
+fn bound(targets: &[&str]) -> Value {
+    let mut v = original();
+    v["operations"]["op"] = json!({});
+    for (i, target) in targets.iter().enumerate() {
+        v["bindings"][format!("op{i}.httpApi")] =
+            json!({"operation":"op","source":"httpApi","data":{"target":target}});
+    }
+    v
+}
+
+#[test]
+fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
+    let registry = kinds::registry();
+    let provider = registry.get(KIND).unwrap();
+    let problem = |source: Value, target: &str| {
+        provider
+            .binding_problem(Some(&value(&source)), &value(&json!({"target":target})))
+            .map(|p| (p.at, p.message))
+    };
+    assert_eq!(
+        problem(data(), "#/paths/~1nope/get"),
+        Some((
+            "/target",
+            "the embedded OpenAPI document has no path /nope".to_owned()
+        ))
+    );
+    assert_eq!(
+        problem(data(), "#/paths/~1tasks/put"),
+        Some((
+            "/target",
+            "the embedded OpenAPI document has no PUT operation at /tasks".to_owned()
+        ))
+    );
+    assert_eq!(problem(data(), "#/paths/~1tasks/get"), None);
+    // A document at a URL is not read to check a binding.
+    assert_eq!(
+        problem(
+            json!({"origin":"https://api.example.com/openapi.json"}),
+            "#/paths/~1nope/get"
+        ),
+        None
+    );
+
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("tasks.obi.json");
+    std::fs::write(
+        &doc,
+        serde_json::to_string_pretty(&bound(&["#/paths/~1tasks/get", "#/paths/~1nope/get"]))
+            .unwrap(),
+    )
+    .unwrap();
+    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report = String::from_utf8(result.stdout).unwrap();
+    let finding = report.lines().next().unwrap();
+    assert!(
+        finding.starts_with("tasks.obi.json:")
+            && finding.ends_with(
+                ": example.openapi@1: binding data: the embedded OpenAPI document has no path /nope (at /bindings/op1.httpApi/data/target)"
+            ),
+        "{report}"
+    );
+    // ob binding add makes the same check, before it writes anything.
+    std::fs::write(&doc, serde_json::to_string_pretty(&bound(&[])).unwrap()).unwrap();
+    let before = std::fs::read(&doc).unwrap();
+    let result = ob_at(
+        dir.path(),
+        &[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "op.httpApi",
+            "--operation",
+            "op",
+            "--source",
+            "httpApi",
+            "--data",
+            r##"{"target":"#/paths/~1nope/get"}"##,
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "error: example.openapi@1: binding data does not satisfy the kind\n  at /target: the embedded OpenAPI document has no path /nope\n"
+    );
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
+}
+
 #[test]
 fn parser_and_help_cover_the_published_surface() {
     for args in [
@@ -87,6 +186,30 @@ fn parser_and_help_cover_the_published_surface() {
         result.stderr,
         b"error: nothing supports x\\u000a\\u001b[2J\n"
     );
+}
+
+#[test]
+fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
+    let description = out(&["kind", "describe", KIND]);
+    assert!(description.starts_with(
+        "example.openapi@1 (built in)\nAn OpenAPI 3.1 document and the HTTP API it describes, supported here as a\npreview:"
+    ));
+    let report: Value =
+        serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    assert!(
+        report["description"]
+            .as_str()
+            .unwrap()
+            .contains("supported here as a preview")
+    );
+    // A definite no carries its fact in JSON too, as validate's does.
+    let result = ob(&["kind", "describe", "example.grpc@1", "-F", "json"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": []\n}\n"
+    );
+    assert_eq!(result.stderr, b"error: nothing supports example.grpc@1\n");
 }
 
 #[tokio::test]
@@ -294,7 +417,13 @@ async fn j11_stale_slots_moved_target_and_unmatched_are_proposals_against_the_or
     current["bindings"]["createTask.httpApi"]["idempotent"] = json!(false);
     current["bindings"]["gone"] = json!({"source":"httpApi","operation":"listTasks","data":{"target":"#/paths/~1noLongerThere/post"}});
     let (result, after) = pull(&current, "httpApi").await;
-    assert_eq!(row(&result, "binding", "gone")["status"], "unmatched");
+    let gone = row(&result, "binding", "gone");
+    assert_eq!(gone["status"], "unmatched");
+    // The kind cannot tell whether the source ever offered the target.
+    assert_eq!(
+        gone["message"],
+        "The source offers no operation at this binding's target."
+    );
     let created = row(&result, "binding", "createTask.httpApi");
     assert_eq!(created["status"], "stale");
     assert_eq!(created["change"], "non-breaking");
@@ -362,6 +491,11 @@ async fn alias_reuse_and_named_schema_conflict_use_the_sdk_comparison_profile() 
         .unwrap();
     assert_eq!(conflict["status"], "conflict");
     assert_eq!(conflict["existing"], "schemas/Task");
+    // The message names the entry that differs, not the item left out.
+    assert_eq!(
+        conflict["message"],
+        "The operation needs schemas/Task, and the document's schemas/Task differs from the source's."
+    );
     assert_eq!(conflict["offered"]["type"], "object");
     assert!(
         r["additions"]["bindings"]
@@ -374,6 +508,48 @@ async fn alias_reuse_and_named_schema_conflict_use_the_sdk_comparison_profile() 
         "current"
     );
     assert_eq!(row(&r, "schema", "Task")["status"], "stale");
+}
+
+#[tokio::test]
+async fn added_operations_carry_the_summary_and_description_and_conflicts_name_their_schemas() {
+    let mut v = original();
+    let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+    paths["/tasks"]["get"]["summary"] = json!("List tasks");
+    paths["/tasks"]["get"]["description"] = json!("Every task, newest first.");
+    paths["/tasks"]["post"]["summary"] = json!("Create a task");
+    paths["/tasks"]["post"]["description"] = json!("Create a task");
+    paths["/tasks/{id}"]["delete"]["description"] = json!("Delete a task for good.");
+    let (r, _) = pull(&v, "httpApi").await;
+    let operations = &r["additions"]["operations"];
+    assert_eq!(
+        operations["listTasks"]["description"],
+        "List tasks\n\nEvery task, newest first."
+    );
+    assert_eq!(operations["createTask"]["description"], "Create a task");
+    assert_eq!(
+        operations["deleteTask"]["description"],
+        "Delete a task for good."
+    );
+    assert!(operations["completeTask"].get("description").is_none());
+    // An operation of the document under the same name, with other schemas.
+    let (_, mut pulled) = pull(&original(), "httpApi").await;
+    pulled["operations"]["listTasks"]["output"] = json!({"type":"string"});
+    pulled["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listTasks.httpApi");
+    let (r, _) = pull(&pulled, "httpApi").await;
+    let conflict = r["report"]["omitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["item"] == "operations/listTasks")
+        .unwrap();
+    assert_eq!(conflict["existing"], "operations/listTasks");
+    assert_eq!(
+        conflict["message"],
+        "The source offers different input or output schemas under an existing name."
+    );
 }
 
 #[tokio::test]
@@ -819,9 +995,13 @@ mod e2e {
             Some(json!({"serverOrigin": api.other_base()})),
         )
         .await;
-        assert!(
-            out[0].starts_with("ERROR example.openapi.server-origin"),
-            "{out:?}"
+        // Refused before sending: the call had no effect.
+        assert_eq!(
+            out,
+            [format!(
+                "ERROR ERR_REFUSED \"The request would go to 127.0.0.1:{}, outside the supplied HTTP API origin.\"",
+                api.main
+            )]
         );
     }
 
@@ -900,7 +1080,10 @@ mod e2e {
         let out = invoke(&after, "huge.api", None, None).await;
         assert_eq!(
             out,
-            ["ERROR example.openapi.too-large \"The response body exceeds the 4 MiB limit.\""]
+            [format!(
+                "ERROR example.openapi.too-large \"The response from 127.0.0.1:{} (HTTP 200) exceeds the 4 MiB limit.\"",
+                api.main
+            )]
         );
     }
 
@@ -912,22 +1095,31 @@ mod e2e {
         };
         let api = Api::start();
         let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        let at = format!("127.0.0.1:{}", api.main);
         for (binding, expected) in [
             (
                 "malformed.api",
-                "ERROR example.openapi.malformed \"The response body is not well-formed for its content type.\"",
+                format!(
+                    "ERROR example.openapi.malformed \"The response from {at} (HTTP 200) is not well-formed for its content type application/json (5 bytes).\""
+                ),
             ),
             (
                 "deep.api",
-                "ERROR example.openapi.too-deep \"The response body nests values more than 64 levels deep.\"",
+                format!(
+                    "ERROR example.openapi.too-deep \"The response from {at} (HTTP 200) nests values more than 64 levels deep.\""
+                ),
             ),
             (
                 "undeclared.api",
-                "ERROR example.openapi.status \"The API returned HTTP status 500, which the operation does not declare.\"",
+                format!(
+                    "ERROR example.openapi.status \"{at} answered HTTP 500, which the operation does not declare.\""
+                ),
             ),
             (
                 "redirected.api",
-                "ERROR example.openapi.redirected \"The API redirected the call (HTTP 307), and this kind does not follow redirects.\"",
+                format!(
+                    "ERROR example.openapi.redirected \"{at} redirected the call (HTTP 307), and this kind does not follow redirects.\""
+                ),
             ),
         ] {
             assert_eq!(invoke(&after, binding, None, None).await, [expected]);
@@ -949,7 +1141,69 @@ mod e2e {
         };
         assert_eq!(
             e.to_string(),
-            "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to."
+            format!(
+                "{at} redirected the request for the OpenAPI document (HTTP 302), and this kind does not follow redirects. Use the URL it redirects to."
+            )
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn a_call_that_cannot_connect_names_the_host_and_ob_exits_as_refused() {
+        // A port nothing listens on: bind it, then let it go.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let mut artifact = super::http_api::document(&format!("http://127.0.0.1:{port}/api"));
+        artifact["paths"] = json!({"/items":artifact["paths"]["/items"].clone()});
+        std::fs::write(
+            dir.path().join("down.obi.json"),
+            json!({"openbindings":"0.2.0","operations":{"listItems":{}},
+                "sources":{"api":{"kind":KIND,"data":{"artifact":artifact}}},
+                "bindings":{"listItems.api":{"operation":"listItems","source":"api",
+                    "data":{"target":"#/paths/~1items/get"}}}})
+            .to_string(),
+        )
+        .unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(["invoke", "down.obi.json", "listItems", "--frames"])
+            .current_dir(dir.path())
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
+            .output()
+            .unwrap();
+        // Nothing was sent, so the call was refused (exit 3), not a call
+        // that may have taken effect (exit 1).
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "{{\"kind\":\"error\",\"error\":{{\"code\":\"ERR_REFUSED\",\"data\":\"Could not connect to 127.0.0.1:{port}, so the request was not sent.\"}}}}\n"
+            )
+        );
+        // The same for the document read of a live source, through check.
+        use openbindings_kind_description::{
+            CheckFailure, CheckSourceRequest, KindError, SourceCheckerExt,
+        };
+        let data = json!({"origin": format!("http://127.0.0.1:{port}/spec.json")});
+        let KindError::Provider(CheckFailure::Operational(e)) = kinds::registry()
+            .get(KIND)
+            .unwrap()
+            .descriptor()
+            .check_source(
+                CheckSourceRequest::new(KIND, Some(value(&data)), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+        else {
+            panic!("expected an operational failure")
+        };
+        assert_eq!(
+            e.to_string(),
+            format!("Could not connect to 127.0.0.1:{port} to read the OpenAPI document.")
         );
     }
 

@@ -5,8 +5,16 @@ use serde_json::json;
 
 pub(super) enum LoadError {
     Invalid(Problem),
-    Operational(Problem),
+    /// The document could not be read: the code, and a message naming the
+    /// host and port and what happened.
+    Operational(Problem, String),
     Challenge(ContextChallenge),
+}
+
+impl LoadError {
+    fn operational(p: Problem) -> Self {
+        Self::Operational(p, p.1.into())
+    }
 }
 
 /// Whether a live document read is kept for the invocation that follows.
@@ -76,7 +84,7 @@ impl<T: Transport> OpenApi<T> {
                     // YAML document's JSON equivalent.
                     let artifact =
                         JsonValue::parse(doc.root().raw()).map_err(|_| Invalid(ARTIFACT))?;
-                    object([("artifact", artifact)]).map_err(LoadError::Operational)?
+                    object([("artifact", artifact)]).map_err(LoadError::operational)?
                 };
                 loaded(doc, completed, base.map(str::to_owned)).map_err(Invalid)
             }
@@ -104,15 +112,47 @@ impl<T: Transport> OpenApi<T> {
         }
         let attempt = Attempt::default();
         let request = artifact_request(url, secret, attempt.0.clone()).map_err(Invalid)?;
+        let at = authority(url);
         let outcome = self
             .0
             .send(&request, attempt.0.clone())
             .await
-            .map_err(Operational)?;
-        complete(&outcome, DOCUMENT_TOO_LARGE).map_err(Operational)?;
+            .map_err(|p| Operational(p, "The HTTP client could not start.".into()))?;
+        if let Some(gap) = gap(&outcome) {
+            let message = match gap {
+                Gap::NotSent => format!(
+                    "The HTTP transport cannot send the request for the OpenAPI document to {at} exactly as written."
+                ),
+                Gap::NoConnection => {
+                    format!("Could not connect to {at} to read the OpenAPI document.")
+                }
+                Gap::Timeout => {
+                    format!("{at} did not send the OpenAPI document in time: {DEADLINES_IN_WORDS}.")
+                }
+                Gap::Failed => format!(
+                    "Reading the OpenAPI document from {at} failed before a response arrived."
+                ),
+                Gap::TooLarge => {
+                    format!("The OpenAPI document from {at} exceeds the 4 MiB limit.")
+                }
+                Gap::Incomplete => format!("The OpenAPI document from {at} arrived incomplete."),
+                Gap::Coding => format!(
+                    "{at} sent the OpenAPI document with a content coding, which this kind does not decode."
+                ),
+            };
+            let code = if gap == Gap::TooLarge {
+                DOCUMENT_TOO_LARGE
+            } else {
+                HTTP
+            };
+            return Err(Operational(code, message));
+        }
         match outcome.status() {
             Some(200..=299) => {
-                let bytes = outcome.raw().ok_or(Operational(HTTP))?.to_vec();
+                let bytes = outcome
+                    .raw()
+                    .ok_or_else(|| LoadError::operational(HTTP))?
+                    .to_vec();
                 if read == Read::Keep {
                     self.1.0.replace(Some(KeptRead {
                         url: url.to_owned(),
@@ -122,19 +162,57 @@ impl<T: Transport> OpenApi<T> {
                 }
                 Ok(bytes)
             }
-            Some(300..=399) => Err(Operational(REDIRECTED)),
+            Some(status @ 300..=399) => Err(Operational(
+                REDIRECTED,
+                format!(
+                    "{at} redirected the request for the OpenAPI document (HTTP {status}), and this kind does not follow redirects. Use the URL it redirects to."
+                ),
+            )),
             Some(401) if secret.is_none() => {
                 let challenge = exact(&json!({"message":"Reading the OpenAPI document requires a bearer token.",
                     "schema":{"type":"object","required":["documentToken"],"properties":{
                         "documentToken":{"type":"string","minLength":1,"writeOnly":true,"title":"Document access token"}}}}))
-                    .and_then(|v| ContextChallenge::try_from(v).map_err(|_| CARRIER)).map_err(Operational)?;
+                    .and_then(|v| ContextChallenge::try_from(v).map_err(|_| CARRIER)).map_err(LoadError::operational)?;
                 Err(LoadError::Challenge(challenge))
             }
-            _ => Err(Operational(Problem(
-                "example.openapi.acquisition",
-                "The source did not serve an OpenAPI document successfully.",
-            ))),
+            status => Err(Operational(
+                ACQUISITION,
+                format!(
+                    "{at} answered HTTP {} instead of serving the OpenAPI document.",
+                    status.unwrap_or_default()
+                ),
+            )),
         }
+    }
+}
+
+/// The last embedded document read for a binding check, so the bindings of
+/// one source share one parse.
+#[derive(Default)]
+pub(super) struct Embedded(std::cell::RefCell<Option<(Vec<u8>, Document)>>);
+
+impl Embedded {
+    /// `f` of the document source data embeds; None for other source data,
+    /// or a document the kind does not admit (its source check says why).
+    pub(super) fn with<R>(&self, data: &JsonValue, f: impl FnOnce(&Document) -> R) -> Option<R> {
+        let mut members = data.view().members()?;
+        if members.len() != 1 {
+            return None;
+        }
+        let member = members.next()?;
+        if member.name.as_str() != Some("artifact") {
+            return None;
+        }
+        let artifact = member.value.to_owned();
+        let mut kept = self.0.borrow_mut();
+        if kept
+            .as_ref()
+            .is_none_or(|(bytes, _)| bytes != artifact.bytes())
+        {
+            let doc = admit(artifact.bytes(), None).ok()?;
+            *kept = Some((artifact.bytes().to_vec(), doc));
+        }
+        kept.as_ref().map(|(_, doc)| f(doc))
     }
 }
 

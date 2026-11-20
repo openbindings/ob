@@ -79,15 +79,20 @@ impl Checks {
             .collect();
         let entries = sources
             .iter()
-            .map(|s| ("source", s.key(), s.kind().to_owned(), s.value()))
-            .chain(
-                bindings
-                    .iter()
-                    .map(|b| ("binding", b.key(), b.source().kind().to_owned(), b.value())),
-            );
+            .map(|s| ("source", s.key(), s.kind().to_owned(), s.value(), None))
+            .chain(bindings.iter().map(|b| {
+                let source = b.source();
+                (
+                    "binding",
+                    b.key(),
+                    source.kind().to_owned(),
+                    b.value(),
+                    Some(source.data()),
+                )
+            }));
         let mut cache = HashMap::new();
         let mut checks = Self::default();
-        for (part, key, kind, entry) in entries {
+        for (part, key, kind, entry, source_data) in entries {
             let schemas = cache
                 .entry(kind.clone())
                 .or_insert_with(|| Schemas::load(&kind, registry, &runtime));
@@ -107,7 +112,21 @@ impl Checks {
                 }
                 (Ok(Some(_)), None) => issues.push((entry, format!("{part} data is missing"))),
                 (Ok(Some(valid)), Some(data)) => match valid.explain(&data.to_owned()) {
-                    ValueOutcome::Satisfies => {}
+                    // The kind's rule beyond its schema, such as a target the
+                    // source's embedded document must hold.
+                    ValueOutcome::Satisfies => {
+                        if let Some(problem) = source_data.and_then(|source| {
+                            registry
+                                .get(&kind)?
+                                .binding_problem(source.as_ref(), &data.to_owned())
+                        }) {
+                            let at = problem.at.parse::<openbindings::Pointer>().ok();
+                            issues.push((
+                                at.and_then(|at| data.at_pointer(&at)).unwrap_or(data),
+                                problem.message,
+                            ));
+                        }
+                    }
                     ValueOutcome::Fails { problems, .. } => {
                         if problems.is_empty() {
                             issues.push((data, "value fails its kind's schema".to_owned()));

@@ -30,7 +30,7 @@ mod invoke;
 mod openapi;
 mod provider;
 
-pub use provider::{Provider, ProviderError};
+pub use provider::{BindingProblem, Provider, ProviderError};
 
 #[derive(Clone, Default)]
 pub struct Registry {

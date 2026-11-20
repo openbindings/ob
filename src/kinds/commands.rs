@@ -238,6 +238,17 @@ async fn describe(
         )?;
         Ok(Status::NoVerdict)
     } else {
+        // A definite no is a report too, as validate's and compat's are.
+        if as_json {
+            json::write(
+                out,
+                &Json::Object(vec![
+                    ("formatVersion", Json::Number(1)),
+                    ("kind", Json::string(kind)),
+                    ("supports", Json::Array(Vec::new())),
+                ]),
+            )?;
+        }
         crate::output::diagnostic(
             err,
             "error",

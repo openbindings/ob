@@ -35,8 +35,9 @@ impl<T: Transport> SourcePuller for OpenApi<T> {
                 .load(s.kind(), s.data(), req.context(), None, Read::Fresh)
                 .await
                 .map_err(|e| match e {
-                    LoadError::Invalid(p) | LoadError::Operational(p) => {
-                        PullFailure::Operational(p.into())
+                    LoadError::Invalid(p) => PullFailure::Operational(p.into()),
+                    LoadError::Operational(_, message) => {
+                        PullFailure::Operational(io::Error::other(message))
                     }
                     LoadError::Challenge(c) => PullFailure::ContextRequired(c),
                 })?;
@@ -214,6 +215,25 @@ fn omitted(key: &str, original: &ConformantDocument, p: Problem) -> Result<JsonV
     }
     exact(&row)
 }
+/// An added operation's description: the OpenAPI operation's `summary`,
+/// then its `description` after a blank line when it says more.
+fn description(op: &Operation) -> Option<String> {
+    let value = op.value();
+    let text = |name: &str| {
+        value
+            .get(name)
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+    };
+    match (text("summary"), text("description")) {
+        (Some(summary), Some(more)) if more.trim() != summary.trim() => {
+            Some(format!("{summary}\n\n{more}"))
+        }
+        (Some(summary), _) => Some(summary),
+        (None, more) => more,
+    }
+}
+
 fn id(op: &Operation) -> Option<String> {
     op.id().filter(|s| openbindings::is_valid_name(s))
 }
@@ -324,7 +344,7 @@ fn inventory(
             "binding": b.key(),
             "status": "unmatched",
             "reasonCode": "example.openapi.missing-target",
-            "message": "The source no longer offers this target."
+            "message": "The source offers no operation at this binding's target."
         }))?)?;
     }
     if let Some(webhooks) = doc.root().get("webhooks") {
@@ -405,7 +425,18 @@ impl Item<'_> {
         if existing.is_some() {
             row["reused"] = json!(true);
         } else {
-            let operation = r.retain(offer.operation()?)?;
+            let mut operation = offer.operation()?;
+            if let Some(description) = description(self.op) {
+                let mut fields = Fields::new();
+                for m in operation.view().members().into_iter().flatten() {
+                    if let Some(name) = m.name.as_str() {
+                        fields.insert(name.into(), m.value.to_owned());
+                    }
+                }
+                fields.insert("description".into(), exact(&description)?);
+                operation = exact(&fields)?;
+            }
+            let operation = r.retain(operation)?;
             r.operations.insert(self.key.into(), operation);
         }
         let value = r.retain(object([
@@ -420,14 +451,21 @@ impl Item<'_> {
     }
 }
 
+/// An operation the source offers that the pull leaves out, because the
+/// document holds `existing` (an operation or a schema it needs) with
+/// another shape.
 fn conflict(item: &str, existing: &str, offered: JsonValue) -> Result<JsonValue> {
+    let message = if existing.starts_with("schemas/") {
+        format!(
+            "The operation needs {existing}, and the document's {existing} differs from the source's."
+        )
+    } else {
+        "The source offers different input or output schemas under an existing name.".into()
+    };
     object([
         ("status", exact(&"conflict")?),
         ("reasonCode", exact(&"example.openapi.conflict")?),
-        (
-            "message",
-            exact(&"The source offers a different contract under an existing name.")?,
-        ),
+        ("message", exact(&message)?),
         ("item", exact(&format!("operations/{item}"))?),
         ("existing", exact(&existing)?),
         ("offered", offered),

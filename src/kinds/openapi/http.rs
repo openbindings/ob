@@ -2,7 +2,7 @@ use super::*;
 use dynamic_openapi_client::{
     Cancellation, Document, Outcome, ParameterLocation,
     inspect::Method,
-    transport::{BodyState, HeaderDelivery, PreparedRequest},
+    transport::{BodyState, DispatchEvidence, HeaderDelivery, PreparedRequest},
 };
 use serde_json::json;
 use std::cell::OnceCell;
@@ -32,10 +32,66 @@ impl Drop for Attempt {
     }
 }
 
-/// A complete response, or `too_large` when its body passed the byte limit.
-pub(super) fn complete(outcome: &Outcome, too_large: Problem) -> Result<()> {
+/// Why an exchange gave no complete response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Gap {
+    /// The transport refused the request before sending any of it.
+    NotSent,
+    /// No connection or TLS session could be made, so nothing was sent.
+    NoConnection,
+    /// No answer within the native transport's deadline.
+    Timeout,
+    /// Sending began, and the exchange failed before a response arrived.
+    Failed,
+    /// The body passed the byte limit.
+    TooLarge,
+    /// The response arrived without all of its headers or body.
+    Incomplete,
+    /// The body has a content coding, which this kind does not decode.
+    Coding,
+}
+
+impl Gap {
+    /// Whether any of the request may have reached the server.
+    pub(super) fn sent(self) -> bool {
+        !matches!(self, Self::NotSent | Self::NoConnection)
+    }
+}
+
+// The fixed failure details of the native transport, the openapi-client
+// reqwest adapter. An unknown detail is a failure after sending began.
+const CONNECT_FAILED: &str = "connection or TLS establishment failed";
+const DEADLINES: [&str; 2] = [
+    "request deadline exceeded",
+    "response body deadline exceeded",
+];
+/// The native transport's deadlines, which a timed-out exchange does not
+/// tell apart: a connection, and the whole request.
+pub(super) const DEADLINES_IN_WORDS: &str =
+    "the limits are 10 seconds to connect and 30 seconds in all";
+
+/// None for a complete response, or why there is none.
+pub(super) fn gap(outcome: &Outcome) -> Option<Gap> {
+    if outcome.dispatch() == DispatchEvidence::NotDispatched {
+        return Some(Gap::NotSent);
+    }
     if outcome.body_state() == Some(BodyState::Truncated) {
-        return Err(too_large);
+        return Some(Gap::TooLarge);
+    }
+    let deadline = outcome
+        .host_error_detail()
+        .is_some_and(|d| DEADLINES.contains(&d));
+    if outcome.status().is_none() {
+        return Some(if outcome.host_error_detail() == Some(CONNECT_FAILED) {
+            Gap::NoConnection
+        } else if deadline {
+            Gap::Timeout
+        } else {
+            Gap::Failed
+        });
+    }
+    if deadline {
+        return Some(Gap::Timeout);
     }
     if outcome.cancelled()
         || outcome.error().is_some()
@@ -43,15 +99,131 @@ pub(super) fn complete(outcome: &Outcome, too_large: Problem) -> Result<()> {
         || outcome.header_delivery() != Some(HeaderDelivery::Complete)
         || outcome.omitted_header_lines() != Some(0)
     {
-        return Err(HTTP);
+        return Some(Gap::Incomplete);
     }
     if outcome.headers().into_iter().flatten().any(|h| {
         h.name().eq_ignore_ascii_case("content-encoding")
             && !h.value().eq_ignore_ascii_case(b"identity")
     }) {
-        return Err(HTTP);
+        return Some(Gap::Coding);
     }
-    Ok(())
+    None
+}
+
+/// The response's Content-Type for a message.
+pub(super) enum ContentType {
+    Missing,
+    Several,
+    /// Not a plain `type/subtype` token pair.
+    Unreadable,
+    /// The media type, lowercase, without parameters.
+    Media(String),
+}
+
+impl ContentType {
+    pub(super) fn of(outcome: &Outcome) -> Self {
+        let mut types = outcome
+            .headers()
+            .into_iter()
+            .flatten()
+            .filter(|h| h.name().eq_ignore_ascii_case("content-type"));
+        let Some(first) = types.next() else {
+            return Self::Missing;
+        };
+        if types.next().is_some() {
+            return Self::Several;
+        }
+        let token = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        };
+        std::str::from_utf8(first.value())
+            .ok()
+            .and_then(|v| v.split(';').next())
+            .map(str::trim)
+            .filter(|v| {
+                v.len() <= 100 && v.split_once('/').is_some_and(|(t, s)| token(t) && token(s))
+            })
+            .map_or(Self::Unreadable, |v| Self::Media(v.to_ascii_lowercase()))
+    }
+}
+
+impl std::fmt::Display for ContentType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("no content type"),
+            Self::Several => f.write_str("more than one content type"),
+            Self::Unreadable => f.write_str("an unreadable content type"),
+            Self::Media(media) => write!(f, "content type {media}"),
+        }
+    }
+}
+
+/// At most this many characters of a server's problem text in a message.
+const EXCERPT: usize = 200;
+
+/// The words of a problem body, for an error message: the RFC 9457 `title`
+/// and `detail` of a JSON object (or its `message` or `error`), or the first
+/// line of `text/plain`. None for any other body, or when the words repeat
+/// one of `withheld` (credentials, query values), so a message never
+/// carries them.
+pub(super) fn excerpt(outcome: &Outcome, withheld: &[&str]) -> Option<String> {
+    let raw = outcome.raw()?;
+    let ContentType::Media(ty) = ContentType::of(outcome) else {
+        return None;
+    };
+    let ty = ty.as_str();
+    let words = if super::projection::text_media(ty) {
+        std::str::from_utf8(raw)
+            .ok()?
+            .lines()
+            .find(|l| !l.trim().is_empty())?
+            .to_owned()
+    } else if super::projection::media_essence(ty).is_some() {
+        let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
+        let text = |name: &str| {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let problem = [text("title"), text("detail")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if problem.is_empty() {
+            text("message").or_else(|| text("error"))?.to_owned()
+        } else {
+            problem.join(": ")
+        }
+    } else {
+        return None;
+    };
+    // Controls and bidirectional formatting would change how the line reads.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    };
+    let mut words = words
+        .chars()
+        .map(|c| if hidden(c) { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.is_empty()
+        || withheld
+            .iter()
+            .any(|secret| secret.chars().count() >= 4 && words.contains(secret))
+    {
+        return None;
+    }
+    if words.chars().count() > EXCERPT {
+        words = words.chars().take(EXCERPT).collect::<String>() + "...";
+    }
+    Some(words)
 }
 
 /// The problem an engine parse refusal stands for: a byte or depth limit,
