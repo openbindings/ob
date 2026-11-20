@@ -1,6 +1,6 @@
 use super::{
     Answer, Result, arg,
-    bridge::{DEADLINE, Delegate},
+    bridge::{Delegate, Unasked},
     job,
     store::{Registration, Store},
     table,
@@ -12,15 +12,15 @@ use crate::{
 };
 use clap::ArgMatches;
 use openbindings_internal_json::decimal::Decimal;
-use openbindings_invocation::{CancellationToken, INVOKE_BINDING};
-use openbindings_kind_description::{KindDescriptorExt, KindSummary};
+use openbindings_invocation::INVOKE_BINDING;
+use openbindings_kind_description::KindSummary;
 use openbindings_source_pull::PULL_SOURCE;
 use std::rc::Rc;
 
 struct Observation {
     row: Registration,
     adapter: Rc<Delegate>,
-    kinds: Option<Vec<KindSummary>>,
+    kinds: std::result::Result<Vec<KindSummary>, Unasked>,
 }
 fn registrations(filter: Option<&str>) -> Result<Vec<Registration>> {
     let store = Store::read()?;
@@ -41,18 +41,7 @@ async fn observe(builtins: Rc<Registry>, row: Registration) -> Observation {
         row.document.clone(),
         builtins,
     ));
-    // A delegate that has not answered by the deadline could not be asked.
-    let kinds = tokio::time::timeout(DEADLINE, adapter.list_kinds(CancellationToken::new()))
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .filter(|items| {
-            // A routing key has to be a unique scalar string.
-            let mut seen = std::collections::BTreeSet::new();
-            items
-                .iter()
-                .all(|k| k.kind().as_str().is_some_and(|s| seen.insert(s)))
-        });
+    let kinds = adapter.ask().await;
     Observation {
         row,
         adapter,
@@ -75,7 +64,7 @@ fn preference<'a>(row: &'a Registration, job: &str) -> &'a str {
 }
 impl Observation {
     fn register(&self, registry: &mut Registry, budget: &mut super::SnapshotBudget) -> Result<()> {
-        let Some(advertised) = &self.kinds else {
+        let Ok(advertised) = &self.kinds else {
             return Ok(());
         };
         let rank = |j: &str| {
@@ -130,8 +119,8 @@ pub(super) async fn assemble(
     let mut warnings = Vec::new();
     for row in rows {
         let o = observe(builtins.clone(), row).await;
-        if o.kinds.is_none() {
-            warnings.push(format!("delegate {} could not be asked", o.row.id));
+        if let Err(cause) = &o.kinds {
+            warnings.push(format!("delegate {} could not be asked: {cause}", o.row.id));
             registry.unavailable(o.row.id.clone());
         }
         o.register(&mut registry, &mut budget)?;
@@ -147,6 +136,8 @@ struct Candidate {
     rank: Decimal,
     annotation: &'static str,
     supported: Option<bool>,
+    /// Why a delegate could not be asked, when it could not.
+    cause: Option<String>,
 }
 impl Candidate {
     fn builtin(registry: &Registry, job: &str, kind: &str) -> Self {
@@ -165,14 +156,21 @@ impl Candidate {
             rank: Decimal::parse("0"),
             annotation: " (fixed)",
             supported: Some(supported),
+            cause: None,
         }
     }
     fn delegate(o: Observation, job: &str, kind: &str) -> Self {
-        let supported = o.kinds.as_ref().map(|items| {
-            items
-                .iter()
-                .any(|k| k.kind().as_str() == Some(kind) && supports(k, job))
-        });
+        let (supported, cause) = match &o.kinds {
+            Ok(items) => (
+                Some(
+                    items
+                        .iter()
+                        .any(|k| k.kind().as_str() == Some(kind) && supports(k, job)),
+                ),
+                None,
+            ),
+            Err(cause) => (None, Some(cause.to_string())),
+        };
         let preference = preference(&o.row, job).to_owned();
         let annotation = if o.row.settings.preferences.contains_key(job) {
             ""
@@ -187,6 +185,7 @@ impl Candidate {
             preference,
             annotation,
             supported,
+            cause,
         }
     }
     fn label(&self, full: bool) -> String {
@@ -258,14 +257,17 @@ fn explain(job: &str, kind: &str, mut candidates: Vec<Candidate>, json: bool) ->
     let warnings = candidates
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.supported.is_none())
-        .map(|(i, c)| {
+        .filter_map(|(i, c)| Some((i, c, c.cause.as_ref()?)))
+        .map(|(i, c, cause)| {
             let detail = if winner.is_some_and(|(index, _)| i < index) {
                 "; it might have ranked above the provider chosen"
             } else {
                 ""
             };
-            format!("delegate {} could not be asked{detail}", c.provider)
+            format!(
+                "delegate {} could not be asked: {cause}{detail}",
+                c.provider
+            )
         })
         .collect();
     let choice = winner.map(|(_, c)| c).zip(why);

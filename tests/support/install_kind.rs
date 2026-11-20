@@ -26,6 +26,8 @@ pub(crate) const KIND: &str = "example.openapi@1";
 pub(crate) struct Local {
     pub calls: Rc<Cell<usize>>,
     pub prompted: Rc<Cell<usize>>,
+    /// Whether the built-in kind's own calls execute what their data names.
+    pub executes: bool,
 }
 impl Local {
     fn context(
@@ -100,11 +102,12 @@ impl KindDescriptor for Local {
         _: CancellationToken,
     ) -> Self::Describe<'_> {
         assert_eq!(r.kind().as_str(), Some(KIND));
-        ready(Ok(KindDescription::from_json(description(
-            KIND,
-            &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING],
-        ))
-        .unwrap()))
+        let mut described: Value = serde_json::from_str(
+            description(KIND, &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING]).text(),
+        )
+        .unwrap();
+        described["invoke"]["executes"] = self.executes.into();
+        ready(Ok(KindDescription::from_json(exact(described)).unwrap()))
     }
 }
 impl SourceChecker for Local {

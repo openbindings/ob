@@ -1,12 +1,18 @@
 use super::{
-    Answer, Result, job, jobs, read,
+    Answer, Result,
+    bridge::Delegate,
+    job, jobs, read,
     store::{Registration, Settings, Store},
     trouble,
 };
 use crate::{json::Json, text::visible};
 use clap::ArgMatches;
-use openbindings::JsonValue;
-use std::collections::{BTreeMap, BTreeSet};
+use openbindings::{ConformantDocument, JsonValue};
+use openbindings_kind_description::{DESCRIBE_KIND, LIST_KINDS};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> {
     args.get_many::<String>(key)
@@ -103,6 +109,41 @@ fn admit(row: &Registration, jobs_to_check: impl Iterator<Item = String>) -> Res
     Ok(warnings)
 }
 
+const UNREACHABLE: &str = "ob reaches a delegate only through a kind it invokes built in \
+without executing anything; ob describe lists the built-in kinds";
+
+/// Warn, calling nothing, when ob could never ask this delegate about kinds:
+/// each of listKinds and describeKind needs a binding that a built-in kind
+/// whose calls do not execute can carry.
+fn reachability(document: &ConformantDocument) -> Result<Vec<String>> {
+    let delegate = Delegate::new(
+        String::new(),
+        document.clone(),
+        Rc::new(crate::kinds::registry()),
+    );
+    super::runtime()?.block_on(async {
+        let mut warnings = Vec::new();
+        for (op, question) in [
+            (LIST_KINDS, "which kinds it supports"),
+            (DESCRIBE_KIND, "to describe a kind"),
+        ] {
+            if let Some(cause) = delegate.unreachable(op).await {
+                warnings.push(format!("ob cannot ask this delegate {question}: {cause}"));
+            }
+        }
+        Ok(warnings)
+    })
+}
+fn warn(answer: Answer, admission: Vec<String>, reachability: Vec<String>) -> Answer {
+    let unreachable = !reachability.is_empty();
+    let answer = answer.warnings(admission.into_iter().chain(reachability).collect());
+    if unreachable {
+        answer.hint(UNREACHABLE)
+    } else {
+        answer
+    }
+}
+
 pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     let settings = Settings {
         jobs: job_set(args, "job")?,
@@ -116,10 +157,11 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
         document,
     };
     let warnings = admit(&row, row.settings.jobs.iter().cloned())?;
+    let unreachable = reachability(&row.document)?;
     let store = Store::create()?;
     row.id = store.allocate()?;
     store.save(&row)?;
-    Ok(single(json, &row, &row.id).warnings(warnings))
+    Ok(warn(single(json, &row, &row.id), warnings, unreachable))
 }
 
 pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
@@ -132,6 +174,10 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
         Some(read::document(obi)?)
     } else {
         None
+    };
+    let unreachable = match &replacement {
+        Some(doc) => reachability(doc)?,
+        None => Vec::new(),
     };
     let store = Store::update()?;
     let mut row = store.get(id)?;
@@ -158,7 +204,7 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
     } else {
         format!("{id}: no change")
     };
-    Ok(single(json, &row, &message).warnings(warnings))
+    Ok(warn(single(json, &row, &message), warnings, unreachable))
 }
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;

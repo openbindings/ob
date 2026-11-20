@@ -164,10 +164,11 @@ fn j28_advertise_register_inspect_and_resolve() {
         json!({"formatVersion":1,"job":"invoke","kind":"example.grpc@1","candidates":[
         {"provider":"built-in","preference":0,"supported":false},{"provider":mcp,"preference":0,"answered":false,"reason":"delegate-unavailable"},{"provider":grpc,"preference":0,"answered":false,"reason":"delegate-unavailable"}]})
     );
+    let cause = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in";
     assert_eq!(
         text(&result.stderr),
         format!(
-            "warning: delegate {mcp} could not be asked\nwarning: delegate {grpc} could not be asked\n"
+            "warning: delegate {mcp} could not be asked: {cause}\nwarning: delegate {grpc} could not be asked: {cause}\n"
         )
     );
     assert!(
@@ -1106,4 +1107,85 @@ fn damaged_state_cannot_yield_a_partial_list_or_reassign_an_old_id() {
     assert!(text(&add.stderr).contains("registration sequence is missing"));
     assert!(!dir.join(format!("{first}.obi")).exists());
     s.call(&["delegate", "remove", &second], 0);
+}
+
+/// A delegate OBI whose descriptor operations are bound through the
+/// built-in OpenAPI kind, whose calls do not execute.
+fn reachable() -> Value {
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc["sources"] = json!({"api": {"kind": "example.openapi@1", "data": {"origin": "https://tools.example.com"}}});
+    let mut bindings = serde_json::Map::new();
+    for op in doc["operations"].as_object().unwrap().keys() {
+        bindings.insert(
+            op.clone(),
+            json!({"operation": op, "source": "api", "data": {"target": "#/paths/~1kinds/get"}}),
+        );
+    }
+    doc["bindings"] = bindings.into();
+    doc
+}
+
+#[test]
+fn registration_says_when_ob_could_never_ask_the_delegate() {
+    let s = Install::new();
+    let unbound = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        INVOKE.as_bytes(),
+        0,
+    );
+    assert_eq!(
+        text(&unbound.stderr),
+        "warning: ob cannot ask this delegate which kinds it supports: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n\
+         warning: ob cannot ask this delegate to describe a kind: no binding of its openbindings.kind-descriptor.describeKind uses a kind this ob invokes built in\n\
+         hint: ob reaches a delegate only through a kind it invokes built in without executing anything; ob describe lists the built-in kinds\n"
+    );
+    let id = text(&unbound.stdout).trim().to_owned();
+    let replaced = s.input(
+        &["delegate", "set", &id, "--obi", "-"],
+        reachable().to_string().as_bytes(),
+        0,
+    );
+    assert!(
+        !text(&replaced.stderr).contains("warning:"),
+        "{}",
+        text(&replaced.stderr)
+    );
+    let fine = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        reachable().to_string().as_bytes(),
+        0,
+    );
+    assert!(fine.stderr.is_empty(), "{}", text(&fine.stderr));
+    // Only --obi changes what can be reached; other edits do not recheck it.
+    let back = s.input(
+        &["delegate", "set", &id, "--obi", "-"],
+        INVOKE.as_bytes(),
+        0,
+    );
+    assert!(text(&back.stderr).contains("ob cannot ask this delegate"));
+    let preference = s.call(&["delegate", "set", &id, "--preference", "invoke=1"], 0);
+    assert!(!text(&preference.stderr).contains("warning:"));
+}
+
+#[test]
+fn a_command_asks_only_the_delegates_registered_for_its_job() {
+    let s = Install::new();
+    let puller = s.add(PULL, "pull");
+    let invoker = s.add(INVOKE, "invoke");
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"s":{"kind":"test.none@1"}},"bindings":{"echo.s":{"operation":"echo","source":"s"}}}"#,
+    );
+    let asked = |args: &[&str]| {
+        let out = s.command(args).output().unwrap();
+        let err = text(&out.stderr).to_owned();
+        (err.contains(&puller), err.contains(&invoker))
+    };
+    assert_eq!(asked(&["invoke", "doc.obi.json", "echo"]), (false, true));
+    assert_eq!(
+        asked(&["source", "pull", "doc.obi.json", "s"]),
+        (true, false)
+    );
+    assert_eq!(asked(&["kind", "list"]), (true, true));
+    assert_eq!(asked(&["source", "list", "doc.obi.json"]), (true, true));
 }

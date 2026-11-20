@@ -909,3 +909,122 @@ fn review_an_invoke_delegate_without_check_source_is_admitted() {
         "a delegate without checkSource was refused"
     );
 }
+
+#[test]
+fn every_could_not_be_asked_warning_says_why() {
+    let unbound = |id: &str| store::Registration {
+        id: id.into(),
+        settings: store::Settings {
+            jobs: ["invoke".to_owned()].into(),
+            ..Default::default()
+        },
+        document: openbindings::validate_document(include_bytes!(
+            "../../src/install/contracts/invoke.json"
+        ))
+        .unwrap()
+        .conformant()
+        .unwrap(),
+    };
+    let bound = |id: &str, data: Option<&str>| {
+        let mut row = registration(
+            id,
+            "Bridge",
+            "1",
+            "example.x@1",
+            &[INVOKE_BINDING],
+            &["invoke"],
+        );
+        if let Some(data) = data {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(row.document.as_bytes()).unwrap();
+            doc["bindings"]["openbindings.kind-descriptor.listKinds"]["data"] = data.into();
+            row.document = openbindings::validate_document(doc.to_string().as_bytes())
+                .unwrap()
+                .conformant()
+                .unwrap();
+        }
+        row
+    };
+    let ask = |local: Local, rows: Vec<store::Registration>| {
+        let answer = runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(async {
+                tokio::time::pause();
+                resolve::resolve(
+                    install_fake::registry(local),
+                    rows,
+                    "invoke",
+                    "example.x@1",
+                    false,
+                )
+                .await
+            });
+        output(answer).1
+    };
+    let listing = "openbindings.kind-descriptor.listKinds";
+    assert_eq!(
+        ask(
+            Local::default(),
+            vec![
+                unbound("d_0001"),
+                bound("d_0002", Some("hang")),
+                bound("d_0003", Some("fail"))
+            ]
+        ),
+        format!(
+            "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
+             warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
+             warning: delegate d_0003 could not be asked: it answered with an error (ERR_EXECUTION_FAILED)\n"
+        )
+    );
+    let executing = Local {
+        executes: true,
+        ..Local::default()
+    };
+    let calls = executing.calls.clone();
+    assert_eq!(
+        ask(executing, vec![bound("d_0004", None)]),
+        format!(
+            "warning: delegate d_0004 could not be asked: its {listing} binding uses {}, whose calls execute, and ob runs nothing to ask a delegate\n",
+            install_fake::KIND
+        )
+    );
+    assert_eq!(
+        calls.get(),
+        0,
+        "an executing kind carried a descriptor query"
+    );
+}
+
+#[test]
+fn registration_warns_when_no_descriptor_call_can_be_made() {
+    let builtins = Rc::new(install_fake::registry(Local::default()));
+    let unbound =
+        openbindings::validate_document(include_bytes!("../../src/install/contracts/pull.json"))
+            .unwrap()
+            .conformant()
+            .unwrap();
+    let reachable = install_fake::bridge_document("Bridge", "1", "example.x@1", &[PULL_SOURCE]);
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let delegate = |doc: &ConformantDocument| {
+                bridge::Delegate::new(String::new(), doc.clone(), builtins.clone())
+            };
+            for op in [
+                openbindings_kind_description::LIST_KINDS,
+                openbindings_kind_description::DESCRIBE_KIND,
+            ] {
+                assert_eq!(
+                    delegate(&unbound)
+                        .unreachable(op)
+                        .await
+                        .map(|c| c.to_string()),
+                    Some(format!(
+                        "no binding of its {op} uses a kind this ob invokes built in"
+                    ))
+                );
+                assert!(delegate(&reachable).unreachable(op).await.is_none());
+            }
+        });
+}

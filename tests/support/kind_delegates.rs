@@ -147,9 +147,10 @@ async fn unasked_delegate_is_named_filtered_results_still_succeed_and_unknown_su
         v["unasked"],
         json!([{"delegate":"d_other","reason":"delegate-unavailable"},{"delegate":"d_down","reason":"delegate-unavailable"}])
     );
+    // d_other was skipped, with its cause, when the registry was assembled.
     assert_eq!(
         String::from_utf8(err.clone()).unwrap(),
-        "warning: could not ask delegate d_other\nwarning: could not ask delegate d_down\n"
+        "warning: could not ask delegate d_down\n"
     );
     out.clear();
     err.clear();

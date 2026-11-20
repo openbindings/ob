@@ -8,9 +8,15 @@ pub(crate) fn registry() -> Result<kinds::Registry, Problem> {
 pub(crate) fn registry_for(job: &'static str) -> Result<kinds::Registry, Problem> {
     installed(Some(job))
 }
+/// A delegate that cannot be asked is skipped with a warning naming it and
+/// why, whichever command asked (ob delegate jobs prints the rule).
 fn installed(job: Option<&str>) -> Result<kinds::Registry, Problem> {
     install::runtime()?.block_on(async {
-        let (registry, _) = install::resolve::installed(kinds::registry(), job).await?;
+        let (registry, warnings) = install::resolve::installed(kinds::registry(), job).await?;
+        let mut err = std::io::stderr().lock();
+        for warning in warnings {
+            let _ = crate::output::diagnostic(&mut err, "warning", warning);
+        }
         Ok(registry)
     })
 }

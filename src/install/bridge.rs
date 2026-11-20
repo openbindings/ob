@@ -11,8 +11,8 @@ use openbindings_invocation::{
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{
     CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, DESCRIBE_KIND,
-    DescribeKindRequest, KindDescription, KindDescriptor, KindDescriptorExt, KindSummary,
-    LIST_KINDS, SourceChecker,
+    DescribeKindRequest, KindDescription, KindDescriptor, KindDescriptorExt, KindError,
+    KindSummary, LIST_KINDS, SourceChecker,
 };
 use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
 use std::{future::Future, pin::Pin, rc::Rc, time::Duration};
@@ -33,7 +33,50 @@ pub(crate) struct Delegate {
     /// Registry providers always start without one.
     prompted: Option<Rc<Prompted>>,
     interface: ConformantDocument,
+    host: Host,
     invoker: Rc<Invoker>,
+}
+
+/// Why ob could not ask a delegate, said in a warning after "could not be
+/// asked" or "ob cannot ask this delegate ...".
+pub(crate) enum Unasked {
+    /// No binding of the operation uses a kind this ob invokes built in.
+    NoBinding(&'static str),
+    /// More than one does, and the OBI does not choose between them.
+    Ambiguous(&'static str),
+    /// The selected binding's kind executes what its data names.
+    Executes(&'static str, String),
+    /// No answer within the deadline.
+    Late,
+    /// The delegate, or the kind carrying the call, answered this code.
+    Failed(String),
+    /// The answer is not a list of kinds with unique names.
+    Invalid,
+}
+impl std::fmt::Display for Unasked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::text::visible;
+        match self {
+            Self::NoBinding(op) => write!(
+                f,
+                "no binding of its {op} uses a kind this ob invokes built in"
+            ),
+            Self::Ambiguous(op) => write!(
+                f,
+                "more than one binding of its {op} uses a kind this ob invokes built in, \
+                 and nothing chooses between them"
+            ),
+            Self::Executes(op, kind) => write!(
+                f,
+                "its {op} binding uses {}, whose calls execute, and ob runs nothing \
+                 to ask a delegate",
+                visible(kind)
+            ),
+            Self::Late => write!(f, "it did not answer within {} seconds", DEADLINE.as_secs()),
+            Self::Failed(code) => write!(f, "it answered with an error ({})", visible(code)),
+            Self::Invalid => f.write_str("its answer is not a list of kinds with unique names"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -41,6 +84,18 @@ struct Host(Rc<Registry>);
 impl Host {
     fn builtin(&self, kind: &str) -> Option<&Provider> {
         self.0.for_invoke(kind).filter(|p| p.origin() == "built-in")
+    }
+    /// No --yes or approval accompanies a background descriptor query, so
+    /// only a built-in kind whose calls do not execute may carry one.
+    async fn executes(provider: &Provider, kind: &str, control: CancellationToken) -> bool {
+        let Ok(probe) = DescribeKindRequest::new(kind) else {
+            return true;
+        };
+        provider
+            .descriptor()
+            .describe_kind(probe, control)
+            .await
+            .map_or(true, |d| d.invoke().is_none_or(|call| call.executes()))
     }
 }
 impl InvocationSupport for Host {
@@ -66,16 +121,7 @@ impl BindingInvoker for Host {
             let provider = self
                 .builtin(source.kind())
                 .ok_or_else(InvocationError::binding_not_found)?;
-            // No --yes or approval for executing source/binding data accompanies
-            // a background descriptor query. Only bootstrap non-executing calls.
-            let probe =
-                DescribeKindRequest::new(source.kind()).map_err(|_| InvocationError::refused())?;
-            let description = provider
-                .descriptor()
-                .describe_kind(probe, control.clone())
-                .await
-                .map_err(|_| InvocationError::refused())?;
-            if description.invoke().is_none_or(|d| d.executes()) {
+            if Self::executes(provider, source.kind(), control.clone()).await {
                 return Err(InvocationError::refused());
             }
             provider
@@ -95,8 +141,9 @@ impl BindingInvoker for Host {
 }
 impl Delegate {
     pub(crate) fn new(id: String, interface: ConformantDocument, builtins: Rc<Registry>) -> Self {
+        let host = Host(builtins);
         let invoker = DefaultOperationInvoker::new(
-            Host(builtins),
+            host.clone(),
             DefaultEvaluator::new(),
             ExternalSchemas::default(),
         );
@@ -104,7 +151,58 @@ impl Delegate {
             id: id.into(),
             prompted: None,
             interface,
+            host,
             invoker: Rc::new(invoker),
+        }
+    }
+    /// Why ob cannot call this delegate's descriptor operation `op`, found
+    /// without calling the delegate: the binding the SDK would select for
+    /// it, and whether the built-in kind carrying that call executes.
+    pub(crate) async fn unreachable(&self, op: &'static str) -> Option<Unasked> {
+        let binding = match self
+            .invoker
+            .select(&self.interface, &self.request(op).address)
+        {
+            Ok(binding) => binding,
+            Err(e) if e.code() == "ERR_BINDING_SELECTION_REQUIRED" => {
+                return Some(Unasked::Ambiguous(op));
+            }
+            Err(_) => return Some(Unasked::NoBinding(op)),
+        };
+        let source = binding.source();
+        let kind = source.kind();
+        let Some(provider) = self.host.builtin(kind) else {
+            return Some(Unasked::NoBinding(op));
+        };
+        Host::executes(provider, kind, CancellationToken::new())
+            .await
+            .then(|| Unasked::Executes(op, kind.to_owned()))
+    }
+    /// Ask which kinds this delegate supports, within the deadline.
+    pub(crate) async fn ask(&self) -> Result<Vec<KindSummary>, Unasked> {
+        if let Some(cause) = self.unreachable(LIST_KINDS).await {
+            return Err(cause);
+        }
+        let query = self.list_kinds(CancellationToken::new());
+        let items = match tokio::time::timeout(DEADLINE, query).await {
+            Err(_) => return Err(Unasked::Late),
+            Ok(Ok(items)) => items,
+            Ok(Err(KindError::Provider(e)))
+                if e.code() != InvocationError::frame_protocol().code() =>
+            {
+                return Err(Unasked::Failed(e.code().to_owned()));
+            }
+            Ok(Err(_)) => return Err(Unasked::Invalid),
+        };
+        // A routing key has to be a unique scalar string.
+        let mut seen = std::collections::BTreeSet::new();
+        if items
+            .iter()
+            .all(|k| k.kind().as_str().is_some_and(|s| seen.insert(s)))
+        {
+            Ok(items)
+        } else {
+            Err(Unasked::Invalid)
         }
     }
     fn request(&self, key: &'static str) -> OperationRequest {

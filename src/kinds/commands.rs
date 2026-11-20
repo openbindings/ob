@@ -126,7 +126,8 @@ async fn list(
             }
         }
     }
-    for id in &unasked {
+    // Assembling the registry already warned about its unasked delegates.
+    for id in &unasked[registry.unasked().len()..] {
         writeln!(err, "warning: could not ask delegate {}", visible(id))?;
     }
     if as_json {
@@ -200,9 +201,6 @@ async fn describe(
             return Ok(Status::Trouble);
         }
     };
-    for id in registry.unasked() {
-        writeln!(err, "warning: could not ask delegate {}", visible(id))?;
-    }
     if let Some(provider) = registry.get(kind) {
         match provider
             .descriptor()
