@@ -1,5 +1,5 @@
 //! R1's direct document URL complements SDK discovery at a bare origin.
-use super::{Error, Result};
+use crate::error::{Error, Result};
 use crate::obi::{self, Reader, Versioned};
 use openbindings::JsonLimits;
 use reqwest::{Client, Url, redirect::Policy};
@@ -9,7 +9,7 @@ fn accepts(url: &Url) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
 }
-pub(super) fn read(path: &str) -> Result<Versioned> {
+pub(crate) fn read(path: &str) -> Result<Versioned> {
     let url = Url::parse(path).map_err(|_| Error::usage("invalid document URL"))?;
     if !accepts(&url) {
         return Err(Error::usage(

@@ -19,6 +19,7 @@ const VALIDATE_NOTICE: &str = "PREVIEW: This build has no kind providers. A URL 
 pub(crate) fn with_notice(path: &str, text: &str) -> String {
     match path {
         "ob init" | "ob show" | "ob fmt" | "ob patch" => text.to_owned(),
+        _ if crate::parts::command_path(path) => text.to_owned(),
         "ob validate" => format!("{VALIDATE_NOTICE}\n\n{text}"),
         _ => format!("{NOTICE}\n\n{text}"),
     }

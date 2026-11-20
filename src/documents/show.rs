@@ -7,7 +7,7 @@ use std::collections::HashMap;
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let path = arg(m, "obi");
     let source = if obi::is_url(path) {
-        super::http::read(path)?
+        crate::document_url::read(path)?
     } else {
         obi::Reader::default().versioned(path)?
     };

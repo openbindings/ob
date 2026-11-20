@@ -1,0 +1,163 @@
+[
+  {
+    "session": "J3",
+    "command": "operation list tasks.obi.json",
+    "stdout": "KEY                  ALIASES                 CONTRACTS       BINDINGS                          DEPENDENCIES\ncreateTask           acme.tasks.createTask   input, output   createTask.http, createTask.mcp   -\nlistTasks            acme.tasks.listTasks    input, output   listTasks.http                    -\ncompleteTask         -                       input, output   completeTask.http                 -\nnotifications.send   -                       input, output   -                                 assigneeNotifier\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "operation list tasks.obi.json -F json",
+    "stdout": "{\n  \"formatVersion\": 1,\n  \"operations\": [\n    {\n      \"key\": \"createTask\",\n      \"aliases\": [\"acme.tasks.createTask\"],\n      \"inputSchemaStated\": true,\n      \"outputSchemaStated\": true,\n      \"bindings\": [\"createTask.http\", \"createTask.mcp\"],\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"listTasks\",\n      \"aliases\": [\"acme.tasks.listTasks\"],\n      \"inputSchemaStated\": true,\n      \"outputSchemaStated\": true,\n      \"bindings\": [\"listTasks.http\"],\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"completeTask\",\n      \"inputSchemaStated\": true,\n      \"outputSchemaStated\": true,\n      \"bindings\": [\"completeTask.http\"],\n      \"dependencies\": []\n    },\n    {\n      \"key\": \"notifications.send\",\n      \"inputSchemaStated\": true,\n      \"outputSchemaStated\": true,\n      \"bindings\": [],\n      \"dependencies\": [\"assigneeNotifier\"]\n    }\n  ]\n}\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "operation show tasks.obi.json createTask",
+    "stdout": "createTask\nCreate a new task.\n\nAliases           acme.tasks.createTask\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "operation show tasks.obi.json createTask --example basic",
+    "stdout": "createTask, example basic\n\nInput    {\"title\":\"Plan the release\"}\nOutput   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "operation show tasks.obi.json createTask --example basic -F json",
+    "stdout": "{\n  \"input\": { \"title\": \"Plan the release\" },\n  \"output\": { \"id\": \"t_1\", \"title\": \"Plan the release\", \"done\": false }\n}\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "operation show tasks.obi.json createTask --example basics",
+    "stdout": "",
+    "stderr": "error: createTask has no example named \"basics\"\nhint: did you mean basic?\n",
+    "status": 2
+  },
+  {
+    "session": "J3",
+    "command": "binding show tasks.obi.json createTask.http",
+    "stdout": "createTask.http\n\nOperation    createTask\nSource       httpApi (example.openapi@1)\nData         {\"target\":\"#/paths/~1tasks/post\"}\nIdempotent   false\nPreference   10\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "binding show tasks.obi.json createTask.http -F json",
+    "stdout": "{\n  \"operation\": \"createTask\",\n  \"source\": \"httpApi\",\n  \"data\": { \"target\": \"#/paths/~1tasks/post\" },\n  \"idempotent\": false,\n  \"preference\": 10\n}\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J3",
+    "command": "dependency show tasks.obi.json assigneeNotifier",
+    "stdout": "assigneeNotifier\nTells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
+    "stderr": "hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier\n",
+    "status": 0
+  },
+  {
+    "session": "J4",
+    "command": "operation show tasks.obi.json acme.tasks.listTasks",
+    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\nList all tasks.\n\nAliases           acme.tasks.listTasks\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J4",
+    "command": "binding list tasks.obi.json --operation acme.tasks.createTask",
+    "stdout": "KEY               OPERATION    SOURCE      KIND                IDEMPOTENT   PREFERENCE\ncreateTask.http   createTask   httpApi     example.openapi@1   false        10\ncreateTask.mcp    createTask   mcpServer   example.mcp@1       -            -\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J4",
+    "command": "operation show tasks.obi.json acme.task.listTasks",
+    "stdout": "",
+    "stderr": "error: no operation named \"acme.task.listTasks\" in tasks.obi.json\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n",
+    "status": 2
+  },
+  {
+    "session": "J13",
+    "command": "operation list tasks-new.obi.json",
+    "stdout": "KEY            ALIASES   CONTRACTS       BINDINGS               DEPENDENCIES\ncreateTask     -         input, output   createTask.httpApi     -\nlistTasks      -         input, output   listTasks.httpApi      -\ncompleteTask   -         input, output   completeTask.httpApi   -\ndeleteTask     -         input, output   deleteTask.httpApi     -\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J15",
+    "command": "operation rename tasks.obi.json createTask addTask --keep-alias --dry-run",
+    "stdout": "--- tasks.obi.json\n+++ tasks.obi.json\n@@ -4,9 +4,9 @@\n   \"version\": \"1.4.0\",\n   \"description\": \"Create, list and complete tasks.\",\n   \"operations\": {\n-    \"createTask\": {\n+    \"addTask\": {\n       \"description\": \"Create a new task.\",\n-      \"aliases\": [\"acme.tasks.createTask\"],\n+      \"aliases\": [\"acme.tasks.createTask\", \"createTask\"],\n       \"input\": {\n         \"type\": \"object\",\n         \"properties\": { \"title\": { \"type\": \"string\" } },\n@@ -71,14 +71,14 @@\n   },\n   \"bindings\": {\n     \"createTask.http\": {\n-      \"operation\": \"createTask\",\n+      \"operation\": \"addTask\",\n       \"source\": \"httpApi\",\n       \"data\": { \"target\": \"#/paths/~1tasks/post\" },\n       \"idempotent\": false,\n       \"preference\": 10\n     },\n     \"createTask.mcp\": {\n-      \"operation\": \"createTask\",\n+      \"operation\": \"addTask\",\n       \"source\": \"mcpServer\",\n       \"data\": { \"tool\": \"create_task\" }\n     },\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J15",
+    "command": "operation rename tasks.obi.json createTask addTask --keep-alias --dry-run -F json | jq -c '{applied, renamed, updated: [.updated[].pointer], aliasesAdded: [.aliasesAdded[].pointer]}'",
+    "stdout": "{\"applied\":false,\"renamed\":[\"createTask\",\"addTask\"],\"updated\":[\"/bindings/createTask.http/operation\",\"/bindings/createTask.mcp/operation\"],\"aliasesAdded\":[\"/operations/addTask/aliases/1\"]}\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J15",
+    "command": "operation rename tasks.obi.json createTask addTask --keep-alias",
+    "stdout": "",
+    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\n",
+    "status": 0
+  },
+  {
+    "session": "J15",
+    "command": "operation list tasks.obi.json",
+    "stdout": "KEY                  ALIASES                             CONTRACTS       BINDINGS                          DEPENDENCIES\naddTask              acme.tasks.createTask, createTask   input, output   createTask.http, createTask.mcp   -\nlistTasks            acme.tasks.listTasks                input, output   listTasks.http                    -\ncompleteTask         -                                   input, output   completeTask.http                 -\nnotifications.send   -                                   input, output   -                                 assigneeNotifier\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J15",
+    "command": "operation rename tasks.obi.json acme.tasks.listTasks listAll",
+    "stdout": "",
+    "stderr": "error: acme.tasks.listTasks is an alias of listTasks; rename takes an operation's key\nhint: ob operation rename tasks.obi.json listTasks listAll\n",
+    "status": 3
+  },
+  {
+    "session": "J16",
+    "command": "binding show tasks.obi.json completeTask.http",
+    "stdout": "completeTask.http\n\nOperation    completeTask\nSource       httpApi (example.openapi@1)\nData         {\"target\":\"#/paths/~1tasks~1{id}~1done/post\"}\nIdempotent   true\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J16",
+    "command": "binding add tasks.obi.json acme.tasks.deleteTask.http --operation acme.tasks.deleteTask --source httpApi --data '{\"target\":\"#/paths/~1tasks~1{id}/delete\"}' --idempotent",
+    "stdout": "",
+    "stderr": "added binding acme.tasks.deleteTask.http\n",
+    "status": 0
+  },
+  {
+    "session": "J16",
+    "command": "operation remove tasks.obi.json deleteTask --cascade",
+    "stdout": "",
+    "stderr": "removed operation deleteTask; cascaded 1 binding: deleteTask.httpApi\n",
+    "status": 0
+  },
+  {
+    "session": "J23",
+    "command": "binding list tasks.obi.json --operation createTask",
+    "stdout": "KEY               OPERATION    SOURCE      KIND                IDEMPOTENT   PREFERENCE\ncreateTask.http   createTask   httpApi     example.openapi@1   false        10\ncreateTask.mcp    createTask   mcpServer   example.mcp@1       -            -\n",
+    "stderr": "",
+    "status": 0
+  },
+  {
+    "session": "J26",
+    "command": "dependency show tasks.obi.json assigneeNotifier",
+    "stdout": "assigneeNotifier\nTells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
+    "stderr": "hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier\n",
+    "status": 0
+  }
+]

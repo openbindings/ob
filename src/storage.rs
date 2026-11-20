@@ -1,9 +1,9 @@
-use super::{Error, Result};
+use crate::error::{Error, Result};
 use crate::obi;
 use same_file::Handle;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 use tempfile::Builder;
@@ -27,7 +27,7 @@ fn lock_current(path: &str) -> io::Result<Handle> {
     }
 }
 
-pub(super) fn read(path: &str, writing: bool) -> Result<(obi::Loaded, Option<Handle>)> {
+pub(crate) fn read(path: &str, writing: bool) -> Result<(obi::Loaded, Option<Handle>)> {
     if path == "-" || !writing {
         return Ok((obi::Reader::default().read(path)?, None));
     }
@@ -38,7 +38,7 @@ pub(super) fn read(path: &str, writing: bool) -> Result<(obi::Loaded, Option<Han
     Ok((loaded, Some(lock)))
 }
 
-pub(super) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
+pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
     if path == "-" {
         return write(path, bytes, false);
     }
@@ -78,12 +78,28 @@ fn exists(path: &str) -> Error {
 
 /// Finish a complete sibling file before publishing the new directory entry.
 /// persist_noclobber checks existence at publication, including racing creators.
-pub(super) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
+pub(crate) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     if path == "-" {
         io::stdout().lock().write_all(bytes)?;
         return Ok(());
     }
-    let dest = Path::new(path);
+    // Replace the contents of an existing document reached through a symlink.
+    // A new file, including force-creation over a dangling link, uses its named path.
+    let resolved = if replace && fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        match fs::canonicalize(path) {
+            Ok(target) => Some(target),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(Error::usage(format!(
+                    "cannot resolve {path}: {}",
+                    obi::reason(&e)
+                )));
+            }
+        }
+    } else {
+        None
+    };
+    let dest = resolved.as_deref().unwrap_or_else(|| Path::new(path));
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -117,7 +133,27 @@ pub(super) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     }
 }
 
-pub(super) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
+/// Publish a planned edit only if the bytes that were used to plan it are still current.
+pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
+    let file = lock_current(path)
+        .map_err(|e| Error::usage(format!("cannot read {path}: {}", obi::reason(&e))))?;
+    let mut current = Vec::new();
+    file.as_file()
+        .take(old.len() as u64 + 1)
+        .read_to_end(&mut current)?;
+    if current != old {
+        return Err(Error::refused(
+            "the document changed since it was read; retry the edit",
+        ));
+    }
+    write(path, new, true)
+}
+
+pub(crate) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
+    diff_to(&mut io::stdout().lock(), name, before, after)
+}
+
+pub(crate) fn diff_to(out: &mut impl Write, name: &str, before: &str, after: &str) -> Result<()> {
     // Millions of empty lines are admissible in 32 MiB of JSON. Switch to
     // a streamed replacement hunk before the diff's per-line indexes grow
     // much larger than the document itself.
@@ -125,7 +161,7 @@ pub(super) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
     let old = before.split_inclusive('\n').count();
     let new = after.split_inclusive('\n').count();
     if old + new > INDEXED_LINES {
-        let mut out = io::BufWriter::new(io::stdout().lock());
+        let mut out = io::BufWriter::new(out);
         writeln!(
             out,
             "--- {name}\n+++ {name}\n@@ -{} +{} @@",
@@ -144,11 +180,7 @@ pub(super) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
         return Ok(());
     }
     let diff = similar::TextDiff::from_lines(before, after);
-    write!(
-        io::stdout().lock(),
-        "{}",
-        diff.unified_diff().header(name, name)
-    )?;
+    write!(out, "{}", diff.unified_diff().header(name, name))?;
     Ok(())
 }
 

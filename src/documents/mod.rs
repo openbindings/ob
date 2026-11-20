@@ -3,52 +3,26 @@ mod canonical;
 mod edit;
 mod fmt;
 mod guard;
-mod http;
+
 mod layout;
 mod patch;
 mod show;
-mod storage;
+use crate::{
+    error::{Error, Result},
+    storage,
+};
 
 use crate::{
     command_id::CommandId,
     exit::Status,
     findings,
-    obi::{self, Loaded, Problem},
+    obi::{self, Loaded},
     text,
 };
 use clap::ArgMatches;
 use openbindings::{Document, Edit, Evidence, JsonKind, JsonValue};
 use std::io::{self, Write};
 
-type Result<T> = std::result::Result<T, Error>;
-
-enum Error {
-    Command(Status, String),
-    Output(io::Error),
-}
-impl Error {
-    fn usage(message: impl Into<String>) -> Self {
-        Self::Command(Status::Trouble, message.into())
-    }
-    fn refused(message: impl Into<String>) -> Self {
-        Self::Command(Status::Refused, message.into())
-    }
-}
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        Self::Output(e)
-    }
-}
-impl From<Problem> for Error {
-    fn from(p: Problem) -> Self {
-        let mut message = p.text();
-        for hint in p.hints {
-            message.push_str("\nhint: ");
-            message.push_str(&hint);
-        }
-        Self::Command(p.status, message)
-    }
-}
 fn finish(result: Result<Status>) -> io::Result<Status> {
     match result {
         Ok(status) => Ok(status),

@@ -8,6 +8,8 @@ use std::io::{self, Write};
 #[derive(Clone)]
 pub(crate) enum Json {
     Bool(bool),
+    /// An admitted exact JSON value, including author-supplied numeric tokens.
+    Exact(openbindings::JsonValue),
     Number(usize),
     String(String),
     Pointer(Pointer),
@@ -31,6 +33,7 @@ impl Json {
 
     fn render(&self, text: &mut String, depth: usize) {
         match self {
+            Self::Exact(value) => text.push_str(value.text()),
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
             Self::String(value) => text.push_str(&quoted(value)),
@@ -160,12 +163,37 @@ impl Documents {
 }
 
 /// Write a report followed by a newline.
-#[cfg(test)]
-fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
+pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
     let mut text = String::new();
     report.render(&mut text, 0);
     text.push('\n');
     out.write_all(text.as_bytes())
+}
+
+/// Stream the entry array of a list report. Render one entry at a time:
+/// many bindings can refer to a single source with a long kind string.
+pub(crate) fn write_list(
+    out: &mut impl Write,
+    name: &str,
+    entries: impl Iterator<Item = Json>,
+) -> io::Result<()> {
+    write!(out, "{{\n  \"formatVersion\": 1,\n  {}: [", quoted(name))?;
+    let mut first = true;
+    let mut buffer = String::new();
+    for entry in entries {
+        if !first {
+            out.write_all(b",")?;
+        }
+        first = false;
+        out.write_all(b"\n    ")?;
+        buffer.clear();
+        entry.render(&mut buffer, 2);
+        out.write_all(buffer.as_bytes())?;
+    }
+    if !first {
+        out.write_all(b"\n  ")?;
+    }
+    out.write_all(b"]\n}\n")
 }
 
 /// A JSON string token: the form ob also uses to quote a name or value from a

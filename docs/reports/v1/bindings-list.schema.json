@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "bindings": {
+      "oneOf": [
+        {
+          "$ref": "parts-common.schema.json#/$defs/unreadableMap"
+        },
+        {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "parts-common.schema.json#/$defs/unreadableEntry"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "idempotent": {
+                    "type": "boolean"
+                  },
+                  "preference": {
+                    "type": "integer"
+                  },
+                  "deprecated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "key",
+                  "operation",
+                  "source"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "formatVersion",
+    "bindings"
+  ],
+  "additionalProperties": false
+}

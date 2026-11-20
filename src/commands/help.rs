@@ -612,13 +612,13 @@ Exit status:
 
 Usage: ob operation <command> [options]
 
-An operation is a named, protocol-independent capability contract under a
-key in operations: what a service can do, with an optional input contract
-and output contract that govern each value crossing its boundary (§3,
-§5.1). Its key and its aliases are its identifiers, and a name identifies
-the operation when it equals one of them (§5.1). Bindings declare
-realizations of an operation (§5.3), and dependencies name points where
-the described component consumes one (§5.5).
+An operation is a named, protocol-independent capability under a key in
+operations: what a service can do, with optional input and output
+schemas that govern the values a caller sends it and receives from it
+(§3, §5.1). Its key and its aliases are its identifiers, and a name
+identifies the operation when it equals one of them (§5.1). Bindings
+declare realizations of an operation (§5.3), and dependencies name
+points where the software described consumes one (§5.4).
 
 Commands:
   list      List operations, and how each is realized and consumed
@@ -638,7 +638,7 @@ Run 'ob operation <command> --help' for details.
 Usage: ob operation list [options] <obi>
 
 List each operation in document order: its key, its aliases, whether it
-states an input contract and an output contract, the bindings that declare
+states an input schema and an output schema, the bindings that declare
 realizations of it, the dependencies that consume it, and whether it is
 deprecated.
 
@@ -653,8 +653,9 @@ Examples:
 
 Exit status:
   0    listed
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, or <obi> cannot be read or fetched
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL
+       that is not found included)
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -665,9 +666,9 @@ Exit status:
 Usage: ob operation show [options] <obi> <name>
 
 Show the operation that <name> identifies, by its key or any of its
-aliases (§5.1): its description, identifiers, input and output
-contracts, examples, bindings and dependencies. --example shows one of
-its examples alone.
+aliases (§5.1): its description, identifiers, input and output schemas,
+examples, bindings and dependencies. --example shows one of its examples
+alone.
 
 Options:
       --example <key>      Show only this example of the operation
@@ -684,10 +685,10 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, <name>
-       identifies no operation, or the operation has no example under
-       the --example key
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), <name> identifies no operation, or
+       the operation has no example under the --example key
   3    refused: <name> identifies two operations (OBI-05), the document
        declares a version outside the 0.2 line
   See 'ob help exit-codes'.
@@ -696,9 +697,9 @@ Exit status:
         "ob operation rename" => Some(
             r####"Change an operation's key and every reference to it
 
-Usage: ob operation rename [options] <obi> <name> <new-name>
+Usage: ob operation rename [options] <obi> <key> <new-key>
 
-Change the key of the operation <name> to <new-name>, and update every
+Change the key of the operation <key> to <new-key>, and update every
 reference to it in the document: the operation field of each binding
 and dependency that names it, and each same-document reference in the
 document resource that points into the operation, however it is
@@ -723,12 +724,12 @@ Examples:
   ob operation rename - listTasks findTasks < tasks.obi.json > next.obi.json
 
 Exit status:
-  0    renamed, or no change (<new-name> is already its key)
+  0    renamed, or no change (<new-key> is already its key)
   2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -; <obi> is a URL or cannot be read; or <name>
+       <obi> is -; <obi> is a URL or cannot be read; or <key>
        identifies no operation
-  3    refused: <name> is an alias or identifies two operations,
-       <new-name> is taken or breaks the name grammar, the result would
+  3    refused: <key> is an alias or identifies two operations,
+       <new-key> is taken or breaks the name grammar, the result would
        break another rule, or the document declares a version outside the
        0.2 line; nothing was written
   See 'ob help exit-codes'.
@@ -737,9 +738,9 @@ Exit status:
         "ob operation remove" => Some(
             r####"Remove an operation
 
-Usage: ob operation remove [options] <obi> <name>
+Usage: ob operation remove [options] <obi> <key>
 
-Remove the operation <name>, with its aliases and examples. Its names
+Remove the operation <key>, with its aliases and examples. Its names
 stop identifying anything, and any correspondence it claimed through them
 goes with it.
 
@@ -761,9 +762,9 @@ Examples:
 Exit status:
   0    removed
   2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -; <obi> is a URL or cannot be read; or <name>
+       <obi> is -; <obi> is a URL or cannot be read; or <key>
        identifies no operation
-  3    refused: <name> is an alias or identifies two operations, bindings
+  3    refused: <key> is an alias or identifies two operations, bindings
        or dependencies name it and --cascade was not given, a reference
        points into it or to an $id declared in it, the result would break
        another rule, or the document declares a version outside the 0.2
@@ -781,11 +782,11 @@ key in bindings (§3, §5.3). It names the operation and the source by their
 keys (OBI-06, OBI-07). Where a binding names its operation by an alias,
 ob validate gives a hint with the key, and in a document that meets
 OBI-06, an edit that makes that change is refused with the same hint. Its
-data is read under the source's kind, which decides what the data holds,
-such as which target realizes the operation and how values are adapted
-between the operation's contracts and that target (§5.3, §6). Its
-idempotent field is an author claim, and its preference and deprecated
-fields are author signals (§5.3).
+data is read under the source's kind, which defines what the data holds:
+a pointer into an API description, a method name, an adaptation of
+values, or nothing, where the source alone identifies the realization
+(§5.3, §6). Its idempotent field is an author claim, and its preference
+and deprecated fields are author signals (§5.3).
 
 Commands:
   list    List bindings, with their operation, source and kind
@@ -821,9 +822,10 @@ Examples:
 
 Exit status:
   0    listed
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, or the
-       --operation name identifies no operation
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), or the --operation name identifies
+       no operation
   3    refused: the --operation name identifies two operations (OBI-05),
        or the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
@@ -849,9 +851,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, or no
-       binding has the key <key>
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), or no binding has the key <key>
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -859,17 +861,21 @@ Exit status:
         "ob binding add" => Some(
             r####"Add a binding, as its source's kind describes it
 
-Usage: ob binding add [options] --operation <name> --source <key> <obi> <key>
+Usage: ob binding add [options] --operation <name> --source <key>
+                      <obi> <key>
 
 Add a binding under <key> that realizes the operation --operation names
 through the source --source names, with data in the form the source's
 kind describes. ob asks the Kind Descriptor for the kind's binding-data
 schema (what ob kind describe shows) and fills it: from --data, or at a
-terminal from what you enter for the schema's members. The data is what the
-kind reads to carry out the operation: which target, and any adaptation
-between the operation's contracts and that target, as the kind defines.
-ob records it as given; the claim that the target realizes the operation
-is yours, as for any binding (§5.3).
+terminal from what you enter for the schema's members. The data is what
+the kind reads to carry out the operation: which target, and any
+adaptation between the operation's input and output schemas and that
+target, as the kind defines. ob records it as given; the claim that the
+declared realization carries out the operation is yours, as for any
+binding (§5.3). A kind whose bindings carry no data has no binding-data
+schema: the binding is written without data, and --data is a usage
+error for it; --data null is the JSON value null.
 
 Options:
       --operation <name>       The operation it realizes, by key or alias
@@ -909,9 +915,10 @@ Examples:
 Exit status:
   0    added, or an identical binding was already under <key>
   2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -, no --data without a terminal, or data the kind's
-       schema does not accept; <obi> is a URL or cannot be read;
-       --operation identifies no operation; or --source names no source
+       <obi> is -, no --data without a terminal, --data for a kind whose
+       bindings carry none, or data the kind's schema does not accept;
+       <obi> is a URL or cannot be read; --operation identifies no
+       operation; or --source names no source
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different binding, the result would break a rule,
        or the document declares a version outside the 0.2 line; nothing
@@ -924,12 +931,12 @@ Exit status:
 
 Usage: ob dependency <command> [options]
 
-A dependency is a named point where the described component consumes a
-realization of an operation, under a key in dependencies; the key
-identifies the consumption point (§3, §5.5). It names the operation by its
-key (OBI-08), and may limit the kinds acceptable there with kinds, an
-any-of constraint. It names no realization to serve it, not even one of
-the document's own bindings (§5.5). Where a dependency names its
+A dependency is a named point where the software the document describes
+consumes a realization of an operation, under a key in dependencies; the
+key identifies the consumption point (§3, §5.4). It names the operation
+by its key (OBI-08), and may limit the kinds acceptable there with
+kinds, an any-of constraint. It names no realization to serve it, not
+even one of the document's own bindings (§5.4). Where a dependency names its
 operation by an alias, ob validate gives a hint with the key, and in a
 document that meets OBI-08, an edit that makes that change is refused
 with the same hint.
@@ -962,8 +969,9 @@ Examples:
 
 Exit status:
   0    listed
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, or <obi> cannot be read or fetched
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL
+       that is not found included)
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -988,9 +996,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, or no
-       dependency has the key <key>
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), or no dependency has the key <key>
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,

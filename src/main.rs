@@ -1,10 +1,15 @@
 mod command_id;
 mod commands;
+mod document_url;
 mod documents;
+mod error;
 mod exit;
 mod findings;
 mod json;
+mod kinds;
 mod obi;
+mod parts;
+mod storage;
 mod syntax;
 mod text;
 mod validate;
@@ -233,6 +238,9 @@ fn run() -> io::Result<u8> {
     }
     if id == CommandId::Validate {
         return validate::run(leaf);
+    }
+    if parts::handles(id) {
+        return parts::run(id, leaf);
     }
     writeln!(
         io::stderr(),

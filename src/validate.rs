@@ -341,7 +341,7 @@ fn evidence(status: Evidence) -> &'static str {
     }
 }
 
-fn location(place: &Place) -> Json {
+pub(crate) fn location(place: &Place) -> Json {
     let mut members = Vec::new();
     if let Some(pointer) = &place.pointer {
         members.push(("pointer", Json::Pointer(pointer.clone())));
@@ -444,7 +444,7 @@ fn require_conformant(
 }
 
 /// An operation named by key or alias (spine, R4).
-fn operation(
+pub(crate) fn operation(
     document: &ConformantDocument,
     name: &str,
     argument: &str,
@@ -495,7 +495,7 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
 }
 
 /// Levenshtein distance in characters.
-fn distance(a: &str, b: &str) -> usize {
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     // Equal leading and trailing characters cannot affect the distance.
     fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
         a.zip(b)

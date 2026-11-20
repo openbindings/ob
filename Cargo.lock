@@ -1054,7 +1054,11 @@ dependencies = [
  "clap_complete",
  "openbindings",
  "openbindings-http-discovery",
+ "openbindings-invocation",
  "openbindings-json-schema-evaluator",
+ "openbindings-kind-description",
+ "openbindings-source-pull",
+ "percent-encoding",
  "reqwest",
  "same-file",
  "serde_json",
@@ -1062,6 +1066,14 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "openbindings-context"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
 ]
 
 [[package]]
@@ -1113,6 +1125,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "openbindings-invocation"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "futures-core",
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openbindings-json-schema-evaluator"
 version = "0.2.0-alpha.1"
 source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
@@ -1126,6 +1151,27 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "openbindings-kind-description"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+]
+
+[[package]]
+name = "openbindings-source-pull"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+ "openbindings-internal-json",
 ]
 
 [[package]]
