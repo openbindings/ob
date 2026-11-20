@@ -113,12 +113,12 @@ fn unreadable(parts: &Parts<'_>, key: Option<&str>, value: JsonRef<'_>) -> Json 
     }
     fields.extend([
         ("unreadable", Json::Bool(true)),
-        ("location", location(&parts.loaded.text, value)),
+        ("location", crate::validate::location(&parts.place(value))),
     ]);
     Json::Object(fields)
 }
 pub(super) fn unreadable_text(parts: &Parts<'_>, value: JsonRef<'_>) -> String {
-    let at = Place::new(&parts.loaded.text, &value.location());
+    let at = parts.place(value);
     format!(
         "unreadable at {}:{}:{} ({})",
         text::visible(&parts.loaded.name),

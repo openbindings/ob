@@ -135,7 +135,7 @@ impl Entry<'_, '_> {
     fn unreadable(&self, name: &str) -> Option<String> {
         let value = self.v.get(name)?;
         self.parts
-            .malformed(self.map, self.key, name)
+            .malformed(self.map, self.key, &[name])
             .then(|| list::unreadable_text(self.parts, value))
     }
     /// The field as `shown` prints it, or where it is unreadable.
@@ -201,12 +201,9 @@ fn example_rows(v: JsonRef<'_>, lower: bool) -> Vec<Vec<String>> {
         })
         .collect()
 }
-fn example_path(operation: &str, example: &str) -> String {
-    path(&path(&path("/operations", operation), "examples"), example)
-}
 fn example_unreadable(parts: &Parts<'_>, operation: &str, example: &str, e: JsonRef<'_>) -> bool {
     e.kind() != openbindings::JsonKind::Object
-        || parts.malformed_at(&example_path(operation, example))
+        || parts.malformed("operations", operation, &["examples", example])
 }
 fn example_description(
     parts: &Parts<'_>,
@@ -214,10 +211,13 @@ fn example_description(
     example: &str,
     e: JsonRef<'_>,
 ) -> Option<String> {
-    let at = path(&example_path(operation, example), "description");
     let value = e.get("description")?;
     parts
-        .malformed_at(&at)
+        .malformed(
+            "operations",
+            operation,
+            &["examples", example, "description"],
+        )
         .then(|| list::unreadable_text(parts, value))
 }
 fn op_lines(out: &mut String, label: &str, lines: &[String]) {

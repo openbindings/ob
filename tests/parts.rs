@@ -1111,3 +1111,67 @@ fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
     let deps = report(&w.input(&["dependency", "list", "-", "-F", "json"], d));
     assert_eq!(deps["dependencies"][0]["unreadable"], true);
 }
+
+// With findings past the SDK's retention (4096), every row of a list used to
+// re-validate a stub document, twice in text mode: 46 s against 0.23 s for
+// ob validate on a 3 MB draft.
+#[test]
+fn list_on_a_draft_with_truncated_findings_costs_about_what_validate_costs() {
+    let w = Work::new();
+    let mut bindings = Vec::new();
+    for i in 0..10000 {
+        bindings.push(format!(
+            r#""b{i}": {{"operation": "a", "source": "s", "preference": "x"}}"#
+        ));
+        bindings.push(format!(r#""g{i}": {{"operation": "a", "source": "s"}}"#));
+    }
+    w.write(
+        "big.obi.json",
+        &format!(
+            r#"{{"openbindings": "0.2.0", "operations": {{"a": {{}}}}, "sources": {{"s": {{"kind": "k@1"}}}}, "bindings": {{{}}}}}"#,
+            bindings.join(", ")
+        ),
+    );
+    let start = std::time::Instant::now();
+    let v = w.run(&["validate", "big.obi.json"]);
+    let validate = start.elapsed();
+    status(&v, 1);
+    let start = std::time::Instant::now();
+    let l = w.run(&["binding", "list", "big.obi.json"]);
+    let list = start.elapsed();
+    status(&l, 0);
+    assert!(
+        list < validate * 5,
+        "binding list took {list:?}; validate took {validate:?}"
+    );
+    // The rows past the retained findings are judged as surely as the first.
+    let rows: Vec<_> = stdout(&l).lines().skip(1).collect();
+    assert_eq!(rows.len(), 20000);
+    assert!(rows[19998].starts_with("b9999") && rows[19998].contains("unreadable at"));
+    assert!(rows[19999].starts_with("g9999") && !rows[19999].contains("unreadable"));
+}
+
+// Past even the SDK's allowance for finding pointers, an entry is asked
+// about alone, and still only its bad field is unreadable.
+#[test]
+fn fields_past_every_retained_finding_are_still_judged_one_by_one() {
+    let w = Work::new();
+    let key = "k".repeat(70_000);
+    let examples: Vec<_> = (0..130)
+        .map(|i| format!(r#""e{i}": {{"input": {i}, "zz": 1}}"#))
+        .chain([r#""z": {"description": 3, "input": 0}"#.to_owned()])
+        .collect();
+    w.write(
+        "long.obi.json",
+        &format!(
+            r#"{{"openbindings": "0.2.0", "operations": {{"{key}": {{"examples": {{{}}}}}}}}}"#,
+            examples.join(", ")
+        ),
+    );
+    let out = w.run(&["operation", "show", "long.obi.json", &key]);
+    status(&out, 0);
+    let text = stdout(&out);
+    assert!(text.contains("\n                  e129\n                    input   129\n"));
+    assert!(text.contains(&format!("/operations/{key}/examples/z/description)\n")));
+    assert_eq!(text.matches("unreadable").count(), 1);
+}
