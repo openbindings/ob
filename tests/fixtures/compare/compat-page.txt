@@ -1,0 +1,187 @@
+Check a document against a shared contract
+
+Usage: ob compat [options] <obi> <shared-contract>
+
+Check <obi> against a shared contract: for each operation of the shared
+contract, which of <obi>'s operations its published names identify, and
+whether their input and output schemas are compatible under the Schema
+Comparison Profile OB-2020-12. With --dependency, check instead whether
+<obi> can serve a dependency that <shared-contract> declares.
+
+A shared contract is a published set of operations offered for adoption,
+such as another OBI. Its operations' keys and aliases are published
+names. An operation that carries a published name, as its key or as an
+alias, claims correspondence with the operation that name identifies.
+
+For each operation of the shared contract, ob compat reports:
+
+  - which of <obi>'s operations its published names (its key and its
+    aliases) identify, and whether by key or by alias; when they identify
+    more than one, each is checked and listed;
+  - whether the two operations' input and output schemas are compatible
+    under the Schema Comparison Profile OB-2020-12, checked the way <obi>
+    uses its operation:
+
+    realized   it has bindings: it must accept every input the shared
+               contract allows, and return only outputs it allows
+    consumed   a dependency names it: it must send only inputs the
+               shared contract accepts, and take every output it allows
+
+An operation with both bindings and dependencies is checked both ways.
+One with neither is checked as --check-as says: realized, consumed, or
+both (the default). Where either operation states no schema for a side,
+that side is not compared. Operations of <obi> that carry no
+published name of the shared contract are not part of the check.
+--operation limits the check to the shared contract's operations it
+names.
+
+An operation of the shared contract that no operation of <obi> carries is
+missing, and counts as incompatible. For each one, when <obi> is a path,
+ob prints the two ways to claim it as hints: copy the shared contract's
+operation in without its bindings, or give one of your operations its
+published name as an alias.
+
+  ob merge <obi> <shared-contract> --operation <name> --no-bindings
+  ob merge <obi> <shared-contract> --operation <name> --onto <operation>
+
+With -F json, the missing operation's entry carries the same two
+commands as its remedies, each in two forms: command, the display
+string, quoted for the shell, and argv, an array of its arguments, ob
+first, in which each placeholder, such as <operation>, is its own
+element, so a program can fill one in without re-quoting.
+
+The result is compatible, incompatible, or indeterminate, combined as the
+profile combines its outcomes: any incompatibility, a missing operation
+included, makes the result incompatible; otherwise any comparison that
+is indeterminate, or that errored, makes it indeterminate; otherwise it
+is compatible. An operation checked on several sides combines them the
+same way. The exit status follows the result, so a definite
+incompatibility beside an indeterminate comparison exits 1, and the
+report still lists each operation's verdict and each side's result.
+
+A keyword outside the profile, such as pattern or not, at a position
+where the two schemas are not identical makes a comparison indeterminate
+(identical positions are compatible, whatever keywords they use). What
+the profile treats as an error rather than a verdict (a reference cycle,
+an external schema, which ob never fetches, or an allOf no value can
+satisfy) ob reports as an error, apart from indeterminate, naming the
+cause; the operation's verdict is error, it gives no verdict unless
+something is incompatible, and it counts as indeterminate does in the
+result and the exit status.
+
+For each incompatibility the profile gives a reason, prefixed by the
+keyword that decided it and, for a nested failure, the path to it, such
+as:
+
+  required: candidate requires "extra" but target does not
+
+With -F json, an issue's detail carries that reason verbatim, its prefix
+and path included; the text output may say it in plain words.
+
+Any OBI can serve as the shared contract. To check whether a new version
+of a document breaks the callers of the old one, compare the new against
+the old: ob compat new.obi.json old.obi.json. An operation renamed with
+its old key kept as an alias still corresponds.
+
+--dependency checks a candidate for a dependency. <shared-contract> is
+then the document that declares the dependency, and <obi> is the
+candidate, such as the OBI of a service that might serve it:
+
+  ob compat <candidate> <document> --dependency <key>
+
+ob reads the dependency <key> from <shared-contract>: the operation it
+consumes, and its kinds. It checks that operation as --operation would,
+but always as realized, since the candidate's bindings would carry the
+calls. For each operation of <obi> that a published name (key or alias)
+of the dependency's operation identifies, it lists that operation's
+bindings, each with its source's kind, and marks each binding that meets
+the dependency's kinds: its source's kind is the same string as one of
+the kinds listed (spec §5.4, §6). A dependency without kinds accepts
+every kind.
+
+Each such operation is judged on its own. It serves when it has a
+binding that meets the kinds and its comparison is compatible. It cannot
+serve when no binding meets the kinds, whatever the comparison, or when
+the comparison is incompatible, as it is when any side is, even beside
+an indeterminate one. Otherwise, with a binding that meets the
+kinds beside an indeterminate comparison, it gives no verdict. A
+dependency needs one realization, so the answer is yes (exit 0) when
+some operation serves; no verdict (exit 4) when none serves and some
+gives no verdict; and no (exit 1) otherwise, including when the names
+identify no operation. This is a different question from a whole shared
+contract, whose summary follows the profile.
+
+With -F json, the report adds dependency (its key, its operation, its
+kinds when stated, and answer: serves, cannot-serve or no-verdict, which
+decides the exit status), and each identified operation's entry adds
+serving (the same three values) and its bindings (key, source, kind,
+meetsKinds). The top-level verdict stays the profile's summary of the
+comparisons made, which is not the dependency's answer: scripts read
+dependency.answer. ob prints no merge hints here, and the report carries
+no remedies: they would edit the candidate's document.
+
+The check reads only the two documents. Whether this ob can invoke such
+a binding is a question for ob kind list, and nothing records the
+wiring: a dependency names no realization (spec §5.4). --dependency does
+not combine with --operation or --check-as.
+
+Both documents must conform: see 'ob help documents'. Each argument is a
+path, -, or a URL; at most one may be -. -q prints nothing and answers
+through the exit status alone.
+
+Arguments:
+  <obi>                The document to check: a path, -, or a URL; with
+                       --dependency, the candidate
+  <shared-contract>    The shared contract: a path, -, or a URL; with
+                       --dependency, the document that declares it
+
+Options:
+      --operation <name>   Check only this operation of the shared
+                           contract, by key or alias (repeatable)
+      --check-as <how>     Check an operation with neither bindings nor
+                           dependencies as realized, consumed, or both
+                           [default: both]
+      --dependency <key>   Check <obi> as a candidate for this dependency
+                           of <shared-contract>
+  -q, --quiet              Print nothing; answer through the exit status
+  -F, --format <format>    Output format: text or json [default: text]
+  -h, --help               Print help (see a summary with '-h')
+
+Examples:
+  # Which of Acme's task operations does tasks.obi.json correspond to?
+  ob compat tasks.obi.json acme-tasks.obi.json
+
+  # The same against a published shared contract, in a script
+  ob compat tasks.obi.json https://acme.example.com/tasks.obi.json -q
+
+  # Does the next version break callers of this one?
+  ob compat tasks-next.obi.json tasks.obi.json
+
+  # A new version of an unbound shared contract, checked as realized
+  ob compat acme-tasks-v3.obi.json acme-tasks.obi.json --check-as realized
+
+  # The service's published document, as a JSON report
+  ob compat https://api.example.com acme-tasks.obi.json -F json
+
+  # Can the notification service serve the assigneeNotifier dependency?
+  ob compat https://notify.example.com tasks.obi.json \
+    --dependency assigneeNotifier
+
+Exit status:
+  0    compatible; with --dependency, some operation of <obi> serves
+       the dependency: it corresponds, is compatible, and has a binding
+       that meets the dependency's kinds
+  1    incompatible, a missing operation included, even when another
+       comparison is indeterminate or errored; with --dependency, no
+       operation serves and none gives no verdict; or no OBI is
+       published at an origin given
+  2    bad arguments, such as --dependency with --operation or
+       --check-as; a name, file or URL that does not exist, such as a
+       dependency key <shared-contract> does not have; input ob cannot
+       read; a network failure
+  3    refused: a document is non-conformant or declares a version
+       outside the 0.2 line
+  4    indeterminate, a comparison that errored included, and nothing is
+       incompatible or missing; with --dependency, no operation serves and
+       some gives no verdict; or a document's conformance is undetermined
+  See 'ob help exit-codes'.

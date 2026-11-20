@@ -127,9 +127,8 @@ pub(crate) const TOPIC_EXIT_CODES: &str = r####"Exit status
 Scripts written for diff or grep read ob the same way: 0 yes, 1 no, 2
 trouble. Statuses 3 and 4 separate a refusal and a check with no verdict
 from both. Where a check gives some answers and some no verdict, a
-definite no wins, except in ob compat, which follows its comparison
-profile and warns when that hides a definite no. Each command's help
-lists the statuses it uses."####;
+definite no wins; ob compat's comparison profile ranks its outcomes the
+same way. Each command's help lists the statuses it uses."####;
 pub(crate) const TOPIC_OUTPUT: &str = r####"Output
 
 Results go to standard output; error:, warning: and hint: lines go to
@@ -362,9 +361,9 @@ Exit status:
   0    done; with --exit-code, the documents do not differ, other than
        in changes reported as reordered
   1    with --exit-code, the documents differ in a change that is not
-       reordered; or no OBI is published at a URL given
-  2    bad arguments, a file that does not exist, input ob cannot read, or
-       a network failure
+       reordered; or no OBI is published at an origin given
+  2    bad arguments, a file or URL that does not exist, input ob cannot
+       read, or a network failure
   3    refused: a document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -376,9 +375,9 @@ Usage: ob compat [options] <obi> <shared-contract>
 
 Check <obi> against a shared contract: for each operation of the shared
 contract, which of <obi>'s operations its published names identify, and
-whether their value contracts are compatible under the Schema Comparison
-Profile OB-2020-12. With --dependency, check instead whether <obi> can
-serve a dependency that <shared-contract> declares.
+whether their input and output schemas are compatible under the Schema
+Comparison Profile OB-2020-12. With --dependency, check instead whether
+<obi> can serve a dependency that <shared-contract> declares.
 
 Options:
       --operation <name>   Check only this operation of the shared
@@ -416,19 +415,19 @@ Exit status:
   0    compatible; with --dependency, some operation of <obi> serves
        the dependency: it corresponds, is compatible, and has a binding
        that meets the dependency's kinds
-  1    incompatible, a missing operation included; with --dependency,
-       no operation serves and none gives no verdict; or no OBI is
-       published at a URL given
+  1    incompatible, a missing operation included, even when another
+       comparison is indeterminate or errored; with --dependency, no
+       operation serves and none gives no verdict; or no OBI is
+       published at an origin given
   2    bad arguments, such as --dependency with --operation or
-       --check-as; a name or file that does not exist, such as a
+       --check-as; a name, file or URL that does not exist, such as a
        dependency key <shared-contract> does not have; input ob cannot
        read; a network failure
   3    refused: a document is non-conformant or declares a version
        outside the 0.2 line
-  4    indeterminate, even when an operation is also incompatible or
-       missing, which a warning names; with --dependency, no operation
-       serves and some gives no verdict; or a document's conformance is
-       undetermined
+  4    indeterminate, a comparison that errored included, and nothing is
+       incompatible or missing; with --dependency, no operation serves and
+       some gives no verdict; or a document's conformance is undetermined
   See 'ob help exit-codes'.
 "####,
         ),
@@ -438,15 +437,15 @@ Exit status:
 Usage: ob merge [options] <obi> <from>
 
 Copy operations from <from> into <obi> with the schemas, bindings and
-sources they need: every named schema their value contracts reach
+sources they need: every named schema their input and output schemas reach
 through references, transitively; their bindings; and the sources those
 bindings go through. Dependencies are not copied: each is a consumption
-point of <from>'s own described component. Each operation keeps its key
-and aliases, so an operation copied from a shared contract carries its
-published names, and so claims correspondence with the operation they
-identify there. --operation limits the merge to the operations it names,
-by key or alias in <from>. --no-bindings copies operations and their
-schemas without bindings or sources.
+point of the software <from> describes. Each operation keeps its key and
+aliases, so an operation copied from a shared contract carries its published
+names, and so claims correspondence with the operation they identify there.
+--operation limits the merge to the operations it names, by key or alias in
+<from>. --no-bindings copies operations and their schemas without bindings
+or sources.
 
 Options:
       --operation <name>   Merge only this operation of <from>, named by
@@ -461,7 +460,7 @@ Options:
                            has
       --theirs             Where the documents conflict, take what
                            <from> has
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
   -F, --format <format>    Output format: text, or json for a report
                            holding the patch that would apply (with
                            --dry-run) or that was applied [default: text]
@@ -492,22 +491,23 @@ Examples:
 
 Exit status:
   0    merged, or "no change"
-  1    no OBI is published at the URL given as <from>
+  1    no OBI is published at the origin given as <from>
   2    bad arguments, such as a URL as <obi>, --ours with --theirs,
        --onto without exactly one --operation, or -F json without
-       --dry-run when <obi> is -; a name or file that does not exist;
-       input ob cannot read; a network failure
-  3    refused: a conflict without --ours or --theirs; an incoming
-       operation whose identifiers identify more than one operation of
-       <obi>; a copied operation's reference that reaches into an
-       operation, or a named schema, that the result keeps from <obi>,
-       where <obi> holds no identical schema; --theirs replacing a named
-       schema that operations outside the merge use; --onto with
-       contracts established as incompatible (a hint gives the ob patch
-       command that adds the alias), or with a name that already
-       identifies another operation; a result that would violate a rule;
-       a document that is non-conformant or whose conformance is
-       undetermined; a version outside the 0.2 line
+       --dry-run when <obi> is -; a name, file or URL that does not
+       exist; input ob cannot read; a network failure
+  3    refused: a conflict without --ours or --theirs; a source key both
+       documents hold with different data; an incoming operation whose
+       identifiers identify more than one operation of <obi>; a copied
+       operation's reference that reaches into an operation, or a named
+       schema, that the result keeps from <obi>, where <obi> holds no
+       identical schema; --theirs replacing a named schema that
+       operations outside the merge use; --onto with schemas established
+       as incompatible (a hint gives the ob patch command that adds the
+       alias), or with a name that already identifies another operation;
+       a result that would violate a rule; a document that is
+       non-conformant or whose conformance is undetermined; a version
+       outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
         ),

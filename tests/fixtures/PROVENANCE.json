@@ -36,6 +36,30 @@
       "pageSha256": "dd35ebac30efbbb6cfc2748b60d9e2ec35a95477a5de722c5a274946eb66d8a0",
       "adopted": "2026-11-20",
       "note": "Owner's operation authoring ruling"
+    },
+    "ob diff": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "d45ce228251ace1e969794a9b0176b5a80dfee8814af00834842d5b625679aba",
+      "adopted": "2026-11-20",
+      "copy": "tests/fixtures/compare/diff-page.txt",
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
+    },
+    "ob compat": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "cd013e6813a6ec96c8615d29b6d82401eed9ed31f24534096b39c862c68de3c6",
+      "adopted": "2026-11-20",
+      "copy": "tests/fixtures/compare/compat-page.txt",
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
+    },
+    "ob merge": {
+      "source": "help/documents.md",
+      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
+      "pageSha256": "f0578f22a84c5b417849e0910947fbb03f5848805168f95b230026a2017a4193",
+      "adopted": "2026-11-20",
+      "copy": "tests/fixtures/compare/merge-page.txt",
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
     }
   }
 }

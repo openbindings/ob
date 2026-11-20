@@ -478,6 +478,48 @@ fn syntax_selection_help_and_remedy_quoting() {
     ));
     assert!(r["operations"][0].get("remedies").is_none());
 }
+/// The cut -h prints: usage, first paragraph, options, examples, exit status.
+fn summary_cut(page: &str) -> String {
+    let lines: Vec<_> = page.lines().collect();
+    let first = 4 + lines[4..].iter().position(|l| l.is_empty()).unwrap();
+    let mut cut = lines[..first].join("\n");
+    for heading in ["Options:", "Examples:", "Exit status:"] {
+        let start = lines.iter().position(|l| *l == heading).unwrap();
+        let end = lines[start + 1..]
+            .iter()
+            .position(|l| l.ends_with(':') && !l.starts_with(' '))
+            .map_or(lines.len(), |n| start + 1 + n);
+        cut.push_str("\n\n");
+        cut.push_str(lines[start..end].join("\n").trim_end());
+    }
+    cut + "\n"
+}
+/// The pages are the draft's (help/documents.md, PROVENANCE.json): compat
+/// exits 1 when an incompatibility sits beside an indeterminate comparison
+/// (choice 35), and merge describes the both-ways binding rule and
+/// bindingsSkipped, in R12's words.
+#[test]
+fn help_prints_the_drafted_pages() {
+    let f = Files::new();
+    for (cmd, page) in [
+        ("diff", include_str!("fixtures/compare/diff-page.txt")),
+        ("compat", include_str!("fixtures/compare/compat-page.txt")),
+        ("merge", include_str!("fixtures/compare/merge-page.txt")),
+    ] {
+        assert_eq!(stdout(&f.run(&[cmd, "--help"], 0)), page, "{cmd} --help");
+        assert_eq!(
+            stdout(&f.run(&[cmd, "-h"], 0)),
+            summary_cut(page),
+            "{cmd} -h"
+        );
+        for retired in ["value contract", "described component", "exits 4, not 1"] {
+            assert!(!page.contains(retired), "{cmd}: {retired}");
+        }
+    }
+    assert!(include_str!("fixtures/compare/merge-page.txt").contains("bindingsSkipped"));
+    let topic = f.run(&["help", "exit-codes"], 0);
+    assert!(!stdout(&topic).contains("warns when that hides a definite no"));
+}
 #[test]
 fn sdk_roles_skipped_slots_errors_and_dominance() {
     let f = Files::new();
