@@ -130,8 +130,9 @@ pub(super) fn unreadable_text(parts: &Parts<'_>, value: JsonRef<'_>) -> String {
     unreadable_at(parts, &parts.place(value))
 }
 fn unreadable_at(parts: &Parts<'_>, at: &Place) -> String {
+    // The draft's form (J5), as show, source and schema commands print it.
     format!(
-        "unreadable at {}:{}:{} ({})",
+        "unreadable: {}:{}:{} (at {})",
         text::visible(&parts.loaded.name),
         at.line,
         at.column,

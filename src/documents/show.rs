@@ -348,7 +348,8 @@ fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a,
 }
 fn table(out: &mut impl Write, rows: &[Vec<String>]) -> io::Result<()> {
     if rows.is_empty() {
-        return writeln!(out, "  (none)");
+        // An empty list in a show view is none (STYLE S9).
+        return writeln!(out, "  none");
     }
     let widths = crate::output::widths(rows.iter().map(Vec::as_slice));
     for row in rows {

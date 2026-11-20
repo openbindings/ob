@@ -245,7 +245,7 @@ fn reads_drafts_with_one_warning_and_locates_unreadable_parts() {
     }
     let out = w.input(&["operation", "show", "-", "bad"], d);
     status(&out, 0);
-    assert!(stdout(&out).contains("unreadable at"));
+    assert!(stdout(&out).contains("unreadable: <stdin>:"));
     let bad = w.input(&["binding","list","-","-F","json"],r#"{"openbindings":"0.2.0","operations":{},"bindings":{"b":{"operation":"x","source":"missing"}}}"#);
     assert_eq!(
         report(&bad)["bindings"],
@@ -1082,22 +1082,22 @@ fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
     status(&show, 0);
     assert_eq!(
         stdout(&show),
-        "a\nunreadable at <stdin>:1:58 (/operations/a/description)\n\nAliases           none\nDeprecated        unreadable at <stdin>:1:73 (/operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable at <stdin>:1:133 (/operations/a/examples/f/description)\n                    output   2\n                  g   unreadable at <stdin>:1:151 (/operations/a/examples/g)\nBindings          none\nDependencies      none\n"
+        "a\nunreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
     );
     let example = w.input(&["operation", "show", "-", "a", "--example", "g"], d);
     assert_eq!(
         stdout(&example),
-        "a, example g   unreadable at <stdin>:1:151 (/operations/a/examples/g)\n"
+        "a, example g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\n"
     );
     let binding = w.input(&["binding", "show", "-", "b1"], d);
     assert_eq!(
         stdout(&binding),
-        "b1\n\nOperation    b\nSource       s (k@1)\nData         {\"k\":1}\nIdempotent   unreadable at <stdin>:1:232 (/bindings/b1/idempotent)\n"
+        "b1\n\nOperation    b\nSource       s (k@1)\nData         {\"k\":1}\nIdempotent   unreadable: <stdin>:1:232 (at /bindings/b1/idempotent)\n"
     );
     let dependency = w.input(&["dependency", "show", "-", "d"], d);
     assert!(
         stdout(&dependency).ends_with(
-            "Operation   b\nKinds       unreadable at <stdin>:1:374 (/dependencies/d/kinds)\n"
+            "Operation   b\nKinds       unreadable: <stdin>:1:374 (at /dependencies/d/kinds)\n"
         ),
         "{}",
         stdout(&dependency)
@@ -1160,7 +1160,7 @@ fn list_on_a_draft_with_truncated_findings_costs_about_what_validate_costs() {
     // The rows past the retained findings are judged as surely as the first.
     let rows: Vec<_> = stdout(&l).lines().skip(1).collect();
     assert_eq!(rows.len(), 20000);
-    assert!(rows[19998].starts_with("b9999") && rows[19998].contains("unreadable at"));
+    assert!(rows[19998].starts_with("b9999") && rows[19998].contains("unreadable: big.obi.json:"));
     assert!(rows[19999].starts_with("g9999") && !rows[19999].contains("unreadable"));
 }
 
