@@ -235,6 +235,9 @@ fn j29_build_identity_is_stable_and_version_has_one_line() {
         descriptor["kinds"],
         json!([{"kind":"example.openapi@1","supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in"}])
     );
+    // The hint's command exists in this build and answers.
+    let listed = s.call(&["kind", "list"], 0);
+    assert!(text(&listed.stdout).starts_with("KIND "));
     // Even unreadable state cannot change a description of this build.
     fs::write(s.0.join("config"), b"not a directory").unwrap();
     assert_eq!(s.call(&["describe"], 0).stdout, before.stdout);
