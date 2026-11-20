@@ -85,12 +85,13 @@ pub(super) fn cmd_invoke() -> Command {
     leaf("invoke", "Call an operation", PAGE_INVOKE, "ob invoke [options] <obi> <operation>")
         .arg(positional("obi", "The document: a path, - for standard input, or a URL (ob help documents)", true, false))
         .arg(positional("operation", "The operation's key or one of its aliases", true, false))
-        .arg(repeated("input", "A value to write: JSON, @FILE, or - to stream from standard input (repeatable, in order)").value_name("value"))
+        .arg(repeated("input", "A value to write: JSON, @FILE, or - to stream from standard input (repeatable, in order)").value_name("value").allow_hyphen_values(true))
         .arg(repeated("binding", "Use this binding; repeat for an ordered list").value_name("key"))
         .arg(text("context", "Context for this call, a JSON object, in place of the stored context").value_name("@FILE|-"))
+        .arg(boolean("yes", "Run a call that executes something without asking"))
         .arg(boolean("frames", "Print every frame the invocation returns"))
         .arg(boolean("preflight", "Print the binding's challenge, acquire what is missing at a terminal, call nothing"))
-        .arg(duration("timeout", "A deadline for the call, such as 30s; none unless given"))
+        .arg(duration("timeout", "A deadline for the call, such as 30s; none unless given").allow_hyphen_values(true))
 }
 const PAGE_INVOKE: &str = r####"Call an operation
 
@@ -117,19 +118,18 @@ Input: each --input writes, in order; then ob closes the input.
   no --input      nothing; ob closes the input at once
 
 Output: each output value, as one line of JSON, as it arrives. --frames
-prints every frame the invocation returns instead, one per line, as the
-Operation Invoker interface defines them: each output, the binding
-closing its input early, and the final complete or error frame. A refusal
-ends with its error frame too; on a CONTEXT_REQUIRED frame ob adds two
-members of its own beside the error, source and binding, the keys the
-challenge is about, so a script knows where to store the answer. Without
---frames, an error's message, and any data it carries, go to standard
-error. The message ends with the error's code, which its error frame
-carries too: an interface's code where one defines the failure, such as
-CONTEXT_REQUIRED, and for ob's own refusals ob's own code for the class
+prints every frame the invocation returns instead, one per line, exactly as
+the Operation Invoker interface defines them and with nothing added: each
+output, the binding closing its input early, and the final complete or error
+frame. A refusal ends with its error frame too; a CONTEXT_REQUIRED frame
+carries the challenge as its data, and the binding the call went through is
+on standard error, as for every call, so a script knows where to store the
+answer. Without --frames, an error's message, and any data it carries, go to
+standard error. The message ends with the error's code, which its error
+frame carries too: an interface's code where one defines the failure, such
+as CONTEXT_REQUIRED, and for ob's own refusals ob's own code for the class
 of refusal, as Exit status lists them: ERR_DOCUMENT_NON_CONFORMANT,
-ERR_DOCUMENT_UNDETERMINED, ERR_UNSUPPORTED_VERSION or
-ERR_EXTERNAL_SCHEMA.
+ERR_DOCUMENT_UNDETERMINED, ERR_UNSUPPORTED_VERSION or ERR_EXTERNAL_SCHEMA.
 
 Choosing a binding: --binding names one; repeat it to give an ordered
 list, and ob uses the first one it can invoke (ob supports its source's
@@ -140,20 +140,27 @@ can invoke; ob never falls back to a binding you did not name. Without
 are several, it stops and lists them. Preference and deprecation are
 shown, never used to choose.
 
-Checks: each input value is checked against the input contract before it
-is sent, and each output value against the output contract as it
-arrives; on a side with no contract, values neither satisfy nor fail one
-and pass unchecked (§5.2). Inline values (--input VALUE) are all checked
-before ob asks for any context. A value that fails ends the call with
-ERR_OPERATION_VALIDATION_FAILED; one whose check gives no verdict (an
-undefined result, §5.2) ends it with ERR_SCHEMA_UNRESOLVED. When an
-input value stops the call before any value was sent, as an inline one
-always does, nothing was sent (exit 3); after that, or for an output
-value, the call may have taken effect (exit 1).
+Before a call that runs something the source's or the binding's data
+names, such as starting a command, ob says what a call under the kind
+does, as ob kind describe shows it, and asks; --yes answers for a
+script.
+
+Checks: each input value is checked against the input schema before it
+is sent, and each output value against the output schema as it arrives;
+on a side with no schema, values neither satisfy nor fail one and pass
+unchecked (§5.5). Inline values (--input VALUE) are all checked before
+ob asks for any context or opens the call, so one that fails, or whose
+check gives no verdict (an undefined result, §5.5), stops the call
+before anything is sent (exit 3). A value from @FILE or - is checked as
+it is read, after the call opened: one that fails ends the call with
+ERR_OPERATION_VALIDATION_FAILED, one that gets no verdict with
+ERR_SCHEMA_UNRESOLVED, and the call may have taken effect (exit 1), even
+when it was the first value. An output value that fails or gets no
+verdict ends the call the same way.
 
 ob never fetches a schema to check a value. Before sending anything, it
-refuses (ERR_EXTERNAL_SCHEMA) when either value contract references a
-schema the document does not contain, directly or through another
+refuses (ERR_EXTERNAL_SCHEMA) when the input or output schema references
+a schema the document does not contain, directly or through another
 schema, naming each reference, so that a call never takes effect and
 then fails for want of a schema. A hint gives the ob schema bundle
 command that embeds them; for a document given by URL, save a copy with
@@ -163,16 +170,17 @@ ob fetch -o first.
 the binding takes one, and cancels the exchange if it has not finished.
 
 Context: what a binding needs beyond the input, such as a credential,
-comes from ob's context store, under the binding's document and source
-(ob context --help). How the binding applies it during the call belongs
-to its kind; ob defines no rule for that. A binding that lacks something
-answers with a CONTEXT_REQUIRED challenge, before any output and before
-any effect: a message saying why, and a JSON Schema of the object to
-supply next time, as the context document published with the interfaces
-defines. At a terminal ob acquires it: it asks for each value the schema
-describes, or, for a property the schema annotates with oauth2, offers to
-sign in through your browser, and offers to store the answer for the
-source; then it makes the attempt again. Otherwise ob stops (exit 3),
+comes from ob's context store, under the binding's document and its
+source's exact entry (ob context --help). How the binding applies it
+during the call belongs to its kind; ob defines no rule for that. A
+binding that lacks something answers with a CONTEXT_REQUIRED challenge,
+before any output and before any effect: a message saying why, and a
+JSON Schema of the object to supply next time, as the context document
+published with the interfaces defines. At a terminal ob acquires it: it
+asks for each value the schema describes, or, for a property the schema
+annotates with oauth2, offers to sign in through your browser, and
+offers to store the answer for the source; then it makes the attempt
+again. Otherwise ob stops (exit 3),
 prints the message, and gives the way to supply it: ob context set for
 the source, with the schema shown by this invoke with --preflight, or
 --context for one call.
@@ -180,7 +188,9 @@ the source, with the schema shown by this invoke with --preflight, or
 --context gives this call its context, a JSON object from @FILE or
 standard input, in place of the stored context; the two never merge, so
 stored secrets never mix into a file a CI job supplies. Inline JSON is
-refused: context holds secrets, which stay off the command line.
+refused: context holds secrets, which stay off the command line. A
+document read from standard input has no stored context, since the
+store is keyed by a document's path or URL: give --context.
 
 Delegates: stored context and --context are never sent to a delegate; a
 delegate acquires its own context. If it asks, ob names the delegate and
@@ -188,25 +198,27 @@ the source it asks about and, at a terminal, sends what you enter for
 that attempt only; otherwise it refuses (exit 3). In CI, configure the
 delegate's own context.
 
---preflight calls nothing. It prints the binding's preflight result as one
-JSON value on standard output: the challenge it already knows it will
-make, message and schema, with ob's source and binding beside them, or
-null when it knows of nothing it needs. ob gives preflight the context
-the call would carry, the stored context for the source or --context, so
-once that holds what the binding needs it can answer null. invoke takes
-no -F; its standard output is always JSON values. Readable notes go to
-standard error. At a terminal preflight also acquires what is missing and
-offers to store it. It is advisory: exit 0 means no requirement the
-binding knows of is missing, not that the call will need nothing. It
-exits 3 when one is missing and ob cannot ask for it, when the binding
-answers ERR_REFUSED (the call would be refused), or when ob would refuse
-the call before sending; 4 when the binding could not answer. Preflight
-never dispatches the operation, so --frames with --preflight is a usage
-error. In a CI job, with nothing stored:
+--preflight calls nothing. It prints one JSON value on standard output:
+an object with binding and source, the keys the answer is about, and
+challenge, the binding's preflight result exactly as the Binding Invoker
+returned it: the challenge it already knows it will make, message and
+schema, or null when it knows of nothing it needs. ob gives preflight
+the context the call would carry, the stored context for the source or
+--context, so once that holds what the binding needs it answers null.
+invoke takes no -F; its standard output is always JSON values. Readable
+notes go to standard error. At a terminal preflight also acquires what
+is missing and offers to store it. It is advisory: exit 0 means no
+requirement the binding knows of is missing, not that the call will need
+nothing. It exits 3 when one is missing and ob cannot ask for it, when
+the binding answers ERR_REFUSED (the call would be refused), or when ob
+would refuse the call before sending; 4 when the binding could not
+answer. Preflight never dispatches the operation, so --frames with
+--preflight is a usage error. In a CI job, with nothing stored:
 
   $ ob invoke tasks.obi.json listTasks --preflight
-  {"message":"The Tasks API needs an access token or an API key.",
-  "schema":{"oneOf":[...]},"source":"httpApi","binding":"listTasks.http"}
+  {"binding":"listTasks.http","source":"httpApi","challenge":{"message":
+  "The Tasks API needs an access token or an API key.","schema":{"oneOf":
+  [...]}}}
   listTasks.http needs context that is not stored for httpApi
   hint: supply it with ob context set tasks.obi.json httpApi - (an object
       the schema above describes), or for one call with --context @FILE
@@ -226,6 +238,8 @@ Options:
       --binding <key>         Use this binding; repeat for an ordered list
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
+      --yes                   Run a call that executes something without
+                              asking
       --frames                Print every frame the invocation returns
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing
@@ -248,18 +262,19 @@ Exit status:
        knows of is missing
   1    the call began but did not complete: the operation reported an
        error, an output value failed or got no verdict, an input value
-       did either after earlier values were sent, or the deadline passed
-       (any of these may have taken effect); or no OBI is published at
-       the URL given
+       from @FILE or - did either after the call opened, or the deadline
+       passed (any of these may have taken effect); or no OBI is
+       published at the origin given
   2    bad arguments (such as --frames with --preflight, or inline JSON
        as --context), an operation name or binding key that identifies
        nothing, a file that does not exist, or input ob cannot read
   3    refused, with no effect. ob refused before sending: the document
        does not conform (ERR_DOCUMENT_NON_CONFORMANT), its conformance is
        undetermined (ERR_DOCUMENT_UNDETERMINED), or it declares another
-       OpenBindings line (ERR_UNSUPPORTED_VERSION); a value contract
-       references a schema the document does not contain
-       (ERR_EXTERNAL_SCHEMA); an input value failed or got no verdict;
+       OpenBindings line (ERR_UNSUPPORTED_VERSION); an input or output
+       schema references a schema the document does not contain
+       (ERR_EXTERNAL_SCHEMA); an inline input value failed or got no
+       verdict; a call that executes was not confirmed;
        context the binding needs is missing and ob cannot ask for it; or
        the operation has no binding ob can invoke, or several and none was
        chosen. Or the binding answered CONTEXT_REQUIRED or ERR_REFUSED
@@ -287,21 +302,28 @@ const PAGE_CONTEXT: &str = r####"Store what calls need beyond their input
 Usage: ob context <command> [options]
 
 Context is what a realization needs that the operation is not about: a
-credential, an approval, a configuration value (§3). A binding that lacks
-it asks with a CONTEXT_REQUIRED challenge: a message saying why, and a
-JSON Schema of the object to supply next time, as the context document
-published with the interfaces defines. The kind describes; ob acquires,
-at a terminal or from what you stored; the kind consumes. The object's
-members are whatever that schema described; ob defines none of them, and
-never writes context into a document.
+credential, an approval, a configuration value; the specification calls
+the values an operation is about caller-facing (§3), and the context
+document published with the interfaces defines the rest. A binding that
+lacks it asks with a CONTEXT_REQUIRED challenge: a message saying why,
+and a JSON Schema of the object to supply next time. The kind describes;
+ob acquires, at a terminal or from what you stored; the kind consumes.
+The object's members are whatever that schema described; ob defines
+none of them, and never writes context into a document.
 
-ob stores context per document and source, since context is about
+ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's path,
-made absolute, or its URL, and the source's key in it. A binding gets
-only the context stored for its own source, whole; a kind reading a
-source for ob source add or ob source pull gets the same. ob invoke
---context gives one call its context in place of what is stored; the two
-never merge.
+made absolute, or its URL, and the source's exact entry in it, its key,
+its kind and its data, with absent data distinct from null. A source
+whose key, kind or data changes starts with no stored context, and its
+kind asks again for what it needs. A document read from standard input
+has no key and so no stored context. A binding gets only the context
+stored for its own source's entry, whole; a kind reading a source for ob
+source add or ob source pull gets the same. ob source rename and ob
+source remove remove what was stored for the source, saying so, and ob
+source add --replace keeps it only when the kind and data are unchanged.
+--context on ob invoke, ob source add and ob source pull gives one run
+its context in place of what is stored; the two never merge.
 
 Stored context lives in the OS keychain where there is one (macOS
 Keychain, Windows Credential Manager, the Secret Service), otherwise in
@@ -370,8 +392,15 @@ check the object against that schema here: the kind consumes it on the
 next attempt and challenges again if something is missing.
 
 The document is identified by its path, made absolute, or by its URL, as
-ob context list shows it; <source> is the source's key in it. The
-document itself is neither read nor changed.
+ob context list shows it; <source> is the source's key in it. ob reads
+the document for that source's entry, its kind and its data, and stores
+the object against that exact entry; the document is never changed. When
+the document cannot be read, or has no source under <source>, ob stores
+nothing and exits 2, since there is no entry to store the object
+against. A kind's check that asks for context before the source is
+written gets it from ob source add, which the hint names:
+
+  ob source add <obi> <key> --context @FILE
 
 Arguments:
   <obi>       The document: a path or a URL
@@ -383,7 +412,7 @@ Options:
 
 Examples:
   # From a secret in the environment, at a terminal or in a script
-  printf '{"accessToken":"%s"}' "$TASKS_TOKEN" \
+  jq -n '{accessToken: env.TASKS_TOKEN}' \
       | ob context set tasks.obi.json httpApi -
 
   # From a file a CI job provides
@@ -395,7 +424,8 @@ Examples:
 Exit status:
   0    stored, or no change
   2    bad arguments, such as inline JSON as <value>, a file that does not
-       exist, or input that is not a JSON object
+       exist, or input that is not a JSON object; <obi> cannot be read, or
+       has no source <source>; nothing was stored
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_list() -> Command {

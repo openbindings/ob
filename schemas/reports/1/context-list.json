@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob context list, format version 1",
+  "type": "object",
+  "required": ["formatVersion", "contexts"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "contexts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["document", "source", "context"],
+        "properties": {
+          "document": { "type": "string" },
+          "source": { "type": "string" },
+          "context": {
+            "type": "object",
+            "additionalProperties": { "const": { "masked": true } }
+          }
+        }
+      }
+    }
+  }
+}

@@ -11,16 +11,19 @@ pub(crate) use help::{ROOT_HELP, summary};
 
 use clap::{Arg, ArgAction, Command};
 
-pub(crate) const NOTICE: &str = "COMMAND SURFACE ONLY: operational commands other than ob validate are\nnot implemented. The help below specifies intended behavior. They read\nand change no document, file, context store, or service, and exit 3.";
+pub(crate) const NOTICE: &str = "COMMAND SURFACE ONLY for commands outside validate, fetch, invoke and context.\nThose preview commands print their intended behavior and exit 3.";
 
-/// The notice on ob validate's page, the one implemented command: what this
-/// build does not do yet of what its page describes.
+/// The baseline validate command retains its own preview notice.
 const VALIDATE_NOTICE: &str = "PREVIEW: --kinds exits 2, since this build checks no kind data yet, and\na URL is read only as an origin, looked up at /.well-known/openbindings.";
 
 /// The notice printed above a command's help.
 pub(crate) fn notice(path: &str) -> &'static str {
     if path == "ob validate" {
         VALIDATE_NOTICE
+    } else if matches!(path, "ob fetch" | "ob invoke" | "ob context")
+        || path.starts_with("ob context ")
+    {
+        ""
     } else {
         NOTICE
     }
@@ -51,10 +54,7 @@ pub(crate) fn root() -> Command {
         );
     }
     Command::new("ob")
-        .version(concat!(
-            env!("CARGO_PKG_VERSION"),
-            " (command surface; only ob validate is implemented)"
-        ))
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Work with OpenBindings interface documents")
         .override_usage("ob <command> [options]")
         .override_help(format!("{NOTICE}\n\n{ROOT_HELP}"))
@@ -75,10 +75,18 @@ fn page(
     } else {
         NOTICE
     };
+    let help = if usage.starts_with("ob context ")
+        || usage.starts_with("ob fetch ")
+        || usage.starts_with("ob invoke ")
+    {
+        text.to_owned()
+    } else {
+        format!("{notice}\n\n{text}")
+    };
     Command::new(name)
         .about(summary)
         .override_usage(usage)
-        .override_help(format!("{notice}\n\n{text}"))
+        .override_help(help)
 }
 
 fn leaf(

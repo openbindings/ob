@@ -1,0 +1,373 @@
+//! One private record per document and source key. The entry inside the
+//! record must also match before a caller may use the context.
+use super::credentials::Backend;
+use super::*;
+use openbindings::Source;
+use openbindings_context::Context;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::{
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize, Serialize)]
+struct Record {
+    pub document: String,
+    pub source: String,
+    pub kind: String,
+    pub data: Option<String>,
+    context: String,
+}
+impl Record {
+    pub fn context(&self) -> Result<Context> {
+        context::parse(self.context.as_bytes()).map_err(|_| damaged())
+    }
+}
+pub(crate) struct Key {
+    pub document: String,
+    pub source: String,
+    pub kind: String,
+    pub data: Option<String>,
+}
+impl Key {
+    pub fn from_source(doc: &str, source: &Source) -> Result<Self> {
+        Self::new(
+            doc,
+            source.key(),
+            source.kind(),
+            source.data().as_ref().map(openbindings::JsonValue::view),
+        )
+    }
+    pub fn new(
+        doc: &str,
+        source: &str,
+        kind: &str,
+        data: Option<openbindings::JsonRef<'_>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            document: document_name(doc)?,
+            source: source.into(),
+            kind: kind.into(),
+            data: data.map(|v| v.text().into()),
+        })
+    }
+    fn matches(&self, record: &Record) -> bool {
+        self.document == record.document
+            && self.source == record.source
+            && self.kind == record.kind
+            && self.data == record.data
+    }
+}
+pub(super) fn document_name(name: &str) -> Result<String> {
+    if name == "-" {
+        return Err(Error::usage(
+            "a document from standard input has no context store key",
+        ));
+    }
+    if fetch::is_url(name) {
+        fetch::parse_url(name)?;
+        return Ok(name.into());
+    }
+    std::path::absolute(name)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| Error::usage("the absolute document path is not UTF-8"))
+}
+fn damaged() -> Error {
+    Error::usage("cannot read the stored context record")
+}
+fn record_id(document: &str, source: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update((document.len() as u64).to_be_bytes());
+    hash.update(document.as_bytes());
+    hash.update(source.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+pub(crate) struct Store {
+    dir: PathBuf,
+    forced_files: bool,
+}
+impl Store {
+    pub fn configured() -> Result<Self> {
+        let (root, forced_files) = if let Some(dir) = std::env::var_os("OB_CONFIG_DIR") {
+            if dir.is_empty() {
+                return Err(Error::usage("OB_CONFIG_DIR is empty"));
+            }
+            (PathBuf::from(dir), true)
+        } else {
+            #[cfg(not(windows))]
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            #[cfg(windows)]
+            let root = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .ok_or_else(|| Error::usage("cannot locate the per-user config directory"))?
+                .join("ob");
+            #[cfg(not(windows))]
+            let root = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| home.map(|h| h.join(".config")))
+                .ok_or_else(|| Error::usage("cannot locate the per-user config directory"))?
+                .join("ob");
+            (root, false)
+        };
+        Ok(Self {
+            dir: root.join("contexts"),
+            forced_files,
+        })
+    }
+    fn lock(&self, create: bool) -> Result<Option<File>> {
+        if create {
+            private_dir(&self.dir)?;
+        }
+        if !create && !self.dir.try_exists()? {
+            return Ok(None);
+        }
+        check_private(&fs::symlink_metadata(&self.dir)?, true)?;
+        #[cfg(windows)]
+        windows::verify_private(&wide_path(&self.dir))?;
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
+        #[cfg(windows)]
+        no_reparse(&mut options);
+        let lock = self.dir.join(".lock");
+        let file = options.open(&lock)?;
+        #[cfg(windows)]
+        windows::verify_private(&wide_path(&lock))?;
+        check_private(&file.metadata()?, false)?;
+        file.lock()?;
+        Ok(Some(file))
+    }
+
+    fn record_file(&self, id: &str) -> Result<Option<(Backend, Vec<u8>)>> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            );
+        }
+        #[cfg(windows)]
+        no_reparse(&mut options);
+        let path = self.dir.join(id);
+        let file = match options.open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        check_private(&meta, false)?;
+        #[cfg(windows)]
+        windows::verify_private(&wide_path(&path))?;
+        // A source entry can occupy one full admitted document, and context
+        // one full admitted JSON value. A JSON string escapes at most 6:1.
+        let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
+        if meta.len() > limit {
+            return Err(damaged());
+        }
+        let mut bytes = vec![];
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(damaged());
+        }
+        let backend = Backend::from_marker(&bytes)?;
+        if self.forced_files && backend != Backend::Files {
+            return Err(Error::usage(
+                "OB_CONFIG_DIR contains a system credential marker; choose a plain-file store",
+            ));
+        }
+        Ok(Some((backend, bytes)))
+    }
+    fn read(&self, id: &str) -> Result<Option<Record>> {
+        let Some((backend, bytes)) = self.record_file(id)? else {
+            return Ok(None);
+        };
+        self.decode(id, backend, bytes)
+    }
+    fn decode(&self, id: &str, backend: Backend, bytes: Vec<u8>) -> Result<Option<Record>> {
+        let bytes = if backend == Backend::Files {
+            bytes
+        } else if let Some(bytes) = backend.read(id)? {
+            bytes
+        } else {
+            return Ok(None);
+        };
+        let record: Record = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+        if id != record_id(&record.document, &record.source) {
+            return Err(damaged());
+        }
+        Ok(Some(record))
+    }
+    pub fn get(&self, key: &Key) -> Result<Option<Context>> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(None);
+        };
+        self.read(&record_id(&key.document, &key.source))?
+            .filter(|r| key.matches(r))
+            .map(|r| r.context())
+            .transpose()
+    }
+    pub fn set(&self, key: &Key, value: &Context) -> Result<bool> {
+        let _lock = self.lock(true)?;
+        let id = record_id(&key.document, &key.source);
+        let existing = self.record_file(&id)?;
+        let has_marker = existing.is_some();
+        let backend = existing.as_ref().map(|(b, _)| *b).unwrap_or_else(|| {
+            if self.forced_files {
+                Backend::Files
+            } else {
+                Backend::default_for_user()
+            }
+        });
+        let previous = match existing {
+            Some((b, v)) => self.decode(&id, b, v)?,
+            None => None,
+        };
+        if let Some(r) = previous
+            && key.matches(&r)
+            && r.context()?
+                .value()
+                .value()
+                .semantic_eq(value.value().value())
+                == Some(true)
+        {
+            return Ok(false);
+        }
+        let record = Record {
+            document: key.document.clone(),
+            source: key.source.clone(),
+            kind: key.kind.clone(),
+            data: key.data.clone(),
+            context: value.value().value().text().into(),
+        };
+        let bytes = serde_json::to_vec(&record).map_err(|_| damaged())?;
+
+        match backend.marker() {
+            None => self.persist(&id, &bytes)?,
+            Some(marker) => {
+                // Publish the index under the lock first. A missing native
+                // record reads as absent, including after an interrupted create.
+                if !has_marker {
+                    self.persist(&id, marker)?;
+                }
+                if let Err(e) = backend.write(&id, &bytes) {
+                    if !has_marker {
+                        let _ = fs::remove_file(self.dir.join(&id));
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(true)
+    }
+    fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
+        #[cfg(windows)]
+        windows::private(&wide_path(temp.path()))?;
+        temp.write_all(bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(self.dir.join(id)).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    // Retain only the caller's projection while scanning. In particular, a
+    // masked listing never collects every secret-bearing record in memory.
+    pub(super) fn list<T>(
+        &self,
+        mut project: impl FnMut(String, String, &Context) -> T,
+    ) -> Result<Vec<T>> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(vec![]);
+        };
+        let mut entries = vec![];
+        for file in fs::read_dir(&self.dir)? {
+            let name = file?.file_name();
+            if let Some(id) = name.to_str()
+                && id.len() == 64
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Some(r) = self.read(id)?
+            {
+                let value = r.context()?;
+                entries.push(project(r.document, r.source, &value));
+            }
+        }
+        Ok(entries)
+    }
+    pub fn remove(&self, doc: &str, source: &str) -> Result<bool> {
+        let document = document_name(doc)?;
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(false);
+        };
+        let id = record_id(&document, source);
+        let Some((backend, _)) = self.record_file(&id)? else {
+            return Ok(false);
+        };
+        let present = backend == Backend::Files || backend.read(&id)?.is_some();
+        if present {
+            backend.remove(&id)?;
+        }
+        fs::remove_file(self.dir.join(id))?;
+        Ok(present)
+    }
+}
+fn private_dir(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    #[cfg(windows)]
+    {
+        check_private(&fs::symlink_metadata(dir)?, true)?;
+        windows::private(&wide_path(dir))?;
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+#[cfg(windows)]
+fn no_reparse(options: &mut OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+    options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+}
+fn check_private(meta: &fs::Metadata, dir: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(Error::usage("invalid context store path"));
+        }
+    }
+    if (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
+        return Err(Error::usage("invalid context store path"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err(Error::usage(
+                "context store permissions must allow only its owner",
+            ));
+        }
+    }
+    Ok(())
+}

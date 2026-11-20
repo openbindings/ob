@@ -1,0 +1,123 @@
+use super::*;
+use openbindings::{Operation, Reference, ReferenceReport, ReferenceResolution};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// The SDK resolves each reference. Follow those edges from the two operation
+/// slots only. A reference elsewhere in the document cannot block this call.
+pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
+    if op.input().is_none() && op.output().is_none() {
+        return Ok(());
+    }
+    let refs = match op.document().document().references() {
+        ReferenceReport::Complete { references } => references,
+        ReferenceReport::Incomplete { limitation, .. } => {
+            return Err(Error::new(
+                3,
+                "ERR_SCHEMA_UNRESOLVED",
+                format!(
+                    "cannot inspect schema references ({}); nothing was sent",
+                    limitation.code
+                ),
+            ));
+        }
+    };
+    let mut details = vec![];
+    let mut sides = vec![];
+    for (side, schema) in [("input", op.input()), ("output", op.output())] {
+        let Some(schema) = schema else {
+            continue;
+        };
+        let root = schema.location().pointer.to_string();
+        let missing = reachable(&refs, root);
+        if !missing.is_empty() {
+            sides.push(side);
+            details.extend(missing);
+        }
+    }
+    if sides.is_empty() {
+        return Ok(());
+    }
+    let phrase = if sides.len() == 1 {
+        format!(
+            "the {} schema of {} references a schema",
+            sides[0],
+            text::visible(op.key())
+        )
+    } else {
+        format!(
+            "the input and output schemas of {} reference schemas",
+            text::visible(op.key())
+        )
+    };
+    let hint = if fetch::is_url(doc) {
+        format!(
+            "ob fetch {} -o <file>, then ob schema bundle <file> embeds it",
+            text::shell(doc)
+        )
+    } else {
+        format!("ob schema bundle {} embeds it", text::shell(doc))
+    };
+    let mut e = Error::new(
+        3,
+        "ERR_EXTERNAL_SCHEMA",
+        format!(
+            "{phrase} {} does not contain, so nothing was sent",
+            text::visible(obi::name(doc))
+        ),
+    )
+    .hint(hint);
+    let mut unique = BTreeSet::new();
+    details.retain(|detail| unique.insert(detail.clone()));
+    e.details = details;
+    Err(e)
+}
+fn reachable(refs: &[Reference], root: String) -> Vec<String> {
+    let mut sites: BTreeMap<_, _> = refs
+        .iter()
+        .filter(|r| r.location.retrieval_uri.is_none())
+        .filter_map(|r| Some((r.location.pointer.as_str()?, r)))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::from([root.clone()]);
+    let mut missing = vec![];
+    while let Some(node) = queue.pop_front() {
+        if !seen.insert(node.clone()) {
+            continue;
+        }
+        let prefix = format!("{node}/");
+        let keys: Vec<_> = sites
+            .range(prefix.as_str()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .map(|(&k, _)| k)
+            .collect();
+        for key in keys {
+            let r = sites.remove(key).expect("collected reference");
+            match &r.resolution {
+                ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
+                    queue.push_back(target.pointer.to_string())
+                }
+                ReferenceResolution::Unresolved { detail } if detail.resource_uri.is_some() => {
+                    let resource = detail.resource_uri.as_deref().unwrap_or_default();
+                    let fragment = r
+                        .spelling
+                        .as_deref()
+                        .and_then(|s| s.find('#').map(|i| &s[i..]))
+                        .unwrap_or("");
+                    let uri = format!("{resource}{fragment}");
+                    let via = if node == root {
+                        String::new()
+                    } else {
+                        format!(", through #{}", text::visible(&node))
+                    };
+                    missing.push(format!(
+                        "{}{via} (at {})",
+                        text::visible(&uri),
+                        text::visible(key)
+                    ));
+                }
+                _ => (),
+            }
+        }
+    }
+    missing
+}

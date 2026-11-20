@@ -18,7 +18,25 @@ clap_complete = "4.6.11"
 openbindings = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
 openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
 openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414", features = ["native"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
-serde_json = "1.0.151"
-tokio = { version = "1.54.1", features = ["rt", "time"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "signal", "net", "io-util"] }
 
+openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+tempfile = "3.27"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["termios", "process", "fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_System_Console", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }

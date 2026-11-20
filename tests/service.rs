@@ -1,0 +1,1304 @@
+//! Exercise the real command parser and service dispatch with SDK kind roles
+//! and an HTTP transport confined to this test executable.
+#![allow(dead_code)]
+#[path = "../src/command_id.rs"]
+mod command_id;
+#[path = "../src/commands/mod.rs"]
+mod commands;
+#[path = "../src/exit.rs"]
+mod exit;
+#[path = "../src/findings.rs"]
+mod findings;
+#[path = "../src/json.rs"]
+mod json;
+#[path = "support/service_kind.rs"]
+mod kinds;
+#[path = "../src/obi.rs"]
+mod obi;
+#[path = "../src/service/mod.rs"]
+mod service;
+#[path = "../src/syntax.rs"]
+mod syntax;
+#[path = "../src/text.rs"]
+mod text;
+#[path = "../src/validate.rs"]
+mod validate;
+#[path = "../src/values.rs"]
+mod values;
+
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
+const CHALLENGE: &str = include_str!("fixtures/service-challenge.json");
+const LIST: &str = "[{\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}]\n";
+#[test]
+fn service_driver() {
+    let Ok(args) = std::env::var("OB_SERVICE_FIXTURE_ARGS") else {
+        return;
+    };
+    let args: Vec<String> = serde_json::from_str(&args).unwrap();
+    let mut cmd = commands::root();
+    let mut matches = cmd
+        .try_get_matches_from_mut(std::iter::once("ob".to_owned()).chain(args))
+        .unwrap_or_else(|e| e.exit());
+    let mut path = String::from("ob");
+    while let Some((name, nested)) = matches.remove_subcommand() {
+        path.push(' ');
+        path.push_str(&name);
+        cmd = cmd.find_subcommand(&name).unwrap().clone();
+        matches = nested;
+    }
+    let id = command_id::CommandId::from_path(&path).unwrap();
+    if let Err(msg) = syntax::validate(id, &matches, &cmd) {
+        eprintln!("ob: {msg}");
+        std::process::exit(2);
+    }
+    std::process::exit(i32::from(service::run(id, &matches).unwrap().unwrap()));
+}
+struct Dir(tempfile::TempDir);
+struct Run {
+    code: i32,
+    out: String,
+    err: String,
+}
+impl Dir {
+    fn new() -> Self {
+        let dir = Self(
+            tempfile::Builder::new()
+                .prefix("service-")
+                .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
+                .unwrap(),
+        );
+        fs::write(dir.0.path().join("tasks.obi.json"), TASKS).unwrap();
+        dir
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "service_driver", "--nocapture", "--quiet"])
+            .current_dir(self.0.path())
+            .env(
+                "OB_SERVICE_FIXTURE_ARGS",
+                serde_json::to_string(args).unwrap(),
+            )
+            .env("OB_SERVICE_FIXTURE_HTTP", "1")
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .env("TMPDIR", self.0.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+    fn run(&self, args: &[&str], stdin: &str) -> Run {
+        let mut child = self.command(args).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        Run::from_output(child.wait_with_output().unwrap())
+    }
+    fn invoke(&self, extra: &[&str]) -> Run {
+        let mut args = vec!["invoke", "tasks.obi.json"];
+        args.extend(extra);
+        self.run(&args, "")
+    }
+    fn store(&self) {
+        self.run(
+            &["context", "set", "tasks.obi.json", "httpApi", "-"],
+            r#"{"apiKey":"fixture-key"}"#,
+        )
+        .exact(0, "", "stored context for tasks.obi.json httpApi\n");
+    }
+    fn echo(&self, mode: &str, kind: &str, schemas: &str) {
+        fs::write(self.path("echo"),format!(r#"{{"openbindings":"0.2.0","operations":{{"echo":{{{schemas}}}}},"sources":{{"s":{{"kind":"{kind}"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"#)).unwrap();
+    }
+}
+impl Run {
+    fn from_output(o: Output) -> Self {
+        let s = String::from_utf8(o.stdout).unwrap();
+        let out = s
+            .strip_prefix("\nrunning 1 test\n")
+            .unwrap_or_else(|| panic!("test harness: {s}"))
+            .into();
+        Self {
+            code: o.status.code().unwrap_or(-1),
+            out,
+            err: String::from_utf8(o.stderr).unwrap(),
+        }
+    }
+    fn exact(&self, code: i32, out: &str, err: &str) {
+        assert_eq!(
+            (self.code, self.out.as_str(), self.err.as_str()),
+            (code, out, err)
+        );
+    }
+}
+#[test]
+fn j1_j30_discovery_direct_url_and_atomic_save() {
+    let d = Dir::new();
+    let fetch = |args: &[&str]| {
+        let mut cmd = vec!["fetch"];
+        cmd.extend(args);
+        d.run(&cmd, "")
+    };
+    fetch(&["https://api.example.com"]).exact(0, TASKS, "");
+    fetch(&["https://api.example.com","-o","published.obi.json"]).exact(0,"","wrote published.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings)\n");
+    assert_eq!(
+        fs::read(d.path("published.obi.json")).unwrap(),
+        TASKS.as_bytes()
+    );
+    fs::write(d.path("acme-tasks.obi.json"), "keep").unwrap();
+    let direct = "https://contracts.example.com/acme/tasks-2.0.0.obi.json";
+    fetch(&[direct, "-o", "acme-tasks.obi.json"]).exact(
+        3,
+        "",
+        "error: acme-tasks.obi.json already exists; give --force to replace it\n",
+    );
+    assert_eq!(fs::read(d.path("acme-tasks.obi.json")).unwrap(), b"keep");
+    fetch(&[direct, "-o", "acme-tasks.obi.json", "--force"]).exact(
+        0,
+        "",
+        "wrote acme-tasks.obi.json (Acme Tasks 2.0.0)\n",
+    );
+    fetch(&["https://www.example.com"]).exact(
+        1,
+        "",
+        "error: no OBI is published at https://www.example.com\n",
+    );
+    fetch(&["https://partners.example.com","-o","partners.obi.json"]).exact(2,"","error: https://partners.example.com/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" https://partners.example.com/.well-known/openbindings > partners.obi.json\n");
+    assert!(!d.path("partners.obi.json").exists());
+}
+#[test]
+fn fetch_admission_redirects_and_original_bytes() {
+    let d = Dir::new();
+    for path in [
+        "unversioned",
+        "repeated",
+        "broken",
+        "bad-direct",
+        "absent",
+        "denied",
+        "credentials",
+    ] {
+        let r = d.run(
+            &[
+                "fetch",
+                &format!("https://test.example/{path}"),
+                "-o",
+                "copy",
+            ],
+            "",
+        );
+        assert_eq!(r.code, 2, "{path}: {}", r.err);
+        assert!(r.out.is_empty());
+        assert!(!d.path("copy").exists());
+        assert!(!r.err.contains("secret"));
+    }
+    for url in ["https://test.example/redirect", "https://redirect.example"] {
+        d.run(&["fetch", url], "").exact(0, TASKS, "");
+    }
+    for url in ["https://test.example/a/..", "https://test.example/%2e/"] {
+        d.run(&["fetch", url], "")
+            .exact(0, r#"{"openbindings":"0.2.0","operations":{}}"#, "");
+    }
+    let r = d.run(&["fetch", "https://test.example/next"], "");
+    assert_eq!(
+        r.out,
+        "{ \"openbindings\" : \"0.3.0\", \"x\": 1, \"x\":2 }\n"
+    );
+    assert_eq!(r.code, 0);
+    assert!(r.err.contains("0.3.0"));
+    let r = d.run(&["fetch", "https://test.example/draft"], "");
+    assert_eq!(r.code, 0);
+    assert!(r.err.contains("OBI-02"));
+    assert!(r.err.contains("ob validate"));
+    let r = d.run(&["fetch", "https://user:fixture-secret@example.com"], "");
+    assert_eq!(r.code, 2);
+    assert!(!r.err.contains("fixture-secret"));
+}
+
+#[test]
+fn j22_preflight_context_storage_replacement_and_masking() {
+    let d = Dir::new();
+    d.invoke(&["listTasks","--preflight"]).exact(3,&format!("{{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":{}}}\n",CHALLENGE.trim_end()),"listTasks.http needs context that is not stored for httpApi\nhint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n");
+    d.invoke(&["listTasks"]).exact(3,"","error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; ob context set tasks.obi.json httpApi - stores it\n");
+    d.store();
+    d.invoke(&["acme.tasks.listTasks", "--preflight"]).exact(
+        0,
+        "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n",
+        "",
+    );
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+    let absolute = d.path("tasks.obi.json");
+    let path = absolute.to_str().unwrap();
+    d.run(&["context", "list"], "").exact(
+        0,
+        &format!(
+            "{:w$}   SOURCE    MEMBERS\n{path}   httpApi   apiKey\n",
+            "DOCUMENT",
+            w = path.chars().count()
+        ),
+        "",
+    );
+    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
+        .exact(0, "tasks.obi.json httpApi\n  apiKey   (masked)\n", "");
+    let json = d.run(&["context", "list", "-F", "json"], "");
+    let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(
+        report["contexts"][0]["context"],
+        serde_json::json!({"apiKey":{"masked":true}})
+    );
+    assert!(!json.out.contains("fixture-key"));
+    let unchanged = d.run(
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        r#"{ "apiKey" : "fixture-key" }"#,
+    );
+    unchanged.exact(0, "", "no change\n");
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "",
+            "removed the context stored for tasks.obi.json httpApi\n",
+        );
+    d.run(
+        &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
+        r#"{"apiKey":"one-call"}"#,
+    )
+    .exact(0, LIST, "");
+    assert_eq!(d.invoke(&["listTasks", "--preflight"]).code, 3);
+}
+#[test]
+fn j21_j23_selection_validation_frames_and_delegate() {
+    let d = Dir::new();
+    d.store();
+    let input = r#"{"title":"Plan"}"#;
+    d.invoke(&["createTask","--input",input]).exact(3,"","error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http   httpApi     example.openapi@1   preference 10\n  createTask.mcp    mcpServer   example.mcp@1       through delegate d_91c2\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.mcp --input '{\"title\":\"Plan\"}'\n");
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.http",
+        "--input",
+        input,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_2\",\"title\":\"Plan\",\"done\":false}\n",
+        "",
+    );
+    d.invoke(&["createTask","--binding","createTask.http","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","");
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.http",
+        "--input",
+        r#"{"title":""}"#,
+    ])
+    .exact(0, "{\"problem\":\"title must not be empty\"}\n", "");
+    d.invoke(&["createTask","--binding","createTask.http","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\n");
+    let r = d.invoke(&["listTasks"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|v| v["title"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Plan the release", "Plan", "Review the plan"]
+    );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--input",
+        input,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_4\",\"title\":\"Plan\",\"done\":false}\n",
+        "",
+    );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "createTask.http",
+        "--input",
+        input,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_5\",\"title\":\"Plan\",\"done\":false}\n",
+        "using binding createTask.mcp\n",
+    );
+    d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
+}
+#[test]
+fn j18_reachable_external_refuses_before_context_and_dispatch() {
+    let d = Dir::new();
+    let doc=TASKS.replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
+    assert_ne!(TASKS, doc);
+    fs::write(d.path("tasks.obi.json"), doc).unwrap();
+    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob schema bundle tasks.obi.json embeds it\n";
+    d.invoke(&["listTasks"]).exact(3, "", expected);
+    d.invoke(&["listTasks", "--preflight"])
+        .exact(3, "", expected);
+    d.invoke(&["listTasks", "--frames"]).exact(
+        3,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXTERNAL_SCHEMA\"}}\n",
+        expected,
+    );
+}
+
+#[test]
+fn streams_exchange_unary_many_empty_and_late_failures() {
+    let d = Dir::new();
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"integer"},"output":{"type":"integer"}"#,
+    );
+    let call = |args: &[&str], stdin: &str| {
+        let mut v = vec!["invoke", "echo", "echo"];
+        v.extend(args);
+        d.run(&v, stdin)
+    };
+    fs::write(d.path("values"), "3 4\n5").unwrap();
+    call(
+        &["--input", "1", "--input", "-", "--input", "@values"],
+        "2 ",
+    )
+    .exact(0, "1\n2\n3\n4\n5\n", "");
+    call(&["--frames"], "").exact(0, "{\"kind\":\"complete\"}\n", "");
+    let bad = call(&["--input", "-", "--frames"], "1 false");
+    assert_eq!(bad.code, 1);
+    assert!(bad.out.ends_with(
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n"
+    ));
+    d.echo(
+        "invalid-output",
+        "fixture.echo",
+        r#""output":{"type":"integer"}"#,
+    );
+    let bad = call(&[], "");
+    assert_eq!(bad.code, 1);
+    assert_eq!(bad.out, "1\n");
+    d.echo("late-refusal", "fixture.echo", "");
+    let refused = call(&["--frames"], "");
+    assert_eq!(refused.code, 3);
+    assert_eq!(
+        refused.out,
+        "{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\",\"data\":{\"reason\":\"closed\"}}}\n"
+    );
+    d.echo("wait", "fixture.echo", "");
+    let timed = call(&["--timeout", "20ms", "--frames"], "");
+    assert_eq!(timed.code, 1);
+    assert!(timed.out.contains("ERR_CANCELLED"));
+}
+#[cfg(unix)]
+fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
+    let out = Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/service_terminal.py"))
+        .arg(std::env::current_exe().unwrap())
+        .current_dir(d.0.path())
+        .env(
+            "OB_SERVICE_FIXTURE_ARGS",
+            serde_json::to_string(args).unwrap(),
+        )
+        .env(
+            "OB_SERVICE_TTY_STEPS",
+            serde_json::to_string(steps).unwrap(),
+        )
+        .env("OB_CONFIG_DIR", d.path("config"))
+        .env("TMPDIR", d.0.path())
+        .output()
+        .unwrap();
+    Run::from_output(out)
+}
+#[cfg(unix)]
+#[test]
+fn j18_j21_terminal_challenge_never_echoes_the_answer() {
+    let d = Dir::new();
+    let r = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks"],
+        &[
+            ("> ", "2"),
+            ("not echoed):", "private-fixture-key"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    r.exact(0,LIST,"listTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  apiKey (Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
+#[cfg(unix)]
+#[test]
+fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
+    let d = Dir::new();
+    let r = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks", "--preflight"],
+        &[
+            ("> ", "1"),
+            ("browser for accessToken? [y/N] ", "n"),
+            ("not echoed):", "private-fixture-token"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!r.err.contains("private-fixture-token"));
+    assert!(!d.path("config").exists());
+    assert_eq!(
+        r.out,
+        "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n"
+    );
+}
+
+#[test]
+fn context_matches_only_its_document_source_kind_and_exact_data() {
+    let d = Dir::new();
+    d.echo("context-keys", "fixture.echo", "");
+    let args = ["invoke", "echo", "echo"];
+    let set = ["context", "set", "echo", "s", "-"];
+    let secret = r#"{"kept":"private-fixture-key","nested":{"secret":"hidden"}}"#;
+    let original = fs::read_to_string(d.path("echo")).unwrap();
+    d.run(&set, secret)
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&args, "").exact(0, "[\"kept\",\"nested\"]\n", "");
+    d.run(
+        &["invoke", "echo", "echo", "--context", "-"],
+        r#"{"new":"only"}"#,
+    )
+    .exact(0, "[\"new\"]\n", "");
+    d.run(&args, "").exact(0, "[\"kept\",\"nested\"]\n", "");
+    fs::write(d.path("other"), &original).unwrap();
+    d.run(&["invoke", "other", "echo"], "").exact(0, "[]\n", "");
+    d.run(&["invoke", "-", "echo"], &original)
+        .exact(0, "[]\n", "");
+    fs::write(
+        d.path("echo"),
+        original.replace(
+            "\"kind\":\"fixture.echo\"",
+            "\"kind\":\"fixture.echo\",\"description\":\"changed\"",
+        ),
+    )
+    .unwrap();
+    d.run(&args, "").exact(0, "[\"kept\",\"nested\"]\n", "");
+    for data in [
+        "null",
+        "9007199254740992",
+        "9007199254740993",
+        r#"{"endpoint":"other"}"#,
+    ] {
+        fs::write(
+            d.path("echo"),
+            original.replace(
+                "\"kind\":\"fixture.echo\"",
+                &format!("\"kind\":\"fixture.echo\",\"data\":{data}"),
+            ),
+        )
+        .unwrap();
+        d.run(&args, "").exact(0, "[]\n", "");
+        d.run(&set, secret)
+            .exact(0, "", "stored context for echo s\n");
+    }
+    fs::write(
+        d.path("echo"),
+        original.replace("fixture.echo", "fixture.delegate"),
+    )
+    .unwrap();
+    d.run(&set, secret)
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&["invoke", "echo", "echo", "--context", "-"], secret)
+        .exact(0, "[]\n", "");
+    d.run(&args, "").exact(0, "[]\n", "");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir = d.path("config/contexts");
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        for item in fs::read_dir(dir).unwrap() {
+            let f = item.unwrap();
+            assert_eq!(f.metadata().unwrap().mode() & 0o777, 0o600);
+            assert!(!f.file_name().to_string_lossy().contains("private"));
+        }
+    }
+}
+#[test]
+fn context_admission_atomicity_and_explicit_reveal() {
+    let d = Dir::new();
+    d.store();
+    let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+    for bad in [
+        "12",
+        "null",
+        "not JSON",
+        "{} {}",
+        "{\"a\":[{\"secret\":1,\"secr\\u0065t\":2}]}",
+    ] {
+        let r = d.run(&set, bad);
+        assert_eq!(r.code, 2);
+        assert!(r.out.is_empty());
+        assert!(!r.err.contains("secret"));
+    }
+    let show = d.run(
+        &[
+            "context",
+            "show",
+            "tasks.obi.json",
+            "httpApi",
+            "--reveal",
+            "-F",
+            "json",
+        ],
+        "",
+    );
+    let json: serde_json::Value = serde_json::from_str(&show.out).unwrap();
+    assert_eq!(json["context"], serde_json::json!({"apiKey":"fixture-key"}));
+    for args in [
+        vec!["context", "set", "-", "httpApi", "-"],
+        vec!["context", "set", "missing", "httpApi", "-"],
+        vec!["context", "set", "tasks.obi.json", "absent", "-"],
+        vec![
+            "context",
+            "set",
+            "tasks.obi.json",
+            "httpApi",
+            "{\"private\":1}",
+        ],
+    ] {
+        let r = d.run(&args, "");
+        assert_eq!(r.code, 2);
+        assert!(r.out.is_empty());
+        assert!(!r.err.contains("private"));
+    }
+    let typo = d.run(&["context", "set", "tasks.obi.json", "htpApi", "-"], "{}");
+    assert_eq!(typo.code, 2);
+    assert!(typo.err.contains("did you mean httpApi?"));
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
+#[test]
+fn preflight_outcomes_execution_disclosure_and_frames() {
+    let d = Dir::new();
+    let run = |args: &[&str]| {
+        let mut v = vec!["invoke", "echo", "echo"];
+        v.extend(args);
+        d.run(&v, "")
+    };
+    for (mode, status, code) in [
+        ("preflight-error", 4, "ERR_EXECUTION_FAILED"),
+        ("preflight-refused", 3, "ERR_REFUSED"),
+    ] {
+        d.echo(mode, "fixture.echo", "");
+        let r = run(&["--preflight"]);
+        assert_eq!(r.code, status);
+        assert!(r.err.contains(code));
+        assert!(r.out.is_empty());
+    }
+    d.echo("echo", "fixture.exec", "");
+    let denied = run(&["--frames"]);
+    assert_eq!(denied.code, 3);
+    assert!(denied.err.contains("Runs the executable"));
+    assert!(denied.out.contains("ERR_REFUSED"));
+    run(&["--yes", "--input", "1"]).exact(0, "1\n", "Runs the executable named by this source.\n");
+    run(&["--preflight"]).exact(
+        0,
+        "{\"binding\":\"b\",\"source\":\"s\",\"challenge\":null}\n",
+        "",
+    );
+    d.echo("late-challenge", "fixture.delegate", "");
+    let refused = run(&["--frames"]);
+    assert_eq!(refused.code, 3);
+    assert!(refused.err.contains("delegate d_91c2"));
+    assert!(refused.err.contains("source s"));
+    assert_eq!(
+        refused.out,
+        format!(
+            "{{\"kind\":\"error\",\"error\":{{\"code\":\"CONTEXT_REQUIRED\",\"data\":{}}}}}\n",
+            CHALLENGE.trim_end()
+        )
+    );
+}
+#[test]
+fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
+    let d = Dir::new();
+    let invalid = d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "listTasks.http",
+    ]);
+    assert_eq!(invalid.code, 3);
+    assert!(invalid.err.contains("ERR_BINDING_NOT_FOUND"));
+    let unknown = d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "typo",
+    ]);
+    assert_eq!(unknown.code, 2);
+    fs::write(
+        d.path("tasks.obi.json"),
+        TASKS.replace("example.mcp@1", "unknown"),
+    )
+    .unwrap();
+    d.store();
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.mcp",
+        "--binding",
+        "createTask.http",
+        "--input",
+        r#"{"title":"ok"}"#,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_2\",\"title\":\"ok\",\"done\":false}\n",
+        "using binding createTask.http\n",
+    );
+    let unsupported = d.invoke(&["createTask", "--binding", "createTask.mcp"]);
+    assert_eq!(unsupported.code, 3);
+    assert!(unsupported.err.contains("ERR_BINDING_NOT_FOUND"));
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn real_http_discovery_direct_path_redirect_and_no_credentials() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        for path in ["/.well-known/openbindings", "/copy?download", "/redirected"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let line = lines.next().unwrap().unwrap();
+            assert_eq!(line, format!("GET {path} HTTP/1.1"));
+            for line in lines {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                let name = line.split(':').next().unwrap().to_ascii_lowercase();
+                assert!(!matches!(
+                    name.as_str(),
+                    "authorization" | "cookie" | "proxy-authorization"
+                ));
+            }
+            if path == "/copy?download" {
+                write!(stream,"HTTP/1.1 302 Found\r\nLocation: /redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{TASKS}",
+                    TASKS.len()
+                )
+                .unwrap();
+            }
+        }
+    });
+    for url in [origin.clone(), format!("{origin}/copy?download")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(["fetch", &url])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        assert_eq!(out.stdout, TASKS.as_bytes());
+    }
+    worker.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_late_challenge_replays_input_without_consuming_the_terminal_answer() {
+    let d = Dir::new();
+    d.echo("challenge-after-input", "fixture.echo", "");
+    fs::write(d.path("pending"), "{\"number\":9007199254740993}").unwrap();
+    for source in ["-", "@pending"] {
+        let mut steps = vec![];
+        if source == "-" {
+            steps.push(("", r#"{"number":9007199254740993}"#));
+        }
+        steps.extend([
+            ("> ", "2"),
+            ("not echoed):", "private-fixture-key"),
+            ("[Y/n] ", "n"),
+        ]);
+        let run = terminal(&d, &["invoke", "echo", "echo", "--input", source], &steps);
+        assert_eq!(run.code, 0, "{}", run.err);
+        assert_eq!(run.out, "{\"number\":9007199254740993}\n");
+        assert!(!run.err.contains("private-fixture-key"));
+        assert!(!d.path("config").exists());
+    }
+}
+
+fn next_output(child: &mut std::process::Child) -> std::io::BufReader<std::process::ChildStdout> {
+    use std::{
+        io::{BufRead, BufReader},
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        for expected in [
+            "\n",
+            "running 1 test\n",
+            "{\"kind\":\"output\",\"value\":1}\n",
+        ] {
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, expected);
+            line.clear();
+        }
+        let _ = tx.send(reader);
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|error| {
+            let _ = child.kill();
+            panic!("no live output: {error}")
+        })
+}
+
+#[test]
+fn duplex_output_arrives_while_the_input_pipe_is_still_open() {
+    use std::io::Read;
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", "");
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
+    let mut reader = next_output(&mut child);
+    child.stdin.take().unwrap().write_all(b"2 ").unwrap();
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        rest,
+        "{\"kind\":\"output\",\"value\":2}\n{\"kind\":\"complete\"}\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
+    use std::io::Read;
+    let d = Dir::new();
+    d.echo("wait-after-output", "fixture.echo", "");
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
+        .spawn()
+        .unwrap();
+    let mut reader = next_output(&mut child);
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    assert_eq!(
+        rest,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n"
+    );
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    assert_eq!(out.stderr, b"error: cancelled (ERR_CANCELLED)\n");
+}
+
+#[test]
+fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
+    let d = Dir::new();
+    d.echo("close", "fixture.echo", "");
+    let run = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    for duration in ["0", "-1ms"] {
+        let timed = run(&["--timeout", duration, "--frames"]);
+        assert_eq!(timed.code, 1);
+        assert!(timed.out.contains("ERR_CANCELLED"));
+        assert_eq!(run(&["--timeout", duration, "--preflight"]).code, 4);
+    }
+    assert_eq!(run(&["--preflight", "--frames"]).code, 2);
+    let closed = run(&["--frames", "--input", "@tasks.obi.json", "--input", "2"]);
+    assert_eq!(closed.code, 0);
+    assert_eq!(
+        closed.out,
+        "{\"kind\":\"input_closed\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
+    );
+    d.echo("echo", "fixture.echo", "");
+    let invalid_stream = d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "[");
+    assert_eq!(invalid_stream.code, 2);
+    assert!(
+        invalid_stream
+            .out
+            .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
+    );
+    for extra in [
+        vec!["--input", "bad-json"],
+        vec!["--input", "@nonexistent"],
+        vec!["--context", r#"{"private":"fixture-secret"}"#],
+    ] {
+        let usage = run(&extra);
+        assert_eq!(usage.code, 2);
+        assert!(!usage.err.contains("fixture-secret"));
+    }
+}
+#[test]
+fn context_json_reports_validate_against_their_published_schemas() {
+    use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+    use openbindings_json_schema_evaluator::DefaultEvaluator;
+    let d = Dir::new();
+    let check = |raw: &str, report: &Run| {
+        let uri = "https://report.example/schema";
+        let schemas = ExternalSchemas::new([ExternalSchema {
+            uri: uri.into(),
+            document: JsonValue::parse(raw).unwrap(),
+        }])
+        .unwrap();
+        let prepared = schemas.prepare(uri, &DefaultEvaluator::new()).unwrap();
+        assert_eq!(report.code, 0);
+        assert!(matches!(
+            prepared.evaluate(&JsonValue::parse(&report.out).unwrap()),
+            ValueOutcome::Satisfies
+        ));
+    };
+    const LIST_SCHEMA: &str = include_str!("../schemas/reports/1/context-list.json");
+    const SHOW_SCHEMA: &str = include_str!("../schemas/reports/1/context-show.json");
+    check(LIST_SCHEMA, &d.run(&["context", "list", "-F", "json"], ""));
+    fs::write(
+        d.path("context.json"),
+        r#"{"integer":900719925474099312345,"text":"line\nbreak"}"#,
+    )
+    .unwrap();
+    d.run(
+        &[
+            "context",
+            "set",
+            "tasks.obi.json",
+            "httpApi",
+            "@context.json",
+        ],
+        "",
+    )
+    .exact(0, "", "stored context for tasks.obi.json httpApi\n");
+    check(LIST_SCHEMA, &d.run(&["context", "list", "-F", "json"], ""));
+    let show = ["context", "show", "tasks.obi.json", "httpApi", "-F", "json"];
+    let masked = d.run(&show, "");
+    check(SHOW_SCHEMA, &masked);
+    assert!(!masked.out.contains("900719925474099312345"));
+    let mut reveal = show.to_vec();
+    reveal.push("--reveal");
+    let revealed = d.run(&reveal, "");
+    check(SHOW_SCHEMA, &revealed);
+    assert!(revealed.out.contains("900719925474099312345"));
+    fs::remove_file(d.path("tasks.obi.json")).unwrap();
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "",
+            "removed the context stored for tasks.obi.json httpApi\n",
+        );
+    assert_eq!(
+        d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+            .code,
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = Dir::new();
+    d.store();
+    let dir = d.path("config/contexts");
+    let entry = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name() != ".lock")
+        .unwrap()
+        .path();
+    let original = fs::read(&entry).unwrap();
+    let show = ["context", "show", "tasks.obi.json", "httpApi", "--reveal"];
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
+    let unsafe_file = d.run(&show, "");
+    assert_eq!(unsafe_file.code, 2);
+    assert!(unsafe_file.out.is_empty());
+    assert!(unsafe_file.err.contains("only its owner"));
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&entry, b"{private-fixture-key").unwrap();
+    for args in [
+        &show[..],
+        &["context", "list"],
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+    ] {
+        let r = d.run(args, "{}");
+        assert_eq!(r.code, 2);
+        assert!(r.out.is_empty());
+        assert!(!r.err.contains("private-fixture-key"));
+        assert_eq!(fs::read(&entry).unwrap(), b"{private-fixture-key");
+    }
+    fs::remove_file(&entry).unwrap();
+    fs::write(d.path("elsewhere"), &original).unwrap();
+    symlink(d.path("elsewhere"), &entry).unwrap();
+    let r = d.run(&show, "");
+    assert_eq!(r.code, 2);
+    assert!(r.out.is_empty());
+    assert!(!r.err.contains("fixture-key"));
+    fs::remove_file(&entry).unwrap();
+    d.store();
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
+
+#[test]
+fn concurrent_fetches_never_clobber_and_context_replacements_stay_whole() {
+    let d = Dir::new();
+    let args = ["fetch", "https://api.example.com", "-o", "published"];
+    let children: Vec<_> = (0..5).map(|_| d.command(&args).spawn().unwrap()).collect();
+    let mut codes: Vec<_> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap().status.code().unwrap())
+        .collect();
+    codes.sort();
+    assert_eq!(codes, [0, 3, 3, 3, 3]);
+    assert_eq!(fs::read(d.path("published")).unwrap(), TASKS.as_bytes());
+
+    let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+    let children: Vec<_> = (0..5)
+        .map(|i| {
+            let mut child = d.command(&set).spawn().unwrap();
+            write!(
+                child.stdin.take().unwrap(),
+                "{{\"first\":{i},\"second\":{i}}}"
+            )
+            .unwrap();
+            child
+        })
+        .collect();
+    for child in children {
+        assert!(child.wait_with_output().unwrap().status.success());
+    }
+    let revealed = d.run(
+        &[
+            "context",
+            "show",
+            "tasks.obi.json",
+            "httpApi",
+            "--reveal",
+            "-F",
+            "json",
+        ],
+        "",
+    );
+    let report: serde_json::Value = serde_json::from_str(&revealed.out).unwrap();
+    assert_eq!(report["context"]["first"], report["context"]["second"]);
+    assert!((0..5).contains(&report["context"]["first"].as_i64().unwrap()));
+}
+
+#[test]
+fn service_documents_share_the_version_conformance_and_source_boundaries() {
+    let d = Dir::new();
+    let deep = format!(
+        r#"{{"openbindings":"0.2.0","extra":{}0{}}}"#,
+        "[".repeat(10_001),
+        "]".repeat(10_001)
+    );
+    for (doc, code) in [
+        (
+            r#"{"openbindings":"0.2.0","operations":false}"#,
+            "ERR_DOCUMENT_NON_CONFORMANT",
+        ),
+        (
+            r#"{"openbindings":"0.2.0-rc.1","other":1,"other":2}"#,
+            "ERR_UNSUPPORTED_VERSION",
+        ),
+        (&deep, "ERR_DOCUMENT_UNDETERMINED"),
+    ] {
+        fs::write(d.path("example"), doc).unwrap();
+        let r = d.run(&["invoke", "example", "missing", "--frames"], "");
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert_eq!(
+            r.out,
+            format!("{{\"kind\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n")
+        );
+    }
+    let url = "https://api.example.com";
+    let direct = "https://api.example.com/.well-known/openbindings";
+    d.run(
+        &["context", "set", url, "httpApi", "-"],
+        r#"{"apiKey":"private"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    d.run(&["invoke", url, "listTasks"], "").exact(0, LIST, "");
+    let distinct = d.run(&["invoke", direct, "listTasks", "--preflight"], "");
+    assert_eq!(distinct.code, 3);
+    assert!(distinct.out.contains(CHALLENGE.trim_end()));
+    let show = d.run(&["context", "show", url, "httpApi", "-F", "json"], "");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&show.out).unwrap()["document"],
+        url
+    );
+    for (site, status) in [
+        ("https://www.example.com", 1),
+        ("https://test.example/missing", 2),
+        ("https://partners.example.com", 2),
+    ] {
+        assert_eq!(d.run(&["invoke", site, "listTasks"], "").code, status);
+    }
+    let typo = d.invoke(&["listTaks"]);
+    assert_eq!(typo.code, 2);
+    assert!(typo.err.contains("did you mean listTasks"));
+}
+
+#[test]
+fn only_reachable_references_block_calls_and_contained_cycles_terminate() {
+    let d = Dir::new();
+    let doc = r##"{
+        "openbindings":"0.2.0",
+        "operations":{"echo":{"input":{"$ref":"#/schemas/Node"}},"other":{"input":{"$ref":"https://absent.example/unrelated"}}},
+        "schemas":{"Node":{"type":"object","properties":{"child":{"$ref":"#/schemas/Node"},"id":{"$ref":"https://contained.example/id"}}},"Id":{"$id":"https://contained.example/id","type":"integer"}},
+        "sources":{"s":{"kind":"fixture.echo"}},"bindings":{"b":{"source":"s","operation":"echo"}}
+    }"##;
+    fs::write(d.path("echo"), doc).unwrap();
+    d.run(
+        &["invoke", "echo", "echo", "--input", r#"{"child":{"id":5}}"#],
+        "",
+    )
+    .exact(0, "{\"child\":{\"id\":5}}\n", "");
+    let missing = doc.replace(
+        "\"type\":\"integer\"",
+        r#""$ref":"https://absent.example/related#entry""#,
+    );
+    fs::write(d.path("echo"), missing).unwrap();
+    let r = d.run(&["invoke", "echo", "echo"], "");
+    assert_eq!(r.code, 3);
+    assert!(r.err.contains("https://absent.example/related#entry"));
+    assert!(!r.err.contains("unrelated"));
+    assert!(r.err.contains("ERR_EXTERNAL_SCHEMA"));
+}
+
+#[test]
+fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
+    let d = Dir::new();
+    let args = ["invoke", "echo", "echo"];
+    for schema in [
+        r#""input":{"type":"string","pattern":"(?<=a)b"}"#,
+        r#""input":{"type":"string","pattern":"\\p{Foo}"}"#,
+    ] {
+        d.echo("echo", "fixture.echo", schema);
+        let inline = d.run(&[&args[..], &["--input", r#""b""#]].concat(), "");
+        assert_eq!(inline.code, 3);
+        assert!(inline.err.contains("ERR_SCHEMA_UNRESOLVED"));
+        let streamed = d.run(
+            &[&args[..], &["--input", "-", "--frames"]].concat(),
+            r#""b""#,
+        );
+        assert_eq!(streamed.code, 1);
+        assert!(streamed.out.contains("ERR_SCHEMA_UNRESOLVED"));
+        assert!(streamed.err.contains("input schema"));
+        d.run(&args, "").exact(0, "", "");
+    }
+    d.echo("echo", "fixture.echo", "");
+    d.run(
+        &[&args[..], &["--input", "-1", "--input", "-2.500e+3"]].concat(),
+        "",
+    )
+    .exact(0, "-1\n-2.500e+3\n", "");
+    let exact = r#"[9007199254740993123456789,1.23000e+34,"\ud800","\n"]"#;
+    d.run(&[&args[..], &["--input", "-"]].concat(), exact)
+        .exact(0, &format!("{exact}\n"), "");
+    d.echo("cancelled", "fixture.echo", "");
+    assert_eq!(d.run(&args, "").code, 1);
+    d.echo("preflight-cancelled", "fixture.echo", "");
+    assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
+}
+
+#[test]
+fn fetch_saves_versioned_bytes_when_full_document_admission_is_undetermined() {
+    let d = Dir::new();
+    for (path, warning) in [
+        ("deep", "conformance is undetermined"),
+        ("deep-foreign", "declares OpenBindings 0.3.0"),
+    ] {
+        let url = format!("https://test.example/{path}");
+        let fetched = d.run(&["fetch", &url], "");
+        assert_eq!(fetched.code, 0, "{}", fetched.err);
+        assert!(fetched.err.contains(warning));
+        assert!(fetched.out.starts_with(r#"{"\ud800":["#));
+        assert_eq!(fetched.out.bytes().filter(|b| *b == b'[').count(), 10_001);
+        let refused = d.run(&["invoke", &url, "run", "--frames"], "");
+        assert_eq!(refused.code, 3);
+        assert!(refused.out.contains(if path == "deep" {
+            "ERR_DOCUMENT_UNDETERMINED"
+        } else {
+            "ERR_UNSUPPORTED_VERSION"
+        }));
+    }
+    for path in ["deep-bad", "deep-duplicate"] {
+        let fetched = d.run(
+            &[
+                "fetch",
+                &format!("https://test.example/{path}"),
+                "-o",
+                "copy",
+            ],
+            "",
+        );
+        assert_eq!(fetched.code, 2);
+        assert!(fetched.out.is_empty());
+        assert!(!d.path("copy").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
+    let d = Dir::new();
+    d.echo("late-challenge", "fixture.delegate", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"apiKey":"stored-fixture"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    fs::write(d.path("one-call"), r#"{"apiKey":"one-call-fixture"}"#).unwrap();
+    let run = terminal(
+        &d,
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--context",
+            "@one-call",
+            "--input",
+            "1",
+        ],
+        &[("> ", "2"), ("not echoed):", "delegate-fixture")],
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.out, "1\n");
+    assert!(
+        run.err
+            .contains("delegate d_91c2 needs context for s for this attempt")
+    );
+    for hidden in [
+        "Store this",
+        "stored-fixture",
+        "one-call-fixture",
+        "delegate-fixture",
+    ] {
+        assert!(!run.err.contains(hidden));
+    }
+    let later = d.run(&["invoke", "echo", "echo", "--frames"], "");
+    assert_eq!(later.code, 3);
+    assert!(later.out.contains("CONTEXT_REQUIRED"));
+    assert!(later.err.contains("delegate d_91c2"));
+    let show = d.run(&["context", "show", "echo", "s", "--reveal"], "");
+    assert!(show.out.contains("stored-fixture"));
+    assert!(!show.out.contains("delegate-fixture"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_execution_prompt_requires_an_affirmative_answer() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.exec", "");
+    let args = ["invoke", "echo", "echo", "--input", "1"];
+    let yes = terminal(&d, &args, &[("Run this call? [y/N] ", "y")]);
+    yes.exact(
+        0,
+        "1\n",
+        "Runs the executable named by this source.\nRun this call? [y/N] y\n",
+    );
+    let no = terminal(&d, &args, &[("Run this call? [y/N] ", "")]);
+    assert_eq!(no.code, 3);
+    assert!(no.out.is_empty());
+    assert!(no.err.contains("ERR_REFUSED"));
+}
+
+#[test]
+fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
+    let d = Dir::new();
+    d.store();
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(d.path("config/contexts/.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    // Release the fixture lock independently so a regression cannot hang the test.
+    let (done, wait) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(3));
+        drop(lock);
+    });
+    let r = d.invoke(&["listTasks", "--timeout", "50ms", "--frames"]);
+    let _ = done.send(());
+    holder.join().unwrap();
+    assert_eq!(r.code, 1);
+    assert!(r.out.contains("ERR_CANCELLED"));
+}
+
+#[cfg(unix)]
+#[test]
+fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
+    let d = Dir::new();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let id = "https://schemas.example.com/common/date.json";
+    doc["schemas"]["Task"]["properties"]["dueDate"] = serde_json::json!({"$ref":id});
+    doc["schemas"]["date"] = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$id":id,"type":"string","format":"date"});
+    fs::write(d.path("tasks.obi.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+    let r = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks"],
+        &[
+            ("> ", "2"),
+            ("not echoed):", "fixture-private"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    r.exact(0,LIST,"listTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  apiKey (Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
+    let d = Dir::new();
+    let secret = r#"{"apiKey":"never-echo-this-fixture"}"#;
+    let stored = terminal(
+        &d,
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        &[("<paste until EOF>", secret)],
+    );
+    assert_eq!(stored.code, 0, "{}", stored.err);
+    assert!(stored.out.is_empty());
+    assert!(!stored.err.contains("never-echo-this-fixture"));
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+    let one = terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
+        &[("<paste until EOF>", secret)],
+    );
+    assert_eq!(one.code, 0, "{}", one.err);
+    assert_eq!(one.out, LIST);
+    assert!(!one.err.contains("never-echo-this-fixture"));
+}

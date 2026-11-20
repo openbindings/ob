@@ -49,7 +49,11 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
+        assert_eq!(
+            help.contains("COMMAND SURFACE ONLY"),
+            args.first() != Some(&"invoke"),
+            "{args:?}: {help}"
+        );
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
     }
     // -h is the summary cut; --help is the whole page.
@@ -67,10 +71,9 @@ fn help_and_version_work_without_a_document() {
     assert!(long.contains("Changes are proposals") && !short.contains("Changes are proposals"));
     let output = ob().arg("--version").output().unwrap();
     assert!(output.status.success());
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("only ob validate is implemented")
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("ob {}\n", env!("CARGO_PKG_VERSION"))
     );
     let output = ob().args(["help", "primer"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -106,7 +109,15 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 1] = ["ob validate"];
+const IMPLEMENTED: [&str; 7] = [
+    "ob validate",
+    "ob fetch",
+    "ob invoke",
+    "ob context set",
+    "ob context list",
+    "ob context show",
+    "ob context remove",
+];
 
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
@@ -237,8 +248,6 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
 fn placeholders_do_not_wait_for_stdin_or_launch_a_service() {
     for args in [
         vec!["show", "-"],
-        vec!["invoke", "absent.obi", "operation", "--input", "-"],
-        vec!["context", "set", "absent.obi", "s", "-"],
         vec![
             "source",
             "add",
@@ -302,9 +311,19 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
     let scratch = Scratch::new();
     let original = b"not an OBI; must not be read, parsed, or replaced";
     fs::write(scratch.0.join("existing"), original).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}/interface", listener.local_addr().unwrap());
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(s) => {
+            s.set_nonblocking(true).unwrap();
+            Some(s)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
+        Err(e) => panic!("{e}"),
+    };
+    let port = listener
+        .as_ref()
+        .map(|s| s.local_addr().unwrap().port())
+        .unwrap_or(9);
+    let url = format!("http://127.0.0.1:{port}/interface");
     for args in [
         vec!["init", "existing", "--force"],
         vec!["init", "new-document"],
@@ -320,8 +339,6 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
             "@absent-data",
         ],
         vec!["source", "pull", "existing", "--force"],
-        vec!["context", "set", "existing", "api", "@absent-context"],
-        vec!["fetch", &url, "--out", "new-fetch"],
         vec!["schema", "bundle", "existing", &url],
     ] {
         let output = ob()
@@ -339,9 +356,11 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
             1,
             "{args:?} created files"
         );
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        if let Some(listener) = &listener {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
     }
 }

@@ -184,11 +184,15 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
 /// Recognize Go-style duration syntax retained by the designed --timeout flag.
 /// The string remains input to a future handler; no clock or timer is created.
 pub(crate) fn duration(value: &str) -> Result<String, String> {
+    duration_nanos(value).map(|_| value.to_owned())
+}
+
+pub(crate) fn duration_nanos(value: &str) -> Result<i64, String> {
     let invalid = || "use a duration such as 30s, 500ms, or 1m30s".to_owned();
     let negative = value.starts_with('-');
     let mut rest = value.strip_prefix(['+', '-']).unwrap_or(value);
     if rest == "0" {
-        return Ok(value.to_owned());
+        return Ok(0);
     }
     let limit = i64::MAX as u128 + u128::from(negative);
     let mut total = 0u128;
@@ -247,5 +251,9 @@ pub(crate) fn duration(value: &str) -> Result<String, String> {
     if count == 0 {
         return Err(invalid());
     }
-    Ok(value.to_owned())
+    Ok(if negative {
+        -(total as i128)
+    } else {
+        total as i128
+    } as i64)
 }

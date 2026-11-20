@@ -1,0 +1,686 @@
+use super::*;
+use crate::{
+    kinds::{Origin, Provider, Registry},
+    validate,
+};
+use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, Operation};
+use openbindings_context::{Context, ContextChallenge};
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, CancellationToken, DefaultOperationInvoker, Invocation,
+    InvocationError, InvocationSupport, OperationAddress, OperationRequest, OutputEvent,
+    ProviderIo,
+};
+use openbindings_json_schema_evaluator::DefaultEvaluator;
+use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
+use std::{future::Future, pin::Pin, time::Duration};
+
+impl InvocationSupport for Registry {
+    fn can_invoke(&self, kind: &str) -> bool {
+        self.get(kind).and_then(Provider::invoker).is_some()
+    }
+}
+// Forward just the SDK hooks, retaining the original binding request and I/O.
+// The SDK's operation invoker owns selection, validation and the exchange.
+impl BindingInvoker for Registry {
+    type Invoke<'a> = Pin<Box<dyn Future<Output = std::result::Result<(), InvocationError>> + 'a>>;
+    type Preflight<'a> = Pin<
+        Box<
+            dyn Future<Output = std::result::Result<Option<ContextChallenge>, InvocationError>>
+                + 'a,
+        >,
+    >;
+    fn handle_invoke(
+        &self,
+        request: BindingRequest,
+        io: ProviderIo,
+        control: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        Box::pin(async move {
+            let b = request
+                .interface
+                .binding(&request.binding)
+                .ok_or_else(InvocationError::binding_not_found)?;
+            let invoker = self
+                .get(b.source().kind())
+                .and_then(Provider::invoker)
+                .ok_or_else(InvocationError::binding_not_found)?;
+            invoker.handle_invoke(request, io, control).await
+        })
+    }
+    fn handle_preflight(
+        &self,
+        request: BindingRequest,
+        control: CancellationToken,
+    ) -> Self::Preflight<'_> {
+        Box::pin(async move {
+            let b = request
+                .interface
+                .binding(&request.binding)
+                .ok_or_else(InvocationError::binding_not_found)?;
+            let invoker = self
+                .get(b.source().kind())
+                .and_then(Provider::invoker)
+                .ok_or_else(InvocationError::binding_not_found)?;
+            invoker.handle_preflight(request, control).await
+        })
+    }
+}
+
+struct Options<'a> {
+    doc: &'a str,
+    operation: &'a str,
+    bindings: Vec<String>,
+    inputs: Vec<String>,
+    context: Option<&'a str>,
+    frames: bool,
+    preflight: bool,
+    yes: bool,
+}
+impl<'a> Options<'a> {
+    fn new(m: &'a ArgMatches) -> Self {
+        let many = |arg| {
+            m.get_many::<String>(arg)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect()
+        };
+        Self {
+            doc: arg(m, "obi"),
+            operation: arg(m, "operation"),
+            bindings: many("binding"),
+            inputs: many("input"),
+            context: m.get_one::<String>("context").map(String::as_str),
+            frames: m.get_flag("frames"),
+            preflight: m.get_flag("preflight"),
+            yes: m.get_flag("yes"),
+        }
+    }
+    fn command(&self, binding: Option<&str>) -> String {
+        let mut cmd = format!(
+            "ob invoke {} {}",
+            text::shell(self.doc),
+            text::shell(self.operation)
+        );
+        if let Some(b) = binding {
+            cmd.push_str(&format!(" --binding {}", text::shell(b)));
+        }
+        cmd
+    }
+}
+fn conformant(name: &str) -> Result<ConformantDocument> {
+    let loaded = load(name)?;
+    if let Some(proof) = loaded.validation.conformant() {
+        return Ok(proof);
+    }
+    let (code, state) = match loaded.validation.report().conclusion {
+        Conformance::NonConformant => ("ERR_DOCUMENT_NON_CONFORMANT", "non-conformant"),
+        _ => ("ERR_DOCUMENT_UNDETERMINED", "of undetermined conformance"),
+    };
+    Err(Error::new(
+        3,
+        code,
+        format!(
+            "{} is {state} ({}), so nothing was sent",
+            text::visible(&loaded.name),
+            rules(&loaded.validation)
+        ),
+    )
+    .hint(format!(
+        "ob validate {} lists the findings",
+        text::shell(name)
+    )))
+}
+pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
+    let opts = Options::new(m);
+    let proof = conformant(opts.doc)?;
+    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
+        code: "ERR_OPERATION_NOT_FOUND".into(),
+        ..p.into()
+    })?;
+    references::check(&op, opts.doc)?;
+    let duration = m
+        .get_one::<String>("timeout")
+        .map(|v| {
+            crate::syntax::duration_nanos(v)
+                .map(|n| Duration::from_nanos(n.max(0) as u64))
+                .map_err(Error::usage)
+        })
+        .transpose()?;
+    if duration == Some(Duration::ZERO) {
+        return Err(deadline_error(opts.preflight));
+    }
+    let control = CancellationToken::new();
+    runtime()?.block_on(async {
+        let timer = async {
+            match duration {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! { biased;
+            signal = tokio::signal::ctrl_c() => {
+                signal?;
+                control.cancel();
+                Err(Error::new(130, "ERR_CANCELLED", "cancelled"))
+            }
+            _ = timer => {
+                control.cancel();
+                Err(deadline_error(opts.preflight))
+            }
+            result = execute(&opts, op, registry, &control) => result,
+        }
+    })
+}
+fn deadline_error(preflight: bool) -> Error {
+    Error::new(
+        if preflight { 4 } else { 1 },
+        "ERR_CANCELLED",
+        "the deadline for the call passed",
+    )
+}
+type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
+async fn execute(
+    opts: &Options<'_>,
+    op: Operation,
+    registry: &Registry,
+    control: &CancellationToken,
+) -> Result<u8> {
+    let invoker = DefaultOperationInvoker::new(
+        registry,
+        DefaultEvaluator::new(),
+        ExternalSchemas::default(),
+    )
+    .with_validation_detail(Detail::Explain);
+    let binding = invoker
+        .select(
+            op.document(),
+            &OperationAddress::Operation {
+                name: op.key().into(),
+                selection: (!opts.bindings.is_empty()).then(|| opts.bindings.clone()),
+            },
+        )
+        .map_err(|e| selection_error(registry, &op, opts, e.code()))?;
+    let provider = registry.get(binding.source().kind()).ok_or_else(|| {
+        Error::new(
+            3,
+            "ERR_BINDING_NOT_FOUND",
+            "the selected kind cannot invoke",
+        )
+    })?;
+    let mut inputs = input::prepare(&opts.inputs, &op)?;
+    let call = Call {
+        opts,
+        binding,
+        provider,
+    };
+    if opts.bindings.len() > 1 {
+        writeln!(
+            io::stderr(),
+            "using binding {}",
+            text::visible(call.binding.key())
+        )?;
+    }
+    if !opts.preflight {
+        call.confirm(control).await?;
+    }
+    let mut context = call.context().await?;
+    if let Some(status) = call.preflight(&invoker, control, &mut context).await? {
+        return Ok(status);
+    }
+    loop {
+        let request = call.request(context.clone());
+        let invocation = invoker
+            .invoke(request, control.clone())
+            .map_err(|e| Error::usage(e.to_string()))?;
+        let outcome = drive(invocation, &mut inputs, opts.frames).await?;
+        match outcome {
+            None => return Ok(0),
+            Some(error) => match error.context_required() {
+                Some(challenge) => {
+                    context = Some(call.acquire(&challenge, context.is_some()).await?);
+                }
+                None => return Err(terminal(&error, false)),
+            },
+        }
+    }
+}
+
+fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code: &str) -> Error {
+    let key = text::visible(op.key());
+    let all = op.bindings();
+    for name in &opts.bindings {
+        if all.iter().any(|b| b.key() == name) {
+            continue;
+        }
+        let foreign = op.document().binding(name).is_some();
+        let mut err = Error::new(
+            if foreign { 3 } else { 2 },
+            code,
+            format!("{key} has no binding named {}", quoted(name)),
+        );
+        if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
+            err.hints
+                .push(format!("did you mean {}?", text::visible(key)));
+        }
+        return err;
+    }
+    if code != "ERR_BINDING_SELECTION_REQUIRED" {
+        let message = if all.is_empty() {
+            format!("{key} has no bindings")
+        } else if opts.bindings.is_empty() {
+            format!("{key} has no binding this ob can invoke")
+        } else {
+            format!("this ob cannot invoke any of the named bindings of {key}")
+        };
+        return Error::new(3, code, message);
+    }
+    let candidates: Vec<_> = all
+        .iter()
+        .filter(|b| registry.can_invoke(b.source().kind()))
+        .collect();
+    let mut err = Error::new(
+        3,
+        code,
+        format!(
+            "{key} has {} bindings this ob can invoke; choose one with --binding",
+            candidates.len()
+        ),
+    );
+    let mut rows = vec![];
+    for b in &candidates {
+        let source = b.source();
+        let mut notes = vec![];
+        if let Some(p) = b.preference() {
+            notes.push(format!("preference {p}"));
+        }
+        if b.deprecated() == Some(true) {
+            notes.push("deprecated".into());
+        }
+        if let Some(Origin::Delegate(id)) = registry.get(source.kind()).map(Provider::origin) {
+            notes.push(format!("through delegate {}", text::visible(id)));
+        }
+        rows.push((
+            text::visible(b.key()).into_owned(),
+            text::visible(source.key()).into_owned(),
+            text::visible(source.kind()).into_owned(),
+            notes.join(", "),
+        ));
+        let mut cmd = opts.command(Some(b.key()));
+        for input in &opts.inputs {
+            cmd.push_str(&format!(" --input {}", text::shell(input)));
+        }
+        err.hints.push(cmd);
+    }
+    let widths = [
+        rows.iter()
+            .map(|r| r.0.chars().count())
+            .max()
+            .unwrap_or_default(),
+        rows.iter()
+            .map(|r| r.1.chars().count())
+            .max()
+            .unwrap_or_default(),
+        rows.iter()
+            .map(|r| r.2.chars().count())
+            .max()
+            .unwrap_or_default(),
+    ];
+    for (a, b, c, d) in rows {
+        err.details.push(
+            format!(
+                "{a:aw$}   {b:bw$}   {c:cw$}   {d}",
+                aw = widths[0],
+                bw = widths[1],
+                cw = widths[2]
+            )
+            .trim_end()
+            .into(),
+        );
+    }
+    err
+}
+
+struct Call<'a> {
+    opts: &'a Options<'a>,
+    binding: Binding,
+    provider: &'a Provider,
+}
+impl Call<'_> {
+    fn request(&self, context: Option<Context>) -> OperationRequest {
+        let mut request =
+            OperationRequest::binding(self.binding.document().clone(), self.binding.key());
+        request.context = context;
+        request
+    }
+    fn key(&self) -> Result<Option<store::Key>> {
+        if self.opts.doc == "-" || matches!(self.provider.origin(), Origin::Delegate(_)) {
+            return Ok(None);
+        }
+        store::Key::from_source(self.opts.doc, &self.binding.source()).map(Some)
+    }
+    async fn context(&self) -> Result<Option<Context>> {
+        if matches!(self.provider.origin(), Origin::Delegate(_)) {
+            return Ok(None);
+        }
+        if let Some(arg) = self.opts.context {
+            return context::supplied(arg).await.map(Some);
+        }
+        match self.key()? {
+            Some(k) => read_on_worker(move || store::Store::configured()?.get(&k)).await,
+            None => Ok(None),
+        }
+    }
+    async fn confirm(&self, control: &CancellationToken) -> Result<()> {
+        let source = self.binding.source();
+        let describe = DescribeKindRequest::new(source.kind())
+            .map_err(|_| Error::usage("cannot describe source kind"))?;
+        let desc = self
+            .provider
+            .descriptor()
+            .describe_kind(describe, control.clone())
+            .await
+            .map_err(|_| {
+                Error::new(
+                    3,
+                    "ERR_REFUSED",
+                    "cannot read the kind's execution disclosure; nothing was sent",
+                )
+            })?;
+        let invoke = desc.invoke().ok_or_else(|| {
+            Error::new(
+                3,
+                "ERR_REFUSED",
+                "kind did not disclose invocation; nothing was sent",
+            )
+        })?;
+        if invoke.executes() {
+            writeln!(
+                io::stderr(),
+                "{}",
+                text::visible(
+                    invoke
+                        .description()
+                        .as_str()
+                        .unwrap_or("this call executes under its kind")
+                )
+            )?;
+            if !self.opts.yes && !prompt::confirm("Run this call? [y/N] ", false).await? {
+                return Err(Error::new(
+                    3,
+                    "ERR_REFUSED",
+                    "execution was not confirmed; nothing was sent",
+                )
+                .hint("give --yes to confirm execution"));
+            }
+        }
+        Ok(())
+    }
+    async fn preflight(
+        &self,
+        invoker: &Invoker<'_>,
+        control: &CancellationToken,
+        context: &mut Option<Context>,
+    ) -> Result<Option<u8>> {
+        loop {
+            let request = self.request(context.clone());
+            let prediction = invoker
+                .preflight(request, control.clone())
+                .map_err(|e| Error::usage(e.to_string()))?
+                .await;
+            let challenge = match prediction {
+                Ok(value) => value,
+                Err(e)
+                    if !self.opts.preflight
+                        && !matches!(e.code(), "ERR_REFUSED" | "ERR_CANCELLED") =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(terminal(&e, self.opts.preflight)),
+            };
+            if let Some(ch) = &challenge
+                && prompt::interactive()
+            {
+                *context = Some(self.acquire(ch, context.is_some()).await?);
+                if !self.opts.preflight {
+                    return Ok(None);
+                }
+                continue;
+            }
+            if self.opts.preflight {
+                let raw = challenge
+                    .as_ref()
+                    .map(|c| c.value().value().text())
+                    .unwrap_or("null");
+                // Keep the exact challenge, compacting only when its whitespace would split the report.
+                let value = carrier(raw);
+                writeln!(
+                    io::stdout(),
+                    "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}",
+                    quoted(self.binding.key()),
+                    quoted(self.binding.source_key())
+                )
+                .map_err(Error::output)?;
+                if challenge.is_some() {
+                    self.preflight_note(context.is_some())?;
+                    return Ok(Some(3));
+                }
+                return Ok(Some(0));
+            }
+            if let Some(ch) = challenge {
+                return Err(self.missing(&ch, context.is_some()));
+            }
+            return Ok(None);
+        }
+    }
+    fn preflight_note(&self, provided: bool) -> Result<()> {
+        let source = text::visible(self.binding.source_key());
+        let reason = if provided {
+            "needs different context"
+        } else {
+            "needs context that is not stored"
+        };
+        writeln!(
+            io::stderr(),
+            "{} {reason} for {source}",
+            text::visible(self.binding.key())
+        )?;
+        let action = match self.provider.origin() {
+            Origin::Delegate(id) => format!(
+                "configure context for delegate {} and source {source}",
+                text::visible(id)
+            ),
+            _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
+            _ => format!(
+                "supply it with ob context set {} {} - (an object the schema above describes), or for one call with --context @FILE",
+                text::shell(self.opts.doc),
+                text::shell(self.binding.source_key())
+            ),
+        };
+        writeln!(io::stderr(), "hint: {action}")?;
+        Ok(())
+    }
+    fn missing(&self, ch: &ContextChallenge, provided: bool) -> Error {
+        let source = text::visible(self.binding.source_key());
+        let b = text::visible(self.binding.key());
+        let message = text::visible(
+            ch.message()
+                .as_str()
+                .unwrap_or("the binding requires context"),
+        )
+        .into_owned();
+        let (reason, hint) = match self.provider.origin() {
+            Origin::Delegate(id) => (
+                format!(
+                    "delegate {} needs context for {source} to invoke {b}: {message}",
+                    text::visible(id)
+                ),
+                format!(
+                    "configure context for delegate {} and source {source}",
+                    text::visible(id)
+                ),
+            ),
+            _ => {
+                let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
+                let supply = if self.opts.doc == "-" {
+                    "give --context @FILE for this call".into()
+                } else {
+                    format!(
+                        "ob context set {} {} - stores it",
+                        text::shell(self.opts.doc),
+                        text::shell(self.binding.source_key())
+                    )
+                };
+                (
+                    if provided {
+                        format!("{b} needs different context for {source}: {message}")
+                    } else {
+                        format!("{b} needs context that is not stored for {source}: {message}")
+                    },
+                    format!(
+                        "{} --preflight prints what to supply; {supply}",
+                        self.opts.command(b_arg)
+                    ),
+                )
+            }
+        };
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason).hint(hint);
+        err.data = Some(ch.value().value().clone());
+        err
+    }
+    async fn acquire(&self, ch: &ContextChallenge, provided: bool) -> Result<Context> {
+        if !prompt::interactive() {
+            return Err(self.missing(ch, provided));
+        }
+        let reason = text::visible(
+            ch.message()
+                .as_str()
+                .unwrap_or("the binding requires context"),
+        )
+        .into_owned();
+        match self.provider.origin() {
+            Origin::BuiltIn => writeln!(
+                io::stderr(),
+                "{} needs context: {reason}",
+                text::visible(self.binding.key())
+            )?,
+            Origin::Delegate(id) => writeln!(
+                io::stderr(),
+                "delegate {} needs context for {} for this attempt: {reason}",
+                text::visible(id),
+                text::visible(self.binding.source_key())
+            )?,
+        }
+        let value = prompt::acquire(ch).await?;
+        if let Some(key) = self.key()?
+            && prompt::confirm(
+                &format!(
+                    "Store this for {} in the context store? [Y/n] ",
+                    text::visible(&key.source)
+                ),
+                true,
+            )
+            .await?
+        {
+            context::stored_message(
+                store::Store::configured()?.set(&key, &value)?,
+                self.opts.doc,
+                &key.source,
+            )?;
+        }
+        Ok(value)
+    }
+}
+
+fn terminal(e: &InvocationError, preflight: bool) -> Error {
+    let (status, message) = match e.code() {
+        "ERR_REFUSED" => (3, "the binding refused the call"),
+        "ERR_CANCELLED" => (
+            if preflight { 4 } else { 1 },
+            "the binding cancelled the request",
+        ),
+        "CONTEXT_REQUIRED" => (3, "the binding requires context"),
+        _ if preflight => (4, "the binding could not answer preflight"),
+        "ERR_OPERATION_VALIDATION_FAILED" => (1, "a streamed value fails the operation schema"),
+        "ERR_SCHEMA_UNRESOLVED" => (
+            1,
+            "a streamed value gave no verdict against the operation schema",
+        ),
+        _ => (1, "the call did not complete"),
+    };
+    let mut error = Error::new(status, e.code(), message);
+    error.data = e.data().cloned();
+    error
+}
+async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
+    invocation: Invocation<F>,
+    inputs: &mut [input::Input],
+    frames: bool,
+) -> Result<Option<InvocationError>> {
+    let control = invocation.control();
+    let (input, mut output) = invocation.split();
+    let mut sending = std::pin::pin!(input::feed(inputs, input));
+    let mut sent = false;
+    let mut out = io::stdout().lock();
+    loop {
+        tokio::task::yield_now().await;
+        let event = tokio::select! {
+            event = output.next() => event,
+            done = &mut sending, if !sent => {
+                done.map_err(|mut error| {
+                    // Invalid JSON read after opening cancels the live exchange.
+                    control.cancel();
+                    error.code = "ERR_CANCELLED".into();
+                    error
+                })?;
+                sent = true;
+                continue;
+            }
+        };
+        match event {
+            Some(OutputEvent::Output(v)) => {
+                let value = one_line(v.text());
+                if frames {
+                    writeln!(out, "{{\"kind\":\"output\",\"value\":{value}}}")
+                        .map_err(Error::output)?;
+                } else {
+                    writeln!(out, "{value}").map_err(Error::output)?;
+                }
+            }
+            Some(OutputEvent::Complete) => {
+                if frames {
+                    writeln!(out, "{{\"kind\":\"complete\"}}").map_err(Error::output)?;
+                }
+                return Ok(None);
+            }
+            Some(OutputEvent::InputClosed) => {
+                if frames {
+                    writeln!(out, "{{\"kind\":\"input_closed\"}}").map_err(Error::output)?;
+                }
+            }
+            Some(OutputEvent::Error(e)) => {
+                if let Some(failure) = control.validation_failure() {
+                    let side = failure.direction().as_str();
+                    let problem = match e.code() {
+                        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
+                        _ => "gave no verdict against",
+                    };
+                    return Err(Error::new(
+                        1,
+                        e.code(),
+                        format!("a streamed {side} value {problem} the {side} schema"),
+                    ));
+                }
+                return Ok(Some(e));
+            }
+            _ => {
+                return Err(Error::new(
+                    1,
+                    "ERR_TRANSPORT_CLOSED",
+                    "the call ended without a terminal frame",
+                ));
+            }
+        }
+        out.flush().map_err(Error::output)?;
+    }
+}

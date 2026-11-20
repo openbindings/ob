@@ -1118,6 +1118,7 @@ fn serve(status: u16, body: &'static str) -> String {
 }
 
 #[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn an_origin_is_read_through_http_discovery() {
     let dir = Dir::new();
     let found = serve(200, TASKS);

@@ -3,7 +3,9 @@ mod commands;
 mod exit;
 mod findings;
 mod json;
+mod kinds;
 mod obi;
+mod service;
 mod syntax;
 mod text;
 mod validate;
@@ -125,7 +127,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<_> = std::env::args_os().collect();
+    let args: Vec<String> = raw
+        .iter()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
     if let Some((path, hint)) = removed_command(&args) {
         writeln!(
             io::stderr(),
@@ -138,7 +145,7 @@ fn run() -> io::Result<u8> {
         write!(io::stdout(), "{text}")?;
         return Ok(0);
     }
-    let matches = match command.try_get_matches_from_mut(std::env::args_os()) {
+    let matches = match command.try_get_matches_from_mut(raw) {
         Ok(matches) => matches,
         Err(error) => {
             let code = if matches!(
@@ -200,6 +207,9 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if let Some(result) = service::run(id, leaf) {
+        return result;
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -251,5 +261,10 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
-    Some(format!("{}\n\n{text}", commands::notice(&path)))
+    let notice = commands::notice(&path);
+    Some(if notice.is_empty() {
+        text.into()
+    } else {
+        format!("{notice}\n\n{text}")
+    })
 }
