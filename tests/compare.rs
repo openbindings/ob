@@ -308,6 +308,48 @@ fn j26_candidate_serves_through_one_binding() {
     assert_eq!(report(&out)["dependency"]["answer"], "serves");
 }
 
+/// A map added or removed whole is one patch operation, but the listing
+/// names each entry by part and key, in text and JSON, as for any change.
+#[test]
+fn diff_names_entries_of_a_whole_map() {
+    let f = Files::new();
+    let before = json!({"openbindings":"0.2.0","name":"A","version":"1.0.0",
+        "operations":{"a":{"input":{"$ref":"#/schemas/Thing"}}},
+        "dependencies":{"d/x":{"operation":"a"}},
+        "schemas":{"Thing":{"type":"string"}}});
+    let mut after = before.clone();
+    after["sources"] = json!({"api":{"kind":"example.openapi@1"}});
+    after["bindings"] = json!({"a.api":{"operation":"a","source":"api"}});
+    after.as_object_mut().unwrap().remove("dependencies");
+    f.two(before, after);
+    let out = f.run(&["diff", "a", "b"], 0);
+    assert_eq!(
+        stdout(&out),
+        "source api\n  added     /sources/api\nbinding a.api\n  added     /bindings/a.api\ndependency d/x\n  removed   /dependencies/d~1x\n"
+    );
+    let r = report(&f.run(&["diff", "a", "b", "-F", "json"], 0));
+    assert_eq!(
+        r["changes"],
+        json!([
+            {"pointer":"/sources/api","change":"added","part":"source","key":"api",
+                "newValue":{"kind":"example.openapi@1"}},
+            {"pointer":"/bindings/a.api","change":"added","part":"binding","key":"a.api",
+                "newValue":{"operation":"a","source":"api"}},
+            {"pointer":"/dependencies/d~1x","change":"removed","part":"dependency","key":"d/x",
+                "oldValue":{"operation":"a"}}
+        ])
+    );
+    let ops = report(&f.run(&["diff", "a", "b", "--patch"], 0));
+    let paths: Vec<_> = ops.as_array().unwrap().iter().map(|o| &o["path"]).collect();
+    assert_eq!(paths, ["/sources", "/bindings", "/dependencies"]);
+    f.json("empty", doc(json!({})));
+    f.json(
+        "with",
+        json!({"openbindings":"0.2.0","operations":{},"sources":{}}),
+    );
+    let out = f.run(&["diff", "empty", "with"], 0);
+    assert_eq!(stdout(&out), "source\n  added     /sources\n");
+}
 #[test]
 fn diff_keeps_exact_tokens_null_and_json_pointer_escapes() {
     let f = Files::new();

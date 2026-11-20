@@ -24,44 +24,77 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     if args.get_flag("patch") {
         report::write(patch(&changes))?;
     } else {
-        let unreadable = draft_shapes(&left, &right, &changes);
-        if arg(args, "format") == "json" {
-            let mut fields = vec![
-                ("formatVersion", Json::Number(1)),
-                ("before", Json::string(&left.name)),
-                ("after", Json::string(&right.name)),
-                (
-                    "changes",
-                    Json::Array(changes.iter().map(Change::json).collect()),
-                ),
-            ];
-            if !unreadable.is_empty() {
-                fields.push((
-                    "unreadable",
-                    Json::Array(unreadable.iter().map(Shape::json).collect()),
-                ));
-            }
-            report::write(Json::Object(fields))?;
-        } else {
-            show(&changes)?;
-            let mut out = io::stdout().lock();
-            for shape in unreadable {
-                writeln!(
-                    out,
-                    "  unreadable in {}:{}:{} (at {})",
-                    text::visible(&shape.doc.name),
-                    shape.at.line,
-                    text::column(&shape.doc.text, shape.at),
-                    text::visible(&shape.pointer)
-                )?;
-            }
-        }
+        list(args, &left, &right, entries(changes))?;
     }
     Ok(if args.get_flag("exit-code") && differs {
         Status::No
     } else {
         Status::Done
     })
+}
+
+fn list(
+    args: &ArgMatches,
+    left: &obi::Loaded,
+    right: &obi::Loaded,
+    changes: Vec<Change>,
+) -> io::Result<()> {
+    let unreadable = draft_shapes(left, right, &changes);
+    if arg(args, "format") == "json" {
+        let mut fields = vec![
+            ("formatVersion", Json::Number(1)),
+            ("before", Json::string(&left.name)),
+            ("after", Json::string(&right.name)),
+            (
+                "changes",
+                Json::Array(changes.iter().map(Change::json).collect()),
+            ),
+        ];
+        if !unreadable.is_empty() {
+            fields.push((
+                "unreadable",
+                Json::Array(unreadable.iter().map(Shape::json).collect()),
+            ));
+        }
+        return report::write(Json::Object(fields));
+    }
+    show(&changes)?;
+    let mut out = io::stdout().lock();
+    for shape in unreadable {
+        writeln!(
+            out,
+            "  unreadable in {}:{}:{} (at {})",
+            text::visible(&shape.doc.name),
+            shape.at.line,
+            text::column(&shape.doc.text, shape.at),
+            text::visible(&shape.pointer)
+        )?;
+    }
+    Ok(())
+}
+
+/// A map added or removed whole is one patch operation, but the listing
+/// names each of its entries, as it names every other change.
+fn entries(changes: Vec<Change>) -> Vec<Change> {
+    let mut listed = Vec::with_capacity(changes.len());
+    for change in changes {
+        let members = change.whole_map_entries();
+        if members.is_empty() {
+            listed.push(change);
+            continue;
+        }
+        for (key, value) in members {
+            listed.push(Change {
+                pointer: format!("{}/{}", change.pointer, escape(&key)),
+                change: change.change,
+                part: change.part,
+                key: Some(key),
+                old: change.old.is_some().then(|| value.clone()),
+                new: change.new.is_some().then_some(value),
+            });
+        }
+    }
+    listed
 }
 
 struct Shape<'a> {
@@ -139,6 +172,20 @@ pub(super) struct Change {
     new: Option<JsonValue>,
 }
 impl Change {
+    /// The entries of one of the document's maps, added or removed whole.
+    fn whole_map_entries(&self) -> Vec<(String, JsonValue)> {
+        let value = match self.change {
+            "added" => self.new.as_ref(),
+            "removed" => self.old.as_ref(),
+            _ => None,
+        };
+        match value {
+            Some(map) if self.key.is_none() && self.part != "document" => names(map.view())
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect(),
+            _ => vec![],
+        }
+    }
     fn json(&self) -> Json {
         let mut object = vec![
             ("pointer", Json::string(&self.pointer)),
