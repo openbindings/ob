@@ -559,6 +559,36 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
             .contains("cycle")
     );
 }
+/// An external schema is an error ob names (choice 33): the document and
+/// the URI, with the command that embeds it, in text, JSON and merge.
+#[test]
+fn external_schema_error_names_the_resource() {
+    let f = Files::new();
+    f.json(
+        "c.json",
+        json!({"openbindings":"0.2.0","name":"C","version":"1.0.0",
+            "operations":{"c":{"input":{"$ref":"https://example.com/s.json"}}}}),
+    );
+    f.json(
+        "i.json",
+        json!({"openbindings":"0.2.0","name":"I","version":"1.0.0",
+            "operations":{"c":{"input":{"type":"object"}}}}),
+    );
+    let cause = "input: c.json references the external schema https://example.com/s.json at /operations/c/input/$ref, and ob does not fetch it";
+    let out = f.run(&["compat", "i.json", "c.json"], 4);
+    assert!(
+        stdout(&out).contains(&format!("\n  {cause} (checked as realized)\n")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(stderr(&out), "hint: ob schema bundle c.json embeds it\n");
+    let r = report(&f.run(&["compat", "i.json", "c.json", "-F", "json"], 4));
+    assert_eq!(r["operations"][0]["issues"][0]["issue"], "comparison-error");
+    assert_eq!(r["operations"][0]["issues"][0]["detail"], cause);
+    let out = f.run(&["merge", "i.json", "c.json"], 3);
+    assert!(stderr(&out).contains(&format!("\n  {cause} (error under")));
+    assert!(stderr(&out).contains("\nhint: ob schema bundle c.json embeds it\n"));
+}
 #[test]
 fn dependency_uses_any_correspondence_and_any_matching_kind() {
     let f = Files::new();

@@ -560,9 +560,13 @@ impl Merge<'_> {
     }
 }
 fn details(row: &Row, note: &str) -> String {
-    row.issues
+    let issues = row
+        .issues
         .iter()
-        .map(|i| format!("\n  {}{note}", text::visible(&i.text)))
+        .map(|i| format!("\n  {}{note}", text::visible(&i.text)));
+    let hints = row.hints.iter().collect::<BTreeSet<_>>();
+    issues
+        .chain(hints.into_iter().map(|h| format!("\nhint: {h}")))
         .collect()
 }
 

@@ -272,6 +272,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             writeln!(err, "hint: {label}: {}", report::command(argv, i == 1))?;
         }
     }
+    let mut hints = BTreeSet::new();
+    for hint in entries.iter().flat_map(|e| &e.row.hints) {
+        if hints.insert(hint) {
+            writeln!(err, "hint: {hint}")?;
+        }
+    }
     Ok(status)
 }
 fn json(
