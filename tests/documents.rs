@@ -267,6 +267,32 @@ fn j10_patch_applies_the_five_diff_operations() {
     );
 }
 
+/// A patch keeps a document in ob's layout, so `ob fmt --check` passes after
+/// it (ut-docs friction 2); a document in another layout keeps its bytes.
+#[test]
+fn patch_keeps_a_formatted_document_formatted() {
+    let d = Dir::new();
+    d.run(&["init", "new.obi.json", "--name", "N"], "").code(0);
+    let p = r#"[{"op":"add","path":"/operations/createTask","value":{"input":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]},"output":{"type":"object"}}},{"op":"add","path":"/x-owner","value":"team"}]"#;
+    d.put("p", p);
+    d.run(&["patch", "new.obi.json", "p"], "")
+        .expect(0, "", "applied 2 changes: 2 add\n");
+    d.run(&["fmt", "--check", "new.obi.json"], "")
+        .expect(0, "", "");
+    assert!(
+        d.get("new.obi.json")
+            .contains("\n    \"createTask\": {\n      \"input\": {\n")
+    );
+    let other = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {}\n}\n";
+    d.put("other", other);
+    d.run(&["patch", "other", "p"], "").code(0);
+    assert!(
+        d.get("other").starts_with(
+            "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\"createTask\":{"
+        )
+    );
+}
+
 #[test]
 fn j14_patch_checks_its_precondition_and_warns_only_on_a_new_example_failure() {
     let d = Dir::new();

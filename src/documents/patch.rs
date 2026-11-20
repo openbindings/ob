@@ -13,7 +13,11 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         .validation
         .document()
         .ok_or_else(|| unreadable_document(&before, path))?;
-    let changes = edit::apply(original, &patch)?;
+    let mut changes = edit::apply(original, &patch)?;
+    // A document in ob's layout stays in it, so ob fmt --check still passes.
+    if let Some(laid_out) = layout::kept(original, &changes.doc) {
+        changes.doc = laid_out;
+    }
     let changed = original.as_bytes() != changes.doc.as_bytes()
         && original.value().semantic_eq(changes.doc.value()) != Some(true);
     let doc = if changed { &changes.doc } else { original };
