@@ -1,6 +1,6 @@
 {
   "kind": "example.openapi@1",
-  "description": "An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the document becomes an operation; its request body and parameters become the input, its success response the output; the binding's data points at the path item and method. An embedded document is the source: nothing is re-fetched for it. Specification: https://openbindings.com/kinds/openapi-3.1",
+  "description": "An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the document becomes an operation; its request body and parameters become the input, its declared responses the output; the binding's data points at the path item and method. An embedded document is the source: nothing is re-fetched for it. Specification: https://openbindings.com/kinds/openapi-3.1",
   "supports": [
     "openbindings.kind-descriptor.checkSource",
     "openbindings.source-puller.pullSource",
