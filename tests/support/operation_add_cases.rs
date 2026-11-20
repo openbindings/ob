@@ -300,7 +300,11 @@ fn refuses_new_violations_including_escaped_keys_and_alias_collisions() {
     let w = Work::new();
     let original = w.read(DOC);
     for (key, flags, expected) in [
-        ("bad/key~", vec![], "/operations/bad~1key~0"),
+        (
+            "bad/key~",
+            vec![],
+            "error: \"bad/key~\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts",
+        ),
         ("acme.tasks.listTasks", vec![], "OBI-05"),
         ("new", vec!["--alias", "listTasks"], "OBI-05"),
         ("new", vec!["--alias", "new"], "OBI-05"),
@@ -340,7 +344,10 @@ fn refuses_new_violations_including_escaped_keys_and_alias_collisions() {
     }
     let out = example(&w, "a/b~", "createTask", &[]);
     status(&out, 3);
-    assert!(stderr(&out).contains("/operations/createTask/examples/a~1b~0"));
+    assert!(
+        stderr(&out)
+            .starts_with("error: \"a/b~\" breaks the name grammar (OBI-04); nothing was written\n")
+    );
     assert_eq!(w.read(DOC), original);
 }
 
@@ -567,7 +574,7 @@ fn scalar_values_secrets_and_invalid_arguments_do_not_write() {
     for (args, want) in [
         (
             vec!["operation", "add", DOC, "n", "--input", "@many.json"],
-            "one JSON value",
+            "is not JSON",
         ),
         (
             vec![
@@ -581,15 +588,15 @@ fn scalar_values_secrets_and_invalid_arguments_do_not_write() {
                 "--output",
                 "@missing",
             ],
-            "cannot read --output file",
+            "--output file missing does not exist",
         ),
         (
             vec!["operation", "add", DOC, "n", "--examples", "@missing"],
-            "cannot read --examples file",
+            "--examples file missing does not exist",
         ),
         (
             vec!["operation", "add", DOC, "n", "--input", "PRIVATE-VALUE"],
-            "one JSON value",
+            "is not JSON",
         ),
         (
             vec![
@@ -603,7 +610,7 @@ fn scalar_values_secrets_and_invalid_arguments_do_not_write() {
                 "--input",
                 "PRIVATE-VALUE",
             ],
-            "one JSON value",
+            "is not JSON",
         ),
         (
             vec![

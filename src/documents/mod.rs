@@ -60,10 +60,53 @@ fn local(path: &str) -> Result<()> {
     }
     Ok(())
 }
+/// The refusal of a new key that breaks the name grammar (OBI-04), with the
+/// grammar, as every command that writes a key words it (STYLE S4).
+pub(crate) fn bad_name(key: &str) -> Option<String> {
+    (!openbindings::is_valid_name(key)).then(|| {
+        format!(
+            "{} breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens",
+            crate::json::quoted(key)
+        )
+    })
+}
+
+/// `n` of `noun`, in agreement: `1 binding`, `2 dependencies`.
+pub(crate) fn count(n: usize, noun: &str) -> String {
+    let plural = match (n, noun) {
+        (1, _) => noun.to_owned(),
+        (_, "dependency") => "dependencies".to_owned(),
+        _ => format!("{noun}s"),
+    };
+    format!("{n} {plural}")
+}
+
+/// The refusal of a remove that other parts still name, one shape for every
+/// part (STYLE S4): `<part> is still named by <n> <things>, so nothing was
+/// written`, then a detail line for each, `<thing> <key> (at <pointer>)`.
+/// The caller adds the hint for its next step.
+pub(crate) fn still_named(part: &str, namers: &[(&str, usize)], details: &[String]) -> String {
+    let counts: Vec<_> = namers
+        .iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(noun, n)| count(*n, noun))
+        .collect();
+    let counts = match counts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => counts.concat(),
+    };
+    let mut message = format!("{part} is still named by {counts}, so nothing was written");
+    for line in details {
+        message.push_str("\n  ");
+        message.push_str(line);
+    }
+    message
+}
+
 fn hint(path: &str) -> String {
     format!(
         "ob validate {} lists the findings",
-        text::document_argument(path)
+        text::hint_document(path)
     )
 }
 fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {

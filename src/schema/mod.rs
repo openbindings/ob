@@ -191,7 +191,10 @@ fn readable<'a>(loaded: &'a Loaded, path: &str) -> Result<&'a Document> {
 }
 
 fn validate_hint(path: &str) -> String {
-    format!("ob validate {} lists the findings", text::shell(path))
+    format!(
+        "ob validate {} lists the findings",
+        text::hint_document(path)
+    )
 }
 
 fn warn_draft(loaded: &Loaded, path: &str) -> Result<()> {

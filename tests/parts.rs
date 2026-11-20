@@ -265,7 +265,8 @@ fn refuse_unreadable_documents_and_future_versions() {
         let out = w.input(&["operation", "list", "-"], d);
         status(&out, 2);
         assert!(stdout(&out).is_empty());
-        assert!(stderr(&out).contains("ob validate -"));
+        // A document read from standard input is <obi> in a copyable command.
+        assert!(stderr(&out).contains("hint: ob validate <obi> lists the findings"));
     }
     let future = w.input(
         &["dependency", "list", "-"],
@@ -1294,13 +1295,14 @@ fn remove_refusals_give_the_next_step_and_the_summary_groups_by_part() {
     status(&out, 3);
     assert_eq!(
         stderr(&out),
-        "error: cannot remove operation a; it is still referenced\n  /bindings/a.s\n  /dependencies/d1\n  /dependencies/d2\n  r.obi.json:1:92: reference at /operations/b/input/$ref\nhint: to remove the binding and dependencies with it: ob operation remove r.obi.json a --cascade --dry-run\nhint: --cascade leaves references; change them first, in your editor or with ob patch\n"
+        "error: operation a is still named by 1 binding, 2 dependencies and 1 reference, so nothing was written\n  binding a.s (at /bindings/a.s/operation)\n  dependency d1 (at /dependencies/d1/operation)\n  dependency d2 (at /dependencies/d2/operation)\n  \"#/operations/a/input\" (at /operations/b/input/$ref)\nhint: ob operation remove r.obi.json a --cascade --dry-run removes the 1 binding and 2 dependencies too\nhint: change the references in your editor or with ob patch first; --cascade leaves them\n"
     );
     let out = w.input(&["operation", "remove", "-", "createTask"], SAMPLE);
     status(&out, 3);
-    assert!(stderr(&out).ends_with(
-        "hint: to remove the bindings with it: ob operation remove <obi> createTask --cascade\n"
-    ));
+    assert!(
+        stderr(&out)
+            .ends_with("hint: ob operation remove <obi> createTask --cascade removes them too\n")
+    );
     let out = w.run(&["operation", "remove", "r.obi.json", "b"]);
     status(&out, 0);
     let out = w.run(&["operation", "remove", "r.obi.json", "a", "--cascade"]);
@@ -1318,19 +1320,19 @@ fn rename_refusals_state_the_grammar_and_whose_name_it_is() {
     for (new, expected) in [
         (
             "add task",
-            "error: \"add task\" is not a valid operation key (OBI-04)\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n",
+            "error: \"add task\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n",
         ),
         (
             "acme.tasks.createTask",
-            "error: \"acme.tasks.createTask\" is already an alias of createTask (OBI-05)\nhint: to make it the key, remove it from createTask's aliases first, in your editor or with ob patch\n",
+            "error: acme.tasks.createTask is already an alias of createTask (OBI-05); nothing was written\nhint: to make it the key, remove it from createTask's aliases first, in your editor or with ob patch\n",
         ),
         (
             "acme.tasks.listTasks",
-            "error: \"acme.tasks.listTasks\" is already an alias of listTasks (OBI-05)\n",
+            "error: acme.tasks.listTasks is already an alias of listTasks (OBI-05); nothing was written\n",
         ),
         (
             "listTasks",
-            "error: \"listTasks\" is already an operation's key (OBI-05)\n",
+            "error: listTasks already names another operation (OBI-05); nothing was written\n",
         ),
     ] {
         let out = w.run(&["operation", "rename", "tasks.obi.json", "createTask", new]);
@@ -1363,7 +1365,7 @@ fn binding_add_decides_a_taken_key_before_the_data() {
         status(&out, 3);
         assert_eq!(
             stderr(&out),
-            "error: \"createTask.mcp\" already names a different binding; nothing was written\nhint: ob binding show tasks.obi.json createTask.mcp\n",
+            "error: createTask.mcp already names a different binding; nothing was written\nhint: ob binding show tasks.obi.json createTask.mcp\n",
             "{extra:?}"
         );
     }
@@ -1436,7 +1438,7 @@ fn unreadable_value_files_are_named() {
                 "--data",
                 "@nope.json",
             ],
-            "error: cannot read --data file nope.json: no such file\n",
+            "error: --data file nope.json does not exist\n",
         ),
         (
             vec![
@@ -1664,4 +1666,97 @@ fn a_new_bindings_map_goes_where_field_order_puts_it() {
         w.read("doc.json"),
         "{\n\t\"openbindings\": \"0.2.0\",\n\t\"operations\": {\n\t\t\"a\": {}\n\t},\n\t\"sources\": {\n\t\t\"s\": {\"kind\": \"x@1\"}\n\t},\n\t\"bindings\": {\n\t\t\"a.s\": {\n\t\t\t\"operation\": \"a\",\n\t\t\t\"source\": \"s\",\n\t\t\t\"data\": {}\n\t\t}\n\t},\n\t\"schemas\": {}\n}\n"
     );
+}
+
+// Round two (STYLE S3, S4, S5): a part list warns about a draft in the
+// display warning's words, an add refused for want of a terminal gives the
+// syntax hint, and the three remove refusals read one way.
+#[test]
+fn part_lists_warn_that_a_draft_is_non_conformant() {
+    let w = Work::new();
+    w.write(
+        "draft.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"bogus":1}}}"#,
+    );
+    for group in ["operation", "binding", "dependency"] {
+        let out = w.run(&[group, "list", "draft.obi.json"]);
+        status(&out, 0);
+        assert_eq!(
+            stderr(&out),
+            "warning: draft.obi.json is non-conformant (OBI-02); ob validate draft.obi.json lists the findings\n"
+        );
+    }
+}
+
+#[test]
+fn an_add_that_cannot_prompt_names_what_is_missing_and_the_syntax() {
+    let w = Work::new();
+    for (args, expected) in [
+        (
+            vec!["schema", "add", "tasks.obi.json", "Note"],
+            "error: <schema> is required without a terminal\nhint: ob schema add --help shows the syntax\n",
+        ),
+        (
+            vec!["dependency", "add", "tasks.obi.json", "notify"],
+            "error: --operation <name> is required without a terminal\nhint: ob dependency add --help shows the syntax\n",
+        ),
+        (
+            vec!["operation", "example", "add", "tasks.obi.json", "e"],
+            "error: --operation is required without a terminal\nhint: ob operation example add --help shows the syntax\n",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(stderr(&out), expected, "{args:?}");
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+#[test]
+fn an_add_refuses_a_key_that_breaks_the_grammar_in_rename_s_words() {
+    let w = Work::new();
+    for args in [
+        vec!["operation", "add", "tasks.obi.json", "bad key", "--yes"],
+        vec![
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "bad key",
+            "--operation",
+            "listTasks",
+            "--source",
+            "httpApi",
+            "--data",
+            r##"{"target":"#/paths/~1tasks/get"}"##,
+        ],
+        vec![
+            "dependency",
+            "add",
+            "tasks.obi.json",
+            "bad key",
+            "--operation",
+            "listTasks",
+        ],
+    ] {
+        let out = w.run(&args);
+        status(&out, 3);
+        assert_eq!(
+            stderr(&out),
+            "error: \"bad key\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n",
+            "{args:?}"
+        );
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+#[test]
+fn operation_remove_names_what_still_names_it() {
+    let w = Work::new();
+    let out = w.run(&["operation", "remove", "tasks.obi.json", "createTask"]);
+    status(&out, 3);
+    assert_eq!(
+        stderr(&out),
+        "error: operation createTask is still named by 2 bindings, so nothing was written\n  binding createTask.http (at /bindings/createTask.http/operation)\n  binding createTask.mcp (at /bindings/createTask.mcp/operation)\nhint: ob operation remove tasks.obi.json createTask --cascade removes them too\n"
+    );
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }

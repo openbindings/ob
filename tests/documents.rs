@@ -164,7 +164,10 @@ fn show_requires_a_readable_object_but_preserves_foreign_versions_even_with_dupl
             let r = d.run(&["show", "-", "-F", format], input);
             r.code(2);
             assert!(r.stdout.is_empty());
-            assert!(r.err().contains("hint: ob validate -"));
+            assert!(
+                r.err()
+                    .contains("hint: ob validate <obi> lists the findings")
+            );
             assert!(r.err().contains("OBI-"));
         }
     }

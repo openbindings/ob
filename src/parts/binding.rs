@@ -9,6 +9,7 @@ use std::io::{BufRead, IsTerminal};
 
 pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) -> Result<Change> {
     let key = arg(m, "key");
+    add::grammar(parts, key)?;
     let operation = parts.operation(arg(m, "operation"))?;
     let source = arg(m, "source");
     let entry = parts.entry("sources", source, "source")?;
@@ -280,7 +281,7 @@ fn supplied_or_prompt(arg: Option<&str>, schema: &JsonValue) -> Result<JsonValue
     }
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(Error::usage(
-            "--data is required without a terminal; give JSON, @FILE, or -",
+            "--data is required without a terminal; give JSON, @FILE, or -\nhint: ob binding add --help shows the syntax",
         ));
     }
     let mut tty = io::stdin().lock();
