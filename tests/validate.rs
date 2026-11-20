@@ -1231,3 +1231,33 @@ fn validate_short_help_respects_argument_roles() {
     }
     assert_eq!(dir.run(&["validate", "tasks.obi.json", "-h"]).code, 0);
 }
+
+#[test]
+fn separate_negative_numbers_are_json_operands() {
+    let dir = Dir::new();
+    dir.write("numbers", r#"{"openbindings":"0.2.0","operations":{"op":{"input":{"type":"number"},"output":{"type":"number"}}}}"#);
+    let run = dir.run(&[
+        "validate",
+        "numbers",
+        "--operation",
+        "op",
+        "--input",
+        "-0",
+        "--output",
+        "-1e-2",
+        "--input",
+        "-1E+100",
+        "-F",
+        "json",
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    let rows = report["documents"][0]["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["outcome"] == "satisfies"));
+    for flag in ["--help", "--examples"] {
+        let missing = dir.run(&["validate", "numbers", "--input", flag]);
+        assert_eq!(missing.code, 2, "{missing:?}");
+        assert!(missing.stderr.contains("a value is required"));
+    }
+}

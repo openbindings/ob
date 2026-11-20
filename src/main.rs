@@ -146,7 +146,7 @@ fn run() -> io::Result<u8> {
         write!(io::stdout(), "{text}")?;
         return Ok(0);
     }
-    let matches = match command.try_get_matches_from_mut(args) {
+    let matches = match command.try_get_matches_from_mut(validate_value_arguments(args)) {
         Ok(matches) => matches,
         Err(error) => {
             let code = if matches!(
@@ -216,6 +216,37 @@ fn run() -> io::Result<u8> {
         "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
     )?;
     Ok(3)
+}
+
+/// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
+/// JSON token to its value option without making unrelated flags valid as operands.
+fn validate_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if args.get(1).is_none_or(|arg| arg != "validate") {
+        return args;
+    }
+    let mut words = args.into_iter().peekable();
+    let mut normalized = Vec::with_capacity(words.len());
+    while let Some(mut word) = words.next() {
+        if word == "--" {
+            normalized.push(word);
+            normalized.extend(words);
+            break;
+        }
+        if matches!(word.to_str(), Some("--input" | "--output"))
+            && let Some(value) = words.next_if(|word| word.to_str().is_some_and(is_negative_json))
+        {
+            word.push("=");
+            word.push(value);
+        }
+        normalized.push(word);
+    }
+    normalized
+}
+
+fn is_negative_json(value: &str) -> bool {
+    value.as_bytes().starts_with(b"-")
+        && value.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+        && openbindings::JsonValue::parse(value).is_ok()
 }
 
 /// A removed command typed as the leading words of the command line.
