@@ -149,6 +149,15 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("--onto takes exactly one --operation");
             }
         }
+        Init => {
+            if values(m, "obi").first() == Some(&"-")
+                && values(m, "format").first() == Some(&"json")
+            {
+                return usage(
+                    "-F json needs a file as <obi>: with -, standard output carries the new document",
+                );
+            }
+        }
         Fmt => {
             if on(m, "canonical") && (on(m, "check") || on(m, "dry-run")) {
                 let other = if on(m, "check") {
@@ -161,7 +170,14 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 ));
             }
             if on(m, "canonical") && values(m, "obi").len() != 1 {
-                return usage("--canonical prints exactly one document");
+                let documents: Vec<_> = values(m, "obi")
+                    .into_iter()
+                    .map(crate::text::document_argument)
+                    .collect();
+                return Err(format!(
+                    "--canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in {}; do ob fmt --canonical \"$f\" | shasum -a 256; done",
+                    documents.join(" ")
+                ));
             }
         }
         SourcePull => {

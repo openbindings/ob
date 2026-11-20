@@ -31,6 +31,7 @@ pub(super) fn cmd_init() -> Command {
     .arg(text("description", "The document's description").value_name("text"))
     .arg(text("interface-version", "The interface-version label").value_name("label"))
     .arg(boolean("force", "Replace an existing file"))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_INIT: &str = r####"Create a new document
 
@@ -47,6 +48,9 @@ the interface, which neither the specification nor ob interprets. It is
 not the OpenBindings version the document declares, which is always
 0.2.0. A label that is present must not be empty, so an empty
 --interface-version is refused.
+
+With -F json, ob init also prints the report every edit prints, holding
+the patch that wrote the document (see 'ob help output').
 
 With --name "Task Manager" and --interface-version 1.0.0, ob init writes:
 
@@ -71,6 +75,9 @@ Options:
       --description <text>         The document's description
       --interface-version <label>  The interface-version label
       --force                      Replace an existing file
+  -F, --format <format>            Output format: text, or json for a report
+                                   holding the patch that wrote the
+                                   document [default: text]
   -h, --help                       Print help (see a summary with '-h')
 
 Examples:
@@ -95,8 +102,9 @@ Examples:
 
 Exit status:
   0    the document was written
-  2    bad arguments, such as a URL as <obi> or an empty
-       --interface-version, or a file ob cannot write
+  2    bad arguments, such as a URL as <obi>, an empty
+       --interface-version, or -F json when <obi> is -; or a file ob
+       cannot write
   3    refused: the file exists and --force was not given; nothing was
        written
   See 'ob help exit-codes'."####;
@@ -170,9 +178,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    bad arguments, a file that does not exist, input ob cannot read, or
-       a network failure
+  1    no OBI is published at the origin given
+  2    bad arguments, a file or URL that does not exist, input ob cannot
+       read, or a network failure
   3    refused: the document declares a version outside the 0.2 line
        (without -F json)
   See 'ob help exit-codes'."####;
@@ -944,7 +952,7 @@ pub(super) fn cmd_patch() -> Command {
         true,
         false,
     ))
-    .arg(boolean("dry-run", "Show the change without writing it"))
+    .arg(boolean("dry-run", "Write nothing; print the change"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_PATCH: &str = r####"Apply a JSON Patch
@@ -989,7 +997,7 @@ Arguments:
   <patch>    The RFC 6902 patch: a file, or - for standard input
 
 Options:
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
   -F, --format <format>    Output format: text, or json for a report
                            holding the patch that would apply (with
                            --dry-run) or that was applied [default: text]
@@ -1048,7 +1056,7 @@ pub(super) fn cmd_fmt() -> Command {
         "canonical",
         "Print the RFC 8785 form of one document",
     ))
-    .arg(boolean("dry-run", "Show the change without writing it"))
+    .arg(boolean("dry-run", "Write nothing; print the change"))
 }
 const PAGE_FMT: &str = r####"Format documents
 
@@ -1104,7 +1112,7 @@ Arguments:
 Options:
       --check              Change nothing; exit 1 if any file would change
       --canonical          Print the RFC 8785 form of one document
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
   -h, --help               Print help (see a summary with '-h')
 
 Examples:

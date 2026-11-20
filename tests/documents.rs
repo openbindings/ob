@@ -248,6 +248,52 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     d.run(&["init", "absent/a"], "").code(2);
 }
 
+/// init takes -F json as every edit does (ut-docs friction 4): the report
+/// holds the patch that wrote the document. With -, the document is the output.
+#[test]
+fn init_reports_the_patch_that_wrote_the_document() {
+    let d = Dir::new();
+    let r = d.run(&["init", "new.obi.json", "--name", "N", "-F", "json"], "");
+    r.code(0);
+    assert_eq!(r.err(), "wrote new.obi.json\n");
+    let report: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({"formatVersion": 1, "document": "new.obi.json", "change": "changed", "applied": true,
+            "patch": [{"op": "add", "path": "", "value": {"openbindings": "0.2.0", "name": "N", "operations": {}}}]})
+    );
+    assert!(
+        r.out()
+            .contains(r#"{"openbindings":"0.2.0","name":"N","operations":{}}"#)
+    );
+    let mut schema: Value =
+        serde_json::from_str(include_str!("../docs/reports/v1/init.schema.json")).unwrap();
+    schema["$id"] = json!("https://test.example/init-report");
+    d.put(
+        "contract",
+        json!({"openbindings":"0.2.0","operations":{"report":{"input":schema}}}).to_string(),
+    );
+    d.put("report", &r.stdout);
+    d.run(
+        &[
+            "validate",
+            "contract",
+            "--operation",
+            "report",
+            "--input",
+            "@report",
+            "-q",
+        ],
+        "",
+    )
+    .code(0);
+    d.run(&["init", "-", "-F", "json"], "").expect(
+        2,
+        "",
+        "error: -F json needs a file as <obi>: with -, standard output carries the new document\nhint: ob init --help shows the syntax\n",
+    );
+}
+
 #[test]
 fn j10_patch_applies_the_five_diff_operations() {
     let d = Dir::new();
@@ -264,6 +310,32 @@ fn j10_patch_applies_the_five_diff_operations() {
     assert_eq!(
         result["bindings"]["archiveTask.http"]["operation"],
         "archiveTask"
+    );
+}
+
+/// A patch keeps a document in ob's layout, so `ob fmt --check` passes after
+/// it (ut-docs friction 2); a document in another layout keeps its bytes.
+#[test]
+fn patch_keeps_a_formatted_document_formatted() {
+    let d = Dir::new();
+    d.run(&["init", "new.obi.json", "--name", "N"], "").code(0);
+    let p = r#"[{"op":"add","path":"/operations/createTask","value":{"input":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]},"output":{"type":"object"}}},{"op":"add","path":"/x-owner","value":"team"}]"#;
+    d.put("p", p);
+    d.run(&["patch", "new.obi.json", "p"], "")
+        .expect(0, "", "applied 2 changes: 2 add\n");
+    d.run(&["fmt", "--check", "new.obi.json"], "")
+        .expect(0, "", "");
+    assert!(
+        d.get("new.obi.json")
+            .contains("\n    \"createTask\": {\n      \"input\": {\n")
+    );
+    let other = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {}\n}\n";
+    d.put("other", other);
+    d.run(&["patch", "other", "p"], "").code(0);
+    assert!(
+        d.get("other").starts_with(
+            "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\"createTask\":{"
+        )
     );
 }
 
@@ -373,6 +445,30 @@ fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
     );
 }
 
+/// R6 and fmt's help keep --canonical to one document, so the refusal says
+/// how to digest several; and fmt, which prints no report, says it takes no
+/// -F rather than clap's tip to pass -F as a value (ut-docs friction 4, 5).
+#[test]
+fn fmt_refuses_several_canonical_documents_and_a_format_option_helpfully() {
+    let d = Dir::new();
+    d.put("packed.obi.json", PACKED);
+    d.run(&["fmt", "--canonical", "tasks.obi.json", "packed.obi.json"], "").expect(
+        2,
+        "",
+        "error: --canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in tasks.obi.json packed.obi.json; do ob fmt --canonical \"$f\" | shasum -a 256; done\n",
+    );
+    for args in [
+        &["fmt", "tasks.obi.json", "-F", "json"][..],
+        &["fmt", "--format=json", "tasks.obi.json"],
+    ] {
+        d.run(args, "").expect(
+            2,
+            "",
+            "error: ob fmt takes no -F option\nhint: ob fmt --help lists its options\n",
+        );
+    }
+}
+
 #[test]
 fn jcs_sorts_utf16_recursively_preserves_arrays_and_emits_utf8_without_lf() {
     let d = Dir::new();
@@ -412,6 +508,31 @@ fn jcs_renders_ecmascript_numbers_and_requires_exact_decimal_equality() {
         assert!(r.stdout.is_empty());
         assert!(r.err().contains("RFC 8785"));
     }
+}
+
+/// In a large document the author must be able to find the value RFC 8785
+/// cannot carry (rv-docs m4).
+#[test]
+fn canonical_refusal_locates_the_value_and_hints_for_a_number() {
+    let d = Dir::new();
+    d.put(
+        "cn.json",
+        "{\"openbindings\":\"0.2.0\",\"operations\":{},\n  \"x-n\": [1, 1000000000000000128]}",
+    );
+    d.run(&["fmt", "--canonical", "cn.json"], "").expect(
+        3,
+        "",
+        "error: RFC 8785 cannot carry this document exactly: binary64 rendering would change a number's exact decimal value\n  cn.json:2:14 (at /x-n/1)\nhint: write a number that must keep every digit as a string\n",
+    );
+    d.run(
+        &["fmt", "--canonical", "-"],
+        r#"{"openbindings":"0.2.0","operations":{},"x-s":{"k":"\ufdd0"}}"#,
+    )
+    .expect(
+        3,
+        "",
+        "error: RFC 8785 cannot carry this document exactly: a string contains a Unicode noncharacter\n  <stdin>:1:52 (at /x-s/k)\n",
+    );
 }
 
 #[test]
@@ -545,7 +666,11 @@ fn object_and_array_replacement_and_copy_use_exact_values_and_whole_patch_rollba
         let r = d.run(&["patch", "doc", "-"], p);
         r.code(code);
         assert!(r.stdout.is_empty());
-        assert!(!r.err().contains("keep-private") && !r.err().contains("other-private"));
+        // Only a failed test repeats values: both of them (rv-docs m2).
+        assert_eq!(
+            r.err().contains("keep-private"),
+            op.contains("other-private")
+        );
         assert_eq!(d.get("doc"), input);
     }
     let p = r#"[{"op":"test","path":"/x-o","value":{"b":10e399,"a":null}},{"op":"add","path":"/x-o","value":null}]"#;
@@ -553,6 +678,49 @@ fn object_and_array_replacement_and_copy_use_exact_values_and_whole_patch_rollba
     let r = d.run(&["patch", "-", "p"], input);
     r.code(0);
     assert!(r.out().contains(r#""x-o":null"#));
+}
+
+/// A failed test shows what the document has and what the patch expects, at
+/// every path, each spelled as written, on one line, escaped and shortened
+/// (rv-docs m2; J14 shows the form at /version).
+#[test]
+fn a_failed_test_shows_both_values_escaped_and_shortened() {
+    let d = Dir::new();
+    let long = "x".repeat(100);
+    let input = format!(
+        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-o\":{{\n  \"a\": [1, 2]\n}},\"x-s\":\"a\u{202e}b\",\"x-l\":\"{long}\",\"x-m\":\"{long}y\"}}"
+    );
+    let cut = format!("\"{}…", "x".repeat(38));
+    for (path, value, detail) in [
+        (
+            "/x-o",
+            r#"{"a":[1]}"#,
+            r#"the document has {"a":[1,2]}, the patch expects {"a":[1]}"#.to_owned(),
+        ),
+        (
+            "/x-s",
+            r#""ab""#,
+            "the document has \"a\\u202eb\", the patch expects \"ab\"".to_owned(),
+        ),
+        (
+            "/x-l",
+            "1.50",
+            format!("the document has {cut}, the patch expects 1.50"),
+        ),
+        (
+            "/x-m",
+            &format!("\"{long}z\""),
+            "the values differ after their first 39 characters".to_owned(),
+        ),
+    ] {
+        let p = format!(r#"[{{"op":"test","path":"{path}","value":{value}}}]"#);
+        d.put("p", p);
+        d.run(&["patch", "-", "p"], &input).expect(
+            1,
+            "",
+            &format!("error: test failed at {path}: {detail}; nothing was written\n"),
+        );
+    }
 }
 
 #[test]
@@ -622,6 +790,31 @@ fn guard_is_per_rule_reports_alias_hints_and_allows_incremental_repair() {
     .code(3);
 }
 
+/// R3, as ruled: "an edit may not break a rule the document met". A draft that
+/// repeats a member name violates OBI-01, so OBI-02 to OBI-14 are not
+/// applicable (§10). Repairing the repetition surfaces findings the draft
+/// already had; it breaks no rule the document met (rv-docs m1).
+#[test]
+fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
+    let d = Dir::new();
+    let original = r#"{"openbindings":"0.2.0","x":{"a":1,"a":2},"summary":"s","operations":{}}"#;
+    d.put("draft.json", original);
+    let r = d.run(
+        &["patch", "draft.json", "-"],
+        r#"[{"op":"replace","path":"/x","value":{}}]"#,
+    );
+    r.code(0);
+    let warnings: Vec<_> = r
+        .err()
+        .lines()
+        .filter(|l| l.starts_with("warning: draft.json:1:"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{}", r.err());
+    assert!(warnings.iter().all(|l| l.contains(": OBI-02: ")));
+    assert!(r.err().ends_with("applied 1 change: replace /x\n"));
+    assert_ne!(d.get("draft.json"), original);
+}
+
 #[test]
 fn guard_checks_examples_against_an_edited_referenced_schema() {
     let d = Dir::new();
@@ -688,6 +881,65 @@ fn json_reports_retain_submitted_tests_exact_numbers_and_the_applied_flag() {
     assert_eq!(
         serde_json::from_slice::<Value>(&r.stdout).unwrap()["document"],
         "<stdin>"
+    );
+}
+
+/// R7: messages say what went wrong in words, not the SDK's codes (rv-docs m6).
+#[test]
+fn patch_failures_name_the_problem_in_plain_words() {
+    let d = Dir::new();
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"x-a":{"b":{}}}"#;
+    // Admissible as a patch, two levels too deep inside the document.
+    let deep = "[".repeat(9998) + "0" + &"]".repeat(9998);
+    d.put(
+        "p",
+        format!(r#"[{{"op":"add","path":"/x-a/b/c","value":{deep}}}]"#),
+    );
+    d.run(&["patch", "-", "p"], doc).expect(
+        2,
+        "",
+        "error: the patched document nests deeper than the 10000 levels the SDK admits; nothing was written\n",
+    );
+    d.put("p", r#"[{"op":"remove","path":"/x-a/b/01"}]"#);
+    d.run(&["patch", "-", "p"], doc).expect(
+        2,
+        "",
+        "error: patch operation 1: /x-a/b/01 does not exist; nothing was written\n",
+    );
+}
+
+/// One form for a missing file, J19's, in every document command; a missing
+/// directory is named as the directory; argument errors use R7's error: and
+/// hint: lines (rv-docs m6).
+#[test]
+fn missing_files_and_directories_are_named_alike() {
+    let d = Dir::new();
+    d.put("p", "[]");
+    for args in [
+        &["fmt", "nope.json"][..],
+        &["fmt", "--check", "nope.json"],
+        &["show", "nope.json"],
+        &["patch", "nope.json", "p"],
+        &["patch", "nope.json", "p", "--dry-run"],
+        &["patch", "tasks.obi.json", "nope.json"],
+    ] {
+        d.run(args, "")
+            .expect(2, "", "error: nope.json does not exist\n");
+    }
+    d.run(&["init", "nodir/a.json"], "").expect(
+        2,
+        "",
+        "error: cannot write nodir/a.json: the directory nodir does not exist\n",
+    );
+    d.run(&["init", "tasks.obi.json/a.json"], "").expect(
+        2,
+        "",
+        "error: cannot write tasks.obi.json/a.json: tasks.obi.json is not a directory\n",
+    );
+    d.run(&["patch", "-", "p", "-F", "json"], MIN).expect(
+        2,
+        "",
+        "error: -F json needs --dry-run when <obi> is -: standard output carries the document\nhint: ob patch --help shows the syntax\n",
     );
 }
 
@@ -811,6 +1063,21 @@ fn commands_explain_their_actual_behavior_in_help() {
         assert!(short.out().contains("Exit status:"));
         assert!(long.out().contains(&format!("Usage: ob {command} ")));
         assert_eq!(long.stdout, d.run(&["help", command], "").stdout);
+        assert!(!long.out().contains("PREVIEW"));
+        // The drafted text (rv-docs m5): show's statuses distinguish an
+        // origin that publishes nothing from a URL that does not exist.
+        for page in [long.out(), short.out()] {
+            match command {
+                "show" => assert!(
+                    page.contains("no OBI is published at the origin given\n")
+                        && page.contains("a file or URL that does not exist")
+                ),
+                "fmt" | "patch" => {
+                    assert!(page.contains("--dry-run            Write nothing; print the change"))
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -962,6 +1229,50 @@ fn dry_run_of_many_blank_lines_is_a_valid_bounded_memory_unified_diff() {
             .starts_with("--- doc\n+++ doc\n@@ -1,250001 +1,4 @@\n-\n")
     );
     assert!(r.out().contains("\n\\ No newline at end of file\n+{\n"));
+}
+
+/// R5: "Edits change <obi> in place." A document reached through a symbolic
+/// link is changed where it lives, and the link stays a link (rv-docs M1).
+#[cfg(unix)]
+#[test]
+fn patch_writes_through_a_symlinked_document() {
+    let d = Dir::new();
+    fs::create_dir(d.0.path().join("real")).unwrap();
+    d.put("real/doc.json", MIN);
+    std::os::unix::fs::symlink("real/doc.json", d.0.path().join("link.json")).unwrap();
+    d.run(
+        &["patch", "link.json", "-"],
+        r#"[{"op":"add","path":"/name","value":"N"}]"#,
+    )
+    .expect(0, "", "applied 1 change: add /name\n");
+    let link = fs::symlink_metadata(d.0.path().join("link.json")).unwrap();
+    assert!(link.file_type().is_symlink(), "the link was replaced");
+    assert!(d.get("real/doc.json").contains(r#""name""#));
+}
+
+#[cfg(unix)]
+#[test]
+fn fmt_and_init_force_write_through_a_symlinked_document() {
+    let d = Dir::new();
+    d.put("doc.json", MIN);
+    std::os::unix::fs::symlink("doc.json", d.0.path().join("link.json")).unwrap();
+    let linked = || {
+        fs::symlink_metadata(d.0.path().join("link.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    };
+    d.run(&["fmt", "link.json"], "")
+        .expect(0, "", "formatted link.json\n");
+    assert!(linked());
+    assert_eq!(
+        d.get("doc.json"),
+        "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {}\n}\n"
+    );
+    d.run(&["init", "link.json", "--force", "--name", "N"], "")
+        .expect(0, "", "wrote link.json\n");
+    assert!(linked());
+    assert!(d.get("doc.json").contains(r#""name": "N""#));
 }
 
 #[cfg(unix)]

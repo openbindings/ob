@@ -115,5 +115,18 @@ fn init(m: &ArgMatches) -> Result<Status> {
     if path != "-" {
         crate::output::summary(&mut io::stderr().lock(), format_args!("wrote {path}"))?;
     }
+    if arg(m, "format") == "json" {
+        report(path, &bytes)?;
+    }
     Ok(Status::Done)
+}
+
+/// R5's edit report. RFC 6902 writes a whole document as an add at the root.
+fn report(path: &str, written: &str) -> Result<()> {
+    let value = text::compact(written);
+    let patch = JsonValue::parse(format!(r#"[{{"op":"add","path":"","value":{value}}}]"#))
+        .expect("a patch around an admitted document");
+    let report = crate::json::edit_report(path, true, true, crate::json::Json::Exact(patch), []);
+    crate::json::write(&mut io::stdout().lock(), &report)?;
+    Ok(())
 }

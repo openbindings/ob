@@ -1,35 +1,55 @@
 //! RFC 8785 §§3.2.2–3.2.4 and OpenBindings Appendix A. The digest input
 //! is the UTF-8 JCS value alone, including neither a BOM nor a final LF.
 use super::{Error, Result};
+use crate::{obi::Loaded, text};
 use openbindings::{JsonKind, JsonRef, JsonValue};
 
-fn refused(reason: &str) -> Error {
+/// Why one value cannot be carried exactly.
+type Reason = &'static str;
+
+fn refused(reason: Reason) -> Error {
     Error::refused(format!(
         "RFC 8785 cannot carry this document exactly: {reason}"
     ))
 }
-fn string(value: JsonRef<'_>) -> Result<String> {
+/// The refusal for one value names where it is, so a large document can be
+/// fixed; a number that must keep its digits can be written as a string.
+fn refused_at(reason: Reason, value: JsonRef<'_>, source: &Loaded) -> Error {
+    let at = value.location();
+    let pointer = at.pointer.as_ref().map_or_else(|| "/".to_owned(), text::at);
+    let mut message = format!(
+        "RFC 8785 cannot carry this document exactly: {reason}\n  {}:{}:{} (at {pointer})",
+        source.name,
+        at.line,
+        text::column(&source.text, &at)
+    );
+    if value.kind() == JsonKind::Number {
+        message.push_str("\nhint: write a number that must keep every digit as a string");
+    }
+    Error::refused(message)
+}
+fn string(value: JsonRef<'_>) -> std::result::Result<String, Reason> {
     let s = value
         .as_str()
-        .ok_or_else(|| refused("a string contains an unpaired surrogate"))?;
+        .ok_or("a string contains an unpaired surrogate")?;
     if s.chars().any(|c| {
         let cp = u32::from(c);
         (0xfdd0..=0xfdef).contains(&cp) || cp & 0xffff >= 0xfffe
     }) {
-        return Err(refused("a string contains a Unicode noncharacter"));
+        return Err("a string contains a Unicode noncharacter");
     }
-    serde_json::to_string(s).map_err(|_| refused("cannot serialize a string"))
+    serde_json::to_string(s).map_err(|_| "cannot serialize a string")
 }
 
 /// serde_json supplies shortest round-trippable binary64 digits. Place the
 /// decimal point and exponent as ECMAScript Number::toString specifies.
-fn number(v: JsonRef<'_>) -> Result<String> {
+fn number(v: JsonRef<'_>) -> std::result::Result<String, Reason> {
     let f: f64 = v
         .text()
         .parse()
-        .map_err(|_| refused("a number is outside binary64"))?;
+        .map_err(|_| "a number is outside binary64")?;
     if !f.is_finite() {
-        return Err(refused("a number is outside binary64"));
+        return Err("a number is outside binary64");
     }
     let mut rendered = String::new();
     if f == 0.0 {
@@ -38,12 +58,9 @@ fn number(v: JsonRef<'_>) -> Result<String> {
         if f < 0.0 {
             rendered.push('-');
         }
-        let shortest =
-            serde_json::to_string(&f.abs()).map_err(|_| refused("cannot serialize a number"))?;
+        let shortest = serde_json::to_string(&f.abs()).map_err(|_| "cannot serialize a number")?;
         let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
-        let shift: i32 = exponent
-            .parse()
-            .map_err(|_| refused("cannot serialize a number"))?;
+        let shift: i32 = exponent.parse().map_err(|_| "cannot serialize a number")?;
         let point = mantissa.find('.').unwrap_or(mantissa.len()) as i32;
         let digits = mantissa.replace('.', "");
         let trimmed = digits.trim_start_matches('0');
@@ -69,11 +86,9 @@ fn number(v: JsonRef<'_>) -> Result<String> {
             rendered.push_str(&digits[n as usize..]);
         }
     }
-    let exact = JsonValue::parse(&rendered).map_err(|_| refused("cannot serialize a number"))?;
+    let exact = JsonValue::parse(&rendered).map_err(|_| "cannot serialize a number")?;
     if exact.semantic_eq(&v.to_owned()) != Some(true) {
-        return Err(refused(
-            "binary64 rendering would change a number's exact decimal value",
-        ));
+        return Err("binary64 rendering would change a number's exact decimal value");
     }
     Ok(rendered)
 }
@@ -82,7 +97,7 @@ enum Token<'a> {
     Value(JsonRef<'a>),
     Punct(char),
 }
-pub(super) fn render(root: &JsonValue) -> Result<String> {
+pub(super) fn render(root: &JsonValue, source: &Loaded) -> Result<String> {
     if root.has_duplicate_names() {
         return Err(refused("an object repeats a member name"));
     }
@@ -98,8 +113,8 @@ pub(super) fn render(root: &JsonValue) -> Result<String> {
         };
         match v.kind() {
             JsonKind::Null | JsonKind::Boolean => out.push_str(v.text()),
-            JsonKind::String => out.push_str(&string(v)?),
-            JsonKind::Number => out.push_str(&number(v)?),
+            JsonKind::String => out.push_str(&string(v).map_err(|r| refused_at(r, v, source))?),
+            JsonKind::Number => out.push_str(&number(v).map_err(|r| refused_at(r, v, source))?),
             JsonKind::Array => {
                 out.push('[');
                 stack.push(Token::Punct(']'));

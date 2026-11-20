@@ -12,18 +12,13 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
 fn one(path: &str, m: &ArgMatches) -> Result<Status> {
     local(path)?;
     let writing = !m.get_flag("canonical") && !m.get_flag("check") && !m.get_flag("dry-run");
-    let (loaded, _lock) = storage::read(path, writing).map_err(|e| match e {
-        Error::Command(_, s) if s.ends_with(": no such file") => {
-            Error::usage(format!("{path} does not exist"))
-        }
-        other => other,
-    })?;
+    let (loaded, _lock) = storage::read(path, writing)?;
     let doc = loaded
         .validation
         .document()
         .ok_or_else(|| unreadable_document(&loaded, path))?;
     if m.get_flag("canonical") {
-        let rendered = canonical::render(doc.value())?;
+        let rendered = canonical::render(doc.value(), &loaded)?;
         io::stdout().lock().write_all(rendered.as_bytes())?;
         return Ok(Status::Done);
     }

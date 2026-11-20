@@ -204,6 +204,16 @@ pub(super) fn format(doc: &Document) -> Result<String> {
     Ok(out.output)
 }
 
+/// The edited document in ob's layout, when the original was laid out as
+/// ob fmt lays it out; otherwise `None`, and the edit keeps its bytes.
+pub(super) fn kept(original: &Document, edited: &Document) -> Option<Document> {
+    if format(original).ok()?.as_bytes() != original.as_bytes() {
+        return None;
+    }
+    let laid_out = format(edited).ok()?;
+    Document::parse_owned_with_limits(laid_out.into_bytes(), edited.limits()).ok()
+}
+
 pub(crate) fn fragment(
     value: JsonRef<'_>,
     path: &[&str],

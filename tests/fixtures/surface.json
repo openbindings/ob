@@ -10,7 +10,7 @@
       "summary": "Create a new document",
       "description": "Create an OBI that declares OpenBindings 0.2.0 and has an empty\noperations map, and write it to <obi>, laid out as ob fmt lays out a\ndocument. Given - as <obi>, it writes the document to standard output. It\nrefuses to replace an existing file unless --force is given.\n\nThe options fill in the document's own fields. --interface-version sets\nthe interface-version label, the \"version\" field: the author's label for\nthe interface, which neither the specification nor ob interprets. It is\nnot the OpenBindings version the document declares, which is always\n0.2.0. A label that is present must not be empty, so an empty\n--interface-version is refused.\n\nWith --name \"Task Manager\" and --interface-version 1.0.0, ob init writes:\n\n  {\n    \"openbindings\": \"0.2.0\",\n    \"name\": \"Task Manager\",\n    \"version\": \"1.0.0\",\n    \"operations\": {}\n  }\n\nFrom there, add operations with ob operation add, check the result with\nob validate, or copy a shared contract's operations in with ob merge.\nTo start from an existing description such as an OpenAPI document, add\nit as a source with ob source add and bring its operations in with\nob source pull.",
       "examples": "  # A document with a name and an interface-version label\n  ob init tasks.obi.json --name \"Task Manager\" --interface-version 1.0.0\n\n  # Print the new document instead of writing a file\n  ob init - --name \"Task Manager\" \\\n    --description \"Create, list and complete tasks.\"\n\n  # Start from the operations of a shared contract\n  ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json\n\n  # Start from an existing OpenAPI description\n  ob init tasks.obi.json --name \"Task Manager\" \\\n    && ob source add tasks.obi.json httpApi --kind example.openapi@1 \\\n         --data '{\"fetch\":\"https://api.example.com/openapi.json\"}' \\\n    && ob source pull tasks.obi.json httpApi\n\n  # Start over, replacing an existing file\n  ob init tasks.obi.json --name \"Task Manager\" --force",
-      "exitStatus": "  0    the document was written\n  2    bad arguments, such as a URL as <obi> or an empty\n       --interface-version, or a file ob cannot write\n  3    refused: the file exists and --force was not given; nothing was\n       written\n  See 'ob help exit-codes'.",
+      "exitStatus": "  0    the document was written\n  2    bad arguments, such as a URL as <obi>, an empty\n       --interface-version, or -F json when <obi> is -; or a file ob\n       cannot write\n  3    refused: the file exists and --force was not given; nothing was\n       written\n  See 'ob help exit-codes'.",
       "arguments": [
         {
           "name": "obi",
@@ -55,6 +55,15 @@
           "repeatable": false,
           "required": false,
           "default": null
+        },
+        {
+          "name": "format",
+          "short": "F",
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": "text"
         }
       ],
       "children": null
@@ -66,7 +75,7 @@
       "summary": "Show what a document describes",
       "description": "Print an overview of a document: its name, interface-version label,\ndeclared OpenBindings version and description; its operations, each with\nits identifiers (key and aliases), its bindings and the dependencies that\nconsume it; then its sources, bindings, dependencies and named schemas.\nTo see one part in full, use the show command of its part: ob operation\nshow, ob binding show, ob dependency show, ob source show or ob schema\nshow.\n\n<obi> is a path, - for standard input, or a URL. A bare origin such as\nhttps://api.example.com is looked up at /.well-known/openbindings (HTTP\nDiscovery).\n\nob reads the declared version first. A text that declares a version\noutside the 0.2 line is governed by that line, so ob never judges it by\n0.2's rules: -F json prints its bytes, unchanged, and the overview\nrefuses it (exit 3), as other commands do (ob fetch still saves it).\n\nAny other text is read under 0.2's rules, and ob show reads drafts: a\ndocument that does not conform is still shown, with one warning naming\nthe rules involved and pointing to ob validate, and any part whose shape\nis wrong is shown as unreadable, with its location; the exit status is\nunaffected. Input that is not a JSON object meeting OBI-01 (UTF-8, with\nno byte-order mark, repeated member name or unpaired-surrogate escape)\ncannot be shown: ob prints its first findings and a hint to run\nob validate (exit 2). See 'ob help documents'.\n\n-F json prints the document exactly as stored, rather than a report.",
       "examples": "  # An overview of a local document\n  ob show tasks.obi.json\n\n  # The document a service publishes at /.well-known/openbindings\n  ob show https://api.example.com\n\n  # The stored document, for jq and other JSON tools\n  ob show tasks.obi.json -F json | jq '.operations | keys'\n\n  # An earlier revision, read from standard input\n  git show HEAD~1:tasks.obi.json | ob show -",
-      "exitStatus": "  0    shown\n  1    no OBI is published at the URL given\n  2    bad arguments, a file that does not exist, input ob cannot read, or\n       a network failure\n  3    refused: the document declares a version outside the 0.2 line\n       (without -F json)\n  See 'ob help exit-codes'.",
+      "exitStatus": "  0    shown\n  1    no OBI is published at the origin given\n  2    bad arguments, a file or URL that does not exist, input ob cannot\n       read, or a network failure\n  3    refused: the document declares a version outside the 0.2 line\n       (without -F json)\n  See 'ob help exit-codes'.",
       "arguments": [
         {
           "name": "obi",
