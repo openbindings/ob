@@ -795,7 +795,7 @@ fn standard_input_is_named_stdin() {
         &["validate", "tasks.obi.json", "-", "-F", "json"],
         ACME.as_bytes(),
     );
-    assert_eq!(run.json()["documents"][1]["document"], "<stdin>");
+    assert_eq!(run.json()["documents"][1]["document"], "-");
     assert_eq!(run.code, 0);
     let run = dir.run_with(&["validate", "-", "--examples"], DRAFT.as_bytes());
     assert_eq!(run.code, 3);
@@ -1172,4 +1172,31 @@ fn an_origin_is_read_through_http_discovery() {
         )),
         "{run:?}"
     );
+}
+
+#[test]
+fn json_identifies_stdin_by_the_argument() {
+    let dir = Dir::new();
+    dir.write("<stdin>", TASKS);
+    let run = dir.run_with(
+        &["validate", "-", "<stdin>", "-F", "json"],
+        TASKS.as_bytes(),
+    );
+    assert_eq!(run.code, 0);
+    let report = run.json();
+    assert_eq!(report["documents"][0]["document"], "-");
+    assert_eq!(report["documents"][1]["document"], "<stdin>");
+
+    for (args, content, status) in [
+        (vec!["validate", "-", "--examples", "-F", "json"], TASKS, 0),
+        (
+            vec!["validate", "-", "-F", "json"],
+            r#"{"openbindings":"0.3.0"}"#,
+            3,
+        ),
+    ] {
+        let run = dir.run_with(&args, content.as_bytes());
+        assert_eq!(run.code, status);
+        assert_eq!(run.json()["documents"][0]["document"], "-");
+    }
 }

@@ -120,7 +120,7 @@ fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> i
         Ok(loaded) => loaded,
         Err(problem) => {
             let entry = vec![
-                ("document", Json::string(obi::name(argument))),
+                ("document", Json::string(argument)),
                 ("conclusion", Json::string("not-checked")),
             ];
             return output.problem(entry, &problem);
@@ -151,7 +151,9 @@ fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> i
             )?,
         }
     }
-    output.entries.push(document_entry(&loaded, &shown));
+    output
+        .entries
+        .push(document_entry(argument, &loaded, &shown));
     Ok(match report.conclusion {
         Conformance::Conformant => Status::Done,
         Conformance::NonConformant => Status::No,
@@ -189,7 +191,7 @@ fn short(revision: &str) -> &str {
     revision.get(..7).unwrap_or(revision)
 }
 
-fn document_entry(loaded: &Loaded, shown: &[Shown<'_>]) -> Json {
+fn document_entry(argument: &str, loaded: &Loaded, shown: &[Shown<'_>]) -> Json {
     let report = loaded.validation.report();
     let conclusion = match report.conclusion {
         Conformance::Conformant => "conformant",
@@ -210,7 +212,7 @@ fn document_entry(loaded: &Loaded, shown: &[Shown<'_>]) -> Json {
         Json::Object(members)
     });
     Json::Object(vec![
-        ("document", Json::string(&loaded.name)),
+        ("document", Json::string(argument)),
         (
             "specification",
             Json::Line(vec![
@@ -400,7 +402,7 @@ fn check_values(
         }
         sides.push((side, values));
     }
-    let entry = vec![("document", Json::string(obi::name(argument)))];
+    let entry = vec![("document", Json::string(argument))];
     let document = match conformant(reader, argument, "values cannot be checked against it") {
         Ok(document) => document,
         Err(problem) => return output.problem(entry, &problem),
@@ -441,7 +443,7 @@ fn check_values(
     bundle_hint(output, &checked, argument)?;
     let identified = if key == name { "key" } else { "alias" };
     output.entries.push(Json::Object(vec![
-        ("document", Json::string(obi::name(argument))),
+        ("document", Json::string(argument)),
         ("operation", Json::string(key)),
         ("identifiedBy", Json::string(identified)),
         ("results", results(checked.iter())),
@@ -464,7 +466,7 @@ fn check_examples(
     several: bool,
     output: &mut Output,
 ) -> io::Result<Status> {
-    let entry = vec![("document", Json::string(obi::name(argument)))];
+    let entry = vec![("document", Json::string(argument))];
     let document = match conformant(reader, argument, "its examples cannot be checked") {
         Ok(document) => document,
         Err(problem) => return output.problem(entry, &problem),
@@ -538,7 +540,7 @@ fn check_examples(
     }
     bundle_hint(output, checked.iter().map(|(_, c)| c), argument)?;
     output.entries.push(Json::Object(vec![
-        ("document", Json::string(obi::name(argument))),
+        ("document", Json::string(argument)),
         ("results", results(checked.iter().map(|(_, c)| c))),
     ]));
     // An example makes no claim where its side has no schema (choice 29).
