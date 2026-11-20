@@ -144,7 +144,11 @@ fn redirect(base: &Uri<String>, location: UriRef<&str>) -> Result<Uri<String>> {
     if base.scheme().as_str().eq_ignore_ascii_case("https")
         && !target.scheme().as_str().eq_ignore_ascii_case("https")
     {
-        return Err(Error::usage("refusing an HTTPS redirect to HTTP"));
+        return Err(Error::usage(format!(
+            "{} redirected to {}; ob does not follow a redirect from https to http",
+            text::public_url(base.as_str()),
+            text::public_url(target.as_str())
+        )));
     }
     Ok(target.to_owned())
 }
@@ -292,6 +296,31 @@ mod tests {
         {
             std::task::Poll::Pending
         }
+    }
+
+    // Review (rv-schema) M3: a schema referenced over https is never read
+    // over plain http, as the SDK's discovery always refuses that hop.
+    #[test]
+    fn review_an_https_to_http_redirect_is_refused_before_the_second_request() {
+        let mut n = 0;
+        let source = checked_url("https://test/schema.json").unwrap();
+        let result = runtime().block_on(fetch(source, Purpose::Schema, async |_| {
+            n += 1;
+            Ok(Response::builder()
+                .status(302)
+                .header(LOCATION, "http://test/plain.json?private=1")
+                .body(Full::new(Bytes::from_static(b"{}")))
+                .unwrap())
+        }));
+        assert_eq!(n, 1, "the plain-HTTP hop was requested");
+        let Err(Error::Command(status, message)) = result else {
+            panic!("the downgraded body was accepted")
+        };
+        assert_eq!(status.code(), 2);
+        assert_eq!(
+            message,
+            "https://test/schema.json redirected to http://test/plain.json; ob does not follow a redirect from https to http"
+        );
     }
 
     // Review (rv-schema) M2: the deadline covers the body read too.
