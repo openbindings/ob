@@ -1601,6 +1601,17 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
         r["operations"][0]["issues"][0]["detail"],
         "type: candidate may produce \"object\" which target does not allow"
     );
+    // Both documents have the same pointers: an error names the one it is in.
+    f.json(
+        "cycle",
+        doc(json!({"get":{"input":{"$ref":"#/operations/get/input"}}})),
+    );
+    let out = f.run(&["compat", "cycle", "s", "--check-as", "realized"], 4);
+    assert!(
+        stdout(&out).contains("reference cycle at /operations/get/input in cycle\n"),
+        "{}",
+        stdout(&out)
+    );
     for out in [
         f.run(&["compat", "v2", "v1"], 4),
         f.run(&["compat", "o", "s"], 1),

@@ -142,9 +142,14 @@ impl Row {
                     self.hints.push(hint);
                     format!("{slot}: {cause}")
                 } else {
+                    // Both documents have the same pointers: name the one
+                    // the failure is in, when the SDK says which.
+                    let document = failing(error, pair, role)
+                        .map(|side| format!(" in {}", text::visible(&side.name)))
+                        .unwrap_or_default();
                     let origin = error
                         .origin()
-                        .map(|o| format!(" at {}", text::at(&o.pointer)))
+                        .map(|o| format!(" at {}{document}", text::at(&o.pointer)))
                         .unwrap_or_default();
                     format!("{slot}: {error}{origin}")
                 };
@@ -308,17 +313,7 @@ fn external(
         return None;
     }
     let origin = error.origin().filter(|o| o.retrieval_uri.is_none())?;
-    // An explicit consumed check swaps the operands (see `explicit`).
-    let swapped = role == Role::Consumed;
-    let side = match error.side()? {
-        sdk::ComparisonSide::Required => pair.required,
-        sdk::ComparisonSide::Provided => pair.provided,
-        sdk::ComparisonSide::Target if swapped => pair.provided,
-        sdk::ComparisonSide::Target => pair.required,
-        sdk::ComparisonSide::Candidate if swapped => pair.required,
-        sdk::ComparisonSide::Candidate => pair.provided,
-        _ => return None,
-    };
+    let side = failing(error, pair, role)?;
     let ReferenceReport::Complete { references } = side.doc.document().references() else {
         return None;
     };
@@ -347,6 +342,21 @@ fn external(
         )
     };
     Some((cause, hint))
+}
+
+/// The document a comparison failure is in, when the SDK names its side.
+fn failing<'a>(error: &sdk::ComparisonFailure, pair: &Pair<'a>, role: Role) -> Option<&'a Side> {
+    // An explicit consumed check swaps the operands (see `explicit`).
+    let swapped = role == Role::Consumed;
+    Some(match error.side()? {
+        sdk::ComparisonSide::Required => pair.required,
+        sdk::ComparisonSide::Provided => pair.provided,
+        sdk::ComparisonSide::Target if swapped => pair.provided,
+        sdk::ComparisonSide::Target => pair.required,
+        sdk::ComparisonSide::Candidate if swapped => pair.required,
+        sdk::ComparisonSide::Candidate => pair.provided,
+        _ => return None,
+    })
 }
 
 fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue {
