@@ -903,3 +903,61 @@ async fn context_challenges_offer_titled_one_of_branches_with_the_needed_scopes(
         json!({"tokenUrl":"https://auth.example.com/cc"})
     );
 }
+
+#[tokio::test]
+async fn form_request_bodies_carry_the_input_object_as_fields() {
+    let api = api();
+    let mut s = spec();
+    let fields = json!({"type":"object","required":["title"],
+        "properties":{"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},
+            "meta":{"type":"object"}}});
+    s["paths"]["/form"] = json!({"post":{"operationId":"form",
+        "requestBody":{"required":true,"content":{"application/x-www-form-urlencoded":{"schema":{
+            "type":"object","properties":{"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}}}}}},
+        "responses":{"204":{"description":"done"}}}});
+    s["paths"]["/upload"] = json!({"post":{"operationId":"upload",
+        "requestBody":{"content":{"multipart/form-data":{"schema":fields}}},
+        "responses":{"204":{"description":"done"}}}});
+    let (report, doc) = api
+        .pull_source(
+            PullRequest::new(doc(json!({"artifact":s})), "api"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let report: Value = serde_json::from_slice(report.value().value().bytes()).unwrap();
+    assert_eq!(report["additions"]["operations"]["upload"]["input"], fields);
+    api.0.reply(Reply::json(204, ""));
+    let input = r#"{"title":"Plan the release","tags":["a b","c"]}"#;
+    assert!(
+        invoke(&api, BindingRequest::new(doc.clone(), "form.api"), &[input])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    api.0.reply(Reply::json(204, ""));
+    let input = r#"{"title":"Plan","meta":{"n":1}}"#;
+    invoke(&api, BindingRequest::new(doc, "upload.api"), &[input])
+        .await
+        .unwrap();
+    let requests = api.0.requests.borrow();
+    let ty = |r: &PreparedRequest| {
+        r.headers()
+            .iter()
+            .find(|h| h.name().eq_ignore_ascii_case("content-type"))
+            .map(|h| String::from_utf8(h.value().to_vec()).unwrap())
+            .unwrap()
+    };
+    assert_eq!(ty(&requests[0]), "application/x-www-form-urlencoded");
+    assert_eq!(
+        requests[0].body().unwrap().as_ref(),
+        b"title=Plan+the+release&tags=a+b&tags=c"
+    );
+    assert!(ty(&requests[1]).starts_with("multipart/form-data; boundary="));
+    let body = String::from_utf8(requests[1].body().unwrap().to_vec()).unwrap();
+    assert!(
+        body.contains("name=\"title\"\r\nContent-Type: text/plain\r\n\r\nPlan\r\n"),
+        "{body}"
+    );
+    assert!(body.contains("{\"n\":1}"), "{body}");
+}

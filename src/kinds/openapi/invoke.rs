@@ -8,6 +8,7 @@ use super::{
 use dynamic_openapi_client::{
     Operation, Outcome, RequestBuilder,
     exact::Value,
+    form::FormField,
     inspect::{EffectiveOperationDescription as Description, Method},
     transport::PreparedRequest,
 };
@@ -225,6 +226,9 @@ fn prepare(
         req = req.media(media);
         req = if projection::text_media(media) {
             req.raw_body(body.as_str().ok_or(INPUT.invocation())?.as_bytes())
+        } else if projection::form_media(media) {
+            let fields = body.members().ok_or(INPUT.invocation())?;
+            req.form_fields(fields.map(|(name, value)| FormField::exact(name, value)))
         } else {
             req.json_exact(&body)
         };

@@ -64,6 +64,13 @@ pub(super) fn text_media(value: &str) -> bool {
     media_essence(value).is_some_and(|s| s.eq_ignore_ascii_case("text/plain"))
 }
 
+/// Named forms, whose fields the engine encodes from the input object.
+pub(super) fn form_media(value: &str) -> bool {
+    let essence = value.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        || essence.eq_ignore_ascii_case("multipart/form-data")
+}
+
 /// The Accept header: each representable response media type, once, in
 /// declaration order. None when no response declares content.
 pub(super) fn accept(d: &Description) -> Option<String> {
@@ -89,9 +96,9 @@ pub(super) fn request_media(d: &Description) -> Result<Option<&MediaDescription>
                         .is_some_and(|s| s.eq_ignore_ascii_case("application/json"))
                 })
                 .or_else(|| {
-                    b.media
-                        .iter()
-                        .find(|m| media_essence(&m.media_type).is_some())
+                    b.media.iter().find(|m| {
+                        media_essence(&m.media_type).is_some() || form_media(&m.media_type)
+                    })
                 })
                 .ok_or(PROFILE)
         })
