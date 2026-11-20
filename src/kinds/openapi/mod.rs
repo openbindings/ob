@@ -60,7 +60,16 @@ const DATA: Problem = Problem(
 );
 const ARTIFACT: Problem = Problem(
     "example.openapi.document",
-    "Expected a self-contained OpenAPI 3.1 JSON document with info and paths, components or webhooks.",
+    "Expected a self-contained OpenAPI 3.1 JSON or YAML document with info and paths, components or webhooks.",
+);
+// Size-limit hits have their own code, for documents and responses alike.
+const DOCUMENT_TOO_LARGE: Problem = Problem(
+    "example.openapi.too-large",
+    "The OpenAPI document exceeds the 4 MiB limit.",
+);
+const RESPONSE_TOO_LARGE: Problem = Problem(
+    "example.openapi.too-large",
+    "The response body exceeds the 4 MiB limit.",
 );
 const TARGET: Problem = Problem(
     "example.openapi.target",

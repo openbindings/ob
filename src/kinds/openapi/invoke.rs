@@ -212,7 +212,7 @@ const MEDIA: Problem = Problem(
 );
 
 fn decode(req: &PreparedRequest, outcome: &Outcome) -> Result<Option<JsonValue>> {
-    complete(outcome)?;
+    complete(outcome, RESPONSE_TOO_LARGE)?;
     let status = outcome.status().ok_or(HTTP)?;
     let (_, decl) = req.response_declaration(status).ok_or(Problem(
         "example.openapi.status",

@@ -683,3 +683,105 @@ async fn null_is_a_json_output_and_an_empty_declared_response_has_no_output() {
     api.0.reply(Reply::json(204, "null"));
     assert!(invoke(&api, empty, &[r#""id""#]).await.is_err());
 }
+
+const YAML: &str = "openapi: 3.1.0
+info:
+  title: Task Manager API
+  version: 1.4.0
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /tasks:
+    get:
+      operationId: listTasks
+      responses:
+        '200':
+          description: Task list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: integer}
+";
+
+#[tokio::test]
+async fn yaml_documents_are_read_live_and_embedded_as_json() {
+    let api = api();
+    let yaml = |api: &OpenApi<Memory>| {
+        api.0.reply(Reply {
+            ty: "application/yaml",
+            ..Reply::json(200, YAML)
+        })
+    };
+    yaml(&api);
+    let entry = api
+        .check_source(checked(json!({"origin":URL})), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        entry.description().unwrap().as_str(),
+        Some("Task Manager API 1.4.0")
+    );
+    yaml(&api);
+    let entry = api
+        .check_source(checked(json!({"fetch":URL})), CancellationToken::new())
+        .await
+        .unwrap();
+    let data: Value = serde_json::from_slice(entry.data().unwrap().bytes()).unwrap();
+    assert_eq!(
+        data["artifact"]["paths"]["/tasks"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"],
+        json!({"type":"array","items":{"type":"integer"}})
+    );
+    assert_eq!(data["artifact"]["info"]["version"], "1.4.0");
+    yaml(&api);
+    let live = pulled(&api, json!({"origin":URL})).await;
+    yaml(&api);
+    api.0.reply(Reply::json(200, "[1,2]"));
+    let out = invoke(&api, BindingRequest::new(live, "listTasks.api"), &[])
+        .await
+        .unwrap();
+    assert_eq!(out[0].text(), "[1,2]");
+}
+
+#[tokio::test]
+async fn size_limit_hits_have_their_own_code() {
+    let api = api();
+    let truncated = |status| Reply {
+        state: BodyState::Truncated,
+        ..Reply::json(status, "[")
+    };
+    api.0.reply(truncated(200));
+    let KindError::Provider(CheckFailure::Operational(e)) = api
+        .check_source(checked(json!({"origin":URL})), CancellationToken::new())
+        .await
+        .unwrap_err()
+    else {
+        panic!("expected an operational failure")
+    };
+    assert_eq!(
+        e.to_string(),
+        "The OpenAPI document exceeds the 4 MiB limit."
+    );
+    let mut big = spec();
+    big["info"]["description"] = json!("x".repeat(MAX_BYTES));
+    let KindError::Provider(CheckFailure::Rejected(r)) = api
+        .check_source(checked(json!({"artifact":big})), CancellationToken::new())
+        .await
+        .unwrap_err()
+    else {
+        panic!("expected a rejection")
+    };
+    let r: Value = serde_json::from_slice(r.value().value().bytes()).unwrap();
+    assert_eq!(r["code"], "example.openapi.too-large");
+    let doc = pulled(&api, json!({"artifact":spec()})).await;
+    api.0.reply(truncated(200));
+    let e = invoke(&api, BindingRequest::new(doc, "listTasks.api"), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), "example.openapi.too-large");
+    assert_eq!(
+        e.data().unwrap().view().as_str(),
+        Some("The response body exceeds the 4 MiB limit.")
+    );
+}

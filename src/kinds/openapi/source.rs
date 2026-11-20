@@ -1,5 +1,5 @@
 use super::{http::*, *};
-use dynamic_openapi_client::{Document, inspect::Edition, source::SourceFormat};
+use dynamic_openapi_client::{Document, inspect::Edition};
 use openbindings_context::{Context, ContextChallenge};
 use serde_json::json;
 
@@ -49,7 +49,10 @@ impl<T: Transport> OpenApi<T> {
                 let completed = if keep_origin {
                     data.clone()
                 } else {
-                    let artifact = JsonValue::parse(&bytes).map_err(|_| Invalid(ARTIFACT))?;
+                    // The engine's JSON representation: the exact JSON, or a
+                    // YAML document's JSON equivalent.
+                    let artifact =
+                        JsonValue::parse(doc.root().raw()).map_err(|_| Invalid(ARTIFACT))?;
                     object([("artifact", artifact)]).map_err(LoadError::Operational)?
                 };
                 loaded(doc, completed, base.map(str::to_owned)).map_err(Invalid)
@@ -75,7 +78,7 @@ impl<T: Transport> OpenApi<T> {
             .send(&request, attempt.0.clone())
             .await
             .map_err(Operational)?;
-        complete(&outcome).map_err(Operational)?;
+        complete(&outcome, DOCUMENT_TOO_LARGE).map_err(Operational)?;
         match outcome.status() {
             Some(200..=299) => Ok(outcome.raw().ok_or(Operational(HTTP))?.to_vec()),
             Some(401) if secret.is_none() => {
@@ -94,12 +97,22 @@ impl<T: Transport> OpenApi<T> {
 }
 
 fn admit(bytes: &[u8], base: Option<&str>) -> Result<Document> {
-    // Admit as JSON first. Do not enter the engine's YAML conversion lane.
-    if bytes.len() > MAX_BYTES || bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-        return Err(ARTIFACT);
+    // The engine detects JSON or YAML and loads YAML through its
+    // JSON-compatible profile.
+    if bytes.len() > MAX_BYTES {
+        return Err(DOCUMENT_TOO_LARGE);
     }
-    let doc = Document::parse(bytes, base, engine_limits()).map_err(|_| ARTIFACT)?;
-    if doc.format() != SourceFormat::Json || doc.edition().ok() != Some(Edition::OpenApi31) {
+    let doc = Document::parse(bytes, base, engine_limits()).map_err(|e| {
+        use dynamic_openapi_client::diagnostics::{DiagnosticReason::Limit, LimitKind};
+        match e.reason() {
+            Some(Limit {
+                kind: LimitKind::DocumentBytes | LimitKind::NormalizedBytes,
+                ..
+            }) => DOCUMENT_TOO_LARGE,
+            _ => ARTIFACT,
+        }
+    })?;
+    if doc.edition().ok() != Some(Edition::OpenApi31) {
         return Err(ARTIFACT);
     }
     let root = doc.root();

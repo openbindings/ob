@@ -825,4 +825,37 @@ mod e2e {
         assert_eq!(sent.target, "/api/items");
         assert_eq!(sent.header("accept"), Some("application/json"));
     }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn yaml_documents_load_and_size_limit_hits_say_so() {
+        use openbindings_kind_description::{CheckSourceRequest, SourceCheckerExt};
+        let api = Api::start();
+        let server = format!("{}/api", api.base());
+        api.serve_document(
+            "application/yaml",
+            format!(
+                "openapi: 3.1.0\ninfo: {{title: YAML API, version: '1'}}\nservers: [{{url: '{server}'}}]\npaths:\n  /huge:\n    get:\n      operationId: huge\n      responses:\n        '200': {{description: big, content: {{application/json: {{}}}}}}\n"
+            ),
+        );
+        let url = format!("{}/custom", api.base());
+        let registry = kinds::registry();
+        let checked = registry
+            .get(KIND)
+            .unwrap()
+            .descriptor()
+            .check_source(
+                CheckSourceRequest::new(KIND, Some(value(&json!({"fetch": url}))), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(checked.description().unwrap().as_str(), Some("YAML API 1"));
+        let (_, after) = pull(json!({"origin": url})).await;
+        let out = invoke(&after, "huge.api", None, None).await;
+        assert_eq!(
+            out,
+            ["ERROR example.openapi.too-large \"The response body exceeds the 4 MiB limit.\""]
+        );
+    }
 }

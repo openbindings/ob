@@ -32,7 +32,11 @@ impl Drop for Attempt {
     }
 }
 
-pub(super) fn complete(outcome: &Outcome) -> Result<()> {
+/// A complete response, or `too_large` when its body passed the byte limit.
+pub(super) fn complete(outcome: &Outcome, too_large: Problem) -> Result<()> {
+    if outcome.body_state() == Some(BodyState::Truncated) {
+        return Err(too_large);
+    }
     if outcome.cancelled()
         || outcome.error().is_some()
         || outcome.body_state() != Some(BodyState::Complete)
