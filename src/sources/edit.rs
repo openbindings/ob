@@ -141,6 +141,32 @@ pub(super) fn finish(
             writeln!(io.err(), "{line}")?;
         }
     }
+    if dry && path != "-" {
+        // A dry run removes nothing, but says what the edit would remove.
+        let mut would = false;
+        for key in &result.forgotten {
+            let source = loaded
+                .validation
+                .document()
+                .and_then(|d| d.value().get("sources"))
+                .and_then(|s| s.get(key));
+            if let Some(source) = source
+                && context::load(path, key, source)?.is_some()
+            {
+                would = true;
+                writeln!(
+                    io.err(),
+                    "warning: the context stored for source {} would be removed; ob context show {} {} shows it",
+                    text::visible(key),
+                    hint_document(path),
+                    text::shell(key)
+                )?;
+            }
+        }
+        if would {
+            result.fields.push(("contextRemoved", Json::Bool(true)));
+        }
+    }
     if !dry {
         if path == "-" {
             io.out().write_all(plan.doc.as_bytes())?;

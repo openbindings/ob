@@ -1699,3 +1699,50 @@ fn add_reports_the_entry_as_written_and_where() {
         r.stdout
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_dry_run_says_what_stored_context_the_edit_would_remove() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "context");
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    let record = context_record(&s.path("config/contexts"));
+    let replace = [
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "{}",
+        "--replace",
+        "--context",
+        "@ctx",
+    ];
+    let dry = [&replace[..], &["--dry-run"]].concat();
+    let r = s.cmd(&dry).code(0);
+    assert!(
+        r.stderr.contains(
+            "warning: the context stored for source p would be removed; ob context show doc p shows it\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let j = s.cmd(&[&dry[..], &["-F", "json"]].concat()).code(0).json();
+    assert_eq!(
+        (j["applied"].clone(), j["contextRemoved"].clone()),
+        (json!(false), json!(true))
+    );
+    assert!(record.exists());
+    let r = s.cmd(&replace).code(0);
+    assert!(
+        r.stderr.ends_with("; removed stored context\n"),
+        "{}",
+        r.stderr
+    );
+    assert!(!record.exists());
+    // Nothing stored, nothing said.
+    let r = s.cmd(&dry).code(0);
+    assert!(!r.stderr.contains("would be removed"), "{}", r.stderr);
+}
