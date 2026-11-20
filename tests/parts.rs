@@ -739,9 +739,12 @@ fn direct_document_url_origin_and_http_errors() {
         &w.run(&["binding", "list", &format!("{origin}/missing")]),
         2,
     );
+    // R1: a URL that answers 401 or 403 is one ob cannot read; the hint says
+    // to fetch it with a tool that holds the credential.
     let gated = w.run(&["dependency", "list", &format!("{origin}/gate")]);
     status(&gated, 2);
     assert!(stderr(&gated).contains("asks for sign-in (401)"));
+    assert!(stderr(&gated).contains("\nhint: fetch it with a tool that holds the credential"));
     server.join().unwrap();
 }
 
@@ -968,5 +971,644 @@ fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
         stdout(&out).starts_with("d\nOne\nTwo\n\n"),
         "{}",
         stdout(&out)
+    );
+}
+
+// Relations that name an operation by an alias, in a draft that breaks OBI-06
+// or OBI-08, name it as surely as its key does (§5.1).
+const ALIAS_NAMED: &str = r#"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "send": { "aliases": ["notifications.send"] },
+    "other": {}
+  },
+  "sources": { "s": { "kind": "k@1" } },
+  "bindings": {
+    "send.s": { "operation": "notifications.send", "source": "s" }
+  },
+  "dependencies": { "notifier": { "operation": "notifications.send" } }
+}
+"#;
+
+#[test]
+fn remove_refuses_while_relations_name_the_operation_by_an_alias() {
+    let w = Work::new();
+    w.write("d.obi.json", ALIAS_NAMED);
+    let out = w.run(&["operation", "remove", "d.obi.json", "send"]);
+    status(&out, 3);
+    let err = stderr(&out);
+    assert!(err.contains("send.s") && err.contains("notifier"), "{err}");
+    assert_eq!(w.read("d.obi.json"), ALIAS_NAMED);
+}
+
+#[test]
+fn cascade_removes_relations_that_name_the_operation_by_an_alias() {
+    let w = Work::new();
+    w.write("d.obi.json", ALIAS_NAMED);
+    let out = w.run(&["operation", "remove", "d.obi.json", "send", "--cascade"]);
+    status(&out, 0);
+    let next: Value = serde_json::from_str(&w.read("d.obi.json")).unwrap();
+    assert!(
+        next["bindings"].get("send.s").is_none(),
+        "dangling binding left"
+    );
+    assert!(
+        next["dependencies"].get("notifier").is_none(),
+        "dangling dependency left"
+    );
+}
+
+#[test]
+fn lists_and_show_count_relations_that_name_an_operation_by_an_alias() {
+    let w = Work::new();
+    w.write("d.obi.json", ALIAS_NAMED);
+    let list = report(&w.run(&["operation", "list", "d.obi.json", "-F", "json"]));
+    assert_eq!(list["operations"][0]["bindings"], json!(["send.s"]));
+    assert_eq!(list["operations"][0]["dependencies"], json!(["notifier"]));
+    assert_eq!(list["operations"][1]["bindings"], json!([]));
+    let show = w.run(&["operation", "show", "d.obi.json", "send"]);
+    status(&show, 0);
+    assert!(stdout(&show).contains("send.s") && stdout(&show).contains("notifier"));
+    for name in ["send", "notifications.send"] {
+        let bindings = report(&w.run(&[
+            "binding",
+            "list",
+            "d.obi.json",
+            "--operation",
+            name,
+            "-F",
+            "json",
+        ]));
+        assert_eq!(bindings["bindings"][0]["key"], "send.s", "{name}");
+    }
+    // A rename leaves them naming the operation by the alias, which still
+    // identifies it; a plain rename only renames.
+    let out = w.run(&["operation", "rename", "d.obi.json", "send", "post"]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out).lines().next(),
+        Some("renamed operation send to post")
+    );
+    assert_eq!(
+        w.read("d.obi.json"),
+        ALIAS_NAMED.replacen("\"send\"", "\"post\"", 1)
+    );
+}
+
+// R3: a field whose shape is wrong is shown as unreadable, with its own
+// location; the rest of its part stays readable. A draft-07 $schema in an
+// input (OBI-09, and so OBI-02) used to blank the whole operation.
+#[test]
+fn show_keeps_readable_fields_of_an_operation_with_one_bad_field() {
+    let w = Work::new();
+    w.write(
+        "d7.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["acme.a"],"description":"Hi","input":{"$schema":"http://json-schema.org/draft-07/schema#","type":"string"}}},"sources":{"s":{"kind":"k@1"}},"bindings":{"a.s":{"operation":"a","source":"s"}}}"#,
+    );
+    let out = w.run(&["operation", "show", "d7.obi.json", "a"]);
+    status(&out, 0);
+    let text = stdout(&out);
+    for shown in ["Hi", "acme.a", "a.s", "/operations/a/input"] {
+        assert!(text.contains(shown), "{shown} missing from:\n{text}");
+    }
+}
+
+#[test]
+fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"a":{"description":5,"deprecated":"yes","examples":{"e":{"input":1,"zz":2},"f":{"description":3,"output":2},"g":4}},"b":{"x-tag":1}},"bindings":{"b1":{"operation":"b","source":"s","idempotent":"no","data":{"k":1}},"b2":{"operation":"b","source":"s","foo":1}},"sources":{"s":{"kind":"k@1"}},"dependencies":{"d":{"operation":"b","kinds":"k@1"}}}"#;
+    let show = w.input(&["operation", "show", "-", "a"], d);
+    status(&show, 0);
+    assert_eq!(
+        stdout(&show),
+        "a\nunreadable at <stdin>:1:58 (/operations/a/description)\n\nAliases           none\nDeprecated        unreadable at <stdin>:1:73 (/operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable at <stdin>:1:133 (/operations/a/examples/f/description)\n                    output   2\n                  g   unreadable at <stdin>:1:151 (/operations/a/examples/g)\nBindings          none\nDependencies      none\n"
+    );
+    let example = w.input(&["operation", "show", "-", "a", "--example", "g"], d);
+    assert_eq!(
+        stdout(&example),
+        "a, example g   unreadable at <stdin>:1:151 (/operations/a/examples/g)\n"
+    );
+    let binding = w.input(&["binding", "show", "-", "b1"], d);
+    assert_eq!(
+        stdout(&binding),
+        "b1\n\nOperation    b\nSource       s (k@1)\nData         {\"k\":1}\nIdempotent   unreadable at <stdin>:1:232 (/bindings/b1/idempotent)\n"
+    );
+    let dependency = w.input(&["dependency", "show", "-", "d"], d);
+    assert!(
+        stdout(&dependency).ends_with(
+            "Operation   b\nKinds       unreadable at <stdin>:1:374 (/dependencies/d/kinds)\n"
+        ),
+        "{}",
+        stdout(&dependency)
+    );
+    // A list row cannot show a field it reads, so the row is unreadable; one
+    // that reads no unreadable field (b2's foo, a's examples) stays readable.
+    let ops = report(&w.input(&["operation", "list", "-", "-F", "json"], d));
+    assert_eq!(ops["operations"][0]["unreadable"], true);
+    assert_eq!(ops["operations"][0]["location"]["pointer"], "/operations/a");
+    assert_eq!(ops["operations"][1]["key"], "b");
+    assert_eq!(ops["operations"][1]["bindings"], json!(["b1", "b2"]));
+    let bindings = report(&w.input(&["binding", "list", "-", "-F", "json"], d));
+    assert_eq!(bindings["bindings"][0]["unreadable"], true);
+    assert_eq!(bindings["bindings"][1]["source"], "s");
+    let deps = report(&w.input(&["dependency", "list", "-", "-F", "json"], d));
+    assert_eq!(deps["dependencies"][0]["unreadable"], true);
+}
+
+// With findings past the SDK's retention (4096), every row of a list used to
+// re-validate a stub document, twice in text mode: 46 s against 0.23 s for
+// ob validate on a 3 MB draft.
+#[test]
+fn list_on_a_draft_with_truncated_findings_costs_about_what_validate_costs() {
+    let w = Work::new();
+    let mut bindings = Vec::new();
+    for i in 0..10000 {
+        bindings.push(format!(
+            r#""b{i}": {{"operation": "a", "source": "s", "preference": "x"}}"#
+        ));
+        bindings.push(format!(r#""g{i}": {{"operation": "a", "source": "s"}}"#));
+    }
+    w.write(
+        "big.obi.json",
+        &format!(
+            r#"{{"openbindings": "0.2.0", "operations": {{"a": {{}}}}, "sources": {{"s": {{"kind": "k@1"}}}}, "bindings": {{{}}}}}"#,
+            bindings.join(", ")
+        ),
+    );
+    // Time both warm, the quickest of three runs each: the first run of a
+    // fresh build can take seconds, and tests run side by side.
+    status(&w.run(&["--version"]), 0);
+    let quickest = |args: &[&str], code| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let out = w.run(args);
+                let elapsed = start.elapsed();
+                status(&out, code);
+                (elapsed, out)
+            })
+            .min_by_key(|(elapsed, _)| *elapsed)
+            .unwrap()
+    };
+    let (validate, _) = quickest(&["validate", "big.obi.json"], 1);
+    let (list, l) = quickest(&["binding", "list", "big.obi.json"], 0);
+    assert!(
+        list < validate * 5,
+        "binding list took {list:?}; validate took {validate:?}"
+    );
+    // The rows past the retained findings are judged as surely as the first.
+    let rows: Vec<_> = stdout(&l).lines().skip(1).collect();
+    assert_eq!(rows.len(), 20000);
+    assert!(rows[19998].starts_with("b9999") && rows[19998].contains("unreadable at"));
+    assert!(rows[19999].starts_with("g9999") && !rows[19999].contains("unreadable"));
+}
+
+// Past even the SDK's allowance for finding pointers, an entry is asked
+// about alone, and still only its bad field is unreadable.
+#[test]
+fn fields_past_every_retained_finding_are_still_judged_one_by_one() {
+    let w = Work::new();
+    let key = "k".repeat(70_000);
+    let examples: Vec<_> = (0..130)
+        .map(|i| format!(r#""e{i}": {{"input": {i}, "zz": 1}}"#))
+        .chain([r#""z": {"description": 3, "input": 0}"#.to_owned()])
+        .collect();
+    w.write(
+        "long.obi.json",
+        &format!(
+            r#"{{"openbindings": "0.2.0", "operations": {{"{key}": {{"examples": {{{}}}}}}}}}"#,
+            examples.join(", ")
+        ),
+    );
+    let out = w.run(&["operation", "show", "long.obi.json", &key]);
+    status(&out, 0);
+    let text = stdout(&out);
+    assert!(text.contains("\n                  e129\n                    input   129\n"));
+    assert!(text.contains(&format!("/operations/{key}/examples/z/description)\n")));
+    assert_eq!(text.matches("unreadable").count(), 1);
+}
+
+// An insertion into an empty object in an expanded document was glued to the
+// brace: "bindings": {"b.s":{ ... }}, and "b": {"aliases":["a"]}.
+#[test]
+fn binding_add_into_empty_bindings_follows_the_document_layout() {
+    let w = Work::new();
+    let d = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {\n    \"a\": {}\n  },\n  \"sources\": {\n    \"s\": { \"kind\": \"k@1\" }\n  },\n  \"bindings\": {}\n}\n";
+    w.write("e.obi.json", d);
+    let out = w.run(&[
+        "binding",
+        "add",
+        "e.obi.json",
+        "b.s",
+        "--operation",
+        "a",
+        "--source",
+        "s",
+        "--data",
+        r#"{"x":1}"#,
+    ]);
+    status(&out, 0);
+    assert!(
+        w.read("e.obi.json").contains(
+            "  \"bindings\": {\n    \"b.s\": {\n      \"operation\": \"a\",\n      \"source\": \"s\",\n      \"data\": { \"x\": 1 }\n    }\n  }\n"
+        ),
+        "{}",
+        w.read("e.obi.json")
+    );
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "e.obi.json",
+        "a",
+        "c",
+        "--keep-alias",
+    ]);
+    status(&out, 0);
+    assert!(
+        w.read("e.obi.json").contains(
+            "  \"operations\": {\n    \"c\": {\n      \"aliases\": [\"a\"]\n    }\n  },\n"
+        ),
+        "{}",
+        w.read("e.obi.json")
+    );
+    // CRLF and tabs are kept; a compact document stays compact.
+    let crlf = w.input(
+        &["operation", "rename", "-", "a", "c", "--keep-alias"],
+        &d.replace("  ", "\t").replace('\n', "\r\n"),
+    );
+    assert!(
+        stdout(&crlf).contains(
+            "\t\"operations\": {\r\n\t\t\"c\": {\r\n\t\t\t\"aliases\": [\"a\"]\r\n\t\t}\r\n\t},"
+        ),
+        "{}",
+        stdout(&crlf)
+    );
+    let compact = w.input(
+        &["operation", "rename", "-", "a", "c", "--keep-alias"],
+        r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#,
+    );
+    assert_eq!(
+        stdout(&compact),
+        r#"{"openbindings":"0.2.0","operations":{"c":{"aliases":["a"]}}}"#
+    );
+}
+
+// R7: the R5 refusals of -F json and of a second standard-input reader are
+// error lines with a hint, not ob's placeholder-era prefix and footer.
+#[test]
+fn json_report_refusal_on_standard_input_is_an_error_line() {
+    let w = Work::new();
+    let d = "{\"openbindings\": \"0.2.0\", \"operations\": {\"a\": {}}}";
+    for args in [
+        vec!["operation", "rename", "-", "a", "b", "-F", "json"],
+        vec![
+            "binding",
+            "add",
+            "-",
+            "k",
+            "--operation",
+            "a",
+            "--source",
+            "s",
+            "--data",
+            "-",
+        ],
+    ] {
+        let out = w.input(&args, d);
+        status(&out, 2);
+        let err = stderr(&out);
+        assert!(err.starts_with("error: "), "{err}");
+        assert!(err.contains("\nhint: ob "), "{err}");
+        assert!(!err.contains("intended syntax"), "{err}");
+    }
+}
+
+// A refused remove says what to do next: --cascade for the relations, the
+// editor or ob patch for references, which --cascade leaves.
+#[test]
+fn remove_refusals_give_the_next_step_and_the_summary_groups_by_part() {
+    let w = Work::new();
+    let d = r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"}},"b":{"input":{"$ref":"#/operations/a/input"}}},"sources":{"s":{"kind":"k@1"}},"bindings":{"a.s":{"operation":"a","source":"s"}},"dependencies":{"d1":{"operation":"a"},"d2":{"operation":"a"}}}"##;
+    w.write("r.obi.json", d);
+    let out = w.run(&["operation", "remove", "r.obi.json", "a", "--dry-run"]);
+    status(&out, 3);
+    assert_eq!(
+        stderr(&out),
+        "error: cannot remove operation a; it is still referenced\n  /bindings/a.s\n  /dependencies/d1\n  /dependencies/d2\n  r.obi.json:1:92: reference at /operations/b/input/$ref\nhint: to remove the binding and dependencies with it: ob operation remove r.obi.json a --cascade --dry-run\nhint: --cascade leaves references; change them first, in your editor or with ob patch\n"
+    );
+    let out = w.input(&["operation", "remove", "-", "createTask"], SAMPLE);
+    status(&out, 3);
+    assert!(stderr(&out).ends_with(
+        "hint: to remove the bindings with it: ob operation remove <obi> createTask --cascade\n"
+    ));
+    let out = w.run(&["operation", "remove", "r.obi.json", "b"]);
+    status(&out, 0);
+    let out = w.run(&["operation", "remove", "r.obi.json", "a", "--cascade"]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "removed operation a; cascaded 1 binding: a.s; 2 dependencies: d1, d2\n"
+    );
+}
+
+// A refused rename says why: the name grammar, or whose name the new key is.
+#[test]
+fn rename_refusals_state_the_grammar_and_whose_name_it_is() {
+    let w = Work::new();
+    for (new, expected) in [
+        (
+            "add task",
+            "error: \"add task\" is not a valid operation key (OBI-04)\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n",
+        ),
+        (
+            "acme.tasks.createTask",
+            "error: \"acme.tasks.createTask\" is already an alias of createTask (OBI-05)\nhint: to make it the key, remove it from createTask's aliases first, in your editor or with ob patch\n",
+        ),
+        (
+            "acme.tasks.listTasks",
+            "error: \"acme.tasks.listTasks\" is already an alias of listTasks (OBI-05)\n",
+        ),
+        (
+            "listTasks",
+            "error: \"listTasks\" is already an operation's key (OBI-05)\n",
+        ),
+    ] {
+        let out = w.run(&["operation", "rename", "tasks.obi.json", "createTask", new]);
+        status(&out, 3);
+        assert_eq!(stderr(&out), expected);
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+// binding add decides a taken key first: before it consults the descriptor,
+// warns that data is unchecked, or would prompt.
+#[test]
+fn binding_add_decides_a_taken_key_before_the_data() {
+    let w = Work::new();
+    let base = [
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "createTask.mcp",
+        "--operation",
+        "createTask",
+        "--source",
+    ];
+    for extra in [
+        vec!["mcpServer"],
+        vec!["httpApi", "--data", "{}"],
+        vec!["mcpServer", "--data", r#"{"tool":"other"}"#],
+    ] {
+        let out = w.run(&[&base[..], &extra[..]].concat());
+        status(&out, 3);
+        assert_eq!(
+            stderr(&out),
+            "error: \"createTask.mcp\" already names a different binding; nothing was written\nhint: ob binding show tasks.obi.json createTask.mcp\n",
+            "{extra:?}"
+        );
+    }
+    let again = w.run(
+        &[
+            &base[..],
+            &["mcpServer", "--data", r#"{"tool":"create_task"}"#],
+        ]
+        .concat(),
+    );
+    status(&again, 0);
+    assert_eq!(stderr(&again), "no change\n");
+    // The other adds show the part that is there.
+    for (args, hint) in [
+        (
+            vec!["operation", "add", "tasks.obi.json", "createTask"],
+            "hint: ob operation show tasks.obi.json createTask\n",
+        ),
+        (
+            vec![
+                "operation",
+                "example",
+                "add",
+                "tasks.obi.json",
+                "basic",
+                "--operation",
+                "createTask",
+            ],
+            "hint: ob operation show tasks.obi.json createTask --example basic\n",
+        ),
+        (
+            vec![
+                "dependency",
+                "add",
+                "tasks.obi.json",
+                "assigneeNotifier",
+                "--operation",
+                "createTask",
+            ],
+            "hint: ob dependency show tasks.obi.json assigneeNotifier\n",
+        ),
+        (
+            vec!["schema", "add", "tasks.obi.json", "Task", "{}"],
+            "hint: ob schema show tasks.obi.json Task\n",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 3);
+        assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+// A value that cannot be read names the option and the file.
+#[test]
+fn unreadable_value_files_are_named() {
+    let w = Work::new();
+    fs::create_dir(w.path().join("dir")).unwrap();
+    for (args, expected) in [
+        (
+            vec![
+                "binding",
+                "add",
+                "tasks.obi.json",
+                "k",
+                "--operation",
+                "createTask",
+                "--source",
+                "mcpServer",
+                "--data",
+                "@nope.json",
+            ],
+            "error: cannot read --data file nope.json: no such file\n",
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--input",
+                "@dir",
+            ],
+            "error: cannot read --input file dir: it is a directory\n",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(stderr(&out), expected);
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+    // A failed write names the document, not the temporary file beside it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(w.path().join("dir/t.obi.json"), SAMPLE).unwrap();
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o555)).unwrap();
+        let out = w.run(&[
+            "operation",
+            "rename",
+            "dir/t.obi.json",
+            "createTask",
+            "addTask",
+        ]);
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o755)).unwrap();
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            "error: cannot write dir/t.obi.json: permission denied\n"
+        );
+    }
+}
+
+// A hint that repeats the document names standard input <obi>: the
+// document is not there to read again.
+#[test]
+fn dependency_show_on_standard_input_hints_a_document_placeholder() {
+    let w = Work::new();
+    let out = w.input(&["dependency", "show", "-", "assigneeNotifier"], SAMPLE);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat <candidate> <obi> --dependency assigneeNotifier\n"
+    );
+}
+
+// R4: a name that identifies nothing gets a suggestion when one is close,
+// wherever it is given, a reference to a named schema in an add included.
+#[test]
+fn every_name_argument_and_schema_reference_suggests_a_close_name() {
+    let w = Work::new();
+    let add = |extra: &[&str]| {
+        let mut args = vec!["binding", "add", "tasks.obi.json", "k", "--data", "{}"];
+        args.extend(extra);
+        w.run(&args)
+    };
+    for (extra, hint) in [
+        (
+            ["--operation", "createTsk", "--source", "httpApi"],
+            "createTask",
+        ),
+        (
+            ["--operation", "acme.tasks.listTask", "--source", "httpApi"],
+            "acme.tasks.listTasks",
+        ),
+        (
+            ["--operation", "createTask", "--source", "htpApi"],
+            "httpApi",
+        ),
+    ] {
+        let out = add(&extra);
+        status(&out, 2);
+        assert!(
+            stderr(&out).contains(&format!("\nhint: did you mean {hint}")),
+            "{}",
+            stderr(&out)
+        );
+    }
+    for (args, hint) in [
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--output",
+                "#/schemas/Tsk",
+            ],
+            Some("#/schemas/Task"),
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--output",
+                r##"{"type":"array","items":{"$ref":"#/schemas/Tsk/properties/id"}}"##,
+            ],
+            Some("#/schemas/Task/properties/id"),
+        ),
+        (
+            vec![
+                "schema",
+                "add",
+                "tasks.obi.json",
+                "Failure",
+                "#/schemas/Problm",
+            ],
+            Some("#/schemas/Problem"),
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--output",
+                "#/schemas/Nothing",
+            ],
+            None,
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 3);
+        let err = stderr(&out);
+        assert!(err.contains("OBI-12"), "{err}");
+        match hint {
+            Some(hint) => assert!(
+                err.ends_with(&format!("\nhint: did you mean {hint}?\n")),
+                "{err}"
+            ),
+            None => assert!(!err.contains("hint:"), "{err}"),
+        }
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+// A rename leaves binding keys as they are, being names; it says which of
+// the operation's binding keys still spell the old key.
+#[test]
+fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
+    let w = Work::new();
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "tasks.obi.json",
+        "completeTask",
+        "finishTask",
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "renamed operation completeTask to finishTask; updated 1 binding\nhint: binding keys are names, so completeTask.http still says completeTask; change it in your editor or with ob patch\n"
+    );
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "tasks.obi.json",
+        "notifications.send",
+        "notify",
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "renamed operation notifications.send to notify; updated 1 dependency\n"
     );
 }

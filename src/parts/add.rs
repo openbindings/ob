@@ -11,18 +11,22 @@ use std::{
 
 pub(super) fn read_value(argument: &str, option: &str) -> Result<JsonValue> {
     let parsed = if argument == "-" {
-        JsonValue::parse_owned_with_limits(
-            obi::admitted(io::stdin().lock())?,
-            JsonLimits::default(),
-        )
-    } else if let Some(path) = argument.strip_prefix('@') {
-        let file = File::open(path).map_err(|error| {
+        let text = obi::admitted(io::stdin().lock()).map_err(|error| {
             Error::usage(format!(
-                "cannot read {option} file: {}",
+                "cannot read {option} from standard input: {}",
                 obi::reason(&error)
             ))
         })?;
-        JsonValue::parse_owned_with_limits(obi::admitted(file)?, JsonLimits::default())
+        JsonValue::parse_owned_with_limits(text, JsonLimits::default())
+    } else if let Some(path) = argument.strip_prefix('@') {
+        let text = File::open(path).and_then(obi::admitted).map_err(|error| {
+            Error::usage(format!(
+                "cannot read {option} file {}: {}",
+                text::visible(path),
+                obi::reason(&error)
+            ))
+        })?;
+        JsonValue::parse_owned_with_limits(text, JsonLimits::default())
     } else {
         JsonValue::parse(argument)
     };
@@ -60,12 +64,14 @@ pub(super) fn entry_map<'a>(parent: JsonRef<'a>, name: &str) -> Result<Option<Js
     Ok(map)
 }
 
-/// An exact-JSON retry is a no-op. A different value never replaces a named part.
+/// An exact-JSON retry is a no-op. A different value never replaces a named
+/// part; the refusal hints `show`, the command that shows the one there.
 pub(super) fn already_present(
     map: Option<JsonRef<'_>>,
     key: &str,
     value: &JsonValue,
     noun: &str,
+    show: &str,
 ) -> Result<bool> {
     let Some(existing) = map.and_then(|map| map.get(key)) else {
         return Ok(false);
@@ -74,9 +80,18 @@ pub(super) fn already_present(
         return Ok(true);
     }
     Err(Error::refused(format!(
-        "{} already names a different {noun}; nothing was written",
+        "{} already names a different {noun}; nothing was written\nhint: {show}",
         json::quoted(key)
     )))
+}
+
+/// `ob <group> show <obi> <key>`, for a hint.
+pub(super) fn show(parts: &Parts<'_>, group: &str, key: &str) -> String {
+    format!(
+        "ob {group} show {} {}",
+        hint_document(parts.argument),
+        text::shell(key)
+    )
 }
 
 pub(super) fn entry(
@@ -88,7 +103,7 @@ pub(super) fn entry(
 ) -> Result<Change> {
     let parent = entry_map(parts.root(), map)?;
     let mut change = Change::new(parts.doc);
-    if already_present(parent, key, value, noun)? {
+    if already_present(parent, key, value, noun, &show(parts, noun, key))? {
         change.fields.push(("added", Json::Array(vec![])));
         change.fields.push(("locations", Json::Array(vec![])));
         return Ok(change);

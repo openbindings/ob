@@ -14,22 +14,31 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
     let entry = parts.entry("sources", source, "source")?;
     let kind =
         field(entry, "kind").ok_or_else(|| Error::refused("cannot read the source's kind"))?;
+    let map = add::entry_map(parts.root(), "bindings")?;
+    let style = BindingLayout::at(parts, map);
+    let mut change = Change::new(parts.doc);
+    let show = add::show(parts, "binding", key);
+    if map.and_then(|m| m.get(key)).is_some() {
+        // Decide a taken key before consulting the descriptor or prompting:
+        // the binding as given again is no change, and anything else is refused.
+        let data = m
+            .get_one::<String>("data")
+            .map(|data| read_value(data, "--data"))
+            .transpose()?;
+        let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
+        let binding = JsonValue::parse(style.object(&fields, 2))
+            .map_err(|e| Error::usage(format!("cannot admit the binding: {e}")))?;
+        add::already_present(map, key, &binding, "binding", &show)?;
+        change.fields.push(("added", Json::Array(vec![])));
+        return Ok(change);
+    }
     let data = binding_data(
         kind,
         m.get_one::<String>("data").map(String::as_str),
         warnings,
     )?;
-    let map = add::entry_map(parts.root(), "bindings")?;
-    let style = BindingLayout::at(parts, map);
     let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
     let raw = style.object(&fields, 2);
-    let binding = JsonValue::parse(&raw)
-        .map_err(|e| Error::usage(format!("cannot admit the binding: {e}")))?;
-    let mut change = Change::new(parts.doc);
-    if add::already_present(map, key, &binding, "binding")? {
-        change.fields.push(("added", Json::Array(vec![])));
-        return Ok(change);
-    }
     let (parent, name, raw, at) = if let Some(map) = map {
         (map, key, raw, path("/bindings", key))
     } else {
@@ -205,7 +214,14 @@ fn binding_data(
         .map_err(|_| Error::refused("cannot describe the source's kind"))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+        .map_err(|error| {
+            Error::usage(format!(
+                "cannot ask the descriptor for {}: {}",
+                text::visible(kind),
+                obi::reason(&error)
+            ))
+        })?;
     let description = rt
         .block_on(
             provider

@@ -34,7 +34,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
     if arg(m, "format") == "json" {
         return stored(parts, example.map_or(v, |(_, v)| v));
     }
-    if parts.bad(map, &key, v) {
+    if parts.unreadable(map, &key, v) {
         writeln!(
             io::stdout(),
             "{}   {}",
@@ -43,10 +43,22 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         )?;
         return Ok(());
     }
+    let entry = Entry {
+        parts,
+        map,
+        key: &key,
+        v,
+    };
     if let Some((name, value)) = example {
-        let mut out = format!("{}, example {}\n", text::visible(&key), text::visible(name));
-        description(&mut out, value);
-        out.push_str(&table(&example_rows(value, false)));
+        let mut out = format!("{}, example {}", text::visible(&key), text::visible(name));
+        if example_unreadable(parts, &key, name, value) {
+            writeln!(out, "   {}", list::unreadable_text(parts, value)).expect("String");
+        } else {
+            out.push('\n');
+            let unreadable = example_description(parts, &key, name, value);
+            description(&mut out, value, unreadable);
+            out.push_str(&table(&example_rows(value, false)));
+        }
         write!(io::stdout(), "{out}")?;
         return Ok(());
     }
@@ -60,16 +72,23 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         .expect("String");
     }
     out.push('\n');
-    description(&mut out, v);
+    description(&mut out, v, entry.unreadable("description"));
     match id {
-        CommandId::OperationShow => return operation(parts, &key, v, &mut out),
-        CommandId::BindingShow => binding(parts, v, &mut out),
+        CommandId::OperationShow => return operation(&entry, &mut out),
+        CommandId::BindingShow => binding(&entry, &mut out),
         _ => {
-            out.push_str(&format!(
-                "Operation   {}\nKinds       {}\n",
-                text::visible(field(v, "operation").unwrap_or("-")),
-                words(strings(v, "kinds"), "any")
-            ));
+            out.push_str(&table(&[
+                vec![
+                    "Operation".into(),
+                    entry.or("operation", || {
+                        text::visible(field(v, "operation").unwrap_or("-")).into_owned()
+                    }),
+                ],
+                vec![
+                    "Kinds".into(),
+                    entry.or("kinds", || words(strings(v, "kinds"), "any")),
+                ],
+            ]));
         }
     }
     write!(io::stdout(), "{out}")?;
@@ -77,7 +96,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         writeln!(
             io::stderr(),
             "hint: ob compat <candidate> {} --dependency {}",
-            text::shell(parts.argument),
+            hint_document(parts.argument),
             text::shell(&key)
         )?;
     }
@@ -104,7 +123,31 @@ fn stored(parts: &Parts<'_>, v: JsonRef<'_>) -> Result<()> {
     out.write_all(b"\n")?;
     Ok(())
 }
-fn description(out: &mut String, v: JsonRef<'_>) {
+/// One readable entry; a field whose shape is wrong is shown as unreadable,
+/// with its location, and the rest as usual (spine, R3).
+struct Entry<'p, 'a> {
+    parts: &'p Parts<'a>,
+    map: &'static str,
+    key: &'p str,
+    v: JsonRef<'a>,
+}
+impl Entry<'_, '_> {
+    fn unreadable(&self, name: &str) -> Option<String> {
+        let value = self.v.get(name)?;
+        self.parts
+            .malformed(self.map, self.key, &[name])
+            .then(|| list::unreadable_text(self.parts, value))
+    }
+    /// The field as `shown` prints it, or where it is unreadable.
+    fn or(&self, name: &str, shown: impl FnOnce() -> String) -> String {
+        self.unreadable(name).unwrap_or_else(shown)
+    }
+}
+
+fn description(out: &mut String, v: JsonRef<'_>, unreadable: Option<String>) {
+    if let Some(unreadable) = unreadable {
+        writeln!(out, "{unreadable}").expect("String");
+    }
     for line in field(v, "description").into_iter().flat_map(prose) {
         writeln!(out, "{line}").expect("String");
     }
@@ -116,16 +159,22 @@ fn prose(text: &str) -> impl Iterator<Item = std::borrow::Cow<'_, str>> {
     text.split('\n')
         .map(|line| text::visible(line.strip_suffix('\r').unwrap_or(line)))
 }
-fn binding(parts: &Parts<'_>, v: JsonRef<'_>, out: &mut String) {
-    let source = text::visible(field(v, "source").unwrap_or("-"));
-    let source = parts
-        .kind(v)
-        .map(|k| format!("{source} ({})", text::visible(k)))
-        .unwrap_or_else(|| source.into_owned());
+fn binding(entry: &Entry<'_, '_>, out: &mut String) {
+    let v = entry.v;
+    let source = entry.or("source", || {
+        let source = text::visible(field(v, "source").unwrap_or("-"));
+        entry
+            .parts
+            .kind(v)
+            .map(|k| format!("{source} ({})", text::visible(k)))
+            .unwrap_or_else(|| source.into_owned())
+    });
     let mut rows = vec![
         vec![
             "Operation".into(),
-            text::visible(field(v, "operation").unwrap_or("-")).into_owned(),
+            entry.or("operation", || {
+                text::visible(field(v, "operation").unwrap_or("-")).into_owned()
+            }),
         ],
         vec!["Source".into(), source],
     ];
@@ -136,7 +185,7 @@ fn binding(parts: &Parts<'_>, v: JsonRef<'_>, out: &mut String) {
         ("Deprecated", "deprecated"),
     ] {
         if let Some(x) = v.get(key) {
-            rows.push(vec![label.into(), compact(x)]);
+            rows.push(vec![label.into(), entry.or(key, || compact(x))]);
         }
     }
     out.push_str(&table(&rows));
@@ -152,29 +201,64 @@ fn example_rows(v: JsonRef<'_>, lower: bool) -> Vec<Vec<String>> {
         })
         .collect()
 }
+fn example_unreadable(parts: &Parts<'_>, operation: &str, example: &str, e: JsonRef<'_>) -> bool {
+    e.kind() != openbindings::JsonKind::Object
+        || parts.malformed("operations", operation, &["examples", example])
+}
+fn example_description(
+    parts: &Parts<'_>,
+    operation: &str,
+    example: &str,
+    e: JsonRef<'_>,
+) -> Option<String> {
+    let value = e.get("description")?;
+    parts
+        .malformed(
+            "operations",
+            operation,
+            &["examples", example, "description"],
+        )
+        .then(|| list::unreadable_text(parts, value))
+}
 fn op_lines(out: &mut String, label: &str, lines: &[String]) {
     for (i, line) in lines.iter().enumerate() {
         writeln!(out, "{:<18}{line}", if i == 0 { label } else { "" }).expect("String");
     }
 }
-fn operation(parts: &Parts<'_>, key: &str, v: JsonRef<'_>, out: &mut String) -> Result<()> {
-    op_lines(out, "Aliases", &[words(strings(v, "aliases"), "none")]);
+fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
+    let (parts, key, v) = (entry.parts, entry.key, entry.v);
+    let aliases = entry.or("aliases", || words(strings(v, "aliases"), "none"));
+    op_lines(out, "Aliases", &[aliases]);
     if v.get("tags").is_some() {
-        op_lines(out, "Tags", &[words(strings(v, "tags"), "none")]);
+        let tags = entry.or("tags", || words(strings(v, "tags"), "none"));
+        op_lines(out, "Tags", &[tags]);
     }
     if let Some(deprecated) = v.get("deprecated") {
-        op_lines(out, "Deprecated", &[compact(deprecated)]);
-    }
-    for (label, k) in [("Input schema", "input"), ("Output schema", "output")] {
         op_lines(
             out,
-            label,
-            &[v.get(k).map(compact).unwrap_or_else(|| "none".into())],
+            "Deprecated",
+            &[entry.or("deprecated", || compact(deprecated))],
         );
     }
-    let mut examples = Vec::new();
-    for (k, e) in members(v.get("examples")) {
+    for (label, k) in [("Input schema", "input"), ("Output schema", "output")] {
+        let schema = entry.or(k, || v.get(k).map(compact).unwrap_or_else(|| "none".into()));
+        op_lines(out, label, &[schema]);
+    }
+    let mut examples = Vec::from_iter(entry.unreadable("examples"));
+    let readable = examples.is_empty().then(|| v.get("examples"));
+    for (k, e) in members(readable.flatten()) {
+        if example_unreadable(parts, key, k, e) {
+            examples.push(format!(
+                "{}   {}",
+                text::visible(k),
+                list::unreadable_text(parts, e)
+            ));
+            continue;
+        }
         examples.push(text::visible(k).into_owned());
+        if let Some(unreadable) = example_description(parts, key, k, e) {
+            examples.push(format!("  {unreadable}"));
+        }
         for line in field(e, "description").into_iter().flat_map(prose) {
             examples.push(format!("  {line}"));
         }
@@ -196,7 +280,10 @@ fn operation(parts: &Parts<'_>, key: &str, v: JsonRef<'_>, out: &mut String) -> 
     } else {
         write_table(
             &mut output,
-            || keys.iter().filter_map(|k| binding_row(parts, k)),
+            |measuring| {
+                keys.iter()
+                    .filter_map(move |k| binding_row(parts, k, measuring))
+            },
             Some("Bindings"),
         )?;
     }
@@ -223,13 +310,16 @@ fn operation(parts: &Parts<'_>, key: &str, v: JsonRef<'_>, out: &mut String) -> 
     Ok(())
 }
 
-fn binding_row(parts: &Parts<'_>, k: &str) -> Option<Vec<String>> {
+fn binding_row(parts: &Parts<'_>, k: &str, measuring: bool) -> Option<Vec<String>> {
     let b = parts.root().get("bindings")?.get(k)?;
     if parts.bad("bindings", k, b) {
-        return Some(vec![
-            text::visible(k).into_owned(),
-            list::unreadable_text(parts, b),
-        ]);
+        // The location spans the rest of the row, which sets no width.
+        let at = if measuring {
+            String::new()
+        } else {
+            list::unreadable_text(parts, b)
+        };
+        return Some(vec![text::visible(k).into_owned(), at]);
     }
     let mut cells = vec![
         text::visible(k).into_owned(),

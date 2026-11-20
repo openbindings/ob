@@ -2,7 +2,7 @@
   {
     "session": "J3",
     "command": "operation list tasks.obi.json",
-    "stdout": "KEY                  ALIASES                 CONTRACTS       BINDINGS                          DEPENDENCIES\ncreateTask           acme.tasks.createTask   input, output   createTask.http, createTask.mcp   -\nlistTasks            acme.tasks.listTasks    input, output   listTasks.http                    -\ncompleteTask         -                       input, output   completeTask.http                 -\nnotifications.send   -                       input, output   -                                 assigneeNotifier\n",
+    "stdout": "KEY                  ALIASES                 SCHEMAS         BINDINGS                          DEPENDENCIES\ncreateTask           acme.tasks.createTask   input, output   createTask.http, createTask.mcp   -\nlistTasks            acme.tasks.listTasks    input, output   listTasks.http                    -\ncompleteTask         -                       input, output   completeTask.http                 -\nnotifications.send   -                       input, output   -                                 assigneeNotifier\n",
     "stderr": "",
     "status": 0
   },
@@ -86,7 +86,7 @@
   {
     "session": "J13",
     "command": "operation list tasks-new.obi.json",
-    "stdout": "KEY            ALIASES   CONTRACTS       BINDINGS               DEPENDENCIES\ncreateTask     -         input, output   createTask.httpApi     -\nlistTasks      -         input, output   listTasks.httpApi      -\ncompleteTask   -         input, output   completeTask.httpApi   -\ndeleteTask     -         input, output   deleteTask.httpApi     -\n",
+    "stdout": "KEY            ALIASES   SCHEMAS         BINDINGS               DEPENDENCIES\ncreateTask     -         input, output   createTask.httpApi     -\nlistTasks      -         input, output   listTasks.httpApi      -\ncompleteTask   -         input, output   completeTask.httpApi   -\ndeleteTask     -         input, output   deleteTask.httpApi     -\n",
     "stderr": "",
     "status": 0
   },
@@ -108,13 +108,13 @@
     "session": "J15",
     "command": "operation rename tasks.obi.json createTask addTask --keep-alias",
     "stdout": "",
-    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\n",
+    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\nhint: binding keys are names, so createTask.http, createTask.mcp still say createTask; change them in your editor or with ob patch\n",
     "status": 0
   },
   {
     "session": "J15",
     "command": "operation list tasks.obi.json",
-    "stdout": "KEY                  ALIASES                             CONTRACTS       BINDINGS                          DEPENDENCIES\naddTask              acme.tasks.createTask, createTask   input, output   createTask.http, createTask.mcp   -\nlistTasks            acme.tasks.listTasks                input, output   listTasks.http                    -\ncompleteTask         -                                   input, output   completeTask.http                 -\nnotifications.send   -                                   input, output   -                                 assigneeNotifier\n",
+    "stdout": "KEY                  ALIASES                             SCHEMAS         BINDINGS                          DEPENDENCIES\naddTask              acme.tasks.createTask, createTask   input, output   createTask.http, createTask.mcp   -\nlistTasks            acme.tasks.listTasks                input, output   listTasks.http                    -\ncompleteTask         -                                   input, output   completeTask.http                 -\nnotifications.send   -                                   input, output   -                                 assigneeNotifier\n",
     "stderr": "",
     "status": 0
   },

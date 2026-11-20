@@ -7,7 +7,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
     let (map, headers): (_, &[&str]) = match id {
         CommandId::OperationList => (
             "operations",
-            &["KEY", "ALIASES", "CONTRACTS", "BINDINGS", "DEPENDENCIES"],
+            &["KEY", "ALIASES", "SCHEMAS", "BINDINGS", "DEPENDENCIES"],
         ),
         CommandId::BindingList => (
             "bindings",
@@ -40,7 +40,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
                 &mut out,
                 &Json::Object(vec![
                     ("formatVersion", Json::Number(1)),
-                    (map, unreadable(parts, None, value)),
+                    (map, unreadable(None, &parts.place(value))),
                 ]),
             )?;
         } else {
@@ -48,18 +48,19 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         }
         return Ok(());
     }
+    let related: Option<std::collections::HashSet<&str>> = filter
+        .as_deref()
+        .map(|op| parts.related(map, op).iter().copied().collect());
     let entries = || {
-        parts.entries(map).filter(|(_, v)| {
-            filter
-                .as_deref()
-                .is_none_or(|op| field(*v, "operation") == Some(op))
-        })
+        parts
+            .entries(map)
+            .filter(|(key, _)| related.as_ref().is_none_or(|keys| keys.contains(key)))
     };
     if json {
         return Ok(json::write_list(
             &mut out,
             map,
-            entries().map(|(key, v)| record(parts, map, key, v, false).1),
+            entries().map(|(key, v)| record(parts, map, key, v, false, false).1),
         )?);
     }
     let deprecated = map != "dependencies"
@@ -70,9 +71,10 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
     }
     write_table(
         &mut out,
-        || {
-            std::iter::once(heading.clone())
-                .chain(entries().map(|(k, v)| record(parts, map, k, v, deprecated).0))
+        |measuring| {
+            std::iter::once(heading.clone()).chain(
+                entries().map(move |(k, v)| record(parts, map, k, v, deprecated, measuring).0),
+            )
         },
         None,
     )?;
@@ -85,11 +87,19 @@ fn record(
     key: &str,
     v: JsonRef<'_>,
     deprecated: bool,
+    measuring: bool,
 ) -> (Vec<String>, Json) {
     if parts.bad(map, key, v) {
+        let key_cell = text::visible(key).into_owned();
+        if measuring {
+            // The location spans the rest of the row and sets no width; a
+            // measured row's JSON is never read.
+            return (vec![key_cell, String::new()], Json::Array(Vec::new()));
+        }
+        let at = parts.place(v);
         return (
-            vec![text::visible(key).into_owned(), unreadable_text(parts, v)],
-            unreadable(parts, Some(key), v),
+            vec![key_cell, unreadable_at(parts, &at)],
+            unreadable(Some(key), &at),
         );
     }
     let mut row = vec![text::visible(key).into_owned()];
@@ -105,19 +115,21 @@ fn record(
     (row, Json::Object(fields))
 }
 
-fn unreadable(parts: &Parts<'_>, key: Option<&str>, value: JsonRef<'_>) -> Json {
+fn unreadable(key: Option<&str>, at: &Place) -> Json {
     let mut fields = Vec::new();
     if let Some(key) = key {
         fields.push(("key", Json::string(key)));
     }
     fields.extend([
         ("unreadable", Json::Bool(true)),
-        ("location", location(&parts.loaded.text, value)),
+        ("location", crate::validate::location(at)),
     ]);
     Json::Object(fields)
 }
 pub(super) fn unreadable_text(parts: &Parts<'_>, value: JsonRef<'_>) -> String {
-    let at = Place::new(&parts.loaded.text, &value.location());
+    unreadable_at(parts, &parts.place(value))
+}
+fn unreadable_at(parts: &Parts<'_>, at: &Place) -> String {
     format!(
         "unreadable at {}:{}:{} ({})",
         text::visible(&parts.loaded.name),

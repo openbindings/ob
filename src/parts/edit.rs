@@ -146,7 +146,36 @@ impl<'a> ByteEdits<'a> {
         self.add(Splice::replace(v, raw))
     }
     pub fn append(&mut self, parent: JsonRef<'_>, name: Option<&str>, raw: &str) -> Result<()> {
+        if let Some(name) = name
+            && let Some(splice) = self.first_member(parent, name, raw)
+        {
+            return self.add(splice);
+        }
         self.add(Splice::append(parent, name, raw)?)
+    }
+    /// An empty object written `{}` inside a container laid out one member per
+    /// line takes its first member on a line of its own, one level deeper,
+    /// as the rest of the document is laid out.
+    fn first_member(&self, parent: JsonRef<'_>, name: &str, raw: &str) -> Option<Splice> {
+        if parent.members()?.len() != 0 || parent.text().contains('\n') {
+            return None;
+        }
+        let at = parent.location();
+        let pointer = at.pointer.as_ref()?.as_str()?;
+        let enclosing = self.doc.value().at(&pointer[..pointer.rfind('/')?])?;
+        if !enclosing.text().contains('\n') {
+            return None;
+        }
+        let source = std::str::from_utf8(self.doc.as_bytes()).ok()?;
+        let line = indent_before(source, at.byte_offset);
+        let (unit, newline) = whitespace(self.doc.value().view());
+        Some(Splice {
+            range: at.byte_offset..at.byte_offset + parent.text().len(),
+            text: format!(
+                "{{{newline}{line}{unit}{}: {raw}{newline}{line}}}",
+                quoted(name)
+            ),
+        })
     }
     /// Insert a member before an existing name without moving any original bytes.
     pub fn before_member(
@@ -311,6 +340,9 @@ fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()>
             if let Some(h) = &f.hint {
                 message.push_str(&format!("\nhint: {}", h.message));
             }
+            if let Some(h) = schema_suggestion(&change.doc, f.finding) {
+                message.push_str(&format!("\nhint: {h}"));
+            }
         }
         return Err(Error::refused(message));
     }
@@ -345,12 +377,41 @@ fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()>
             if let Some(h) = &f.hint {
                 writeln!(err, "hint: {}", h.message)?;
             }
+            if let Some(h) = schema_suggestion(&change.doc, f.finding) {
+                writeln!(err, "hint: {h}")?;
+            }
         }
     }
     if let (Some(old), Some(new)) = (before.conformant(), loaded.validation.conformant()) {
         example_warnings(&old, &new, change, err)?;
     }
     Ok(())
+}
+/// For a reference to a named schema the document lacks, the reference to the
+/// closest name it has (spine, R4), such as #/schemas/Task for #/schemas/Tsk.
+fn schema_suggestion(doc: &Document, finding: &openbindings::Finding) -> Option<String> {
+    if finding.code != "reference-target" {
+        return None;
+    }
+    let pointer = finding.location.as_ref()?.pointer.as_ref()?;
+    let reference = doc.value().at_pointer(pointer)?.as_str()?;
+    let fragment = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
+        .decode_utf8()
+        .ok()?;
+    let inside = fragment.strip_prefix("/schemas/")?;
+    let (token, rest) = inside
+        .find('/')
+        .map_or((inside, ""), |i| inside.split_at(i));
+    let name = token.replace("~1", "/").replace("~0", "~");
+    let schemas = doc.value().get("schemas");
+    if schemas.and_then(|s| s.get(&name)).is_some() {
+        return None;
+    }
+    let key = document::closest(&name, members(schemas).map(|(k, _)| k))?;
+    Some(format!(
+        "did you mean {}?",
+        text::visible(&super::schema_add::reference(key, rest))
+    ))
 }
 fn finding_path(f: &openbindings::Finding) -> String {
     f.location

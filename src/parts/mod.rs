@@ -171,6 +171,15 @@ fn strings<'a>(v: JsonRef<'a>, key: &str) -> impl Iterator<Item = &'a str> {
 fn array<'a>(items: impl IntoIterator<Item = &'a str>) -> Json {
     Json::Array(items.into_iter().map(Json::string).collect())
 }
+/// The document operand of a command a hint gives: `-` is `<obi>`, since the
+/// document on standard input is not there to read again (spine, R7).
+fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
+    if argument == "-" {
+        "<obi>".into()
+    } else {
+        text::document_argument(argument)
+    }
+}
 fn path(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
@@ -179,10 +188,16 @@ fn location(bytes: &[u8], v: JsonRef<'_>) -> Json {
 }
 use crate::output::{measure, row as table_line};
 
+/// Widen the columns to a row's cells but its last, which nothing follows:
+/// a short row's last cell, such as where a row is unreadable, spans the rest.
+fn measure_row(widths: &mut Vec<usize>, row: &[String]) {
+    measure(widths, &row[..row.len().saturating_sub(1)]);
+}
+
 fn table(rows: &[Vec<String>]) -> String {
     let mut widths = Vec::new();
     for row in rows {
-        measure(&mut widths, row);
+        measure_row(&mut widths, row);
     }
     let mut out = String::new();
     for row in rows {
@@ -193,15 +208,20 @@ fn table(rows: &[Vec<String>]) -> String {
 }
 
 /// Lay out rows in two passes, retaining only column widths and one row.
-fn write_table<I>(out: &mut impl Write, rows: impl Fn() -> I, label: Option<&str>) -> io::Result<()>
+/// `rows(true)` gives the rows to measure, whose last cells are not read.
+fn write_table<I>(
+    out: &mut impl Write,
+    rows: impl Fn(bool) -> I,
+    label: Option<&str>,
+) -> io::Result<()>
 where
     I: Iterator<Item = Vec<String>>,
 {
     let mut widths = Vec::new();
-    for row in rows() {
-        measure(&mut widths, &row);
+    for row in rows(true) {
+        measure_row(&mut widths, &row);
     }
-    for (i, row) in rows().enumerate() {
+    for (i, row) in rows(false).enumerate() {
         if let Some(label) = label {
             write!(out, "{:<18}", if i == 0 { label } else { "" })?;
         }

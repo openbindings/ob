@@ -49,13 +49,9 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     }
     let mut change = add_entry(parts, &["operations"], &key, object(&fields)?, "operation")?;
     if !change.patch.is_empty() {
-        let doc = if parts.argument == "-" {
-            "<obi>".into()
-        } else {
-            text::document_argument(parts.argument)
-        };
         change.summary.push_str(&format!(
-            "\nhint: ob binding add {doc} <binding-key> --operation {} --source <source-key>",
+            "\nhint: ob binding add {} <binding-key> --operation {} --source <source-key>",
+            hint_document(parts.argument),
             text::shell(&key)
         ));
     }
@@ -134,7 +130,15 @@ fn add_entry(
         .ok_or_else(|| Error::refused("the operation is not an object"))?;
     let map = add::entry_map(parent, map_name)?;
     let mut change = Change::new(parts.doc);
-    if add::already_present(map, key, &entry, noun)? {
+    let show = match parent_path {
+        ["operations", op] => format!(
+            "{} --example {}",
+            add::show(parts, "operation", op),
+            text::shell(key)
+        ),
+        _ => add::show(parts, noun, key),
+    };
+    if add::already_present(map, key, &entry, noun, &show)? {
         change.fields.push(("added", Json::Array(vec![])));
         change.fields.push(("locations", Json::Array(vec![])));
         return Ok(change);

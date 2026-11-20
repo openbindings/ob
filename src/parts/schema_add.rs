@@ -27,12 +27,17 @@ pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
     };
     let mut change = add::entry(parts, "schemas", "schema", name, &schema)?;
     if !change.patch.is_empty() {
-        // Escape the JSON Pointer token before URI encoding its fragment (§7.3).
-        let pointer = path("/schemas", name);
-        change.summary.push_str(&format!(
-            " (reference: #{})",
-            utf8_percent_encode(&pointer, FRAGMENT)
-        ));
+        change
+            .summary
+            .push_str(&format!(" (reference: {})", reference(name, "")));
     }
     Ok(change)
+}
+
+/// The same-document reference to the named schema, then `rest` of a
+/// pointer inside it.
+pub(super) fn reference(name: &str, rest: &str) -> String {
+    // Escape the JSON Pointer token before URI encoding its fragment (§7.3).
+    let pointer = format!("{}{rest}", path("/schemas", name));
+    format!("#{}", utf8_percent_encode(&pointer, FRAGMENT))
 }

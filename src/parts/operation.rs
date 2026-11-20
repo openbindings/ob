@@ -11,6 +11,17 @@ fn primary<'a>(p: &Parts<'_>, m: &'a ArgMatches, action: &str) -> Result<&'a str
     if key == name {
         return Ok(name);
     }
+    Err(Error::refused(format!(
+        "{} is an alias of {}; {action} takes an operation's key\nhint: {}",
+        text::visible(name),
+        text::visible(&key),
+        again(p, m, action, &key, None)
+    )))
+}
+
+/// The command a hint repeats for the operation `key`, with the options
+/// given and `also`.
+fn again(p: &Parts<'_>, m: &ArgMatches, action: &str, key: &str, also: Option<&str>) -> String {
     let new = m
         .try_get_one::<String>("new-name")
         .ok()
@@ -19,20 +30,20 @@ fn primary<'a>(p: &Parts<'_>, m: &'a ArgMatches, action: &str) -> Result<&'a str
         .unwrap_or_default();
     let mut options = String::new();
     for option in ["keep-alias", "cascade", "dry-run"] {
-        if m.try_get_one::<bool>(option).ok().flatten().copied() == Some(true) {
+        if also == Some(option)
+            || m.try_get_one::<bool>(option).ok().flatten().copied() == Some(true)
+        {
             options.push_str(&format!(" --{option}"));
         }
     }
     if arg(m, "format") == "json" {
         options.push_str(" -F json");
     }
-    Err(Error::refused(format!(
-        "{} is an alias of {}; {action} takes an operation's key\nhint: ob operation {action} {} {}{new}{options}",
-        text::visible(name),
-        text::visible(&key),
-        text::shell(p.argument),
-        text::shell(&key)
-    )))
+    format!(
+        "ob operation {action} {} {}{new}{options}",
+        hint_document(p.argument),
+        text::shell(key)
+    )
 }
 
 fn references(d: &Document) -> Result<Vec<Reference>> {
@@ -108,16 +119,30 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     }
     if !is_valid_name(new) {
         return Err(Error::refused(format!(
-            "{} is not a valid operation key (OBI-04)",
+            "{} is not a valid operation key (OBI-04)\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens",
             json::quoted(new)
         )));
     }
     if let Some(key) = parts.identifying(new).next() {
-        return Err(Error::refused(format!(
-            "{} already identifies {} (OBI-05)",
-            json::quoted(new),
-            text::visible(key)
-        )));
+        let mut message = if key == new {
+            format!(
+                "{} is already an operation's key (OBI-05)",
+                json::quoted(new)
+            )
+        } else {
+            format!(
+                "{} is already an alias of {} (OBI-05)",
+                json::quoted(new),
+                text::visible(key)
+            )
+        };
+        if key == old {
+            message.push_str(&format!(
+                "\nhint: to make it the key, remove it from {}'s aliases first, in your editor or with ob patch",
+                text::visible(old)
+            ));
+        }
+        return Err(Error::refused(message));
     }
     let member = parts
         .root()
@@ -168,6 +193,23 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             .summary
             .push_str(&format!("; added alias {}", text::visible(old)));
     }
+    // A binding key is a name, not a reference, so one that spells the old
+    // key keeps it; say so, since a search for the old name still finds it.
+    let stale: Vec<_> = parts
+        .related("bindings", old)
+        .iter()
+        .copied()
+        .filter(|k| k.contains(old))
+        .collect();
+    if !stale.is_empty() {
+        change.summary.push_str(&format!(
+            "\nhint: binding keys are names, so {} still {} {}; change {} in your editor or with ob patch",
+            words(stale.iter().copied(), "-"),
+            if stale.len() == 1 { "says" } else { "say" },
+            text::visible(old),
+            if stale.len() == 1 { "it" } else { "them" },
+        ));
+    }
     Ok(change)
 }
 fn update_relations(
@@ -180,16 +222,22 @@ fn update_relations(
 ) -> Result<Vec<String>> {
     let mut counts = Vec::new();
     for (map, noun) in [("bindings", "binding"), ("dependencies", "dependency")] {
-        let keys = parts.related(map, old);
-        if !keys.is_empty() {
-            counts.push(count(keys.len(), noun));
-        }
-        for key in keys {
+        // One that names the operation by an alias still does after the rename.
+        let mut named = Vec::new();
+        for key in parts.related(map, old) {
             let at = format!("{}/operation", path(&format!("/{map}"), key));
             let v = parts
                 .root()
                 .at(&at)
                 .ok_or_else(|| Error::refused("cannot locate an operation field"))?;
+            if v.as_str() == Some(old) {
+                named.push((at, v));
+            }
+        }
+        if !named.is_empty() {
+            counts.push(count(named.len(), noun));
+        }
+        for (at, v) in named {
             splices.replace(v, json::quoted(new))?;
             change.record("replace", &at, Some(Json::string(new)));
             updated.push(at);
@@ -272,7 +320,9 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     let cascade = m.get_flag("cascade");
     let target = path("/operations", key);
     let refs = references(parts.doc)?;
-    let mut blockers = Vec::new();
+    // What blocks the removal: relations, which --cascade removes, and
+    // references from outside the operation, which it does not.
+    let (mut relations, mut reaching, mut named) = (Vec::new(), Vec::new(), Vec::new());
     for r in &refs {
         if inside(&r.location.pointer, &target) {
             continue;
@@ -284,7 +334,7 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             _ => operation_segment(r, key).is_some(),
         };
         if reaches {
-            blockers.push(format_reference(parts, r));
+            reaching.push(format_reference(parts, r));
         }
     }
     let mut change = Change::new(parts.doc);
@@ -299,14 +349,14 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
                 count(keys.len(), noun),
                 words(keys.iter().copied(), "-")
             ));
+            if !cascade {
+                named.push(if keys.len() == 1 { noun } else { map });
+            }
         }
         for k in keys {
             let at = path(&format!("/{map}"), k);
             if !cascade {
-                blockers.push(format!(
-                    "  {} (use --cascade to remove it)",
-                    text::visible(&at)
-                ));
+                relations.push(format!("  {}", text::visible(&at)));
             }
             edits.push(Edit::remove_at(&at));
             change.record("remove", &at, None);
@@ -325,12 +375,32 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             if unresolved.contains(&r.location.pointer)
                 && matches!(&r.resolution,ReferenceResolution::Unresolved { detail } if detail.resource_uri.is_some())
             {
-                blockers.push(format_reference(parts, &r));
+                reaching.push(format_reference(parts, &r));
             }
         }
     }
-    if !blockers.is_empty() {
-        return Err(removal_blocked(key, &blockers));
+    if !relations.is_empty() || !reaching.is_empty() {
+        let mut message = format!(
+            "cannot remove operation {}; it is still referenced",
+            text::visible(key)
+        );
+        for line in relations.iter().chain(&reaching) {
+            message.push('\n');
+            message.push_str(line);
+        }
+        if !named.is_empty() {
+            message.push_str(&format!(
+                "\nhint: to remove the {} with it: {}",
+                named.join(" and "),
+                again(parts, m, "remove", key, Some("cascade"))
+            ));
+        }
+        if !reaching.is_empty() {
+            message.push_str(
+                "\nhint: --cascade leaves references; change them first, in your editor or with ob patch",
+            );
+        }
+        return Err(Error::refused(message));
     }
     change.record("remove", &target, None);
     change.fields.push(("removed", array([key])));
@@ -343,7 +413,7 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     if !counts.is_empty() {
         change
             .summary
-            .push_str(&format!("; cascaded {}", counts.join(", ")));
+            .push_str(&format!("; cascaded {}", counts.join("; ")));
     }
     Ok(change)
 }
@@ -369,11 +439,4 @@ fn format_reference(parts: &Parts<'_>, r: &Reference) -> String {
         })
         .unwrap_or_else(|| parts.loaded.name.clone());
     format!("  {place}: reference at {}", text::at(pointer))
-}
-fn removal_blocked(key: &str, blockers: &[String]) -> Error {
-    Error::refused(format!(
-        "cannot remove operation {}; it is still referenced\n{}",
-        text::visible(key),
-        blockers.join("\n")
-    ))
 }
