@@ -1404,3 +1404,63 @@ fn binding_add_decides_a_taken_key_before_the_data() {
     }
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }
+
+// A value that cannot be read names the option and the file.
+#[test]
+fn unreadable_value_files_are_named() {
+    let w = Work::new();
+    fs::create_dir(w.path().join("dir")).unwrap();
+    for (args, expected) in [
+        (
+            vec![
+                "binding",
+                "add",
+                "tasks.obi.json",
+                "k",
+                "--operation",
+                "createTask",
+                "--source",
+                "mcpServer",
+                "--data",
+                "@nope.json",
+            ],
+            "error: cannot read --data file nope.json: no such file\n",
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--input",
+                "@dir",
+            ],
+            "error: cannot read --input file dir: it is a directory\n",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(stderr(&out), expected);
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+    // A failed write names the document, not the temporary file beside it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(w.path().join("dir/t.obi.json"), SAMPLE).unwrap();
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o555)).unwrap();
+        let out = w.run(&[
+            "operation",
+            "rename",
+            "dir/t.obi.json",
+            "createTask",
+            "addTask",
+        ]);
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o755)).unwrap();
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            "error: cannot write dir/t.obi.json: permission denied\n"
+        );
+    }
+}

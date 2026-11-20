@@ -214,7 +214,14 @@ fn binding_data(
         .map_err(|_| Error::refused("cannot describe the source's kind"))?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+        .map_err(|error| {
+            Error::usage(format!(
+                "cannot ask the descriptor for {}: {}",
+                text::visible(kind),
+                obi::reason(&error)
+            ))
+        })?;
     let description = rt
         .block_on(
             provider

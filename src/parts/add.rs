@@ -11,18 +11,22 @@ use std::{
 
 pub(super) fn read_value(argument: &str, option: &str) -> Result<JsonValue> {
     let parsed = if argument == "-" {
-        JsonValue::parse_owned_with_limits(
-            obi::admitted(io::stdin().lock())?,
-            JsonLimits::default(),
-        )
-    } else if let Some(path) = argument.strip_prefix('@') {
-        let file = File::open(path).map_err(|error| {
+        let text = obi::admitted(io::stdin().lock()).map_err(|error| {
             Error::usage(format!(
-                "cannot read {option} file: {}",
+                "cannot read {option} from standard input: {}",
                 obi::reason(&error)
             ))
         })?;
-        JsonValue::parse_owned_with_limits(obi::admitted(file)?, JsonLimits::default())
+        JsonValue::parse_owned_with_limits(text, JsonLimits::default())
+    } else if let Some(path) = argument.strip_prefix('@') {
+        let text = File::open(path).and_then(obi::admitted).map_err(|error| {
+            Error::usage(format!(
+                "cannot read {option} file {}: {}",
+                text::visible(path),
+                obi::reason(&error)
+            ))
+        })?;
+        JsonValue::parse_owned_with_limits(text, JsonLimits::default())
     } else {
         JsonValue::parse(argument)
     };
