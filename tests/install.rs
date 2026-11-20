@@ -667,6 +667,40 @@ fn help_topics_and_full_and_short_command_pages() {
     }
     s.call(&["help", "absent", "-h"], 2);
     s.call(&["completion", "unknown"], 2);
+    // Parser errors show the drafted usage: <shell> is one argument with
+    // four values, and every word after help names a command or a topic.
+    for (args, expected) in [
+        (vec!["completion"], "Usage: ob completion <shell>"),
+        (
+            vec!["completion", "tcsh"],
+            "invalid value 'tcsh' for '<shell>'\n  [possible values: bash, zsh, fish, powershell]",
+        ),
+        (vec!["help", "nonexistent"], "Usage: ob help [<command>...]"),
+        (
+            vec!["help", "source", "nonexistent"],
+            "Usage: ob help [<command>...]",
+        ),
+        (
+            vec!["help", "completion", "bash"],
+            "Usage: ob help [<command>...]",
+        ),
+        (
+            vec!["help", "obi", "extra"],
+            "Usage: ob help [<command>...]",
+        ),
+    ] {
+        let out = s.call(&args, 2);
+        assert!(out.stdout.is_empty());
+        let err = text(&out.stderr);
+        assert!(
+            err.starts_with("error: ") && err.contains(expected),
+            "{args:?}: {err}"
+        );
+        assert!(
+            !err.contains("COMMAND") && !err.contains("requires a subcommand"),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -757,6 +791,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
             }
             calls.push_str("COMP_WORDS=(ob delegate add --job in); COMP_CWORD=4; _ob ob in --job; [[ \"${COMPREPLY[*]}\" == invoke ]] || exit 1\n");
             calls.push_str("COMP_WORDS=(ob help ex); COMP_CWORD=2; _ob ob ex help; [[ \"${COMPREPLY[*]}\" == exit-codes ]] || exit 1\n");
+            calls.push_str("COMP_WORDS=(ob completion p); COMP_CWORD=2; _ob ob p completion; [[ \"${COMPREPLY[*]}\" == powershell ]] || exit 1\n");
             s.file("check.bash", calls);
             let run = Command::new("bash")
                 .current_dir(&s.0)
@@ -797,6 +832,11 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
                 model["ob delegate resolve"]["choices"]["--job"],
                 json!(["pull", "invoke"])
             );
+            assert_eq!(
+                model["ob completion"]["values"],
+                json!(["bash", "zsh", "fish", "powershell"])
+            );
+            assert_eq!(model["ob completion"]["commands"], json!([]));
         }
         if shell == "powershell" && Command::new("pwsh").arg("--version").output().is_ok() {
             s.file("ob.ps1", script);

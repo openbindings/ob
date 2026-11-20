@@ -43,11 +43,16 @@ pub(crate) fn topic(name: &str) -> Option<&'static str> {
         .find_map(|(key, text)| (*key == name).then_some(*text))
 }
 
+/// Every word of `ob help` names a command or a topic, so a parser error
+/// anywhere below it shows the drafted usage.
+const HELP_USAGE: &str = "ob help [<command>...]";
+
 fn help_branch(command: &Command) -> Command {
     // Model the help tree for shell generators without exposing topics as root commands.
     let mut rendered = command.clone();
     Command::new(command.get_name().to_owned())
         .about(command.get_about().cloned().unwrap_or_default())
+        .override_usage(HELP_USAGE)
         .override_help(rendered.render_long_help())
         .subcommands(command.get_subcommands().map(help_branch))
 }
@@ -62,16 +67,19 @@ pub(crate) fn root() -> Command {
     commands.push(completion());
     let help = Command::new("help")
         .about("Print help for a command or a topic")
+        .override_usage(HELP_USAGE)
         .override_help(include_str!("../install/help/help.txt").trim_end())
         .subcommand(
             Command::new("help")
                 .about("Print help for a command or a topic")
+                .override_usage(HELP_USAGE)
                 .override_help(include_str!("../install/help/help.txt").trim_end()),
         )
         .subcommands(commands.iter().map(help_branch))
         .subcommands(TOPICS.map(|(name, text)| {
             Command::new(name)
                 .about("Help topic")
+                .override_usage(HELP_USAGE)
                 .override_help(text.trim_end())
         }));
     commands.push(help);
@@ -200,15 +208,18 @@ fn format(allowed: &'static [&'static str]) -> Arg {
         .default_value(allowed[0])
 }
 
+/// The shells `ob completion <shell>` prints a script for.
+pub(crate) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
+
 fn completion() -> Command {
-    let mut command = Command::new("completion")
+    Command::new("completion")
         .about("Print a shell completion script")
-        .subcommand_required(true)
-        .override_help(include_str!("../install/help/completion.txt").trim_end());
-    for shell in ["bash", "fish", "powershell", "zsh"] {
-        command = command.subcommand(Command::new(shell).about("Print completion for this shell"));
-    }
-    command
+        .override_usage("ob completion <shell>")
+        .override_help(include_str!("../install/help/completion.txt").trim_end())
+        .arg(
+            positional("shell", "bash, zsh, fish, or powershell", true, false)
+                .value_parser(clap::builder::PossibleValuesParser::new(SHELLS)),
+        )
 }
 
 #[cfg(test)]

@@ -81,6 +81,8 @@ struct Options {
     flags: Vec<String>,
     takes_value: Vec<String>,
     choices: BTreeMap<String, Vec<String>>,
+    /// Fixed values of a positional argument, such as completion's <shell>.
+    values: Vec<String>,
 }
 fn collect(command: &Command, path: String, tree: &mut BTreeMap<String, Options>) {
     let mut options = Options::default();
@@ -96,6 +98,9 @@ fn collect(command: &Command, path: String, tree: &mut BTreeMap<String, Options>
             .filter(|v| !v.is_hide_set())
             .map(|v| v.get_name().to_owned())
             .collect();
+        if arg.is_positional() {
+            options.values.extend(values.iter().cloned());
+        }
         for name in names {
             options.flags.push(name.clone());
             if arg.get_action().takes_values() && !arg.is_require_equals_set() {
