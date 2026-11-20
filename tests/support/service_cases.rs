@@ -777,8 +777,9 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         "{\"kind\":\"input_closed\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
     d.echo("echo", "fixture.echo", "");
+    // The call opened before the input proved unreadable: it may have taken effect.
     let invalid_stream = d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "[");
-    assert_eq!(invalid_stream.code, 2);
+    assert_eq!(invalid_stream.code, 1);
     assert!(
         invalid_stream
             .out
@@ -1371,5 +1372,53 @@ fn only_a_write_only_value_is_typed_without_echo() {
         0,
         "\"eu-west\"\n",
         "b needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\n",
+    );
+}
+#[test]
+fn a_streamed_value_that_fails_says_which_value_and_where() {
+    let d = Dir::new();
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"integer"},"output":{"type":"integer"}"#,
+    );
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
+        1,
+        "0\n1\n",
+        "error: input value 3 fails the input schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+    );
+    let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
+    assert_eq!(syntax.code, 1);
+    assert_eq!(
+        syntax.err,
+        "error: input value 3 from standard input is not JSON (expected a quoted object member name at byte 5); ob cancelled the call (ERR_CANCELLED)\n"
+    );
+    assert!(
+        syntax
+            .out
+            .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
+    );
+    fs::write(d.path("values"), "1\n[2,,3]").unwrap();
+    let file = echo(&["--input", "@values"], "");
+    assert_eq!(file.code, 1);
+    assert!(
+        file.err
+            .starts_with("error: input value 2 from values is not JSON (")
+    );
+    assert!(file.err.contains(" at byte 5); ob cancelled the call"));
+    d.echo(
+        "invalid-output",
+        "fixture.echo",
+        r#""output":{"type":"integer"}"#,
+    );
+    echo(&[], "").exact(
+        1,
+        "1\n",
+        "error: output value 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
 }

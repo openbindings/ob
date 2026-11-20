@@ -8,6 +8,7 @@ use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
     CancellationToken, DefaultOperationInvoker, Invocation, InvocationError, InvocationSupport,
     OperationAddress, OperationRequest, OutputEvent,
+    operation::{Direction, ValidationEvidence, ValidationFailure},
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
@@ -218,7 +219,7 @@ async fn execute(
         let invocation = invoker
             .invoke(request, control.clone())
             .map_err(|e| Error::usage(e.to_string()))?;
-        let outcome = drive(invocation, &mut inputs, opts.frames).await?;
+        let outcome = drive(invocation, &mut inputs, opts.frames, &op).await?;
         match outcome {
             None => return Ok(0),
             Some(error) => match error.context_required() {
@@ -627,29 +628,36 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
     frames: bool,
+    op: &Operation,
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    let mut sending = std::pin::pin!(input::feed(inputs, input));
-    let mut sent = false;
+    let sent = std::cell::Cell::new(0);
+    let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
+    let mut done = false;
+    let mut outputs = 0;
     let mut out = io::stdout().lock();
     loop {
         tokio::task::yield_now().await;
         let event = tokio::select! {
             event = output.next() => event,
-            done = &mut sending, if !sent => {
-                done.map_err(|mut error| {
-                    // Invalid JSON read after opening cancels the live exchange.
+            fed = &mut sending, if !done => {
+                fed.map_err(|mut error| {
+                    // Input ob cannot read ends the live exchange, which may
+                    // already have taken effect.
                     control.cancel();
+                    error.status = 1;
                     error.code = "ERR_CANCELLED".into();
+                    error.message.push_str("; ob cancelled the call");
                     error
                 })?;
-                sent = true;
+                done = true;
                 continue;
             }
         };
         match event {
             Some(OutputEvent::Output(v)) => {
+                outputs += 1;
                 let value = one_line(v.text());
                 if frames {
                     writeln!(out, "{{\"kind\":\"output\",\"value\":{value}}}")
@@ -671,16 +679,16 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             }
             Some(OutputEvent::Error(e)) => {
                 if let Some(failure) = control.validation_failure() {
-                    let side = failure.direction().as_str();
-                    let problem = match e.code() {
-                        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
-                        _ => "gave no verdict against",
+                    // The SDK withholds a failing value: an input was accepted
+                    // but never delivered, an output never printed.
+                    let n = match failure.direction() {
+                        Direction::Input => {
+                            sent.get() - control.undelivered_inputs().unwrap_or(0).min(sent.get())
+                                + 1
+                        }
+                        Direction::Output => outputs + 1,
                     };
-                    return Err(Error::new(
-                        1,
-                        e.code(),
-                        format!("a streamed {side} value {problem} the {side} schema"),
-                    ));
+                    return Err(invalid_value(&e, &failure, n, op));
                 }
                 return Ok(Some(e));
             }
@@ -694,4 +702,30 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         }
         out.flush().map_err(Error::output)?;
     }
+}
+/// A value the SDK checked during the call, after the call opened.
+fn invalid_value(
+    e: &InvocationError,
+    failure: &ValidationFailure,
+    n: usize,
+    op: &Operation,
+) -> Error {
+    let side = failure.direction().as_str();
+    let problem = match e.code() {
+        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
+        _ => "gets no verdict against",
+    };
+    let mut error = Error::new(
+        1,
+        e.code(),
+        format!(
+            "{side} value {n} {problem} the {side} schema of {}; the call may have taken effect",
+            text::visible(op.key())
+        ),
+    );
+    error.details = input::details(match failure.evidence() {
+        ValidationEvidence::Evaluation(outcome) => crate::values::judged(outcome, op.document()),
+        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
+    });
+    error
 }

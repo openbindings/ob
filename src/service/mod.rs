@@ -71,10 +71,6 @@ impl Error {
         self.hints.push(hint.into());
         self
     }
-    fn detail(mut self, detail: impl Into<String>) -> Self {
-        self.details.push(detail.into());
-        self
-    }
     fn print(self, frames: bool) -> io::Result<u8> {
         let mut err = io::stderr().lock();
         if !self.message.is_empty() {
