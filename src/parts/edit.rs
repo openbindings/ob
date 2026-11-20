@@ -146,7 +146,36 @@ impl<'a> ByteEdits<'a> {
         self.add(Splice::replace(v, raw))
     }
     pub fn append(&mut self, parent: JsonRef<'_>, name: Option<&str>, raw: &str) -> Result<()> {
+        if let Some(name) = name
+            && let Some(splice) = self.first_member(parent, name, raw)
+        {
+            return self.add(splice);
+        }
         self.add(Splice::append(parent, name, raw)?)
+    }
+    /// An empty object written `{}` inside a container laid out one member per
+    /// line takes its first member on a line of its own, one level deeper,
+    /// as the rest of the document is laid out.
+    fn first_member(&self, parent: JsonRef<'_>, name: &str, raw: &str) -> Option<Splice> {
+        if parent.members()?.len() != 0 || parent.text().contains('\n') {
+            return None;
+        }
+        let at = parent.location();
+        let pointer = at.pointer.as_ref()?.as_str()?;
+        let enclosing = self.doc.value().at(&pointer[..pointer.rfind('/')?])?;
+        if !enclosing.text().contains('\n') {
+            return None;
+        }
+        let source = std::str::from_utf8(self.doc.as_bytes()).ok()?;
+        let line = indent_before(source, at.byte_offset);
+        let (unit, newline) = whitespace(self.doc.value().view());
+        Some(Splice {
+            range: at.byte_offset..at.byte_offset + parent.text().len(),
+            text: format!(
+                "{{{newline}{line}{unit}{}: {raw}{newline}{line}}}",
+                quoted(name)
+            ),
+        })
     }
     /// Insert a member before an existing name without moving any original bytes.
     pub fn before_member(

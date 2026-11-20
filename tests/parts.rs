@@ -1175,3 +1175,68 @@ fn fields_past_every_retained_finding_are_still_judged_one_by_one() {
     assert!(text.contains(&format!("/operations/{key}/examples/z/description)\n")));
     assert_eq!(text.matches("unreadable").count(), 1);
 }
+
+// An insertion into an empty object in an expanded document was glued to the
+// brace: "bindings": {"b.s":{ ... }}, and "b": {"aliases":["a"]}.
+#[test]
+fn binding_add_into_empty_bindings_follows_the_document_layout() {
+    let w = Work::new();
+    let d = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {\n    \"a\": {}\n  },\n  \"sources\": {\n    \"s\": { \"kind\": \"k@1\" }\n  },\n  \"bindings\": {}\n}\n";
+    w.write("e.obi.json", d);
+    let out = w.run(&[
+        "binding",
+        "add",
+        "e.obi.json",
+        "b.s",
+        "--operation",
+        "a",
+        "--source",
+        "s",
+        "--data",
+        r#"{"x":1}"#,
+    ]);
+    status(&out, 0);
+    assert!(
+        w.read("e.obi.json").contains(
+            "  \"bindings\": {\n    \"b.s\": {\n      \"operation\": \"a\",\n      \"source\": \"s\",\n      \"data\": { \"x\": 1 }\n    }\n  }\n"
+        ),
+        "{}",
+        w.read("e.obi.json")
+    );
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "e.obi.json",
+        "a",
+        "c",
+        "--keep-alias",
+    ]);
+    status(&out, 0);
+    assert!(
+        w.read("e.obi.json").contains(
+            "  \"operations\": {\n    \"c\": {\n      \"aliases\": [\"a\"]\n    }\n  },\n"
+        ),
+        "{}",
+        w.read("e.obi.json")
+    );
+    // CRLF and tabs are kept; a compact document stays compact.
+    let crlf = w.input(
+        &["operation", "rename", "-", "a", "c", "--keep-alias"],
+        &d.replace("  ", "\t").replace('\n', "\r\n"),
+    );
+    assert!(
+        stdout(&crlf).contains(
+            "\t\"operations\": {\r\n\t\t\"c\": {\r\n\t\t\t\"aliases\": [\"a\"]\r\n\t\t}\r\n\t},"
+        ),
+        "{}",
+        stdout(&crlf)
+    );
+    let compact = w.input(
+        &["operation", "rename", "-", "a", "c", "--keep-alias"],
+        r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#,
+    );
+    assert_eq!(
+        stdout(&compact),
+        r#"{"openbindings":"0.2.0","operations":{"c":{"aliases":["a"]}}}"#
+    );
+}
