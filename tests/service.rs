@@ -144,3 +144,27 @@ fn invoke_timeout_bounds_reading_a_url_document() {
         "error: the deadline for the call passed (ERR_CANCELLED)\n"
     );
 }
+
+/// A redirect target chosen by the server can carry a credential in its query
+/// (presigned URLs). ob must not echo it in errors or copyable hints.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn fetch_errors_do_not_echo_a_redirect_targets_query() {
+    let dir = scratch();
+    let origin = serve(&[
+        ("/tasks.obi.json", "/private?X-Signature=SEKRET-SIG"),
+        ("/private?X-Signature=SEKRET-SIG", "403"),
+    ]);
+    let out = ob(dir.path())
+        .args([
+            "fetch",
+            &format!("{origin}/tasks.obi.json"),
+            "-o",
+            "copy.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!err.contains("SEKRET-SIG"), "{err}");
+}

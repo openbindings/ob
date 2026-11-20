@@ -181,15 +181,29 @@ async fn download<
     let endpoint = options
         .endpoint(name)
         .map_err(|_| Error::usage("invalid HTTP discovery origin"))?;
+    let (mut requests, mut last) = (0usize, endpoint.clone());
     let result = http::discover(
         name,
         &options,
         &http::CancellationToken::new(),
         &Clock(std::time::Instant::now()),
-        |r| get(r.url),
+        |r| {
+            requests += 1;
+            last.clone_from(&r.url);
+            get(r.url)
+        },
     )
     .await
     .map_err(|_| Error::usage("cannot start HTTP discovery"))?;
+    let hops = Hops {
+        asked: &endpoint,
+        last: result
+            .metadata
+            .as_ref()
+            .and_then(|m| m.final_url.clone())
+            .unwrap_or(last),
+        redirects: requests.saturating_sub(1),
+    };
     let validation = match result.outcome {
         DiscoveryOutcome::Found { document } => document.document().validate(),
         DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
@@ -199,24 +213,21 @@ async fn download<
             return Err(Error::new(1, "", format!("no OBI is published at {name}")));
         }
         DiscoveryOutcome::Gated | DiscoveryOutcome::HttpStatus => {
-            let meta = result.metadata.as_ref();
-            let url = meta
-                .and_then(|m| m.final_url.as_deref())
-                .unwrap_or(&endpoint);
-            return Err(http_error(url, meta.map_or(0, |m| m.status), out));
+            let status = result.metadata.as_ref().map_or(0, |m| m.status);
+            return Err(http_error(&hops, status, out));
         }
         DiscoveryOutcome::BodyLimit { .. } => return Err(too_large()),
         // The deadline, or a connection that stopped answering.
         DiscoveryOutcome::Timeout => {
             return Err(match timeout {
                 Some(limit) if started.elapsed() >= limit => timed_out(),
-                _ => silent(&endpoint),
+                _ => silent(&hops.place()),
             });
         }
         DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
-            return Err(unreadable(&endpoint, &error));
+            return Err(unreadable(&hops.place(), &error));
         }
-        _ => return Err(Error::usage(format!("cannot read {endpoint}"))),
+        _ => return Err(Error::usage(format!("cannot read {}", hops.place()))),
     };
     Ok(Download {
         bytes: result
@@ -234,10 +245,18 @@ async fn direct<
     out: Option<&str>,
     mut get: impl FnMut(String) -> F,
 ) -> Result<Download> {
-    for _ in 0..=http::MAX_REDIRECTS {
+    let asked = url.to_string();
+    let mut hops = Hops {
+        asked: &asked,
+        last: asked.clone(),
+        redirects: 0,
+    };
+    loop {
+        // A fragment never travels in a request.
+        url.set_fragment(None);
         let mut response = get(url.to_string())
             .await
-            .map_err(|e| unreadable(url.as_str(), &e))?;
+            .map_err(|e| unreadable(&hops.place(), &e))?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let next = response
                 .headers
@@ -245,15 +264,37 @@ async fn direct<
                 .find(|h| h.name.eq_ignore_ascii_case("location"))
                 .and_then(|h| std::str::from_utf8(&h.value).ok())
                 .and_then(|s| url.join(s).ok())
-                .ok_or_else(|| Error::usage("invalid HTTP redirect"))?;
+                .ok_or_else(|| {
+                    Error::usage(format!(
+                        "{} answered with an invalid redirect",
+                        hops.place()
+                    ))
+                })?;
             if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(Error::usage("refused an insecure HTTP redirect"));
+                return Err(Error::usage(format!(
+                    "{} redirects from https to http, which ob does not follow",
+                    hops.place()
+                )));
             }
-            url = parse_url(next.as_str())?;
+            if hops.redirects == http::MAX_REDIRECTS {
+                return Err(Error::usage(format!(
+                    "{} redirects again; ob follows at most {} redirects",
+                    hops.place(),
+                    http::MAX_REDIRECTS
+                )));
+            }
+            url = parse_url(next.as_str()).map_err(|_| {
+                Error::usage(format!(
+                    "{} redirects to a URL ob does not follow: one that is not http or https, or that carries credentials",
+                    hops.place()
+                ))
+            })?;
+            hops.redirects += 1;
+            hops.last = url.to_string();
             continue;
         }
         if !(200..300).contains(&response.status) {
-            return Err(http_error(url.as_str(), response.status, out));
+            return Err(http_error(&hops, response.status, out));
         }
         let mut bytes = Vec::new();
         let mut buf = [0; 8192];
@@ -262,7 +303,7 @@ async fn direct<
                 .body
                 .read(&mut buf)
                 .await
-                .map_err(|e| unreadable(url.as_str(), &e))?;
+                .map_err(|e| unreadable(&hops.place(), &e))?;
             if n == 0 {
                 break;
             }
@@ -278,17 +319,38 @@ async fn direct<
             endpoint: None,
         });
     }
-    Err(Error::usage("too many HTTP redirects"))
+}
+/// The URL ob asked for and, after redirects, the URL that answered. A
+/// server chooses a redirect target and can put a credential in its query,
+/// such as a presigned signature, so that URL is shown without its query or
+/// fragment.
+struct Hops<'a> {
+    asked: &'a str,
+    last: String,
+    redirects: usize,
+}
+impl Hops<'_> {
+    fn place(&self) -> String {
+        let asked = text::visible(self.asked);
+        let last = crate::resource_http::safe_url(&self.last);
+        match self.redirects {
+            0 => asked.into_owned(),
+            1 => format!("{asked} (after a redirect to {last})"),
+            n => format!("{asked} (after {n} redirects, at {last})"),
+        }
+    }
 }
 fn too_large() -> Error {
     Error::usage("response exceeds the document size limit")
 }
-fn http_error(url: &str, status: u16, out: Option<&str>) -> Error {
+fn http_error(hops: &Hops<'_>, status: u16, out: Option<&str>) -> Error {
+    let place = hops.place();
     if matches!(status, 401 | 403) {
         let file = out.map(text::shell).unwrap_or("<file>".into());
-        return Error::usage(format!("{url} asks for sign-in ({status}), which ob does not supply")).hint(format!("fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {} > {file}", text::shell(url)));
+        let follow = if hops.redirects > 0 { "L" } else { "" };
+        return Error::usage(format!("{place} asks for sign-in ({status}), which ob does not supply")).hint(format!("fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf{follow} -H \"Authorization: Bearer $TOKEN\" {} > {file}", text::shell(hops.asked)));
     }
-    Error::usage(format!("{url} answered HTTP {status}"))
+    Error::usage(format!("{place} answered HTTP {status}"))
 }
 /// How long ob waits to connect, and then for each read, before it gives up
 /// on a server that stopped answering. A call's deadline can end it sooner.

@@ -17,7 +17,7 @@ use hyper_util::{
 use openbindings::JsonLimits;
 use tokio::runtime::Runtime;
 
-fn safe_url(uri: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn safe_url(uri: &str) -> std::borrow::Cow<'_, str> {
     text::visible(uri.split(['?', '#']).next().unwrap_or(uri))
 }
 

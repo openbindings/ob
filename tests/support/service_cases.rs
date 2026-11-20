@@ -1314,3 +1314,29 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     d.store();
     d.invoke(&["listTasks"]).exact(0, LIST, "");
 }
+#[test]
+fn fetch_names_a_redirect_target_without_its_query() {
+    let d = Dir::new();
+    let gated = |asked: &str| {
+        format!(
+            "error: {asked} (after a redirect to https://storage.example/private) asks for sign-in (403), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sfL -H \"Authorization: Bearer $TOKEN\" {asked} > copy.json\n"
+        )
+    };
+    d.run(
+        &["fetch", "https://test.example/presigned", "-o", "copy.json"],
+        "",
+    )
+    .exact(2, "", &gated("https://test.example/presigned"));
+    d.run(&["fetch", "https://gated.example", "-o", "copy.json"], "")
+        .exact(
+            2,
+            "",
+            &gated("https://gated.example/.well-known/openbindings"),
+        );
+    d.run(&["fetch", "https://test.example/credentials"], "").exact(
+        2,
+        "",
+        "error: https://test.example/credentials redirects to a URL ob does not follow: one that is not http or https, or that carries credentials\n",
+    );
+    assert!(!d.path("copy.json").exists());
+}

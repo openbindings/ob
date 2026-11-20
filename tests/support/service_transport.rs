@@ -61,6 +61,14 @@ pub(super) fn request(url: String) -> Ready<Result<HttpResponse<Body>, RequestEr
             ));
             (302, b"")
         }
+        "https://test.example/presigned" | "https://gated.example/.well-known/openbindings" => {
+            headers.push(Header::new(
+                "Location",
+                "https://storage.example/private?X-Signature=fixture-signature#part",
+            ));
+            (302, b"")
+        }
+        "https://storage.example/private?X-Signature=fixture-signature" => (403, b""),
         "https://test.example/credentials" => {
             headers.push(Header::new(
                 "Location",
