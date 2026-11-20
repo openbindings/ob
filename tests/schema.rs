@@ -870,6 +870,35 @@ mod http {
         );
     }
 
+    /// Review rv-schema m5. A patch value in a JSON report is indented with
+    /// the report, so the report reads as one JSON document rather than a
+    /// pasted fragment; every token stays exact.
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn review_bundle_report_patch_values_follow_the_report_indentation() {
+        let server = Open::new(|_| {
+            Some((
+                200,
+                String::new(),
+                "{\n  \"type\": \"string\",\n  \"maximum\": 1.50\n}".into(),
+            ))
+        });
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":format!("{}/date.json", server.url)}}}});
+        let (out, _) = run(
+            &["schema", "bundle", "-", "--dry-run", "-F", "json"],
+            &doc.to_string(),
+            0,
+        );
+        assert_eq!(parse(&out)["patch"][1]["value"]["type"], "string");
+        assert!(
+            out.contains(&format!(
+                "      \"value\": {{\n        \"$id\": \"{}/date.json\",\n        \"type\": \"string\",\n        \"maximum\": 1.50\n      }}\n",
+                server.url
+            )),
+            "{out}"
+        );
+    }
+
     /// Review rv-schema M1. RFC 3986 §5.1.3, to which JSON Schema 2020-12
     /// §9.1.1 defers: after a redirect, a schema without an absolute $id has
     /// the URI that served it as its base. Its relative references resolve

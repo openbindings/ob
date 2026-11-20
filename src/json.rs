@@ -10,6 +10,9 @@ pub(crate) enum Json {
     Bool(bool),
     /// An admitted exact JSON value, including author-supplied numeric tokens.
     Exact(openbindings::JsonValue),
+    /// An exact value whose lines are indented with the report, such as a
+    /// fetched schema in a patch.
+    Indented(openbindings::JsonValue),
     Number(usize),
     String(String),
     Pointer(Pointer),
@@ -34,6 +37,7 @@ impl Json {
     fn render(&self, text: &mut String, depth: usize) {
         match self {
             Self::Exact(value) => text.push_str(value.text()),
+            Self::Indented(value) => indented(text, value.text(), depth),
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
             Self::String(value) => text.push_str(&quoted(value)),
@@ -109,6 +113,38 @@ fn block<'a>(
     text.push('\n');
     indent(text, depth);
     text.push(close);
+}
+
+/// Every token stays exact. A value on several lines has its own common
+/// indentation replaced by the report's, and its line ends by the report's.
+/// A JSON string never holds a raw line break, so only whitespace between
+/// tokens changes.
+fn indented(text: &mut String, value: &str, depth: usize) {
+    let mut lines = value
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    text.push_str(lines.next().unwrap_or_default());
+    let rest: Vec<_> = lines.collect();
+    let blank = |line: &&str| line.trim_start_matches([' ', '\t']).is_empty();
+    let mut common: Option<&str> = None;
+    for line in rest.iter().filter(|line| !blank(line)) {
+        let own = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        common = Some(common.map_or(own, |prefix| {
+            let shared = prefix
+                .bytes()
+                .zip(own.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            &prefix[..shared]
+        }));
+    }
+    for line in rest {
+        text.push('\n');
+        if !blank(&line) {
+            indent(text, depth);
+            text.push_str(&line[common.map_or(0, str::len)..]);
+        }
+    }
 }
 
 fn indent(text: &mut String, depth: usize) {
@@ -270,6 +306,27 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "{\n  \"formatVersion\": 1,\n  \"documents\": [\n    {\n      \"specification\": { \"release\": \"0.2.0\", \"revision\": \"c1419c9\" },\n      \"tags\": [\"a\", true],\n      \"findings\": [],\n      \"rules\": {}\n    }\n  ]\n}\n"
+        );
+    }
+
+    #[test]
+    fn an_exact_value_on_several_lines_is_indented_with_the_report() {
+        let value = |text: &str| Json::Indented(openbindings::JsonValue::parse(text).unwrap());
+        let report = Json::Object(vec![
+            (
+                "patch",
+                Json::Array(vec![Json::Object(vec![(
+                    "value",
+                    value("{\r\n\t\t\"a\": [1.50,\r\n\t\t  \"\\u0062\"]\r\n\r\n\t}"),
+                )])]),
+            ),
+            ("one", value("{ \"b\":  2 }")),
+        ]);
+        let mut out = Vec::new();
+        write(&mut out, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\n  \"patch\": [\n    {\n      \"value\": {\n      \t\"a\": [1.50,\n      \t  \"\\u0062\"]\n\n      }\n    }\n  ],\n  \"one\": { \"b\":  2 }\n}\n"
         );
     }
 

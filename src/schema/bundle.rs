@@ -384,7 +384,7 @@ fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
     change.patch.push(Json::Object(vec![
         ("op", Json::string("add")),
         ("path", Json::string(schema_path(key))),
-        ("value", Json::Exact(value)),
+        ("value", Json::Indented(value)),
     ]));
     Ok(())
 }
