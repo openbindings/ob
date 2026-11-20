@@ -109,11 +109,12 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
             let (op, d, security) = self.resolve(&req).await?;
             let attempt = Attempt::default();
             let mut request = op.request().server(0).cancellation(attempt.0.clone());
-            match security {
+            let destination = match security {
                 Security::Missing(c) => return Err(InvocationError::challenge(c)),
                 Security::Ready {
                     choice,
                     credentials,
+                    destination,
                 } => {
                     if let Some(i) = choice {
                         request = request.security(i);
@@ -121,13 +122,27 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
                     for (scheme, value) in credentials {
                         request = request.credential(scheme, value);
                     }
+                    destination
                 }
-            }
+            };
             let input = io.next().await;
             if input.is_some() && io.next().await.is_some() {
                 return Err(INPUT.invocation());
             }
             let prepared = prepare(request, &d, input.as_ref()).map_err(Problem::invocation)?;
+            // The prepared target is where the request goes, whatever form the
+            // server took. Check it against the permitted origin before sending.
+            if let Some(allowed) = destination
+                && dynamic_openapi_client::uri::origin(prepared.target()).ok() != Some(allowed)
+            {
+                let explicit = context::server_origin(req.context.as_ref())
+                    .map_err(Problem::invocation)?
+                    .is_some();
+                return Err(match context::elsewhere(explicit) {
+                    Ok(c) => InvocationError::challenge(c),
+                    Err(p) => p.invocation(),
+                });
+            }
             if control.is_cancelled() {
                 return Err(InvocationError::cancelled());
             }

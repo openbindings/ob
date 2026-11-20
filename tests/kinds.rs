@@ -662,3 +662,127 @@ async fn unnamed_operations_keep_stable_names_and_escaped_targets_across_pulls()
     assert_eq!(r["additions"], json!({}));
     assert_eq!(row(&r, "binding", key)["status"], "current");
 }
+
+// Loopback tests imported from the kind review (rv-kinds/ob/tests/review_e2e.rs),
+// driving check, pull and invoke through the public SDK roles against a real
+// local HTTP API (tests/support/http_api.rs).
+#[path = "support/http_api.rs"]
+mod http_api;
+mod e2e {
+    use super::{KIND, http_api::Api, value};
+    use openbindings::{ConformantDocument, Document};
+    use openbindings_cli::kinds;
+    use openbindings_context::Context;
+    use openbindings_invocation::{BindingInvokerExt, BindingRequest, OutputEvent};
+    use openbindings_kind_description::CancellationToken;
+    use openbindings_source_pull::{PullRequest, SourcePullerExt};
+    use serde_json::{Value, json};
+
+    pub(super) async fn pull(data: Value) -> (Value, ConformantDocument) {
+        let original = Document::parse(
+            json!({"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":KIND,"data":data}}})
+                .to_string(),
+        )
+        .unwrap()
+        .validate()
+        .unwrap()
+        .conformant()
+        .unwrap();
+        let registry = kinds::registry();
+        let (result, after) = registry
+            .get(KIND)
+            .unwrap()
+            .puller()
+            .unwrap()
+            .pull_source(PullRequest::new(original, "api"), CancellationToken::new())
+            .await
+            .unwrap();
+        (
+            serde_json::from_slice(result.value().value().bytes()).unwrap(),
+            after,
+        )
+    }
+
+    /// Output values and the terminal frame, as `OUTPUT <json>`, `COMPLETE`
+    /// or `ERROR <code> <data>`.
+    pub(super) async fn invoke(
+        after: &ConformantDocument,
+        binding: &str,
+        input: Option<Value>,
+        context: Option<Value>,
+    ) -> Vec<String> {
+        let registry = kinds::registry();
+        let mut req = BindingRequest::new(after.clone(), binding);
+        if let Some(c) = context {
+            req = req.with_context(Context::try_from(value(&c)).unwrap());
+        }
+        let (mut i, mut o) = registry
+            .get(KIND)
+            .unwrap()
+            .invoker()
+            .unwrap()
+            .invoke(req, CancellationToken::new())
+            .unwrap()
+            .split();
+        if let Some(v) = input {
+            let _ = i.send(value(&v)).await;
+        }
+        i.close();
+        let mut out = Vec::new();
+        while let Some(ev) = o.next().await {
+            out.push(match ev {
+                OutputEvent::Output(v) => format!("OUTPUT {}", v.text()),
+                OutputEvent::Complete => "COMPLETE".into(),
+                OutputEvent::Error(e) => format!(
+                    "ERROR {} {}",
+                    e.code(),
+                    e.data().map(|d| d.text().to_owned()).unwrap_or_default()
+                ),
+                _ => continue,
+            });
+        }
+        out
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn live_document_cannot_silently_move_anonymous_calls_to_another_host() {
+        let api = Api::start();
+        let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        api.move_server(true);
+        let out = invoke(
+            &after,
+            "listItems.api",
+            Some(json!({"X-Trace":"user-data"})),
+            None,
+        )
+        .await;
+        assert!(
+            api.seen().iter().all(|s| s.listener == "main"),
+            "call went to a host the user never saw: {out:?}"
+        );
+        assert!(out[0].starts_with("ERROR CONTEXT_REQUIRED"), "{out:?}");
+        assert!(out[0].contains("serverOrigin"), "{out:?}");
+        // Naming the other origin in context permits it, and only it.
+        let out = invoke(
+            &after,
+            "listItems.api",
+            None,
+            Some(json!({"serverOrigin": api.other_base()})),
+        )
+        .await;
+        assert!(out[0].contains("OTHER-HOST"), "{out:?}");
+        api.move_server(false);
+        let out = invoke(
+            &after,
+            "listItems.api",
+            None,
+            Some(json!({"serverOrigin": api.other_base()})),
+        )
+        .await;
+        assert!(
+            out[0].starts_with("ERROR example.openapi.server-origin"),
+            "{out:?}"
+        );
+    }
+}

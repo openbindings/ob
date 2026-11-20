@@ -339,6 +339,46 @@ async fn mutable_artifact_cannot_redirect_source_context_to_another_host() {
 }
 
 #[tokio::test]
+async fn a_live_document_cannot_send_anonymous_calls_to_another_origin() {
+    for server in [
+        json!({"url":"https://other.example/v1"}),
+        json!({"url":"https://{host}/v1","variables":{"host":{"default":"other.example"}}}),
+        json!({"url":"//other.example/v1"}),
+    ] {
+        let api = api();
+        let mut s = spec();
+        api.0.reply(Reply::json(200, SPEC));
+        let doc = pulled(&api, json!({"origin":URL})).await;
+        s["servers"] = json!([server]);
+        let req = BindingRequest::new(doc, "listTasks.api");
+        api.0.reply(Reply::json(200, &s.to_string()));
+        let predicted = api
+            .preflight(req.clone(), CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap();
+        // Preflight predicts the destination from an absolute server; the
+        // prepared target is authoritative and checked on every call.
+        if !server["url"].as_str().unwrap().starts_with("//") {
+            let text = predicted.unwrap().value().value().text().to_owned();
+            assert!(text.contains("serverOrigin") && text.contains("another origin"));
+        }
+        api.0.reply(Reply::json(200, &s.to_string()));
+        let error = invoke(&api, req.clone(), &[]).await.unwrap_err();
+        assert_eq!(error.code(), "CONTEXT_REQUIRED");
+        assert!(api.0.requests.borrow().iter().all(|r| r.target() == URL));
+        let allowed = req.with_context(ctx(json!({"serverOrigin":"https://other.example"})));
+        api.0.reply(Reply::json(200, &s.to_string()));
+        api.0.reply(Reply::json(200, "[]"));
+        assert_eq!(invoke(&api, allowed, &[]).await.unwrap()[0].text(), "[]");
+        assert_eq!(
+            api.0.requests.borrow().last().unwrap().target(),
+            "https://other.example/v1/tasks"
+        );
+    }
+}
+
+#[tokio::test]
 async fn relative_servers_use_only_the_retained_origin_and_a_lone_path_parameter_is_bare() {
     let api = api();
     let mut s = spec();

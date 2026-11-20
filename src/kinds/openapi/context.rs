@@ -3,7 +3,7 @@ use dynamic_openapi_client::{
     Credential,
     inspect::{
         EffectiveOperationDescription as Description, SecurityAlternative, SecurityRequirement,
-        SecurityScheme,
+        SecurityScheme, ServerDescription,
     },
 };
 use openbindings_context::{Context, ContextChallenge};
@@ -14,6 +14,10 @@ pub(super) enum Security {
     Ready {
         choice: Option<usize>,
         credentials: Vec<(String, Credential)>,
+        /// The one origin every request must go to, when the source is read
+        /// live or context names the API origin. An embedded document's own
+        /// servers are not restricted.
+        destination: Option<String>,
     },
     Missing(ContextChallenge),
 }
@@ -73,13 +77,47 @@ pub(super) fn server_origin(context: Option<&Context>) -> Result<Option<&str>> {
 }
 
 pub(super) fn origin_challenge() -> Result<ContextChallenge> {
+    serve_challenge("Supply the HTTP API origin for this source.")
+}
+
+fn serve_challenge(message: &str) -> Result<ContextChallenge> {
     ContextChallenge::try_from(exact(&json!({
-        "message":"Supply the HTTP API origin for this source.",
+        "message":message,
         "schema":{"type":"object","required":["serverOrigin"],"properties":{
             "serverOrigin":{"type":"string","format":"uri","title":"HTTP API origin",
               "description":"The permitted scheme, host and optional port of the API."}}}
     }))?)
     .map_err(|_| CARRIER)
+}
+
+const SERVER_ORIGIN: Problem = Problem(
+    "example.openapi.server-origin",
+    "The supplied HTTP API origin does not match the selected server.",
+);
+
+/// A request bound outside the permitted origin: a live document's call asks
+/// for the API origin in context; one outside a supplied origin is refused.
+pub(super) fn elsewhere(explicit: bool) -> Result<ContextChallenge> {
+    if explicit {
+        return Err(SERVER_ORIGIN);
+    }
+    serve_challenge(
+        "The OpenAPI document sends this call to another origin than the one serving it. Supply the HTTP API origin to allow it.",
+    )
+}
+
+/// The origin the first server names, its variables at their defaults, as
+/// the engine substitutes them. Relative servers resolve against the
+/// permitted origin; the prepared request's target is checked regardless.
+fn named_origin(server: &ServerDescription) -> Option<String> {
+    let mut url = server.url.clone();
+    if let Some(variables) = server.variables.as_ref().and_then(|v| v.members()) {
+        for (name, variable) in variables {
+            let default = variable.get("default")?;
+            url = url.replace(&format!("{{{name}}}"), default.as_str()?);
+        }
+    }
+    dynamic_openapi_client::uri::origin(&url).ok()
 }
 
 pub(super) fn security(
@@ -92,10 +130,23 @@ pub(super) fn security(
     if source_origin.is_none() && explicit.is_none() && !server.url.contains("://") {
         return Ok(Security::Missing(origin_challenge()?));
     }
+    // A live document cannot choose where a call goes: every request stays
+    // on the document's origin unless context names the API origin.
+    let destination = explicit
+        .or(source_origin)
+        .map(dynamic_openapi_client::uri::origin)
+        .transpose()
+        .map_err(|_| PROFILE)?;
+    if let (Some(allowed), Some(target)) = (&destination, named_origin(server))
+        && allowed != &target
+    {
+        return elsewhere(explicit.is_some()).map(Security::Missing);
+    }
     if d.security.is_empty() {
         return Ok(Security::Ready {
             choice: None,
             credentials: Vec::new(),
+            destination,
         });
     }
     let alternatives = || d.security.iter().enumerate().filter(|(_, alt)| usable(alt));
@@ -108,34 +159,24 @@ pub(super) fn security(
     if let Some((index, alt)) =
         alternatives().find(|(_, alt)| alt.requirements.iter().all(|r| secret(&r.name).is_some()))
     {
+        // Credentials are scoped to the permitted origin, or to the origin an
+        // embedded document's server names; the engine checks it at dispatch.
+        let Some(allowed) = destination.clone().or_else(|| named_origin(server)) else {
+            return Ok(Security::Missing(origin_challenge()?));
+        };
         let mut credentials = Vec::new();
         for req in &alt.requirements {
-            // A live document cannot expand the destination of a credential.
-            let scope = explicit.or(source_origin).unwrap_or(&server.url);
-            let Ok(allowed) = dynamic_openapi_client::uri::origin(scope) else {
-                return Ok(Security::Missing(origin_challenge()?));
-            };
-            if let Ok(target) = dynamic_openapi_client::uri::origin(&server.url)
-                && allowed != target
-            {
-                if explicit.is_none() {
-                    return Ok(Security::Missing(origin_challenge()?));
-                }
-                return Err(Problem(
-                    "example.openapi.credential-origin",
-                    "The supplied HTTP API origin does not match the selected server.",
-                ));
-            }
             let value = secret(&req.name).ok_or(PROFILE)?;
             let credential = match &req.scheme {
-                SecurityScheme::ApiKey { .. } => Credential::api_key(value, vec![allowed]),
-                _ => Credential::bearer(value, vec![allowed]),
+                SecurityScheme::ApiKey { .. } => Credential::api_key(value, vec![allowed.clone()]),
+                _ => Credential::bearer(value, vec![allowed.clone()]),
             };
             credentials.push((req.name.clone(), credential));
         }
         return Ok(Security::Ready {
             choice: Some(index),
             credentials,
+            destination,
         });
     }
     let mut branches = Vec::new();

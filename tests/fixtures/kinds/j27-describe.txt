@@ -11,7 +11,9 @@ Check      fetches the OpenAPI document when asked to embed it, or confirms
 Pull       reads the embedded document, or fetches the one at origin;
            sends no other request (does not execute)
 Invoke     sends the HTTP request the binding's path item and method
-           describe to the API (does not execute)
+           describe to the document's first server; a document at origin is
+           read afresh for each call, which must stay on that origin unless
+           context names the API origin (does not execute)
 
 Source data (one of)
   Reference the document at a URL         origin: uri
