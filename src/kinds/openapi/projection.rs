@@ -204,8 +204,7 @@ impl Offer {
 pub(super) fn offer(d: &Description) -> Result<Offer> {
     let mut needs = BTreeSet::new();
     let input = input_schema(d, &mut needs)?;
-    let mut outputs = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut outputs: Vec<JsonValue> = Vec::new();
     let mut size: usize = input.bytes().len();
     let mut lossy = Vec::new();
     for response in &d.responses {
@@ -215,8 +214,10 @@ pub(super) fn offer(d: &Description) -> Result<Offer> {
                 dropped.push(media.media_type.as_str());
                 continue;
             }
+            // Alternatives keep declaration order; one equal as JSON to an
+            // earlier alternative is not repeated.
             let schema = media_schema(media, &mut needs)?;
-            if seen.insert(schema.text().to_owned()) {
+            if !outputs.iter().any(|o| o.semantic_eq(&schema) == Some(true)) {
                 size = size.saturating_add(schema.bytes().len());
                 if size > MAX_BYTES {
                     return Err(CARRIER);

@@ -583,6 +583,25 @@ async fn unsupported_or_malformed_media_do_not_turn_an_operation_into_an_empty_r
 }
 
 #[tokio::test]
+async fn output_alternatives_keep_declaration_order_and_drop_json_equal_repeats() {
+    let mut v = original();
+    let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+    let media =
+        |schema: Value| json!({"description":"r","content":{"application/json":{"schema":schema}}});
+    paths["/tasks"]["get"]["responses"] = json!({
+        "200": media(json!({"type":"object","minProperties":1})),
+        "201": media(json!({"type":"array"})),
+        "400": media(json!({"minProperties":1.0,"type":"object"})),
+        "default": {"description":"r","content":{"application/problem+json":{"schema":{"type":"array"}}}}
+    });
+    let (r, _) = pull(&v, "httpApi").await;
+    assert_eq!(
+        r["additions"]["operations"]["listTasks"]["output"],
+        json!({"anyOf":[{"type":"object","minProperties":1},{"type":"array"}]})
+    );
+}
+
+#[tokio::test]
 async fn malformed_operation_and_component_schemas_leave_independent_offers_usable() {
     let mut v = original();
     let artifact = &mut v["sources"]["httpApi"]["data"]["artifact"];
