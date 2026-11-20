@@ -870,14 +870,16 @@ mod http {
                 .1
                 .contains("no OBI is published")
         );
-        assert!(
+        // R1: a URL other than an origin that answers 404 is not found,
+        // like a missing file (exit 2).
+        assert_eq!(
             run(
                 &["schema", "list", &format!("{}/absent", server.url)],
                 "",
                 2
             )
-            .1
-            .contains("404")
+            .1,
+            format!("error: {}/absent does not exist\n", server.url)
         );
         server.finish(&["/go", "/obi", "/.well-known/openbindings", "/absent"]);
     }
