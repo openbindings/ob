@@ -6,75 +6,118 @@ use crate::{
     obi,
 };
 use openbindings::{
-    ConformantDocument, Example, ExternalSchemas, InputError, InputErrorKind, JsonKind,
+    ConformantDocument, Example, ExternalSchemas, InputError, InputErrorKind, JsonKind, JsonLimits,
     JsonPrefixError, JsonRef, JsonValue, NoVerdict, Operation, Pointer, PreparationFailure,
     PreparationFailureKind, PreparedSchema, ResolutionFailureKind, Schema, UndefinedResult,
     ValueOutcome, ValueProblem, ValueProblemDetails,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
-use std::io::Read;
+use std::io::{self, Read};
 
 /// The values one `--input` or `--output` argument gives: inline JSON, or the
 /// whitespace-separated values of `@FILE` or `-`. `option` names the argument
 /// in messages, as `--input 2`; a value is never repeated back.
 pub(crate) fn read(argument: &str, option: &str) -> Result<Vec<JsonValue>, String> {
-    let (source, text) = if argument == "-" {
-        let mut text = Vec::new();
-        std::io::stdin()
-            .lock()
-            .read_to_end(&mut text)
-            .map_err(|error| format!("cannot read standard input: {}", obi::reason(&error)))?;
-        ("standard input".to_owned(), text)
-    } else if let Some(path) = argument.strip_prefix('@').filter(|p| !p.is_empty()) {
-        let text = std::fs::read(path)
+    if argument == "-" {
+        return sequence(io::stdin().lock(), "standard input");
+    }
+    if let Some(path) = argument.strip_prefix('@').filter(|p| !p.is_empty()) {
+        let file = std::fs::File::open(path)
             .map_err(|error| format!("cannot read {path}: {}", obi::reason(&error)))?;
-        (path.to_owned(), text)
-    } else {
-        let value = JsonValue::parse(argument).map_err(|error| admission(option, &error))?;
-        return Ok(vec![value]);
-    };
-    let values = sequence(&text, &source)?;
+        return sequence(file, path);
+    }
+    JsonValue::parse(argument)
+        .map(|value| vec![value])
+        .map_err(|error| admission(option, &error))
+}
+
+/// Frame input with a per-value byte allowance. Completed values own their
+/// individual bytes. Geometric retries keep prefix parsing linear per value.
+fn sequence(mut reader: impl Read, source: &str) -> Result<Vec<JsonValue>, String> {
+    let limit = JsonLimits::default().max_bytes;
+    let read_error = |error| format!("cannot read {source}: {}", obi::reason(&error));
+    let mut buffer = Vec::new();
+    let mut values = Vec::new();
+    let mut start = 0;
+    let mut eof = false;
+    let mut needs_separator = false;
+    loop {
+        let spaces = buffer[start..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+        start += spaces;
+        needs_separator &= spaces == 0;
+        if start == buffer.len() {
+            if eof {
+                break;
+            }
+            buffer.clear();
+            start = 0;
+            eof = read_more(&mut reader, &mut buffer, limit + 1, 1).map_err(read_error)?;
+            continue;
+        }
+        if needs_separator {
+            return Err(format!(
+                "the values in {source} need whitespace between them, after value {}",
+                values.len()
+            ));
+        }
+
+        let label = || format!("value {} in {source}", values.len() + 1);
+        match JsonValue::parse_prefix(&buffer[start..]) {
+            Ok((value, end)) => {
+                values.push(value);
+                start += end;
+                needs_separator = true;
+            }
+            Err(JsonPrefixError::Incomplete) if eof => {
+                let value = JsonValue::parse(&buffer[start..])
+                    .map_err(|error| admission(&label(), &error))?;
+                values.push(value);
+                break;
+            }
+            Err(JsonPrefixError::Incomplete) => {
+                buffer.drain(..start);
+                start = 0;
+                let minimum = buffer.len();
+                if minimum > limit {
+                    return Err(format!(
+                        "{} exceeds the JSON admission limit (byte-limit)",
+                        label()
+                    ));
+                }
+                eof =
+                    read_more(&mut reader, &mut buffer, limit + 1, minimum).map_err(read_error)?;
+            }
+            Err(JsonPrefixError::Invalid(error)) => return Err(admission(&label(), &error)),
+            Err(error) => return Err(format!("{} is not JSON: {error}", label())),
+        }
+    }
     if values.is_empty() {
         return Err(format!("{source} holds no JSON value"));
     }
     Ok(values)
 }
 
-/// Values separated by JSON whitespace, each admitted by the SDK from its
-/// first byte, so a problem's line and column count within its value.
-fn sequence(text: &[u8], source: &str) -> Result<Vec<JsonValue>, String> {
-    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
-    let mut values = Vec::new();
-    let mut start = 0;
-    loop {
-        start += text[start..].iter().take_while(|b| space(b)).count();
-        if start == text.len() {
-            return Ok(values);
-        }
-        let label = || format!("value {} in {source}", values.len() + 1);
-        match JsonValue::parse_prefix(&text[start..]) {
-            Ok((value, end)) => {
-                values.push(value);
-                start += end;
-                if text.get(start).is_some_and(|b| !space(b)) {
-                    return Err(format!(
-                        "the values in {source} need whitespace between them, after value {}",
-                        values.len()
-                    ));
-                }
-            }
-            // The text has ended, so an incomplete value, such as a final
-            // number, is admitted or refused whole.
-            Err(JsonPrefixError::Incomplete) => {
-                let value =
-                    JsonValue::parse(&text[start..]).map_err(|e| admission(&label(), &e))?;
-                values.push(value);
-                return Ok(values);
-            }
-            Err(JsonPrefixError::Invalid(error)) => return Err(admission(&label(), &error)),
-            Err(error) => return Err(format!("{} is not JSON: {error}", label())),
+fn read_more(
+    reader: &mut impl Read,
+    buffer: &mut Vec<u8>,
+    cap: usize,
+    minimum: usize,
+) -> io::Result<bool> {
+    let mut chunk = [0; 8192];
+    let target = cap.min(buffer.len() + minimum);
+    while buffer.len() < target {
+        let size = chunk.len().min(cap - buffer.len());
+        match reader.read(&mut chunk[..size]) {
+            Ok(0) => return Ok(true),
+            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         }
     }
+    Ok(false)
 }
 
 fn admission(label: &str, error: &InputError) -> String {
@@ -339,5 +382,28 @@ fn unprepared(failure: &PreparationFailure) -> Outcome {
         code,
         message: failure.to_string(),
         reference: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second read stands for waiting on a producer that is still connected.
+    struct FirstChunk(Option<&'static [u8]>);
+
+    impl Read for FirstChunk {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0
+                .take()
+                .expect("the bad value was already received")
+                .read(bytes)
+        }
+    }
+
+    #[test]
+    fn a_decisive_bad_value_does_not_wait_for_end_of_input() {
+        let error = sequence(FirstChunk(Some(b"1 \n}")), "pipe").unwrap_err();
+        assert!(error.starts_with("value 2 in pipe is not JSON"));
     }
 }
