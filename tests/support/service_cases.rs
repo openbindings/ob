@@ -501,7 +501,11 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
     d.run(&set, secret)
         .exact(0, "", "stored context for echo s\n");
     d.run(&["invoke", "echo", "echo", "--context", "-"], secret)
-        .exact(0, "[]\n", "");
+        .exact(
+            0,
+            "[]\n",
+            "warning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+        );
     d.run(&args, "").exact(0, "[]\n", "");
     #[cfg(unix)]
     {
@@ -1420,5 +1424,28 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         1,
         "1\n",
         "error: output value 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+    );
+}
+#[test]
+fn context_given_for_a_delegate_binding_is_named_as_unused() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.delegate", "");
+    fs::write(d.path("one-call"), r#"{"apiKey":"one-call-fixture"}"#).unwrap();
+    d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--context",
+            "@one-call",
+            "--input",
+            "1",
+        ],
+        "",
+    )
+    .exact(
+        0,
+        "1\n",
+        "warning: --context is not sent to delegate d_91c2, which acquires its own context\n",
     );
 }

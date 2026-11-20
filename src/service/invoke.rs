@@ -353,6 +353,13 @@ impl Call<'_> {
     }
     async fn context(&self) -> Result<Option<Context>> {
         if self.provider.origin() != "built-in" {
+            if self.opts.context.is_some() {
+                writeln!(
+                    io::stderr(),
+                    "warning: --context is not sent to delegate {}, which acquires its own context",
+                    text::visible(self.provider.origin())
+                )?;
+            }
             return Ok(None);
         }
         if let Some(arg) = self.opts.context {
