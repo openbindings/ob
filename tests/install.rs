@@ -249,7 +249,7 @@ fn j29_build_identity_is_stable_and_version_has_one_line() {
     );
     assert_eq!(
         descriptor["kinds"],
-        json!([{"kind":"example.openapi@1","supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in"}])
+        json!([{"kind":"example.openapi@1","supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}])
     );
     // The hint's command exists in this build and answers.
     let listed = s.call(&["kind", "list"], 0);
