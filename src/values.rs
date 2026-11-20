@@ -8,7 +8,8 @@ use crate::{
 use openbindings::{
     ConformantDocument, Example, ExternalSchemas, JsonKind, JsonPrefixError, JsonRef, JsonValue,
     NoVerdict, Operation, Pointer, PreparationFailure, PreparationFailureKind, PreparedSchema,
-    ResolutionFailureKind, Schema, ValueOutcome, ValueProblem, ValueProblemDetails,
+    ResolutionFailureKind, Schema, UndefinedResult, ValueOutcome, ValueProblem,
+    ValueProblemDetails,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 use std::io::Read;
@@ -149,10 +150,7 @@ impl Side {
                 ValueOutcome::Fails { problems, .. } => {
                     Outcome::Fails(problems.iter().map(|p| problem(p, value)).collect())
                 }
-                ValueOutcome::Undefined { detail } => Outcome::Undefined {
-                    code: detail.code,
-                    message: detail.message,
-                },
+                ValueOutcome::Undefined { detail } => undefined(detail),
                 ValueOutcome::NoVerdict { detail } => no_verdict(&detail, document),
             },
         }
@@ -261,6 +259,23 @@ fn explanation(problem: &ValueProblem, at: JsonRef<'_>) -> Option<String> {
         ("falseSchema", _) => "no value is allowed here".to_owned(),
         _ => return None,
     })
+}
+
+fn undefined(detail: UndefinedResult) -> Outcome {
+    let mut message = detail.message;
+    if let Some(origin) = detail
+        .location
+        .filter(|origin| origin.retrieval_uri.is_none())
+    {
+        message.push_str(&format!(
+            " (schema at {})",
+            crate::text::at(&origin.pointer)
+        ));
+    }
+    Outcome::Undefined {
+        code: detail.code,
+        message,
+    }
 }
 
 fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {

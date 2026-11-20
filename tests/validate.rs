@@ -452,7 +452,7 @@ fn every_result_word_for_values_with_its_exit_status() {
             "pattern",
             r#""x""#,
             4,
-            "  input 1    undefined (semantic-dependence): the value's validity depends on a known undefined schema result\n",
+            "  input 1    undefined (semantic-dependence): the value's validity depends on a known undefined schema result (schema at /operations/pattern/input/pattern)\n",
         ),
         (
             "lookbehind",
@@ -1467,4 +1467,46 @@ fn example_problem_positions_index_the_value_itself() {
         assert_eq!(location["line"], value.lines().count());
         assert_eq!(location["column"], line.chars().count() + 1);
     }
+}
+
+#[test]
+fn undefined_values_show_the_known_schema_position() {
+    let dir = Dir::new();
+    dir.write(
+        "undefined",
+        r##"{"openbindings":"0.2.0","operations":{"op":{"input":{"pattern":"["}}}}"##,
+    );
+    let run = dir.run(&[
+        "validate",
+        "undefined",
+        "--operation",
+        "op",
+        "--input",
+        "\"x\"",
+    ]);
+    assert_eq!(run.code, 4, "{run:?}");
+    assert!(
+        run.stdout
+            .contains("schema at /operations/op/input/pattern")
+    );
+    let run = dir.run(&[
+        "validate",
+        "undefined",
+        "--operation",
+        "op",
+        "--input",
+        "\"x\"",
+        "-F",
+        "json",
+    ]);
+    assert_eq!(run.code, 4);
+    let report = run.json();
+    let row = &report["documents"][0]["results"][0];
+    assert_eq!(row["outcome"], "undefined");
+    assert!(
+        row["message"]
+            .as_str()
+            .unwrap()
+            .contains("/operations/op/input/pattern")
+    );
 }
