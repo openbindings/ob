@@ -133,19 +133,19 @@ impl<'a> Parts<'a> {
     /// unreadable. A display of the entry alone shows its other fields.
     pub fn bad(&self, map: &str, key: &str, v: JsonRef<'_>) -> bool {
         let fields: &[&str] = match map {
-            "operations" => &["aliases", "deprecated"],
+            "operations" => &["/aliases", "/deprecated"],
             "bindings" => &[
-                "operation",
-                "source",
-                "idempotent",
-                "preference",
-                "deprecated",
+                "/operation",
+                "/source",
+                "/idempotent",
+                "/preference",
+                "/deprecated",
             ],
-            _ => &["operation", "kinds"],
+            _ => &["/operation", "/kinds"],
         };
         v.kind() != JsonKind::Object
             || self.known(map, key, |below| {
-                below.contains("") || fields.iter().any(|f| below.contains(&format!("/{f}")))
+                below.contains("") || fields.iter().any(|f| below.contains(*f))
             })
     }
     /// The entry under `key` in `map`, or the value `below` names inside it (a
@@ -162,20 +162,23 @@ impl<'a> Parts<'a> {
         if malformed.checked.is_none() && malformed.units.borrow().is_empty() {
             return false;
         }
-        let entry = path(&format!("/{map}"), key);
         if let Some(checked) = &malformed.checked
-            && checked.borrow_mut().insert(entry.clone())
+            && checked
+                .borrow_mut()
+                .insert((map.to_owned(), key.to_owned()))
         {
             // Some findings went unretained even so. Ask the same fixed schema
             // about this entry in isolation, once, before showing it as readable.
+            let entry = path(&format!("/{map}"), key);
             let value = self.root().get(map).and_then(|m| m.get(key));
             let units = value.and_then(|v| isolated_units(map, &entry, v));
             let mut known = malformed.units.borrow_mut();
-            for at in units.unwrap_or_else(|| vec![entry.clone()]) {
+            for at in units.unwrap_or_else(|| vec![entry]) {
                 insert(&mut known, &at);
             }
         }
-        malformed.units.borrow().get(&entry).is_some_and(test)
+        let units = malformed.units.borrow();
+        units.get(map).and_then(|m| m.get(key)).is_some_and(test)
     }
     /// Where a value of the document is, as findings locate it (spine, R7).
     pub fn place(&self, value: JsonRef<'_>) -> Place {
@@ -263,11 +266,9 @@ fn unit(pointer: &str) -> String {
 /// findings is assessed once more, keeping every finding the SDK's pointer
 /// allowance admits; entries are asked about one by one only past that.
 struct Malformed {
-    /// By entry pointer, the pointers below it that are unreadable; the
-    /// entry itself is "".
     units: RefCell<Units>,
     /// The entries already asked about, when findings are still omitted.
-    checked: Option<RefCell<HashSet<String>>>,
+    checked: Option<RefCell<HashSet<(String, String)>>>,
 }
 
 impl Malformed {
@@ -295,20 +296,25 @@ impl Malformed {
     }
 }
 
-type Units = HashMap<String, HashSet<String>>;
+/// By map and entry key, the pointers below the entry that are unreadable;
+/// the entry itself is "".
+type Units = HashMap<String, HashMap<String, HashSet<String>>>;
 
-/// Record what an OBI-02 finding at `pointer` makes unreadable.
+/// Record what an OBI-02 finding at `pointer` inside an entry makes unreadable.
 fn insert(units: &mut Units, pointer: &str) {
     let unit = unit(pointer);
-    let split = unit
-        .match_indices('/')
-        .nth(2)
-        .map_or(unit.len(), |(i, _)| i);
-    let (entry, below) = unit.split_at(split);
+    let mut segments = unit.splitn(4, '/').skip(1);
+    let (Some(map), Some(key)) = (segments.next(), segments.next()) else {
+        return;
+    };
+    let below = segments.next().map(|s| format!("/{s}")).unwrap_or_default();
+    let token = |s: &str| s.replace("~1", "/").replace("~0", "~");
     units
-        .entry(entry.to_owned())
+        .entry(token(map))
         .or_default()
-        .insert(below.to_owned());
+        .entry(token(key))
+        .or_default()
+        .insert(below);
 }
 
 fn every_finding() -> ValidationLimits {

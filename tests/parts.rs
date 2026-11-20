@@ -1132,14 +1132,23 @@ fn list_on_a_draft_with_truncated_findings_costs_about_what_validate_costs() {
             bindings.join(", ")
         ),
     );
-    let start = std::time::Instant::now();
-    let v = w.run(&["validate", "big.obi.json"]);
-    let validate = start.elapsed();
-    status(&v, 1);
-    let start = std::time::Instant::now();
-    let l = w.run(&["binding", "list", "big.obi.json"]);
-    let list = start.elapsed();
-    status(&l, 0);
+    // Time both warm, the quickest of three runs each: the first run of a
+    // fresh build can take seconds, and tests run side by side.
+    status(&w.run(&["--version"]), 0);
+    let quickest = |args: &[&str], code| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let out = w.run(args);
+                let elapsed = start.elapsed();
+                status(&out, code);
+                (elapsed, out)
+            })
+            .min_by_key(|(elapsed, _)| *elapsed)
+            .unwrap()
+    };
+    let (validate, _) = quickest(&["validate", "big.obi.json"], 1);
+    let (list, l) = quickest(&["binding", "list", "big.obi.json"], 0);
     assert!(
         list < validate * 5,
         "binding list took {list:?}; validate took {validate:?}"

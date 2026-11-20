@@ -280,7 +280,10 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
     } else {
         write_table(
             &mut output,
-            || keys.iter().filter_map(|k| binding_row(parts, k)),
+            |measuring| {
+                keys.iter()
+                    .filter_map(move |k| binding_row(parts, k, measuring))
+            },
             Some("Bindings"),
         )?;
     }
@@ -307,13 +310,16 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn binding_row(parts: &Parts<'_>, k: &str) -> Option<Vec<String>> {
+fn binding_row(parts: &Parts<'_>, k: &str, measuring: bool) -> Option<Vec<String>> {
     let b = parts.root().get("bindings")?.get(k)?;
     if parts.bad("bindings", k, b) {
-        return Some(vec![
-            text::visible(k).into_owned(),
-            list::unreadable_text(parts, b),
-        ]);
+        // The location spans the rest of the row, which sets no width.
+        let at = if measuring {
+            String::new()
+        } else {
+            list::unreadable_text(parts, b)
+        };
+        return Some(vec![text::visible(k).into_owned(), at]);
     }
     let mut cells = vec![
         text::visible(k).into_owned(),
