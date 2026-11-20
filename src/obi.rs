@@ -1,9 +1,9 @@
 //! Reading a document argument (spine, R1 and R2): a path, `-` for standard
-//! input, or a URL, judged by the SDK's document validation. URLs go through
-//! the SDK's HTTP discovery, on a runtime made for the first one.
-use crate::{exit::Status, text};
+//! input, or a URL, judged by the SDK's document validation. A URL is read
+//! by ob's one network policy (`network`): an origin at its well-known path,
+//! any other URL as given.
+use crate::{exit::Status, network, text};
 use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
-use openbindings_http_discovery::{ClientOptions, DiscoveryOutcome, native::Client};
 use std::{
     io::{self, Read},
     sync::Arc,
@@ -80,34 +80,24 @@ impl Versioned {
     }
 }
 
+/// Reads document arguments; the network session starts with the first URL.
 #[derive(Default)]
 pub(crate) struct Reader {
-    options: ClientOptions,
-    discovery: Option<(tokio::runtime::Runtime, Client)>,
+    network: network::Session,
 }
 
 impl Reader {
-    /// Use the same byte admission bound for discovery and a document file.
-    pub(crate) fn with_document_limit() -> Self {
-        Self {
-            options: ClientOptions {
-                max_document_bytes: JsonLimits::default().max_bytes,
-                ..ClientOptions::default()
-            },
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn read(&mut self, argument: &str) -> Result<Loaded, Problem> {
-        if is_url(argument) {
-            return self.fetch(argument);
-        }
-        Self::local_source(argument)?.loaded(argument)
+        self.versioned(argument)?.loaded(argument)
     }
 
     pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
         if is_url(argument) {
-            return self.fetch_versioned(argument);
+            let served = self.network.document(argument)?;
+            return Ok(Versioned {
+                text: served.bytes,
+                validation: served.validation,
+            });
         }
         Self::local_source(argument)
     }
@@ -121,88 +111,6 @@ impl Reader {
         .map_err(|error| unreadable(argument, &error))?;
         Ok(Versioned::from_bytes(text))
     }
-
-    fn fetch(&mut self, url: &str) -> Result<Loaded, Problem> {
-        self.fetch_versioned(url)?.loaded(url)
-    }
-
-    fn fetch_versioned(&mut self, url: &str) -> Result<Versioned, Problem> {
-        let options = ClientOptions {
-            allow_http: true,
-            timeout: Some(crate::resource_http::DEADLINE),
-            ..self.options
-        };
-        if options.endpoint(url).is_err() {
-            return Err(Problem::new(
-                Status::Trouble,
-                "ERR_DOCUMENT_UNREADABLE",
-                format!(
-                    "{url} is not an origin; this build of ob reads a URL only as an origin, looked up at /.well-known/openbindings"
-                ),
-            )
-            .hint(format!(
-                "fetch it with another tool and give ob the file, or the document on standard input:\n    curl -sfL {} > <file>",
-                text::shell(url)
-            )));
-        }
-        if self.discovery.is_none() {
-            self.discovery = Some(start(options).map_err(|message| {
-                Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
-            })?);
-        }
-        let (runtime, client) = self.discovery.as_ref().expect("discovery started");
-        let result = runtime.block_on(client.discover(url)).map_err(|error| {
-            Problem::new(
-                Status::Trouble,
-                "ERR_DOCUMENT_UNREADABLE",
-                format!("cannot read {url}: {error}"),
-            )
-        })?;
-        let requested = result
-            .metadata
-            .as_ref()
-            .map_or(url, |metadata| metadata.requested_url.as_str());
-        let failed = |message: String| {
-            Err(Problem::new(
-                Status::Trouble,
-                "ERR_DOCUMENT_UNREADABLE",
-                message,
-            ))
-        };
-        let validation = match result.outcome {
-            DiscoveryOutcome::Found { document } => document.document().validate(),
-            DiscoveryOutcome::NonConformant { validation }
-            | DiscoveryOutcome::Undetermined { validation } => Ok(validation),
-            DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
-            DiscoveryOutcome::Absent => {
-                return Err(Problem::new(
-                    Status::No,
-                    "ERR_NO_OBI_PUBLISHED",
-                    format!("no OBI is published at {url}"),
-                ));
-            }
-            DiscoveryOutcome::Gated => {
-                let status = result.metadata.as_ref().map_or(401, |m| m.status);
-                return Err(gated(requested, status));
-            }
-            DiscoveryOutcome::HttpStatus => {
-                let status = result.metadata.as_ref().map_or(0, |m| m.status);
-                return failed(format!("{requested} answered HTTP {status}"));
-            }
-            DiscoveryOutcome::BodyLimit { limit } => {
-                return failed(format!(
-                    "{requested} served more than {limit} bytes, the most ob reads from a URL"
-                ));
-            }
-            DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
-                return failed(format!("cannot read {requested}: {}", error.message));
-            }
-            DiscoveryOutcome::Timeout => return failed(format!("{requested} timed out")),
-            _ => return failed(format!("cannot read {requested}")),
-        };
-        let text = result.body.expect("a judged response keeps its body");
-        Ok(Versioned { text, validation })
-    }
 }
 
 /// A judged document, or the refusal of one from another line, which is
@@ -212,10 +120,16 @@ pub(crate) fn judge(
     text: Arc<[u8]>,
     validation: Result<DocumentValidation, VersionRefusal>,
 ) -> Result<Loaded, Problem> {
-    let name = name(argument);
+    // A URL's query or fragment can hold a secret, such as a presigned
+    // signature: ob's output names a URL without them.
+    let name = if is_url(argument) {
+        text::public_url(argument)
+    } else {
+        std::borrow::Cow::Borrowed(name(argument))
+    };
     match validation {
         Ok(validation) => Ok(Loaded {
-            name: name.to_owned(),
+            name: name.into_owned(),
             text,
             validation,
         }),
@@ -282,16 +196,6 @@ pub(crate) fn reason(error: &io::Error) -> String {
         io::ErrorKind::IsADirectory => "it is a directory".to_owned(),
         _ => error.to_string(),
     }
-}
-
-fn start(options: ClientOptions) -> Result<(tokio::runtime::Runtime, Client), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
-    let client = Client::new(reqwest::Client::builder(), options)
-        .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
-    Ok((runtime, client))
 }
 
 #[cfg(test)]

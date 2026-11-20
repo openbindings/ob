@@ -1,0 +1,956 @@
+//! ob's one network policy. Every URL ob reads on its own behalf goes through
+//! here: a document argument (R1), an external schema a bundle embeds, and the
+//! OAuth server a challenge names. One HTTP client sends every request, and
+//! every read keeps the same rules:
+//!
+//! - one deadline, [`DEADLINE`], for a whole retrieval: connecting, every
+//!   redirect and reading the body share it, as the SDK's discovery deadline
+//!   bounds a whole attempt; a server that stalls or trickles fails the read
+//!   with `<url> timed out` (exit 2) instead of holding the command;
+//! - no credentials of ob's own, `User-Agent: ob/<version>`, the `Accept` of
+//!   what is read, and identity encoding: a coded body is refused;
+//! - ob follows redirects itself, at most the SDK's ten, each `Location`
+//!   resolved as an RFC 3986 reference, never from https to http and never to
+//!   a URL ob would not fetch;
+//! - the URI that served the body is returned, as the base of its relative
+//!   references (RFC 3986 §5.1.3);
+//! - a body is admitted up to the SDK's default JSON size limit, as a file is;
+//! - messages name a URL without its userinfo, query or fragment, which can
+//!   hold a secret, and say where a redirect led.
+//!
+//! A bare origin is looked up at /.well-known/openbindings through the SDK's
+//! HTTP discovery; any other URL is fetched as given (R1).
+//!
+//! The client is reqwest, which the SDK's native discovery and the OpenAPI
+//! kind's transport already use, so ob carries one HTTP stack. It sends a URL
+//! in its WHATWG serialization, which may normalize dot segments and percent
+//! escapes; RFC 9110 §4.2.3 lets any HTTP component do so, since equivalent
+//! URIs identify the same resource. Identities and bases keep their RFC 3986
+//! spelling.
+use crate::{error, exit::Status, obi, text};
+use fluent_uri::{Uri, UriRef};
+use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
+use openbindings_http_discovery::{
+    self as discovery, CancellationToken, ClientOptions, DiscoveryOutcome, ErrorKind, Header,
+    HttpResponse, RequestError, ResponseBody,
+};
+use std::{
+    cell::RefCell,
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// How long one retrieval may take, from connecting to the last byte of the
+/// body. A deadline of the command's own, such as `ob invoke --timeout`, can
+/// end it sooner.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
+const USER_AGENT: &str = concat!("ob/", env!("CARGO_PKG_VERSION"));
+const SCHEMA_ACCEPT: &str = "application/schema+json, application/json";
+const FETCHABLE: &str = "ob fetches only http and https URLs without credentials";
+const SCHEMA_SIGN_IN: &str = "fetch the schema with a tool that can sign in and embed it under schemas with its URI as its $id";
+
+/// What a read is for: it decides the `Accept` header, what a 404 means and
+/// which hint follows a sign-in refusal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Purpose {
+    Document,
+    Schema,
+}
+impl Purpose {
+    fn accept(self) -> &'static str {
+        match self {
+            Self::Document => discovery::ACCEPT,
+            Self::Schema => SCHEMA_ACCEPT,
+        }
+    }
+}
+
+/// A retrieved resource and the URI that served it, after any redirects: the
+/// base for the body's relative references (RFC 3986 §5.1.3).
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    pub(crate) uri: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// What a document URL held: its bytes as served, judged as a file's are,
+/// and for an origin the well-known URL that answered.
+pub(crate) struct Served {
+    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
+    pub(crate) endpoint: Option<String>,
+}
+
+/// Why a URL could not be read: exit 2, except an origin that publishes no
+/// OBI, a definite answer (exit 1, R1).
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub(crate) reason: Reason,
+    pub(crate) message: String,
+    purpose: Purpose,
+}
+#[derive(Debug)]
+pub(crate) enum Reason {
+    /// The URL answered 401 or 403. `place` names it as messages do; `asked`
+    /// is the URL ob requested first, as spelled, which a retry command repeats.
+    Gated {
+        status: u16,
+        place: String,
+        asked: String,
+        redirected: bool,
+    },
+    /// The origin's well-known path answered 404.
+    NotPublished,
+    TimedOut,
+    Other,
+}
+impl Failure {
+    fn new(purpose: Purpose, reason: Reason, message: String) -> Self {
+        Self {
+            reason,
+            message,
+            purpose,
+        }
+    }
+    fn other(purpose: Purpose, message: String) -> Self {
+        Self::new(purpose, Reason::Other, message)
+    }
+    fn timed_out(purpose: Purpose, place: &str) -> Self {
+        Self::new(purpose, Reason::TimedOut, format!("{place} timed out"))
+    }
+}
+impl From<Failure> for obi::Problem {
+    fn from(failure: Failure) -> Self {
+        match failure.reason {
+            Reason::Gated { status, place, .. } => match failure.purpose {
+                Purpose::Document => obi::gated(&place, status),
+                Purpose::Schema => obi::gated_with_hint(&place, status, SCHEMA_SIGN_IN.to_owned()),
+            },
+            Reason::NotPublished => {
+                obi::Problem::new(Status::No, "ERR_NO_OBI_PUBLISHED", failure.message)
+            }
+            Reason::TimedOut | Reason::Other => {
+                obi::Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", failure.message)
+            }
+        }
+    }
+}
+impl From<Failure> for error::Error {
+    fn from(failure: Failure) -> Self {
+        obi::Problem::from(failure).into()
+    }
+}
+
+/// A URL ob fetches: http or https, with a host and without userinfo.
+pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>, Failure> {
+    fetchable(uri).ok_or_else(|| {
+        Failure::other(
+            Purpose::Document,
+            format!("cannot fetch {}: {FETCHABLE}", without_credentials(uri)),
+        )
+    })
+}
+
+fn fetchable(uri: &str) -> Option<Uri<&str>> {
+    Uri::parse(uri).ok().filter(|url| {
+        let scheme = url.scheme().as_str();
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && url
+                .authority()
+                .is_some_and(|a| a.userinfo().is_none() && !a.host().is_empty())
+    })
+}
+
+/// A URI ob refuses to fetch, for a message: its userinfo, query and
+/// fragment left out, since any of them can hold a secret.
+fn without_credentials(uri: &str) -> String {
+    let shown = uri
+        .split_once("://")
+        .and_then(|(scheme, rest)| {
+            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+            let at = authority.rfind('@')?;
+            Some(format!("{scheme}://{}", &rest[at + 1..]))
+        })
+        .unwrap_or_else(|| uri.to_owned());
+    text::public_url(&shown).into_owned()
+}
+
+/// A bare origin, looked up at /.well-known/openbindings (R1): a URL whose
+/// path is empty or `/` and that has no query or fragment.
+pub(crate) fn is_origin(url: &str) -> bool {
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    let resource = &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..];
+    matches!(resource, "" | "/")
+}
+
+/// The client every request goes out on. It follows no redirect itself, so
+/// ob applies its own policy at each hop, and sends no referrer.
+pub(crate) fn client() -> Result<reqwest::Client, Failure> {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .build()
+        .map_err(|_| Failure::other(Purpose::Document, "cannot start the HTTP client".into()))
+}
+
+/// Read a document URL (R1) within `limit`: an origin through the SDK's
+/// discovery, any other URL as given.
+pub(crate) async fn document(
+    client: &reqwest::Client,
+    url: &str,
+    limit: Duration,
+) -> Result<Served, Failure> {
+    #[cfg(test)]
+    if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
+        return read_document(url, limit, |url, _| fixture::request(url)).await;
+    }
+    read_document(url, limit, |url, accept| request(client, url, accept)).await
+}
+
+/// Fetch one resource as given, within `limit`.
+pub(crate) async fn get(
+    client: &reqwest::Client,
+    uri: &str,
+    purpose: Purpose,
+    limit: Duration,
+) -> Result<Fetched, Failure> {
+    #[cfg(test)]
+    if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
+        return timed(uri, purpose, limit, |url, _| fixture::request(url)).await;
+    }
+    timed(uri, purpose, limit, |url, accept| {
+        request(client, url, accept)
+    })
+    .await
+}
+
+/// Reads for a command that does not otherwise run asynchronously: one
+/// runtime and one client, started by the first URL and reused after it.
+#[derive(Default)]
+pub(crate) struct Session(Option<(tokio::runtime::Runtime, reqwest::Client)>);
+impl Session {
+    fn started(&mut self) -> Result<&(tokio::runtime::Runtime, reqwest::Client), Failure> {
+        if self.0.is_none() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| {
+                    Failure::other(Purpose::Document, "cannot start the HTTP client".into())
+                })?;
+            self.0 = Some((runtime, client()?));
+        }
+        Ok(self.0.as_ref().expect("started"))
+    }
+    pub(crate) fn document(&mut self, url: &str) -> Result<Served, Failure> {
+        let (runtime, client) = self.started()?;
+        runtime.block_on(document(client, url, DEADLINE))
+    }
+    pub(crate) fn get(&mut self, uri: &str, purpose: Purpose) -> Result<Fetched, Failure> {
+        let (runtime, client) = self.started()?;
+        runtime.block_on(get(client, uri, purpose, DEADLINE))
+    }
+}
+
+async fn read_document<B, F>(
+    url: &str,
+    limit: Duration,
+    get: impl FnMut(String, &'static str) -> F,
+) -> Result<Served, Failure>
+where
+    B: ResponseBody,
+    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+{
+    let purpose = Purpose::Document;
+    if limit.is_zero() {
+        return Err(Failure::timed_out(purpose, &text::public_url(url)));
+    }
+    if is_origin(url) {
+        checked_url(url)?;
+        return origin(url, limit, get).await;
+    }
+    let fetched = timed(url, purpose, limit, get).await?;
+    Ok(Served {
+        validation: validate_document(&fetched.bytes),
+        bytes: fetched.bytes.into(),
+        endpoint: None,
+    })
+}
+
+/// The URL ob was asked for and, after redirects, the URL that answered.
+/// Either can carry a credential in its query, such as a ticket or a
+/// presigned signature a server chose for its redirect target, so both are
+/// shown without their query or fragment.
+struct Hops {
+    asked: String,
+    last: String,
+    redirects: usize,
+}
+impl Hops {
+    fn new(asked: &str) -> Self {
+        Self {
+            asked: asked.to_owned(),
+            last: asked.to_owned(),
+            redirects: 0,
+        }
+    }
+    fn place(&self) -> String {
+        let asked = text::public_url(&self.asked);
+        let last = text::public_url(&self.last);
+        match self.redirects {
+            0 => asked.into_owned(),
+            1 => format!("{asked} (after a redirect to {last})"),
+            n => format!("{asked} (after {n} redirects, at {last})"),
+        }
+    }
+    fn gated(&self, purpose: Purpose, status: u16) -> Failure {
+        let place = self.place();
+        Failure::new(
+            purpose,
+            Reason::Gated {
+                status,
+                place: place.clone(),
+                asked: self.asked.clone(),
+                redirected: self.redirects > 0,
+            },
+            format!("{place} asks for sign-in ({status}), which ob does not supply"),
+        )
+    }
+}
+
+/// A direct retrieval bounded by `limit`. The hops live outside the work, so
+/// an expired deadline still says where the read had got to.
+async fn timed<B, F>(
+    uri: &str,
+    purpose: Purpose,
+    limit: Duration,
+    get: impl FnMut(String, &'static str) -> F,
+) -> Result<Fetched, Failure>
+where
+    B: ResponseBody,
+    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+{
+    let hops = RefCell::new(Hops::new(uri));
+    match tokio::time::timeout(limit, direct(uri, purpose, &hops, get)).await {
+        Ok(result) => result,
+        Err(_) => Err(Failure::timed_out(purpose, &hops.borrow().place())),
+    }
+}
+
+async fn direct<B, F>(
+    uri: &str,
+    purpose: Purpose,
+    hops: &RefCell<Hops>,
+    mut get: impl FnMut(String, &'static str) -> F,
+) -> Result<Fetched, Failure>
+where
+    B: ResponseBody,
+    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+{
+    let checked = checked_url(uri).map_err(|f| Failure { purpose, ..f })?;
+    // A fragment never travels in a request.
+    let mut current = checked.strip_fragment().to_owned().into_string();
+    loop {
+        let target = wire(&current, purpose)?;
+        let mut response = get(target, purpose.accept())
+            .await
+            .map_err(|e| unreadable(&hops.borrow().place(), purpose, &e))?;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            let next = follow(&hops.borrow(), purpose, &current, &response.headers)?;
+            drop(response);
+            let mut hops = hops.borrow_mut();
+            hops.redirects += 1;
+            hops.last.clone_from(&next);
+            current = next;
+            continue;
+        }
+        check_status(&hops.borrow(), purpose, response.status)?;
+        let place = hops.borrow().place();
+        let bytes = body(&place, purpose, &mut response.body).await?;
+        return Ok(Fetched {
+            uri: current,
+            bytes,
+        });
+    }
+}
+
+/// The URL as the client sends it.
+fn wire(uri: &str, purpose: Purpose) -> Result<String, Failure> {
+    reqwest::Url::parse(uri).map(String::from).map_err(|_| {
+        Failure::other(
+            purpose,
+            format!(
+                "cannot fetch {}: its URI cannot be sent in an HTTP request",
+                text::public_url(uri)
+            ),
+        )
+    })
+}
+
+/// The next hop of a redirect, or why ob does not follow it.
+fn follow(
+    hops: &Hops,
+    purpose: Purpose,
+    current: &str,
+    headers: &[Header],
+) -> Result<String, Failure> {
+    let place = hops.place();
+    let fail = |message: String| Failure::other(purpose, message);
+    let location = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("location"))
+        .and_then(|h| std::str::from_utf8(&h.value).ok())
+        .and_then(|s| UriRef::parse(s).ok())
+        .ok_or_else(|| fail(format!("{place} returned an invalid redirect")))?;
+    let absolute = crate::schema::resource::resolve(current, location.strip_fragment().as_str())
+        .ok_or_else(|| fail(format!("{place} returned a redirect ob cannot resolve")))?;
+    // The target is the server's; it may carry a secret, so it is not shown.
+    let target = fetchable(&absolute).ok_or_else(|| {
+        fail(format!(
+            "{place} redirected to a URL ob does not fetch; {FETCHABLE}"
+        ))
+    })?;
+    if current
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https:"))
+        && !target.scheme().as_str().eq_ignore_ascii_case("https")
+    {
+        return Err(fail(format!(
+            "{place} redirected to {}; ob does not follow a redirect from https to http",
+            text::public_url(target.as_str())
+        )));
+    }
+    if hops.redirects == discovery::MAX_REDIRECTS {
+        return Err(fail(format!(
+            "{} redirected more than {} times",
+            text::public_url(&hops.asked),
+            discovery::MAX_REDIRECTS
+        )));
+    }
+    Ok(target.as_str().to_owned())
+}
+
+fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failure> {
+    if matches!(status, 401 | 403) {
+        return Err(hops.gated(purpose, status));
+    }
+    // R1: a URL other than an origin that answers 404 is not found, like a
+    // missing file.
+    if purpose == Purpose::Document && status == 404 {
+        return Err(Failure::other(
+            purpose,
+            format!("{} does not exist", hops.place()),
+        ));
+    }
+    if !(200..300).contains(&status) {
+        return Err(Failure::other(
+            purpose,
+            format!("{} answered HTTP {status}", hops.place()),
+        ));
+    }
+    Ok(())
+}
+
+async fn body(
+    place: &str,
+    purpose: Purpose,
+    body: &mut impl ResponseBody,
+) -> Result<Vec<u8>, Failure> {
+    let limit = JsonLimits::default().max_bytes;
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = body
+            .read(&mut buffer)
+            .await
+            .map_err(|e| unreadable(place, purpose, &e))?;
+        if n == 0 {
+            return Ok(bytes);
+        }
+        if n > buffer.len() || n > limit - bytes.len() {
+            return Err(too_large(place, purpose, limit));
+        }
+        bytes.extend_from_slice(&buffer[..n]);
+    }
+}
+
+fn too_large(place: &str, purpose: Purpose, limit: usize) -> Failure {
+    Failure::other(
+        purpose,
+        format!("{place} served more than {limit} bytes, the most ob reads from a URL"),
+    )
+}
+
+fn unreadable(place: &str, purpose: Purpose, error: &RequestError) -> Failure {
+    if error.kind == ErrorKind::Timeout {
+        return Failure::timed_out(purpose, place);
+    }
+    Failure::other(purpose, format!("cannot read {place}: {}", error.message))
+}
+
+/// An origin, through the SDK's discovery: it requests the well-known path,
+/// follows redirects by the companion's rules and judges the body.
+async fn origin<B, F>(
+    url: &str,
+    limit: Duration,
+    mut get: impl FnMut(String, &'static str) -> F,
+) -> Result<Served, Failure>
+where
+    B: ResponseBody,
+    F: Future<Output = Result<HttpResponse<B>, RequestError>>,
+{
+    let purpose = Purpose::Document;
+    let options = ClientOptions {
+        allow_http: true,
+        max_document_bytes: JsonLimits::default().max_bytes,
+        timeout: Some(limit),
+    };
+    let fail = |message: String| Failure::other(purpose, message);
+    let endpoint = options.endpoint(url).map_err(|_| {
+        fail(format!(
+            "cannot fetch {}: {FETCHABLE}",
+            without_credentials(url)
+        ))
+    })?;
+    let (mut requests, mut last) = (0usize, endpoint.clone());
+    let result = discovery::discover(
+        url,
+        &options,
+        &CancellationToken::new(),
+        &Clock(Instant::now()),
+        |r| {
+            requests += 1;
+            last.clone_from(&r.url);
+            get(r.url, r.accept)
+        },
+    )
+    .await
+    .map_err(|e| fail(format!("cannot read {url}: {e}")))?;
+    let hops = Hops {
+        asked: endpoint.clone(),
+        last,
+        redirects: requests.saturating_sub(1),
+    };
+    // Before any response, the origin as given is all there is to name.
+    let place = if result.metadata.is_some() {
+        hops.place()
+    } else {
+        text::public_url(url).into_owned()
+    };
+    let validation = match result.outcome {
+        DiscoveryOutcome::Found { document } => document.document().validate(),
+        DiscoveryOutcome::NonConformant { validation }
+        | DiscoveryOutcome::Undetermined { validation } => Ok(validation),
+        DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
+        DiscoveryOutcome::Absent => {
+            return Err(Failure::new(
+                purpose,
+                Reason::NotPublished,
+                format!("no OBI is published at {}", text::public_url(url)),
+            ));
+        }
+        DiscoveryOutcome::Gated => {
+            let status = result.metadata.as_ref().map_or(401, |m| m.status);
+            return Err(hops.gated(purpose, status));
+        }
+        DiscoveryOutcome::HttpStatus => {
+            let status = result.metadata.as_ref().map_or(0, |m| m.status);
+            return Err(fail(format!("{place} answered HTTP {status}")));
+        }
+        DiscoveryOutcome::BodyLimit { limit } => return Err(too_large(&place, purpose, limit)),
+        DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place)),
+        DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
+            // The SDK refused a redirect: say why, as a direct read does.
+            if error.kind == ErrorKind::RedirectPolicy
+                && let Some(m) = &result.metadata
+                && let Some(at) = &m.final_url
+                && let Err(refusal) = follow(&hops, purpose, at, &m.headers)
+            {
+                return Err(refusal);
+            }
+            return Err(if error.kind == ErrorKind::Timeout {
+                Failure::timed_out(purpose, &place)
+            } else {
+                fail(format!("cannot read {place}: {}", error.message))
+            });
+        }
+        _ => return Err(fail(format!("cannot read {place}"))),
+    };
+    let bytes = result
+        .body
+        .ok_or_else(|| fail(format!("cannot read {place}")))?;
+    Ok(Served {
+        bytes,
+        validation,
+        endpoint: Some(endpoint),
+    })
+}
+
+struct Clock(Instant);
+impl discovery::DiscoveryTimer for Clock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+    async fn sleep_until(&self, deadline: Duration) {
+        tokio::time::sleep(deadline.saturating_sub(self.0.elapsed())).await;
+    }
+}
+
+/// One hop on the client: the response before its body is read.
+async fn request(
+    client: &reqwest::Client,
+    url: String,
+    accept: &'static str,
+) -> Result<HttpResponse<Body>, RequestError> {
+    let response = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, accept)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .map_err(transport)?;
+    if response.status().is_success()
+        && response
+            .headers()
+            .get_all(reqwest::header::CONTENT_ENCODING)
+            .iter()
+            .any(|value| {
+                value.to_str().map_or(true, |codings| {
+                    codings.split(',').map(str::trim).any(|coding| {
+                        !coding.is_empty() && !coding.eq_ignore_ascii_case("identity")
+                    })
+                })
+            })
+    {
+        return Err(RequestError::new(
+            ErrorKind::Decode,
+            "the response has a content encoding ob does not decode",
+        ));
+    }
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(k, v)| Header::new(k.as_str(), v.as_bytes()))
+        .collect();
+    Ok(HttpResponse {
+        status: response.status().as_u16(),
+        headers,
+        final_url: Some(url),
+        body: Body {
+            response,
+            chunk: Default::default(),
+        },
+    })
+}
+
+struct Body {
+    response: reqwest::Response,
+    chunk: std::io::Cursor<Vec<u8>>,
+}
+impl ResponseBody for Body {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, RequestError> {
+        use std::io::Read;
+        loop {
+            let count = self
+                .chunk
+                .read(buf)
+                .map_err(|_| RequestError::new(ErrorKind::Other, "the response broke off"))?;
+            if count > 0 {
+                return Ok(count);
+            }
+            let Some(chunk) = self.response.chunk().await.map_err(transport)? else {
+                return Ok(0);
+            };
+            self.chunk = std::io::Cursor::new(chunk.to_vec());
+        }
+    }
+}
+
+/// Why a request failed, from the innermost cause: an OS or TLS reason such
+/// as "Connection refused", never the client's own text, which repeats the
+/// URL with its query.
+fn transport(error: reqwest::Error) -> RequestError {
+    let mut innermost = None;
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        innermost = Some(cause);
+        source = cause.source();
+    }
+    let reason = innermost.map_or_else(
+        || "the request failed".to_owned(),
+        |cause| text::visible(&cause.to_string()).into_owned(),
+    );
+    let kind = if error.is_timeout() {
+        ErrorKind::Timeout
+    } else if error.is_body() || error.is_decode() {
+        ErrorKind::Decode
+    } else {
+        ErrorKind::Network
+    };
+    RequestError::new(kind, reason)
+}
+
+#[cfg(test)]
+#[path = "../tests/support/service_transport.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::{Ready, ready},
+        io::{Cursor, Read},
+    };
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    struct Bytes(Cursor<Vec<u8>>);
+    impl ResponseBody for Bytes {
+        async fn read(&mut self, dst: &mut [u8]) -> Result<usize, RequestError> {
+            Ok(self.0.read(dst).unwrap())
+        }
+    }
+    fn response(status: u16, location: Option<&str>, body: &[u8]) -> HttpResponse<Bytes> {
+        HttpResponse {
+            final_url: None,
+            status,
+            headers: location
+                .map(|l| vec![Header::new("Location", l)])
+                .unwrap_or_default(),
+            body: Bytes(Cursor::new(body.to_vec())),
+        }
+    }
+    fn answered(r: HttpResponse<Bytes>) -> Ready<Result<HttpResponse<Bytes>, RequestError>> {
+        ready(Ok(r))
+    }
+
+    fn fetch(
+        uri: &str,
+        purpose: Purpose,
+        get: impl FnMut(String, &'static str) -> Ready<Result<HttpResponse<Bytes>, RequestError>>,
+    ) -> Result<Fetched, Failure> {
+        runtime().block_on(timed(uri, purpose, DEADLINE, get))
+    }
+
+    #[test]
+    fn get_sends_the_wire_form_follows_redirects_and_returns_the_rfc_3986_base() {
+        let mut sent = vec![];
+        let result = fetch(
+            "https://E.test/a/date.json?x=%2f#date",
+            Purpose::Schema,
+            |target, accept| {
+                assert_eq!(accept, SCHEMA_ACCEPT);
+                sent.push(target);
+                answered(match sent.len() {
+                    1 => response(307, Some("https://other.test/assets/%2E%2E/x/?z=1"), b""),
+                    2 => response(302, Some("current.json#part"), b""),
+                    _ => response(200, None, b"false"),
+                })
+            },
+        )
+        .unwrap();
+        // The client sends the WHATWG serialization (RFC 9110 §4.2.3); the
+        // fragment never travels.
+        assert_eq!(
+            sent,
+            [
+                "https://e.test/a/date.json?x=%2f",
+                "https://other.test/x/?z=1",
+                "https://other.test/x/current.json",
+            ]
+        );
+        assert_eq!(result.bytes, b"false");
+        // The URI that served the body is its base (RFC 3986 §5.1.3), in
+        // its RFC 3986 spelling.
+        assert_eq!(
+            result.uri,
+            "https://other.test/assets/%2E%2E/x/current.json"
+        );
+    }
+
+    #[test]
+    fn http_status_and_redirect_failures_never_copy_response_bodies_or_credentials() {
+        for (status, redirect) in [
+            (401, None),
+            (403, None),
+            (404, None),
+            (500, None),
+            (301, Some("file:///secret")),
+            (302, Some("https://owner:secret@test/x")),
+            (308, None),
+        ] {
+            let mut n = 0;
+            let error = fetch("http://test/r", Purpose::Schema, |_, _| {
+                n += 1;
+                answered(response(status, redirect, b"secret"))
+            })
+            .unwrap_err();
+            assert_eq!(n, 1);
+            assert!(!error.message.contains("secret"));
+            let problem = obi::Problem::from(error);
+            assert_eq!(problem.status.code(), 2);
+            if status == 401 || status == 403 {
+                assert!(problem.message.contains(&status.to_string()));
+                assert_eq!(problem.hints, [SCHEMA_SIGN_IN]);
+            }
+        }
+    }
+
+    // Review (rv-schema) M3: a schema referenced over https is never read
+    // over plain http, as the SDK's discovery always refuses that hop.
+    #[test]
+    fn review_an_https_to_http_redirect_is_refused_before_the_second_request() {
+        let mut n = 0;
+        let error = fetch("https://test/schema.json", Purpose::Schema, |_, _| {
+            n += 1;
+            answered(response(
+                302,
+                Some("http://test/plain.json?private=1"),
+                b"{}",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(n, 1, "the plain-HTTP hop was requested");
+        assert_eq!(
+            error.message,
+            "https://test/schema.json redirected to http://test/plain.json; ob does not follow a redirect from https to http"
+        );
+    }
+
+    // Review (rv-schema) m1: a failed acquisition names the URI it was for;
+    // a bundle can fetch many.
+    #[test]
+    fn review_too_many_redirects_names_the_requested_uri() {
+        let mut n = 0;
+        let error = fetch("http://test/loop.json", Purpose::Schema, |_, _| {
+            n += 1;
+            answered(response(302, Some("/loop.json"), b""))
+        })
+        .unwrap_err();
+        assert_eq!(n, 11, "ob follows the SDK's ten redirects");
+        assert_eq!(
+            error.message,
+            "http://test/loop.json redirected more than 10 times"
+        );
+    }
+
+    /// A body that never ends.
+    struct Stalled;
+    impl ResponseBody for Stalled {
+        async fn read(&mut self, _: &mut [u8]) -> Result<usize, RequestError> {
+            std::future::pending().await
+        }
+    }
+
+    // Review (rv-schema) M2: the deadline covers the body read too, and
+    // after a redirect it says where the read had got to.
+    #[test]
+    fn a_response_whose_body_never_ends_times_out_naming_the_uri() {
+        let mut n = 0;
+        let retrieval = timed(
+            "http://test/slow.json?private=1",
+            Purpose::Schema,
+            Duration::from_millis(20),
+            |_, _| {
+                n += 1;
+                ready(Ok(if n == 1 {
+                    HttpResponse {
+                        final_url: None,
+                        status: 302,
+                        headers: vec![Header::new("Location", "/slower.json?private=2")],
+                        body: Stalled,
+                    }
+                } else {
+                    HttpResponse {
+                        final_url: None,
+                        status: 200,
+                        headers: vec![],
+                        body: Stalled,
+                    }
+                }))
+            },
+        );
+        let error = runtime().block_on(retrieval).unwrap_err();
+        assert!(matches!(error.reason, Reason::TimedOut));
+        assert_eq!(
+            error.message,
+            "http://test/slow.json (after a redirect to http://test/slower.json) timed out"
+        );
+    }
+
+    #[test]
+    fn a_body_past_the_sdk_default_size_stops_before_json_admission() {
+        let big = vec![b' '; JsonLimits::default().max_bytes + 1];
+        let error = fetch("https://test/schema", Purpose::Schema, |_, _| {
+            answered(response(200, None, &big))
+        })
+        .unwrap_err();
+        assert!(
+            error
+                .message
+                .starts_with("https://test/schema served more than")
+        );
+    }
+
+    #[test]
+    fn direct_document_http_statuses_keep_gating_distinct_from_not_found() {
+        let status = |code| {
+            fetch("https://test/doc", Purpose::Document, |_, _| {
+                answered(response(code, None, b""))
+            })
+            .map(|_| ())
+            .map_err(obi::Problem::from)
+        };
+        for code in [401, 403] {
+            let problem = status(code).unwrap_err();
+            assert_eq!(problem.status.code(), 2);
+            assert!(problem.message.contains("asks for sign-in"));
+            assert!(problem.hints[0].contains("standard input"));
+        }
+        let problem = status(404).unwrap_err();
+        assert_eq!(problem.status.code(), 2);
+        assert!(problem.message.contains("does not exist"));
+        assert!(status(200).is_ok());
+    }
+
+    #[test]
+    fn a_document_url_that_answers_404_does_not_exist_and_an_origin_publishes_nothing() {
+        let error = fetch("https://test/doc.json", Purpose::Document, |_, _| {
+            answered(response(404, None, b""))
+        })
+        .unwrap_err();
+        assert_eq!(error.message, "https://test/doc.json does not exist");
+        let error = runtime()
+            .block_on(read_document("https://test", DEADLINE, |url, accept| {
+                assert_eq!(url, "https://test/.well-known/openbindings");
+                assert_eq!(accept, discovery::ACCEPT);
+                answered(response(404, None, b""))
+            }))
+            .err()
+            .unwrap();
+        assert!(matches!(error.reason, Reason::NotPublished));
+        assert_eq!(obi::Problem::from(error).status, Status::No);
+    }
+
+    // One policy for both paths: a refused discovery redirect says why, as
+    // a direct read's does.
+    #[test]
+    fn a_refused_discovery_redirect_says_why() {
+        let error = runtime()
+            .block_on(read_document("https://test", DEADLINE, |_, _| {
+                answered(response(302, Some("http://test/plain"), b""))
+            }))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.message,
+            "https://test/.well-known/openbindings redirected to http://test/plain; ob does not follow a redirect from https to http"
+        );
+    }
+}

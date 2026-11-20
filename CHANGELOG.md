@@ -23,7 +23,8 @@ Go draft. The former Go 0.2 working-draft changelog is preserved on
   and the alias hint, values checked against an operation's schemas, examples
   checked, `-q`, `-F json`, and the draft's exit statuses across several
   documents. `--kinds` reports unsupported kinds per source and binding, and a
-  URL is read only as an origin. Its help page is brought up to the current draft.
+  URL is read as every command reads one (R1): an origin at its well-known
+  path, any other URL as given. Its help page is brought up to the current draft.
 - A Rust `ob` binary with all 73 designed domain commands, help, argument
   parsing, version output, and Bash/Zsh/Fish/PowerShell completion generation.
   Operational commands exit 3 with an explicit unimplemented message and no

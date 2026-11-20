@@ -178,18 +178,14 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 fn load(name: &str) -> Result<Loaded> {
-    let loaded = if fetch::is_url(name) {
-        runtime()?.block_on(fetch::load(name, None))?
-    } else {
-        obi::Reader::default().read(name)?
-    };
+    let loaded = obi::Reader::default().read(name)?;
     admit(name, loaded)
 }
 /// Read a document within what remains of a deadline. A local file or
 /// standard input is read on a worker, so Ctrl-C and the deadline still end
 /// a read that blocks.
 async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result<Loaded> {
-    let loaded = if fetch::is_url(name) {
+    let loaded = if obi::is_url(name) {
         fetch::load(name, timeout).await?
     } else {
         let path = name.to_owned();

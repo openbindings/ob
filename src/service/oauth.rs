@@ -43,12 +43,15 @@ impl Server {
                 "reading OAuth server metadata from {}",
                 url.origin().ascii_serialization()
             )?;
-            let response = client
-                .get(url)
-                .send()
-                .await
-                .map_err(|_| refused("cannot read OAuth server metadata"))?;
-            metadata = response_json(response).await?;
+            metadata = within(&url, async {
+                let response = client
+                    .get(url.clone())
+                    .send()
+                    .await
+                    .map_err(|_| refused("cannot read OAuth server metadata"))?;
+                response_json(response).await
+            })
+            .await?;
         }
         let auth = annotation
             .get("authorizationUrl")
@@ -86,6 +89,17 @@ impl Server {
             scope,
         })
     }
+}
+/// One exchange with the OAuth server, bounded as every read of ob's is.
+async fn within(url: &Url, exchange: impl Future<Output = Result<Value>>) -> Result<Value> {
+    tokio::time::timeout(crate::network::DEADLINE, exchange)
+        .await
+        .unwrap_or_else(|_| {
+            Err(refused(&format!(
+                "{} timed out",
+                text::public_url(url.as_str())
+            )))
+        })
 }
 async fn response_json(mut response: Response) -> Result<Value> {
     if !response.status().is_success() {
@@ -142,19 +156,21 @@ impl Grant {
             ("redirect_uri", &self.redirect),
             ("code_verifier", &self.verifier),
         ];
-        let response = client
-            .post(token.clone())
-            .form(&form)
-            .send()
-            .await
-            .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
-        response_json(response)
-            .await?
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| refused("OAuth server returned no access token"))
+        within(token, async {
+            let response = client
+                .post(token.clone())
+                .form(&form)
+                .send()
+                .await
+                .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
+            response_json(response).await
+        })
+        .await?
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| refused("OAuth server returned no access token"))
     }
 }
 /// How long ob waits for the browser before it asks for the token instead.
@@ -162,7 +178,7 @@ const BROWSER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The access token, or `None` when the browser did not finish in time.
 pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
-    let client = fetch::client().map_err(|_| refused("cannot start the OAuth client"))?;
+    let client = crate::network::client().map_err(|_| refused("cannot start the OAuth client"))?;
     let server = Server::resolve(annotation, &client).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await

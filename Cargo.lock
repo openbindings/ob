@@ -641,7 +641,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-platform-verifier",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -1103,10 +1102,6 @@ dependencies = [
  "dynamic-openapi-client",
  "fluent-uri",
  "getrandom 0.4.3",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
  "ob-openapi-native",
  "openbindings",
  "openbindings-context",
@@ -1145,13 +1140,10 @@ name = "openbindings-http-discovery"
 version = "0.2.0-alpha.1"
 source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
- "bytes",
  "fluent-uri",
  "openbindings",
  "openbindings-internal-cancellation",
- "reqwest",
  "serde",
- "tokio",
  "url",
 ]
 

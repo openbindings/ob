@@ -68,10 +68,7 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
     }
 }
 fn read(reader: &mut obi::Reader, argument: &str) -> Result<obi::Loaded> {
-    if !obi::is_url(argument) {
-        return Ok(reader.read(argument)?);
-    }
-    Ok(crate::document_url::read(argument)?.loaded(argument)?)
+    Ok(reader.read(argument)?)
 }
 
 impl From<crate::error::Error> for Error {

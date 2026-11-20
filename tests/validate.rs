@@ -1115,14 +1115,9 @@ fn a_closed_output_pipe_ends_quietly() {
 #[test]
 fn help_prints_the_drafted_page() {
     let dir = Dir::new();
+    // validate reads any URL as R1 says, so its page carries no notice.
     let help = dir.run(&["validate", "--help"]).stdout;
-    let notice = help
-        .strip_suffix(PAGE)
-        .expect("the drafted page, as written");
-    assert!(
-        notice.starts_with("PREVIEW: A URL is read only as an origin,")
-            && notice.ends_with(".\n\n")
-    );
+    assert_eq!(help, PAGE);
     assert_eq!(dir.run(&["help", "validate"]).stdout, help);
     // -h prints the page's summary cut: usage, first paragraph, options,
     // examples and exit status.
@@ -1138,10 +1133,7 @@ fn help_prints_the_drafted_page() {
         cut.push_str("\n\n");
         cut.push_str(lines[start..end].join("\n").trim_end());
     }
-    assert_eq!(
-        dir.run(&["validate", "-h"]).stdout,
-        format!("{notice}{cut}\n")
-    );
+    assert_eq!(dir.run(&["validate", "-h"]).stdout, format!("{cut}\n"));
     // The frozen surface records the same page.
     let surface: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/surface.json")).unwrap();
@@ -1228,14 +1220,22 @@ fn an_origin_is_read_through_http_discovery() {
         dir.run(&["validate", &absent, "tasks.obi.json", "-q"]).code,
         1
     );
-    // A URL that is not an origin is visibly not read in this build.
+    // R1: any other URL is fetched as given, by validate as by every command.
     let run = dir.run(&["validate", &format!("{found}/tasks.obi.json")]);
-    assert_eq!(run.code, 2);
-    assert!(
-        run.stderr.starts_with(&format!(
-            "error: {found}/tasks.obi.json is not an origin; this build of ob reads a URL only as an origin"
-        )),
-        "{run:?}"
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (
+            0,
+            format!("{found}/tasks.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n").as_str()
+        )
+    );
+    let run = dir.run(&["validate", &format!("{absent}/tasks.obi.json")]);
+    assert_eq!(
+        (run.code, run.stderr),
+        (
+            2,
+            format!("error: {absent}/tasks.obi.json does not exist\n")
+        )
     );
 }
 

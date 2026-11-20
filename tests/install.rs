@@ -1216,14 +1216,19 @@ fn invalid_replacement_options_are_rejected_before_document_acquisition() {
 #[test]
 fn document_url_credentials_are_refused_without_disclosure() {
     let s = Install::new();
-    for url in [
-        "http://user:DO_NOT_ECHO@localhost",
-        "ftp://user:DO_NOT_ECHO@localhost/doc",
+    for (url, expected) in [
+        (
+            "http://user:DO_NOT_ECHO@localhost",
+            "error: cannot fetch http://localhost: ob fetches only http and https URLs without credentials\n",
+        ),
+        (
+            "ftp://user:DO_NOT_ECHO@localhost/doc",
+            "error: a document URL must use http or https\n",
+        ),
     ] {
         let refused = s.call(&["delegate", "add", url, "--job", "invoke"], 2);
         assert!(refused.stdout.is_empty());
-        assert!(!text(&refused.stderr).contains("DO_NOT_ECHO"));
-        assert!(text(&refused.stderr).contains("document URL"));
+        assert_eq!(text(&refused.stderr), expected);
     }
     assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
 }

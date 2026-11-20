@@ -14,22 +14,6 @@ pub(crate) use help::{ROOT_HELP, summary};
 
 use clap::{Arg, ArgAction, Command, ValueHint};
 
-const VALIDATE_NOTICE: &str =
-    "PREVIEW: A URL is read only as an origin,\nlooked up at /.well-known/openbindings.";
-pub(crate) fn notice(path: &str) -> &'static str {
-    if path == "ob validate" {
-        VALIDATE_NOTICE
-    } else {
-        ""
-    }
-}
-pub(crate) fn with_notice(path: &str, text: &str) -> String {
-    if path == "ob validate" {
-        format!("{VALIDATE_NOTICE}\n\n{text}")
-    } else {
-        text.to_owned()
-    }
-}
 const TOPICS: [(&str, &str); 4] = [
     ("obi", include_str!("../install/help/obi.txt")),
     ("documents", include_str!("../install/help/documents.txt")),
@@ -123,21 +107,10 @@ fn page(
     text: &'static str,
     usage: &'static str,
 ) -> Command {
-    let path = usage.split(" [").next().unwrap_or(usage);
-    let notice = if name == "validate" {
-        VALIDATE_NOTICE
-    } else {
-        notice(path)
-    };
-    let help = if notice.is_empty() {
-        text.to_owned()
-    } else {
-        format!("{notice}\n\n{text}")
-    };
     Command::new(name)
         .about(summary)
         .override_usage(usage)
-        .override_help(help)
+        .override_help(text)
 }
 
 fn leaf(

@@ -1369,7 +1369,7 @@ fn fetch_names_a_redirect_target_without_its_query() {
     d.run(&["fetch", "https://test.example/credentials"], "").exact(
         2,
         "",
-        "error: https://test.example/credentials redirects to a URL ob does not follow: one that is not http or https, or that carries credentials\n",
+        "error: https://test.example/credentials redirected to a URL ob does not fetch; ob fetches only http and https URLs without credentials\n",
     );
     assert!(!d.path("copy.json").exists());
 }

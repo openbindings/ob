@@ -1163,10 +1163,25 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
                     .contains("hint: fetch it with a tool that holds the credential")
             );
         }
-        let req = request.join().unwrap();
-        assert!(req.starts_with(&format!("GET {path} HTTP")));
-        assert!(!req.to_lowercase().contains("authorization:"));
+        let req = request.join().unwrap().to_lowercase();
+        assert!(req.starts_with(&format!("get {path} http")));
+        assert!(!req.contains("authorization:"));
+        // One network policy: every read says who it is and what it takes.
+        let agent = format!("user-agent: ob/{}\r\n", env!("CARGO_PKG_VERSION"));
+        assert!(req.contains(&agent), "{req}");
+        assert!(req.contains("accept: application/vnd.openbindings+json, application/json\r\n"));
+        assert!(req.contains("accept-encoding: identity\r\n"));
     }
+    // ob asks for identity encoding and refuses a body coded anyway.
+    let (origin, request) = server(200, MIN, "Content-Encoding: gzip\r\n");
+    d.run(&["show", &format!("{origin}/file"), "-F", "json"], "").expect(
+        2,
+        "",
+        &format!(
+            "error: cannot read {origin}/file: the response has a content encoding ob does not decode\n"
+        ),
+    );
+    request.join().unwrap();
     let foreign = r#" {"openbindings":"0.3.0","a":0,"a":1} "#;
     let (target, t) = server(200, foreign, "");
     let (start, s) = server(302, "", &format!("Location: {target}/next\r\n"));

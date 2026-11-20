@@ -89,7 +89,7 @@ pub(super) fn document_name(name: &str) -> Result<String> {
             "a document from standard input has no context store key",
         ));
     }
-    if fetch::is_url(name) {
+    if obi::is_url(name) {
         return fetch::document_key(name);
     }
     let mut path = PathBuf::new();

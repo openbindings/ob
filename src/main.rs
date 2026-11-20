@@ -1,7 +1,6 @@
 mod command_id;
 mod commands;
 mod compare;
-mod document_url;
 mod documents;
 mod error;
 mod exit;
@@ -16,10 +15,10 @@ use openbindings_cli::kinds;
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;
+mod network;
 mod obi;
 mod output;
 mod parts;
-mod resource_http;
 mod schema;
 mod service;
 #[cfg(test)]
@@ -388,10 +387,5 @@ fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Optio
     } else {
         commands::summary(&path)?
     };
-    let notice = commands::notice(&path);
-    Some(if notice.is_empty() {
-        text.to_owned()
-    } else {
-        format!("{notice}\n\n{}\n", text.trim_end())
-    })
+    Some(text.to_owned())
 }

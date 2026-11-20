@@ -567,25 +567,6 @@ fn one_long_table_cell_does_not_expand_other_rows() {
 }
 
 #[test]
-fn direct_document_http_statuses_keep_gating_distinct_from_not_found() {
-    use crate::{
-        error::Error,
-        resource_http::{Purpose, check_status},
-    };
-    use reqwest::StatusCode;
-    let status = |s| check_status("document", s, Purpose::Document);
-    for code in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
-        assert!(
-            matches!(status(code),Err(Error::Command(s,msg)) if s.code()==2 && msg.contains("asks for sign-in") && msg.contains("standard input"))
-        );
-    }
-    assert!(
-        matches!(status(StatusCode::NOT_FOUND), Err(Error::Command(s,msg)) if s.code()==2 && msg.contains("does not exist"))
-    );
-    assert!(status(StatusCode::OK).is_ok());
-}
-
-#[test]
 fn an_oversize_aggregate_is_an_operational_failure() {
     let mut budget = SnapshotBudget(12);
     budget.charge(10).unwrap_or_else(|p| panic!("{}", p.text()));

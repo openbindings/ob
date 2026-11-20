@@ -4,12 +4,11 @@ mod bundle;
 mod display;
 mod edit;
 mod guard;
-use crate::resource_http as http;
 mod inventory;
 mod rename;
 pub(crate) mod resource;
 
-use crate::{command_id::CommandId, exit::Status, findings, json::quoted, obi, text};
+use crate::{command_id::CommandId, exit::Status, findings, json::quoted, network, obi, text};
 use clap::ArgMatches;
 use obi::Loaded;
 use openbindings::{Conformance, Document, Evidence, JsonMember};
@@ -124,16 +123,12 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
     let path = arg("obi");
     let json = arg("format") == "json";
     let display = matches!(command, Command::Show | Command::List);
-    let loaded = if obi::is_url(path) {
-        if !display {
-            return Err(Error::trouble(
-                "a schema edit takes a file path or - for standard input, not a URL",
-            ));
-        }
-        crate::document_url::read(path)?.loaded(path)?
-    } else {
-        obi::Reader::default().read(path)?
-    };
+    if obi::is_url(path) && !display {
+        return Err(Error::trouble(
+            "a schema edit takes a file path or - for standard input, not a URL",
+        ));
+    }
+    let loaded = obi::Reader::default().read(path)?;
     let doc = readable(&loaded, path)?;
     if display {
         warn_draft(&loaded, path)?;
@@ -151,13 +146,15 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
                 .flatten()
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            let mut http = http::Http::default();
+            let mut network = network::Session::default();
             let progress = io::stderr().is_terminal();
             bundle::plan(doc, path, &uris, |uri| {
                 if progress {
                     writeln!(io::stderr(), "fetching {}", text::public_url(uri))?;
                 }
-                http.fetch(uri, http::Purpose::Schema).map_err(Into::into)
+                network
+                    .get(uri, network::Purpose::Schema)
+                    .map_err(|f| crate::error::Error::from(f).into())
             })?
         }
     };

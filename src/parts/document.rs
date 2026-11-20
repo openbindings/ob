@@ -7,11 +7,8 @@ use std::{
 };
 
 pub(super) fn load(argument: &str, editing: bool) -> Result<Loaded> {
-    if obi::is_url(argument) {
-        if editing {
-            return Err(Error::usage("a document to change must be a path or -"));
-        }
-        return Ok(crate::document_url::read(argument)?.loaded(argument)?);
+    if editing && obi::is_url(argument) {
+        return Err(Error::usage("a document to change must be a path or -"));
     }
     Ok(obi::Reader::default().read(argument)?)
 }

@@ -49,7 +49,7 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
             text::visible(op.key())
         )
     };
-    let hint = if fetch::is_url(doc) {
+    let hint = if obi::is_url(doc) {
         format!(
             "ob fetch {} -o <file>, then ob schema bundle <file> embeds it",
             text::shell(doc)

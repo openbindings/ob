@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     json::{self, Json},
-    resource_http::Fetched,
+    network::Fetched,
     text,
 };
 use openbindings::{Document, Edit, Evidence, JsonKind, JsonRef, JsonValue};
