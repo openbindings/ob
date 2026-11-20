@@ -1298,3 +1298,32 @@ fn remove_refusals_give_the_next_step_and_the_summary_groups_by_part() {
         "removed operation a; cascaded 1 binding: a.s; 2 dependencies: d1, d2\n"
     );
 }
+
+// A refused rename says why: the name grammar, or whose name the new key is.
+#[test]
+fn rename_refusals_state_the_grammar_and_whose_name_it_is() {
+    let w = Work::new();
+    for (new, expected) in [
+        (
+            "add task",
+            "error: \"add task\" is not a valid operation key (OBI-04)\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n",
+        ),
+        (
+            "acme.tasks.createTask",
+            "error: \"acme.tasks.createTask\" is already an alias of createTask (OBI-05)\nhint: to make it the key, remove it from createTask's aliases first, in your editor or with ob patch\n",
+        ),
+        (
+            "acme.tasks.listTasks",
+            "error: \"acme.tasks.listTasks\" is already an alias of listTasks (OBI-05)\n",
+        ),
+        (
+            "listTasks",
+            "error: \"listTasks\" is already an operation's key (OBI-05)\n",
+        ),
+    ] {
+        let out = w.run(&["operation", "rename", "tasks.obi.json", "createTask", new]);
+        status(&out, 3);
+        assert_eq!(stderr(&out), expected);
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}

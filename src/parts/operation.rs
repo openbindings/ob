@@ -119,16 +119,30 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     }
     if !is_valid_name(new) {
         return Err(Error::refused(format!(
-            "{} is not a valid operation key (OBI-04)",
+            "{} is not a valid operation key (OBI-04)\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens",
             json::quoted(new)
         )));
     }
     if let Some(key) = parts.identifying(new).next() {
-        return Err(Error::refused(format!(
-            "{} already identifies {} (OBI-05)",
-            json::quoted(new),
-            text::visible(key)
-        )));
+        let mut message = if key == new {
+            format!(
+                "{} is already an operation's key (OBI-05)",
+                json::quoted(new)
+            )
+        } else {
+            format!(
+                "{} is already an alias of {} (OBI-05)",
+                json::quoted(new),
+                text::visible(key)
+            )
+        };
+        if key == old {
+            message.push_str(&format!(
+                "\nhint: to make it the key, remove it from {}'s aliases first, in your editor or with ob patch",
+                text::visible(old)
+            ));
+        }
+        return Err(Error::refused(message));
     }
     let member = parts
         .root()
