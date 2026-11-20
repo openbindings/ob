@@ -191,6 +191,7 @@ async fn execute(
         opts,
         binding,
         provider,
+        other_entry: Default::default(),
     };
     if opts.bindings.len() > 1 {
         writeln!(
@@ -327,6 +328,8 @@ struct Call<'a> {
     opts: &'a Options<'a>,
     binding: Binding,
     provider: &'a Provider,
+    /// The store holds context for this source, acquired for another entry.
+    other_entry: std::cell::Cell<bool>,
 }
 impl Call<'_> {
     fn request(&self, context: Option<Context>) -> OperationRequest {
@@ -348,10 +351,26 @@ impl Call<'_> {
         if let Some(arg) = self.opts.context {
             return context::supplied(arg).await.map(Some);
         }
-        match self.key()? {
-            Some(k) => read_on_worker(move || store::Store::configured()?.get(&k)).await,
-            None => Ok(None),
+        let Some(k) = self.key()? else {
+            return Ok(None);
+        };
+        match read_on_worker(move || store::Store::configured()?.lookup(&k)).await? {
+            store::Lookup::Found(context) => Ok(Some(context)),
+            store::Lookup::OtherEntry => {
+                self.other_entry.set(true);
+                Ok(None)
+            }
+            store::Lookup::Absent => Ok(None),
         }
+    }
+    /// Why stored context was not used, when the store holds some for the source.
+    fn other_entry_hint(&self, provided: bool) -> Option<String> {
+        let source = text::visible(self.binding.source_key());
+        (!provided && self.other_entry.get()).then(|| {
+            format!(
+                "the context stored for {source} was acquired when {source} had a different kind or data, so this call does not use it"
+            )
+        })
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
         let source = self.binding.source();
@@ -467,6 +486,9 @@ impl Call<'_> {
             "{} {reason} for {source}",
             text::visible(self.binding.key())
         )?;
+        if let Some(hint) = self.other_entry_hint(provided) {
+            writeln!(io::stderr(), "hint: {hint}")?;
+        }
         let action = match self.provider.origin() {
             id if id != "built-in" => format!(
                 "configure context for delegate {} and source {source}",
@@ -526,7 +548,11 @@ impl Call<'_> {
                 )
             }
         };
-        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason).hint(hint);
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason);
+        if self.provider.origin() == "built-in" {
+            err.hints.extend(self.other_entry_hint(provided));
+        }
+        err = err.hint(hint);
         err.data = Some(ch.value().value().clone());
         err
     }

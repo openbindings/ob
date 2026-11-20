@@ -1,4 +1,4 @@
-use super::store::{Key, Store, document_name};
+use super::store::{Key, Lookup, Store, document_name};
 use super::*;
 use openbindings::{Evidence, JsonLimits, JsonRef, JsonValue};
 use openbindings_context::Context;
@@ -122,7 +122,23 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
         }
         CommandId::ContextShow => {
             let key = key(doc, source)?;
-            let value = store.get(&key)?.ok_or_else(missing)?;
+            let value = match store.lookup(&key)? {
+                Lookup::Found(value) => value,
+                Lookup::OtherEntry => {
+                    return Err(Error::usage(format!(
+                        "the context stored for {} {} was acquired when {} had a different kind or data",
+                        text::visible(doc),
+                        text::visible(source),
+                        text::visible(source)
+                    ))
+                    .hint(format!(
+                        "ob context set {} {} - stores it again for the source as it is now",
+                        text::shell(doc),
+                        text::shell(source)
+                    )));
+                }
+                Lookup::Absent => return Err(missing()),
+            };
             let reveal = m.get_flag("reveal");
             if arg(m, "format") == "json" {
                 report_one(

@@ -2,14 +2,14 @@
 //! record must also match before a caller may use the context.
 use super::credentials::Backend;
 use super::*;
-use openbindings::Source;
+use openbindings::{JsonValue, Source};
 use openbindings_context::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::{
     fs::{self, File, OpenOptions},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Deserialize, Serialize)]
@@ -57,9 +57,32 @@ impl Key {
         self.document == record.document
             && self.source == record.source
             && self.kind == record.kind
-            && self.data == record.data
+            && same_data(self.data.as_deref(), record.data.as_deref())
     }
 }
+/// Data is compared as JSON values, as the SDK compares them, so reformatting
+/// a document keeps its context; absent data stays distinct from null.
+fn same_data(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a == b
+                || matches!((JsonValue::parse(a), JsonValue::parse(b)),
+                    (Ok(a), Ok(b)) if a.semantic_eq(&b) == Some(true))
+        }
+        _ => false,
+    }
+}
+/// What the store holds for a document and source.
+pub(crate) enum Lookup {
+    Found(Context),
+    /// A record acquired for an earlier kind or data of the source.
+    OtherEntry,
+    Absent,
+}
+/// The document's key: its URL in one spelling, or its absolute path with
+/// `.` and `..` resolved by name, so each spelling of one document finds the
+/// same record.
 pub(super) fn document_name(name: &str) -> Result<String> {
     if name == "-" {
         return Err(Error::usage(
@@ -67,11 +90,19 @@ pub(super) fn document_name(name: &str) -> Result<String> {
         ));
     }
     if fetch::is_url(name) {
-        fetch::parse_url(name)?;
-        return Ok(name.into());
+        return fetch::document_key(name);
     }
-    std::path::absolute(name)?
-        .into_os_string()
+    let mut path = PathBuf::new();
+    for part in std::path::absolute(name)?.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    path.into_os_string()
         .into_string()
         .map_err(|_| Error::usage("the absolute document path is not UTF-8"))
 }
@@ -209,13 +240,20 @@ impl Store {
         Ok(Some(record))
     }
     pub fn get(&self, key: &Key) -> Result<Option<Context>> {
+        Ok(match self.lookup(key)? {
+            Lookup::Found(context) => Some(context),
+            Lookup::OtherEntry | Lookup::Absent => None,
+        })
+    }
+    pub fn lookup(&self, key: &Key) -> Result<Lookup> {
         let Some(_lock) = self.lock(false)? else {
-            return Ok(None);
+            return Ok(Lookup::Absent);
         };
-        self.read(&record_id(&key.document, &key.source))?
-            .filter(|r| key.matches(r))
-            .map(|r| r.context())
-            .transpose()
+        Ok(match self.read(&record_id(&key.document, &key.source))? {
+            Some(r) if key.matches(&r) => Lookup::Found(r.context()?),
+            Some(_) => Lookup::OtherEntry,
+            None => Lookup::Absent,
+        })
     }
     pub fn set(&self, key: &Key, value: &Context) -> Result<bool> {
         let _lock = self.lock(true)?;

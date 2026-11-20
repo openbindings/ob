@@ -20,6 +20,23 @@ fn authority_and_resource(name: &str) -> (&str, &str) {
     rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()))
 }
 
+/// A bare origin, looked up at /.well-known/openbindings (R1).
+fn is_origin(name: &str) -> bool {
+    matches!(authority_and_resource(name).1, "" | "/")
+}
+
+/// One spelling for each document a URL reads: an origin as its serialization
+/// (lowercase scheme and host, no default port, no trailing slash), and any
+/// other URL as it is requested, without the fragment no request carries.
+pub(super) fn document_key(name: &str) -> Result<String> {
+    let mut url = parse_url(name)?;
+    if is_origin(name) {
+        return Ok(url.origin().ascii_serialization());
+    }
+    url.set_fragment(None);
+    Ok(url.into())
+}
+
 struct Body {
     response: reqwest::Response,
     chunk: std::io::Cursor<Vec<u8>>,
@@ -158,7 +175,7 @@ async fn download<
         max_document_bytes: JsonLimits::default().max_bytes,
         timeout,
     };
-    if !matches!(authority_and_resource(name).1, "" | "/") {
+    if !is_origin(name) {
         return direct(url, out, get).await;
     }
     let endpoint = options

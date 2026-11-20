@@ -1237,3 +1237,80 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
     assert_eq!(one.out, LIST);
     assert!(!one.err.contains("never-echo-this-fixture"));
 }
+
+// The same document and the same source entry find their stored context
+// however the path, URL or the data's whitespace is spelled.
+#[test]
+fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
+    let d = Dir::new();
+    d.store();
+    let parent = d.0.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let dotted = format!("../{parent}/./tasks.obi.json");
+    let r = d.run(&["context", "show", &dotted, "httpApi"], "");
+    assert_eq!(r.code, 0, "same file through ..: {}", r.err);
+    // ob fmt-style whitespace inside the source's data changes no value.
+    let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
+    let reformatted = text.replace(
+        "{ \"origin\": \"https://api.example.com/openapi.json\" }",
+        "{\"origin\":\"https://api.example.com/openapi.json\"}",
+    );
+    assert_ne!(text, reformatted);
+    fs::write(d.path("tasks.obi.json"), reformatted).unwrap();
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
+#[test]
+fn stored_context_for_an_origin_matches_every_spelling_of_it() {
+    let d = Dir::new();
+    d.run(
+        &["context", "set", "https://api.example.com", "httpApi", "-"],
+        r#"{"apiKey":"fixture-key"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    for url in [
+        "https://api.example.com/",
+        "HTTPS://API.Example.COM",
+        "https://api.example.com:443",
+    ] {
+        let r = d.run(&["invoke", url, "listTasks"], "");
+        assert_eq!(r.code, 0, "R1 reads {url} as the same origin: {}", r.err);
+    }
+}
+#[test]
+fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
+    let d = Dir::new();
+    d.store();
+    let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
+    fs::write(
+        d.path("tasks.obi.json"),
+        text.replace(
+            "https://api.example.com/openapi.json",
+            "https://api.example.com/v2/openapi.json",
+        ),
+    )
+    .unwrap();
+    let unused = "hint: the context stored for httpApi was acquired when httpApi had a different kind or data, so this call does not use it\n";
+    d.invoke(&["listTasks"]).exact(
+        3,
+        "",
+        &format!("error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; ob context set tasks.obi.json httpApi - stores it\n"),
+    );
+    let preflight = d.invoke(&["listTasks", "--preflight"]);
+    assert_eq!(preflight.code, 3);
+    assert_eq!(
+        preflight.err,
+        format!(
+            "listTasks.http needs context that is not stored for httpApi\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
+        )
+    );
+    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "").exact(
+        2,
+        "",
+        "error: the context stored for tasks.obi.json httpApi was acquired when httpApi had a different kind or data\nhint: ob context set tasks.obi.json httpApi - stores it again for the source as it is now\n",
+    );
+    d.store();
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
