@@ -1,10 +1,29 @@
 //! Small text conversions for what ob prints: shell quoting for commands it
 //! suggests (spine, R7), visible control characters, character columns.
 use openbindings::{Pointer, SourceLocation};
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Write};
 
 /// An argument quoted for a POSIX shell where it needs it.
 pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
+    if argument.chars().any(needs_escape) {
+        // POSIX dollar-single-quotes keep control bytes out of the command
+        // text, including a trailing newline in the argument.
+        let mut word = String::from("$'");
+        for byte in argument.bytes() {
+            match byte {
+                b'\'' | b'\\' => {
+                    word.push('\\');
+                    word.push(byte as char);
+                }
+                0x20..=0x7e => word.push(byte as char),
+                _ => {
+                    let _ = write!(word, "\\{byte:03o}");
+                }
+            }
+        }
+        word.push('\'');
+        return Cow::Owned(word);
+    }
     let plain = !argument.is_empty()
         && argument
             .bytes()
@@ -27,20 +46,25 @@ pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {
 /// Text from a document, with control characters escaped so one finding stays
 /// one line and nothing reaches the terminal raw.
 pub(crate) fn visible(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(char::is_control) {
+    if !text.chars().any(needs_escape) {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(
-        text.chars()
-            .map(|c| {
-                if c.is_control() {
-                    format!("\\u{:04x}", u32::from(c))
-                } else {
-                    c.to_string()
-                }
-            })
-            .collect(),
-    )
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if needs_escape(c) {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Unicode Bidi_Control, line/paragraph separators, and C0/C1 controls.
+pub(crate) fn needs_escape(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// A pointer in a line of text; the root, the empty pointer, shows as `/`,

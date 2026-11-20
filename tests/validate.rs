@@ -1341,3 +1341,36 @@ fn example_hint_quotes_an_option_like_document_as_a_path() {
     );
     assert_eq!(dir.run(&["validate", "./-record", "--examples"]).code, 1);
 }
+
+#[test]
+fn validate_diagnostics_escape_terminal_controls_and_keep_json_identity() {
+    let dir = Dir::new();
+    let name = "record\t\u{2066}x\u{2069}";
+    let key = "/\u{0085}~";
+    dir.write(
+        name,
+        serde_json::json!({"openbindings":"0.2.0","operations":{}, (key):0}).to_string(),
+    );
+    for args in [
+        vec!["validate", name],
+        vec!["validate", name, "--examples"],
+        vec!["validate", name, "-F", "json"],
+        vec!["validate", name, "-F", "bad\t\u{2066}"],
+        vec!["validate", "--bad\t\u{2069}"],
+    ] {
+        let out = dir.run(&args);
+        assert!(
+            !out.stdout
+                .contains(['\t', '\u{0085}', '\u{2066}', '\u{2069}'])
+        );
+        assert!(
+            !out.stderr
+                .contains(['\t', '\u{0085}', '\u{2066}', '\u{2069}'])
+        );
+    }
+    let out = dir.run(&["validate", name, "-F", "json"]);
+    let report = out.json();
+    let entry = &report["documents"][0];
+    assert_eq!(entry["document"], name);
+    assert_eq!(entry["findings"][0]["location"]["pointer"], "/~1\u{0085}~0");
+}

@@ -66,7 +66,7 @@ impl Output {
         if self.quiet || self.json {
             return Ok(());
         }
-        writeln!(io::stdout(), "{line}")
+        writeln!(io::stdout(), "{}", text::visible(line))
     }
 
     fn note(&self, label: &str, text: &str) -> io::Result<()> {
@@ -77,7 +77,7 @@ impl Output {
     }
 
     fn error(&self, text: &str) -> io::Result<()> {
-        writeln!(io::stderr(), "error: {text}")
+        writeln!(io::stderr(), "error: {}", text::visible(text))
     }
 
     /// A document not checked: its error and hints, and its report entry.

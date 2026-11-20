@@ -36,7 +36,7 @@ impl Json {
             Self::String(value) => text.push_str(&quoted(value)),
             Self::Pointer(pointer) => match pointer.as_str() {
                 Some(value) => text.push_str(&quoted(value)),
-                None => text.push_str(&pointer.to_exact_json()),
+                None => text.push_str(&crate::text::visible(&pointer.to_exact_json())),
             },
             Self::Array(items) if items.iter().all(Self::scalar) => {
                 text.push('[');
@@ -134,7 +134,7 @@ pub(crate) fn quoted(value: &str) -> String {
             '\n' => text.push_str("\\n"),
             '\r' => text.push_str("\\r"),
             '\t' => text.push_str("\\t"),
-            c if c < ' ' || c == '\u{7f}' => text.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c if crate::text::needs_escape(c) => text.push_str(&format!("\\u{:04x}", u32::from(c))),
             c => text.push(c),
         }
     }

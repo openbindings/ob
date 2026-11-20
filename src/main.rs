@@ -146,6 +146,7 @@ fn run() -> io::Result<u8> {
         write!(io::stdout(), "{text}")?;
         return Ok(0);
     }
+    let is_validate = words.first().is_some_and(|word| word == "validate");
     let matches = match command.try_get_matches_from_mut(validate_value_arguments(args)) {
         Ok(matches) => matches,
         Err(error) => {
@@ -158,7 +159,11 @@ fn run() -> io::Result<u8> {
                 2
             };
             if error.use_stderr() {
-                write!(io::stderr(), "{error}")?;
+                if is_validate {
+                    validate_parser_error(&error)?;
+                } else {
+                    write!(io::stderr(), "{error}")?;
+                }
             } else {
                 write!(io::stdout(), "{error}")?;
             }
@@ -223,6 +228,20 @@ fn run() -> io::Result<u8> {
         "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
     )?;
     Ok(3)
+}
+
+/// Preserve the parser's layout while rendering terminal controls visibly.
+fn validate_parser_error(error: &clap::Error) -> io::Result<()> {
+    let mut stderr = io::stderr().lock();
+    let rendered = error.to_string();
+    for line in rendered.split_inclusive('\n') {
+        if let Some(line) = line.strip_suffix('\n') {
+            writeln!(stderr, "{}", text::visible(line))?;
+        } else {
+            write!(stderr, "{}", text::visible(line))?;
+        }
+    }
+    Ok(())
 }
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
