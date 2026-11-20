@@ -961,6 +961,50 @@ fn dry_run_of_many_blank_lines_is_a_valid_bounded_memory_unified_diff() {
     assert!(r.out().contains("\n\\ No newline at end of file\n+{\n"));
 }
 
+/// R5: "Edits change <obi> in place." A document reached through a symbolic
+/// link is changed where it lives, and the link stays a link (rv-docs M1).
+#[cfg(unix)]
+#[test]
+fn patch_writes_through_a_symlinked_document() {
+    let d = Dir::new();
+    fs::create_dir(d.0.path().join("real")).unwrap();
+    d.put("real/doc.json", MIN);
+    std::os::unix::fs::symlink("real/doc.json", d.0.path().join("link.json")).unwrap();
+    d.run(
+        &["patch", "link.json", "-"],
+        r#"[{"op":"add","path":"/name","value":"N"}]"#,
+    )
+    .expect(0, "", "applied 1 change: add /name\n");
+    let link = fs::symlink_metadata(d.0.path().join("link.json")).unwrap();
+    assert!(link.file_type().is_symlink(), "the link was replaced");
+    assert!(d.get("real/doc.json").contains(r#""name""#));
+}
+
+#[cfg(unix)]
+#[test]
+fn fmt_and_init_force_write_through_a_symlinked_document() {
+    let d = Dir::new();
+    d.put("doc.json", MIN);
+    std::os::unix::fs::symlink("doc.json", d.0.path().join("link.json")).unwrap();
+    let linked = || {
+        fs::symlink_metadata(d.0.path().join("link.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    };
+    d.run(&["fmt", "link.json"], "")
+        .expect(0, "", "formatted link.json\n");
+    assert!(linked());
+    assert_eq!(
+        d.get("doc.json"),
+        "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {}\n}\n"
+    );
+    d.run(&["init", "link.json", "--force", "--name", "N"], "")
+        .expect(0, "", "wrote link.json\n");
+    assert!(linked());
+    assert!(d.get("doc.json").contains(r#""name": "N""#));
+}
+
 #[cfg(unix)]
 #[test]
 fn init_creates_with_the_callers_umask() {
