@@ -738,7 +738,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         match event {
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
-                let value = one_line(v.text());
+                let value = text::compact(v.text());
                 if frames {
                     writeln!(out, "{{\"kind\":\"output\",\"value\":{value}}}")
                         .map_err(Error::output)?;

@@ -30,7 +30,7 @@ fn service_driver() {
     }
     let id = command_id::CommandId::from_path(&path).unwrap();
     if let Err(msg) = syntax::validate(id, &matches, &cmd) {
-        eprintln!("ob: {msg}");
+        eprintln!("error: {msg}");
         std::process::exit(2);
     }
     std::process::exit(i32::from(

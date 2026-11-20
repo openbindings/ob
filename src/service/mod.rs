@@ -99,11 +99,12 @@ impl Error {
     fn print(self, frames: bool) -> io::Result<u8> {
         let mut err = io::stderr().lock();
         if !self.message.is_empty() {
-            write!(err, "error: {}", self.message)?;
-            if !self.code.is_empty() {
-                write!(err, " ({})", text::visible(&self.code))?;
-            }
-            writeln!(err)?;
+            let code = if self.code.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", text::visible(&self.code))
+            };
+            crate::output::diagnostic(&mut err, "error", format_args!("{}{code}", self.message))?;
         }
         for detail in self.details {
             writeln!(err, "  {detail}")?;
@@ -226,29 +227,9 @@ fn rules(validation: &DocumentValidation) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
-// JSON has already been admitted by the SDK. Preserve token spelling and order,
-// including exact numbers and UTF-16 escapes, when framing a value on one line.
-fn one_line(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let (mut string, mut escaped) = (false, false);
-    for c in s.chars() {
-        if string || !matches!(c, ' ' | '\r' | '\t' | '\n') {
-            out.push(c);
-        }
-        if escaped {
-            escaped = false;
-        } else if string && c == '\\' {
-            escaped = true;
-        } else if c == '"' {
-            string = !string;
-        }
-    }
-    out
-}
-
 fn carrier(raw: &str) -> std::borrow::Cow<'_, str> {
     if raw.contains(['\n', '\r']) {
-        one_line(raw).into()
+        text::compact(raw).into()
     } else {
         raw.into()
     }

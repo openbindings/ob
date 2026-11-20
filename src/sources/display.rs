@@ -215,7 +215,7 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         )
     )?;
     if let Some(data) = source.get("data") {
-        writeln!(io.out(), "Data       {}", compact(data.text()))?;
+        writeln!(io.out(), "Data       {}", text::compact(data.text()))?;
     }
     let bindings = names(doc, "bindings", "source", key)
         .into_iter()
@@ -228,24 +228,4 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         if bindings.is_empty() { "-" } else { &bindings }
     )?;
     Ok(Status::Done)
-}
-// Remove structural whitespace only. Re-encoding via a host number loses opaque data.
-fn compact(json: &str) -> String {
-    let mut result = String::new();
-    let mut quoted = false;
-    let mut escape = false;
-    for c in json.chars() {
-        if !quoted && c.is_ascii_whitespace() {
-            continue;
-        }
-        result.push(c);
-        if escape {
-            escape = false;
-        } else if quoted && c == '\\' {
-            escape = true;
-        } else if c == '"' {
-            quoted = !quoted;
-        }
-    }
-    result
 }

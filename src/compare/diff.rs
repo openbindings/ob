@@ -389,23 +389,6 @@ pub(super) fn differences(before: &Document, after: &Document) -> Result<Vec<Cha
     }
     Ok(changes)
 }
-/// Remove layout without decoding or respelling any JSON token.
-pub(super) fn compact(text: &str) -> String {
-    let (mut quoted, mut escape) = (false, false);
-    text.chars()
-        .filter(|&ch| {
-            let keep = quoted || !ch.is_ascii_whitespace();
-            if escape {
-                escape = false;
-            } else if quoted && ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                quoted = !quoted;
-            }
-            keep
-        })
-        .collect()
-}
 fn show(changes: &[Change]) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let width = changes
@@ -430,8 +413,8 @@ fn show(changes: &[Change]) -> io::Result<()> {
             writeln!(
                 out,
                 "{pointer:<width$}   {} -> {}",
-                text::visible(&compact(old.text())),
-                text::visible(&compact(new.text()))
+                text::visible(&text::compact(old.text())),
+                text::visible(&text::compact(new.text()))
             )?;
         } else {
             writeln!(out, "{pointer}")?;

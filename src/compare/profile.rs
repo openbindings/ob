@@ -191,7 +191,7 @@ pub(super) fn interface(
     .map_err(|e| {
         Error::Diagnostic(
             Status::NoVerdict,
-            format!("error: cannot compare the documents: {e}"),
+            format!("cannot compare the documents: {e}"),
         )
     })?;
     let mut rows = Vec::<Row>::new();

@@ -166,9 +166,9 @@ fn print(result: Result<Answer>, out: &mut impl Write, err: &mut impl Write) -> 
             Ok(0)
         }
         Err(problem) => {
-            writeln!(err, "error: {}", problem.text())?;
+            crate::output::diagnostic(err, "error", problem.text())?;
             for hint in problem.hints {
-                writeln!(err, "hint: {hint}")?;
+                crate::output::diagnostic(err, "hint", hint)?;
             }
             Ok(problem.status.code())
         }

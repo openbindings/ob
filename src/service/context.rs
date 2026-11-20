@@ -164,7 +164,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                         "  {}   {}",
                         text::visible(&name),
                         if reveal {
-                            one_line(val.text())
+                            text::compact(val.text())
                         } else {
                             "(masked)".into()
                         }
@@ -241,7 +241,7 @@ fn report_one(
             doc,
             source,
             &if reveal {
-                one_line(c.value().value().text())
+                text::compact(c.value().value().text())
             } else {
                 masked(c)
             },

@@ -35,7 +35,7 @@ fn fixture_cli() {
         .find_subcommand(sub)
         .unwrap();
     if let Err(e) = syntax::validate(id, m, command) {
-        eprintln!("ob: {e}");
+        eprintln!("error: {e}");
         std::process::exit(2);
     }
     assert!(sources::handles(id));

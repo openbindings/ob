@@ -26,7 +26,7 @@ impl From<io::Error> for Error {
 }
 impl From<obi::Problem> for Error {
     fn from(problem: obi::Problem) -> Self {
-        let mut message = format!("error: {}", problem.text());
+        let mut message = problem.text();
         for hint in &problem.hints {
             message.push_str(&format!("\nhint: {hint}"));
         }
@@ -34,10 +34,10 @@ impl From<obi::Problem> for Error {
     }
 }
 fn trouble(message: impl std::fmt::Display) -> Error {
-    Error::Diagnostic(Status::Trouble, format!("error: {message}"))
+    Error::Diagnostic(Status::Trouble, message.to_string())
 }
 fn refused(message: impl std::fmt::Display) -> Error {
-    Error::Diagnostic(Status::Refused, format!("error: {message}"))
+    Error::Diagnostic(Status::Refused, message.to_string())
 }
 fn arg<'a>(args: &'a ArgMatches, key: &str) -> &'a str {
     args.get_one::<String>(key).map_or("", String::as_str)
@@ -61,7 +61,7 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
         Err(Error::Io(error)) => Err(error),
         Err(Error::Diagnostic(status, message)) => {
             if !quiet {
-                writeln!(io::stderr().lock(), "{message}")?;
+                crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
             }
             Ok(status.code())
         }
@@ -74,9 +74,7 @@ fn read(reader: &mut obi::Reader, argument: &str) -> Result<obi::Loaded> {
 impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {
-            crate::error::Error::Command(status, message) => {
-                Self::Diagnostic(status, format!("error: {message}"))
-            }
+            crate::error::Error::Command(status, message) => Self::Diagnostic(status, message),
             crate::error::Error::Output(error) => Self::Io(error),
         }
     }

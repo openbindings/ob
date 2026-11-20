@@ -197,7 +197,7 @@ async fn describe(
     let req = match DescribeKindRequest::new(kind) {
         Ok(request) => request,
         Err(_) => {
-            writeln!(err, "error: the kind must be a nonempty exact string")?;
+            crate::output::diagnostic(err, "error", "the kind must be a nonempty exact string")?;
             return Ok(Status::Trouble);
         }
     };
@@ -212,11 +212,14 @@ async fn describe(
                 return Ok(Status::Done);
             }
             Err(_) if provider.origin() != "built-in" => {
-                writeln!(
+                crate::output::diagnostic(
                     err,
-                    "error: could not describe {} through {}",
-                    visible(kind),
-                    origin(provider.origin())
+                    "error",
+                    format_args!(
+                        "could not describe {} through {}",
+                        visible(kind),
+                        origin(provider.origin())
+                    ),
                 )?;
                 return Ok(Status::NoVerdict);
             }
@@ -228,14 +231,18 @@ async fn describe(
         }
     }
     if !registry.unasked().is_empty() {
-        writeln!(
+        crate::output::diagnostic(
             err,
-            "error: could not establish support for {}",
-            visible(kind)
+            "error",
+            format_args!("could not establish support for {}", visible(kind)),
         )?;
         Ok(Status::NoVerdict)
     } else {
-        writeln!(err, "error: nothing supports {}", visible(kind))?;
+        crate::output::diagnostic(
+            err,
+            "error",
+            format_args!("nothing supports {}", visible(kind)),
+        )?;
         Ok(Status::No)
     }
 }

@@ -242,19 +242,15 @@ fn words<'a>(items: impl IntoIterator<Item = &'a str>, empty: &str) -> String {
     }
 }
 
-/// A value on one line in ob's layout: `{ "a": 1 }`, `[1, 2]`, tokens exact.
-fn inline(v: JsonRef<'_>) -> String {
-    single_line(v, true)
-}
-
 /// A compact spelling for a value in a text table.
 fn compact(value: JsonRef<'_>) -> String {
-    single_line(value, false)
+    text::compact(value.text())
 }
 
+/// A value on one line in ob's layout: `{ "a": 1 }`, `[1, 2]`, tokens exact.
 // The SDK admits deeply nested values. Walk their tokens once, without
 // recursing or rebuilding every enclosing string on the way back out.
-fn single_line(v: JsonRef<'_>, spaces: bool) -> String {
+fn inline(v: JsonRef<'_>) -> String {
     let mut output = String::new();
     let mut quoted = false;
     let mut escaped = false;
@@ -275,10 +271,9 @@ fn single_line(v: JsonRef<'_>, spaces: bool) -> String {
         if c.is_ascii_whitespace() {
             continue;
         }
-        if spaces
-            && ((previous == Some('{') && c != '}')
-                || (c == '}' && previous != Some('{'))
-                || matches!(previous, Some(':' | ',')))
+        if (previous == Some('{') && c != '}')
+            || (c == '}' && previous != Some('{'))
+            || matches!(previous, Some(':' | ','))
         {
             output.push(' ');
         }

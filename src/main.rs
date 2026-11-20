@@ -143,10 +143,9 @@ fn run() -> io::Result<u8> {
         .map(|arg| arg.to_string_lossy())
         .collect();
     if let Some((path, hint)) = removed_command(&words) {
-        writeln!(
-            io::stderr(),
-            "error: ob has no {path} command\nhint: {hint}"
-        )?;
+        let mut err = io::stderr().lock();
+        output::diagnostic(&mut err, "error", format_args!("ob has no {path} command"))?;
+        output::diagnostic(&mut err, "hint", hint)?;
         return Ok(2);
     }
     let mut command = commands::root();
@@ -169,9 +168,12 @@ fn run() -> io::Result<u8> {
                 2
             };
             if let Some(path) = format_option_unknown(&command, &words, &error) {
-                writeln!(
-                    io::stderr(),
-                    "error: {path} takes no -F option\nhint: {path} --help lists its options"
+                let mut err = io::stderr().lock();
+                output::diagnostic(&mut err, "error", format_args!("{path} takes no -F option"))?;
+                output::diagnostic(
+                    &mut err,
+                    "hint",
+                    format_args!("{path} --help lists its options"),
                 )?;
             } else if error.use_stderr() {
                 parser_error(&error)?;
@@ -252,9 +254,10 @@ fn run() -> io::Result<u8> {
     if parts::handles(id) {
         return parts::run(id, leaf);
     }
-    writeln!(
-        io::stderr(),
-        "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
+    output::diagnostic(
+        &mut io::stderr().lock(),
+        "error",
+        format_args!("{path} is not implemented in this build; no operation ran"),
     )?;
     Ok(3)
 }
