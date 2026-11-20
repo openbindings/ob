@@ -388,6 +388,11 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
 }
 #[cfg(unix)]
 fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
+    terminal_answering_after(d, 0.0, args, steps)
+}
+/// A person who takes `pause` seconds to answer each prompt.
+#[cfg(unix)]
+fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, &str)]) -> Run {
     let out = Command::new("python3")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/service_terminal.py"))
         .arg(std::env::current_exe().unwrap())
@@ -402,6 +407,7 @@ fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
         )
         .env("OB_CONFIG_DIR", d.path("config"))
         .env("TMPDIR", d.0.path())
+        .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
         .output()
         .unwrap();
     Run::from_output(out)
@@ -767,11 +773,15 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         args.extend(extra);
         d.run(&args, "")
     };
+    // Nothing is sent under a deadline that has already passed.
     for duration in ["0", "-1ms"] {
-        let timed = run(&["--timeout", duration, "--frames"]);
-        assert_eq!(timed.code, 1);
-        assert!(timed.out.contains("ERR_CANCELLED"));
-        assert_eq!(run(&["--timeout", duration, "--preflight"]).code, 4);
+        for extra in ["--frames", "--preflight"] {
+            run(&["--timeout", duration, extra]).exact(
+                2,
+                "",
+                "error: --timeout takes a positive duration, such as 30s\n",
+            );
+        }
     }
     assert_eq!(run(&["--preflight", "--frames"]).code, 2);
     let closed = run(&["--frames", "--input", "@tasks.obi.json", "--input", "2"]);
@@ -1516,4 +1526,20 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
         fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
         d.invoke(&["listTasks"]).exact(0, LIST, "");
     }
+}
+#[cfg(unix)]
+#[test]
+fn the_deadline_stops_while_a_person_answers() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    let r = terminal_answering_after(
+        &d,
+        0.6,
+        &["invoke", "echo", "echo", "--timeout", "300ms"],
+        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    d.echo("wait", "fixture.echo", "");
+    let timed = d.run(&["invoke", "echo", "echo", "--timeout", "20ms"], "");
+    assert_eq!(timed.code, 1);
 }

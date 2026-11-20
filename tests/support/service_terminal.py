@@ -18,6 +18,8 @@ transcript = bytearray()
 cursor = 0
 deadline = time.monotonic() + 10
 steps = json.loads(os.environ["OB_SERVICE_TTY_STEPS"])
+# A person takes this long to answer each prompt.
+pause = float(os.environ.get("OB_SERVICE_TTY_PAUSE", "0"))
 try:
     for end, answer in steps:
         if end == "<paste until EOF>":
@@ -31,8 +33,16 @@ try:
             ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
             if not ready:
                 raise RuntimeError("prompt did not arrive")
-            transcript.extend(os.read(master, 8192))
+            try:
+                data = os.read(master, 8192)
+            except OSError:
+                data = b""
+            if not data:
+                # The CLI ended before asking; fail now rather than spin.
+                raise RuntimeError("terminal closed before the prompt")
+            transcript.extend(data)
         cursor = transcript.index(end.encode(), cursor) + len(end.encode())
+        time.sleep(pause)
         os.write(master, answer.encode() + b"\n")
     while True:
         ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))

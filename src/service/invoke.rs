@@ -13,6 +13,7 @@ use openbindings_invocation::{
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
+    cell::Cell,
     future::Future,
     time::{Duration, Instant},
 };
@@ -86,15 +87,14 @@ pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
     let opts = Options::new(m);
     let duration = m
         .get_one::<String>("timeout")
-        .map(|v| {
-            crate::syntax::duration_nanos(v)
-                .map(|n| Duration::from_nanos(n.max(0) as u64))
-                .map_err(Error::usage)
+        .map(|v| match crate::syntax::duration_nanos(v) {
+            Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
+            Ok(_) => Err(Error::usage(
+                "--timeout takes a positive duration, such as 30s",
+            )),
+            Err(e) => Err(Error::usage(e)),
         })
         .transpose()?;
-    if duration == Some(Duration::ZERO) {
-        return Err(deadline_error(opts.preflight));
-    }
     let control = CancellationToken::new();
     // The deadline and Ctrl-C cover the whole call, reading the document included.
     let deadline = Deadline::new(duration);
@@ -130,7 +130,7 @@ async fn call(
         ..p.into()
     })?;
     references::check(&op, opts.doc)?;
-    execute(opts, op, registry, control).await
+    execute(opts, op, registry, control, deadline).await
 }
 fn deadline_error(preflight: bool) -> Error {
     Error {
@@ -138,21 +138,64 @@ fn deadline_error(preflight: bool) -> Error {
         ..fetch::timed_out()
     }
 }
-/// When the call must have finished, if --timeout gave a deadline.
-struct Deadline(Option<Instant>);
+/// When the call must have finished, if --timeout gave one. The clock
+/// stops while ob waits for a person at the terminal: the deadline is for
+/// the call, not for typing an answer.
+struct Deadline {
+    end: Cell<Option<Instant>>,
+    holds: Cell<usize>,
+    held_since: Cell<Option<Instant>>,
+    changed: tokio::sync::Notify,
+}
 impl Deadline {
     fn new(duration: Option<Duration>) -> Self {
-        Self(duration.map(|d| Instant::now() + d))
+        Self {
+            end: Cell::new(duration.map(|d| Instant::now() + d)),
+            holds: Cell::new(0),
+            held_since: Cell::new(None),
+            changed: tokio::sync::Notify::new(),
+        }
     }
     /// What is left of the deadline, for a network read that takes one.
     fn remaining(&self) -> Option<Duration> {
-        self.0
+        self.end
+            .get()
             .map(|end| end.saturating_duration_since(Instant::now()))
     }
     async fn passed(&self) {
-        match self.0 {
-            Some(end) => tokio::time::sleep_until(end.into()).await,
-            None => std::future::pending().await,
+        loop {
+            let changed = self.changed.notified();
+            match self.end.get() {
+                None => std::future::pending::<()>().await,
+                Some(_) if self.holds.get() > 0 => changed.await,
+                Some(end) => tokio::select! {
+                    _ = tokio::time::sleep_until(end.into()) => return,
+                    _ = changed => {}
+                },
+            }
+        }
+    }
+    /// Stop the clock until the guard is dropped.
+    fn hold(&self) -> Hold<'_> {
+        if self.holds.replace(self.holds.get() + 1) == 0 {
+            self.held_since.set(Some(Instant::now()));
+            self.changed.notify_waiters();
+        }
+        Hold(self)
+    }
+}
+struct Hold<'a>(&'a Deadline);
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let deadline = self.0;
+        deadline.holds.set(deadline.holds.get() - 1);
+        if deadline.holds.get() == 0
+            && let Some(since) = deadline.held_since.take()
+        {
+            deadline
+                .end
+                .set(deadline.end.get().map(|end| end + since.elapsed()));
+            deadline.changed.notify_waiters();
         }
     }
 }
@@ -162,6 +205,7 @@ async fn execute(
     op: Operation,
     registry: &Registry,
     control: &CancellationToken,
+    deadline: &Deadline,
 ) -> Result<u8> {
     let invoker = DefaultOperationInvoker::new(
         registry,
@@ -192,6 +236,7 @@ async fn execute(
         opts,
         binding,
         provider,
+        deadline,
         other_entry: Default::default(),
     };
     if opts.bindings.len() > 1 {
@@ -345,8 +390,9 @@ struct Call<'a> {
     opts: &'a Options<'a>,
     binding: Binding,
     provider: &'a Provider,
+    deadline: &'a Deadline,
     /// The store holds context for this source, acquired for another entry.
-    other_entry: std::cell::Cell<bool>,
+    other_entry: Cell<bool>,
 }
 impl Call<'_> {
     fn request(&self, context: Option<Context>) -> OperationRequest {
@@ -373,6 +419,7 @@ impl Call<'_> {
             return Ok(None);
         }
         if let Some(arg) = self.opts.context {
+            let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
             return context::supplied(arg).await.map(Some);
         }
         let Some(k) = self.key()? else {
@@ -430,7 +477,13 @@ impl Call<'_> {
                         .unwrap_or("this call executes under its kind")
                 )
             )?;
-            if !self.opts.yes && !prompt::confirm("Run this call? [y/N] ", false).await? {
+            let answer = if self.opts.yes {
+                true
+            } else {
+                let _asking = self.deadline.hold();
+                prompt::confirm("Run this call? [y/N] ", false).await?
+            };
+            if !answer {
                 return Err(Error::new(
                     3,
                     "ERR_REFUSED",
@@ -591,6 +644,7 @@ impl Call<'_> {
         if !prompt::interactive() {
             return Err(self.missing(ch, provided));
         }
+        let _asking = self.deadline.hold();
         let reason = text::visible(
             ch.message()
                 .as_str()
@@ -659,7 +713,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    let sent = std::cell::Cell::new(0);
+    let sent = Cell::new(0);
     let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
     let mut done = false;
     let mut outputs = 0;
