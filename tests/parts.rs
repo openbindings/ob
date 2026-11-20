@@ -1,0 +1,954 @@
+//! Output snapshots are the owned console commands in the surface draft
+//! (sessions.md, J3, J4, J13, J15, J16, J23 and J26).
+use openbindings::{Document, JsonValue};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+use tempfile::TempDir;
+
+const SAMPLE: &str = include_str!("fixtures/validate/tasks.obi.json");
+struct Work(TempDir);
+impl Work {
+    fn new() -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+        let dir = tempfile::tempdir_in(root).unwrap();
+        fs::write(dir.path().join("tasks.obi.json"), SAMPLE).unwrap();
+        Self(dir)
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn write(&self, name: &str, data: &str) {
+        fs::write(self.path().join(name), data).unwrap();
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path().join(name)).unwrap()
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.input(args, "")
+    }
+    fn input(&self, args: &[&str], input: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .current_dir(self.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if !input.is_empty() {
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .ok();
+        }
+        child.wait_with_output().unwrap()
+    }
+}
+fn status(output: &Output, code: i32) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+fn stdout(out: &Output) -> &str {
+    std::str::from_utf8(&out.stdout).unwrap()
+}
+fn stderr(out: &Output) -> &str {
+    std::str::from_utf8(&out.stderr).unwrap()
+}
+fn report(out: &Output) -> Value {
+    status(out, 0);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+fn changed(w: &Work, args: &[&str], input: &str) -> Value {
+    report(&w.input(args, input))
+}
+fn session(w: &Work, wanted: &str) {
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/parts-sessions.json")).unwrap();
+    for c in fixtures
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["session"] == wanted)
+    {
+        let command = c["command"].as_str().unwrap();
+        let input = command.split(" | ").next().unwrap();
+        let args: Vec<_> = input
+            .split_whitespace()
+            .map(|word| word.trim_matches('\''))
+            .collect();
+        let out = w.run(&args);
+        status(&out, c["status"].as_i64().unwrap() as i32);
+        let mut expected_err = c["stderr"].as_str().unwrap().to_owned();
+        // A production build of this seat has an empty registry. The test-only
+        // descriptor runs the same J16 command with no warning (binding_cases.rs).
+        if wanted == "J16" && command.starts_with("binding add ") {
+            expected_err.insert_str(
+                0,
+                "warning: no descriptor for example.openapi@1; binding data is unchecked\n",
+            );
+        }
+        assert_eq!(stderr(&out), expected_err, "{command}");
+        if command.contains(" | jq ") {
+            let r = report(&out);
+            let ptrs = |k: &str| {
+                r[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v["pointer"].clone())
+                    .collect::<Vec<_>>()
+            };
+            let display = format!(
+                "{{\"applied\":{},\"renamed\":{},\"updated\":{},\"aliasesAdded\":{}}}\n",
+                r["applied"],
+                r["renamed"],
+                json!(ptrs("updated")),
+                json!(ptrs("aliasesAdded"))
+            );
+            assert_eq!(display, c["stdout"].as_str().unwrap(), "{command}");
+        } else {
+            assert_eq!(stdout(&out), c["stdout"].as_str().unwrap(), "{command}");
+        }
+    }
+}
+
+#[test]
+fn j3_inspect_parts_and_examples() {
+    session(&Work::new(), "J3");
+}
+#[test]
+fn j4_find_identifiers() {
+    session(&Work::new(), "J4");
+}
+#[test]
+fn j23_binding_candidates() {
+    session(&Work::new(), "J23");
+}
+#[test]
+fn j26_dependency_candidate_hint() {
+    session(&Work::new(), "J26");
+}
+#[test]
+fn j15_rename_and_keep_alias() {
+    session(&Work::new(), "J15");
+}
+#[test]
+fn j13_list_the_first_pull() {
+    let w = Work::new();
+    let keys = ["createTask", "listTasks", "completeTask", "deleteTask"];
+    let ops = keys
+        .iter()
+        .map(|k| format!(r#""{k}":{{"input":true,"output":true}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let bs = keys
+        .iter()
+        .map(|k| format!(r#""{k}.httpApi":{{"operation":"{k}","source":"httpApi"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    w.write("tasks-new.obi.json",&format!(r#"{{"openbindings":"0.2.0","operations":{{{ops}}},"bindings":{{{bs}}},"sources":{{"httpApi":{{"kind":"example.openapi@1"}}}}}}"#));
+    session(&w, "J13");
+}
+#[test]
+fn j16_rebind_the_new_target() {
+    let w = Work::new();
+    let d = Document::parse(SAMPLE.replace("~1complete/post", "~1done/post"))
+        .unwrap()
+        .edit(&[
+            openbindings::Edit::set(
+                &["operations", "deleteTask"],
+                JsonValue::parse("{}").unwrap(),
+            ),
+            openbindings::Edit::set(
+                &["operations", "acme.tasks.deleteTask"],
+                JsonValue::parse("{}").unwrap(),
+            ),
+            openbindings::Edit::set(
+                &["bindings", "deleteTask.httpApi"],
+                JsonValue::parse(r#"{"operation":"deleteTask","source":"httpApi"}"#).unwrap(),
+            ),
+        ])
+        .unwrap();
+    fs::write(w.path().join("tasks.obi.json"), d.as_bytes()).unwrap();
+    session(&w, "J16");
+}
+
+#[test]
+fn list_reports_preserve_order_and_optional_values() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"z":{"aliases":[],"deprecated":false},"a":{"input":false}},"sources":{"s":{"kind":"k"}},"bindings":{"b":{"source":"s","operation":"z","idempotent":false,"preference":-1.0,"deprecated":false},"a":{"source":"s","operation":"a"}},"dependencies":{"d":{"operation":"z","kinds":["k","other"]},"e":{"operation":"a"}}}"#;
+    let op = changed(&w, &["operation", "list", "-", "-F", "json"], d);
+    assert_eq!(
+        op["operations"],
+        json!([{"key":"z","aliases":[],"deprecated":false,"inputSchemaStated":false,"outputSchemaStated":false,"bindings":["b"],"dependencies":["d"]},{"key":"a","inputSchemaStated":true,"outputSchemaStated":false,"bindings":["a"],"dependencies":["e"]}])
+    );
+    let b = w.input(&["binding", "list", "-", "-F", "json"], d);
+    assert_eq!(
+        report(&b)["bindings"][1],
+        json!({"key":"a","source":"s","operation":"a","kind":"k"})
+    );
+    assert!(stdout(&b).contains("\"preference\": -1.0"));
+    assert!(stdout(&w.input(&["binding", "list", "-"], d)).contains("DEPRECATED"));
+    let dep = changed(&w, &["dependency", "list", "-", "-F", "json"], d);
+    assert_eq!(
+        dep["dependencies"],
+        json!([{"key":"d","operation":"z","kinds":["k","other"]},{"key":"e","operation":"a"}])
+    );
+    assert!(stdout(&w.input(&["dependency", "show", "-", "e"], d)).contains("Kinds       any"));
+}
+#[test]
+fn show_preserves_tokens_and_relative_indentation() {
+    let w = Work::new();
+    let d = "{\r\n\t\"openbindings\":\"0.2.0\",\r\n\t\"operations\": {\r\n\t\t\"x\": {\r\n\t\t\t\"x-opaque\": [1e500,\"\\u0061\",\"a b\"]\r\n\t\t}\r\n\t}\r\n}\r\n";
+    let out = w.input(&["operation", "show", "-", "x", "-F", "json"], d);
+    status(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "{\r\n\t\"x-opaque\": [1e500,\"\\u0061\",\"a b\"]\r\n}\n"
+    );
+    assert!(stderr(&out).is_empty());
+}
+#[test]
+fn reads_drafts_with_one_warning_and_locates_unreadable_parts() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"first":{},"bad":{"aliases":5},"scalar":null},"bindings":false,"dependencies":{"ok":{"operation":"x"},"bad":{}}}"#;
+    for (cmd, map) in [
+        ("operation", "operations"),
+        ("binding", "bindings"),
+        ("dependency", "dependencies"),
+    ] {
+        let out = w.input(&[cmd, "list", "-", "-F", "json"], d);
+        assert_eq!(stderr(&out).matches("warning:").count(), 1);
+        let r = report(&out);
+        let bad = if cmd == "binding" {
+            &r[map]
+        } else {
+            &r[map][1]
+        };
+        assert_eq!(bad["unreadable"], true);
+        let ptr = bad["location"]["pointer"].as_str().unwrap();
+        assert_eq!(
+            ptr,
+            if cmd == "binding" {
+                "/bindings".to_owned()
+            } else {
+                format!("/{map}/bad")
+            }
+        );
+        let index = bad["location"]["offset"].as_u64().unwrap() as usize;
+        assert_eq!(bad["location"]["column"], index + 1);
+    }
+    let out = w.input(&["operation", "show", "-", "bad"], d);
+    status(&out, 0);
+    assert!(stdout(&out).contains("unreadable at"));
+    let bad = w.input(&["binding","list","-","-F","json"],r#"{"openbindings":"0.2.0","operations":{},"bindings":{"b":{"operation":"x","source":"missing"}}}"#);
+    assert_eq!(
+        report(&bad)["bindings"],
+        json!([{"key":"b","operation":"x","source":"missing"}])
+    );
+}
+#[test]
+fn refuse_unreadable_documents_and_future_versions() {
+    let w = Work::new();
+    for d in [
+        "not JSON",
+        "[]",
+        "{\"a\":1,\"a\":2}",
+        "{\"x\":\"\\ud800\"}",
+        "\u{feff}{}",
+    ] {
+        let out = w.input(&["operation", "list", "-"], d);
+        status(&out, 2);
+        assert!(stdout(&out).is_empty());
+        assert!(stderr(&out).contains("ob validate -"));
+    }
+    let future = w.input(
+        &["dependency", "list", "-"],
+        r#"{"openbindings":"0.3.0","bad":1,"bad":2}"#,
+    );
+    status(&future, 3);
+    assert!(stderr(&future).contains("ERR_UNSUPPORTED_VERSION"));
+}
+#[test]
+fn ambiguous_names_missing_parts_and_alias_refusals() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["x"]},"x":{}}}"#;
+    for args in [
+        vec!["operation", "show", "-", "x"],
+        vec!["binding", "list", "-", "--operation", "x"],
+        vec!["operation", "rename", "-", "x", "y"],
+        vec!["operation", "remove", "-", "x"],
+    ] {
+        let out = w.input(&args, d);
+        status(&out, 3);
+        assert!(stderr(&out).contains("both a and x"));
+    }
+    for (args, word) in [
+        (
+            vec![
+                "operation",
+                "remove",
+                "tasks.obi.json",
+                "acme.tasks.listTasks",
+            ],
+            "an alias of listTasks",
+        ),
+        (
+            vec![
+                "operation",
+                "rename",
+                "tasks.obi.json",
+                "listTasks",
+                "acme.tasks.listTasks",
+            ],
+            "OBI-05",
+        ),
+        (
+            vec![
+                "operation",
+                "rename",
+                "tasks.obi.json",
+                "listTasks",
+                "bad name",
+            ],
+            "OBI-04",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 3);
+        assert!(stderr(&out).contains(word));
+    }
+    for (group, key, hint) in [
+        ("binding", "createTask.htp", "createTask.http"),
+        ("dependency", "assigneNotifier", "assigneeNotifier"),
+    ] {
+        let out = w.run(&[group, "show", "tasks.obi.json", key]);
+        status(&out, 2);
+        assert!(stderr(&out).contains(hint));
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+#[test]
+fn rename_updates_pointer_spellings_but_preserves_resource_identities_and_data() {
+    let w = Work::new();
+    let d = r##"{
+ "openbindings":"0.2.0",
+ "operations":{
+   "old":{"input":{"$anchor":"inputAnchor","$defs":{"hello world":true}},"output":{"$ref":"#/%6fperations/old/input"}},
+   "older":{"input":{"$dynamicRef":"#%2foperations%2fo%6Cd%2finput%2f$defs%2fhello%20world"}},
+   "anchor":{"input":{"$ref":"#inputAnchor"}},
+   "resource":{"input":{"$id":"https://test.invalid/a","$defs":{"operations":{"$defs":{"old":true}}},"$ref":"#/$defs/operations/$defs/old"}},
+   "refId":{"output":{"$ref":"https://test.invalid/a"}},
+   "opaque":{"input":{"enum":[{"$ref":"#/operations/old/input"}]}}
+ },
+ "sources":{"src":{"kind":"test","data":{"$ref":"#/operations/old/input"}}},
+ "bindings":{"old":{"operation":"old","source":"src","data":{"operation":"old"}}},
+ "dependencies":{"point":{"operation":"old"}},
+ "x-old":{"$ref":"#/operations/old/input","number":1e544}
+}
+"##;
+    let out = w.input(
+        &["operation", "rename", "-", "old", "new", "--keep-alias"],
+        d,
+    );
+    status(&out, 0);
+    let next = stdout(&out);
+    assert!(
+        next.contains("\"$dynamicRef\":\"#%2foperations%2fnew%2finput%2f$defs%2fhello%20world\"")
+    );
+    assert!(next.contains(r##""output":{"$ref":"#/%6fperations/new/input"}"##));
+    for intact in [
+        r##""data":{"$ref":"#/operations/old/input"}"##,
+        r##""enum":[{"$ref":"#/operations/old/input"}]"##,
+        r##""$ref":"#inputAnchor""##,
+        r##""$ref":"#/$defs/operations/$defs/old""##,
+        r##""$ref":"https://test.invalid/a""##,
+        "1e544",
+    ] {
+        assert!(next.contains(intact), "{intact}");
+    }
+    assert!(
+        Document::parse(next)
+            .unwrap()
+            .validate()
+            .unwrap()
+            .conformant()
+            .is_some()
+    );
+    let r = changed(
+        &w,
+        &[
+            "operation",
+            "rename",
+            "-",
+            "old",
+            "new",
+            "--dry-run",
+            "--keep-alias",
+            "-F",
+            "json",
+        ],
+        d,
+    );
+    assert_eq!(r["updated"].as_array().unwrap().len(), 4);
+    assert_eq!(r["aliasesAdded"][0]["pointer"], "/operations/new/aliases/0");
+    assert!(
+        r["patch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["path"] == "/operations/new/output/$ref")
+    );
+}
+#[test]
+fn remove_protects_anchors_embedded_ids_and_pointers_even_with_cascade() {
+    let w = Work::new();
+    for (schema, r) in [
+        (r##"{"$anchor":"x"}"##, "#x"),
+        (
+            r#"{"$id":"https://test.invalid/x","$defs":{"part":true}}"#,
+            "https://test.invalid/x#/$defs/part",
+        ),
+        ("true", "#/%6Fperations/a/input"),
+        (
+            r##"{"$id":"https://test.invalid/x"}"##,
+            "https://test.invalid/x#missing",
+        ),
+    ] {
+        let d = format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{schema}}},"other":{{"input":{{"$ref":"{r}"}}}}}}}}"#
+        );
+        w.write("d", &d);
+        let out = w.run(&["operation", "remove", "d", "a", "--cascade"]);
+        status(&out, 3);
+        assert!(stderr(&out).contains("/operations/other/input/$ref"));
+        assert_eq!(w.read("d"), d);
+    }
+}
+#[test]
+fn remove_cascades_only_its_relations_and_leaves_unreferenced_maps() {
+    let w = Work::new();
+    let d = SAMPLE.replace(
+        "\"operation\": \"notifications.send\"",
+        "\"operation\": \"createTask\"",
+    );
+    let out = w.input(&["operation", "remove", "-", "createTask"], &d);
+    status(&out, 3);
+    for k in ["createTask.http", "createTask.mcp", "assigneeNotifier"] {
+        assert!(stderr(&out).contains(k));
+    }
+    let r = changed(
+        &w,
+        &[
+            "operation",
+            "remove",
+            "-",
+            "createTask",
+            "--cascade",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        &d,
+    );
+    assert_eq!(r["removed"], json!(["createTask"]));
+    assert_eq!(r["cascaded"].as_array().unwrap().len(), 3);
+    let next: Value = serde_json::from_slice(
+        &w.input(&["operation", "remove", "-", "createTask", "--cascade"], &d)
+            .stdout,
+    )
+    .unwrap();
+    assert!(next["operations"].get("createTask").is_none());
+    assert_eq!(next["dependencies"], json!({}));
+    assert!(next["sources"]["mcpServer"].is_object() && next["schemas"]["Task"].is_object());
+}
+#[test]
+fn binding_add_accepts_aliases_opaque_values_files_stdin_and_explicit_signals() {
+    let w = Work::new();
+    w.write(
+        "payload",
+        r#"{"n":10000000000000000000000000007,"literal":"\\u0061"}"#,
+    );
+    let args = [
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "new",
+        "--source",
+        "mcpServer",
+        "--operation",
+        "acme.tasks.listTasks",
+        "--data",
+        "@payload",
+        "--preference",
+        "-7",
+        "--idempotent=false",
+        "--deprecated",
+        "--description",
+        "-",
+        "-F",
+        "json",
+    ];
+    let out = w.run(&args);
+    let r = report(&out);
+    assert_eq!(r["added"], json!(["new"]));
+    assert_eq!(r["applied"], true);
+    assert!(stdout(&out).contains("10000000000000000000000000007"));
+    assert!(stderr(&out).contains("unchecked"));
+    let b = w.run(&["binding", "show", "tasks.obi.json", "new", "-F", "json"]);
+    assert!(stdout(&b).contains("\"operation\": \"listTasks\""));
+    let exact = JsonValue::parse(&b.stdout).unwrap();
+    for (k, v) in [
+        ("preference", "-7"),
+        ("idempotent", "false"),
+        ("deprecated", "true"),
+        ("description", "\"-\""),
+    ] {
+        assert_eq!(exact.get(k).unwrap().text(), v);
+    }
+    let before = w.read("tasks.obi.json");
+    let no = report(&w.run(&args));
+    assert_eq!(no["change"], "no-change");
+    assert_eq!(no["patch"], json!([]));
+    assert_eq!(before, w.read("tasks.obi.json"));
+    let out = w.input(
+        &[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "new",
+            "--source",
+            "mcpServer",
+            "--operation",
+            "listTasks",
+            "--data",
+            "-",
+        ],
+        "null",
+    );
+    status(&out, 3);
+    assert_eq!(w.read("tasks.obi.json"), before);
+    let out = w.input(
+        &[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "null",
+            "--source",
+            "mcpServer",
+            "--operation",
+            "listTasks",
+            "--data",
+            "-",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        "null",
+    );
+    assert_eq!(
+        report(&out)["patch"][0]["value"],
+        json!({"source":"mcpServer","operation":"listTasks","data":null})
+    );
+}
+#[test]
+fn binding_add_creates_absent_bindings_and_checks_new_rule_violations() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"x":{}},"sources":{"s":{"kind":"t"}}}"#;
+    let mut args = vec![
+        "binding",
+        "add",
+        "-",
+        "key",
+        "--operation",
+        "x",
+        "--source",
+        "s",
+        "--data",
+        "true",
+        "--dry-run",
+        "-F",
+        "json",
+    ];
+    let r = changed(&w, &args, d);
+    assert_eq!(
+        r["patch"][0],
+        json!({"op":"add","path":"/bindings","value":{"key":{"operation":"x","source":"s","data":true}}})
+    );
+    args[3] = "invalid key";
+    let out = w.input(&args, d);
+    status(&out, 3);
+    assert!(stderr(&out).contains("OBI-04"));
+    assert!(stdout(&out).is_empty());
+    let draft = d.replace(
+        "\"sources\":{\"s\"",
+        "\"dependencies\":{\"bad key\":{\"operation\":\"x\"}},\"sources\":{\"s\"",
+    );
+    let out = w.input(&args, &draft);
+    status(&out, 0);
+    assert!(stderr(&out).contains("warning: <stdin>:"));
+    assert!(stderr(&out).contains("/bindings/invalid key"));
+}
+#[test]
+fn data_errors_do_not_disclose_values_or_change_document() {
+    let w = Work::new();
+    let base = [
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "b",
+        "--operation",
+        "listTasks",
+        "--source",
+        "mcpServer",
+    ];
+    for (extra, body) in [
+        (vec![], ""),
+        (vec!["--data", "@absent"], ""),
+        (vec!["--data", "-"], "1 2"),
+        (vec!["--data", "-"], "{\"token\":sensitive-secret}"),
+    ] {
+        let args = base.iter().copied().chain(extra).collect::<Vec<_>>();
+        let out = w.input(&args, body);
+        status(&out, 2);
+        assert!(!stderr(&out).contains("sensitive-secret"));
+        assert!(stdout(&out).is_empty());
+    }
+    for (i, name) in [(5, "unk"), (7, "unk")] {
+        let mut args = base;
+        args[i] = name;
+        status(&w.run(&args), 2);
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+#[test]
+fn no_change_filters_original_bytes_and_obeys_stdout_ownership() {
+    let w = Work::new();
+    let d = format!(" \n{SAMPLE}\t");
+    let out = w.input(
+        &[
+            "operation",
+            "rename",
+            "-",
+            "createTask",
+            "createTask",
+            "--keep-alias",
+        ],
+        &d,
+    );
+    status(&out, 0);
+    assert_eq!(stdout(&out), d);
+    assert_eq!(stderr(&out), "no change\n");
+    for args in [
+        vec!["operation", "rename", "-", "x", "y", "-F", "json"],
+        vec!["operation", "remove", "-", "x", "-F", "json"],
+        vec![
+            "binding",
+            "add",
+            "-",
+            "b",
+            "--operation",
+            "x",
+            "--source",
+            "s",
+            "--data",
+            "-",
+        ],
+        vec!["operation", "remove", "https://example.invalid/x", "x"],
+    ] {
+        status(&w.run(&args), 2);
+    }
+    let out = w.run(&["operation", "list", "absent"]);
+    status(&out, 2);
+    assert!(stderr(&out).contains("no such file"));
+}
+#[test]
+#[cfg(unix)]
+fn rename_preserves_file_permissions_and_is_atomic_for_existing_readers() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = Work::new();
+    let file = w.path().join("tasks.obi.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let mut old = fs::File::open(&file).unwrap();
+    status(
+        &w.run(&["operation", "rename", "tasks.obi.json", "listTasks", "find"]),
+        0,
+    );
+    let mut bytes = String::new();
+    old.read_to_string(&mut bytes).unwrap();
+    assert_eq!(bytes, SAMPLE);
+    assert_eq!(
+        fs::metadata(file).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert!(w.read("tasks.obi.json").contains("\"find\""));
+}
+#[test]
+fn copyable_hints_quote_document_paths_and_keys() {
+    let w = Work::new();
+    w.write("my task's.json", SAMPLE);
+    let out = w.run(&["dependency", "show", "my task's.json", "assigneeNotifier"]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat <candidate> 'my task'\\''s.json' --dependency assigneeNotifier\n"
+    );
+}
+#[test]
+#[ignore = "requires permission to bind a loopback HTTP listener"]
+fn direct_document_url_origin_and_http_errors() {
+    use std::{net::TcpListener, thread};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for _ in 0..5 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let len = socket.read(&mut buf).unwrap();
+            let request = std::str::from_utf8(&buf[..len]).unwrap();
+            let (code, body) = if request.starts_with("GET /tasks?x=1 ") {
+                ("200 OK", SAMPLE)
+            } else if request.starts_with("GET /gate ") {
+                ("401 Unauthorized", "")
+            } else if request.starts_with("GET /redirect ") {
+                socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /tasks?x=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                continue;
+            } else {
+                ("404 Not Found", "")
+            };
+            write!(
+                socket,
+                "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let w = Work::new();
+    status(
+        &w.run(&["operation", "list", &format!("{origin}/redirect")]),
+        0,
+    );
+    status(&w.run(&["operation", "list", &origin]), 1);
+    status(
+        &w.run(&["binding", "list", &format!("{origin}/missing")]),
+        2,
+    );
+    let gated = w.run(&["dependency", "list", &format!("{origin}/gate")]);
+    status(&gated, 2);
+    assert!(stderr(&gated).contains("sign in"));
+    server.join().unwrap();
+}
+
+#[test]
+fn published_schemas_accept_the_actual_reports_and_reject_missing_members() {
+    use openbindings::{ExternalSchema, ExternalSchemas, ValueOutcome};
+    use openbindings_json_schema_evaluator::DefaultEvaluator;
+    let w = Work::new();
+    let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/reports/v1");
+    let base = "https://test.invalid/reports/";
+    let resources = ExternalSchemas::new(fs::read_dir(schemas).unwrap().map(|e| {
+        let p = e.unwrap().path();
+        ExternalSchema {
+            uri: format!("{base}{}", p.file_name().unwrap().to_str().unwrap()),
+            document: JsonValue::parse(fs::read(p).unwrap()).unwrap(),
+        }
+    }))
+    .unwrap();
+    for (schema, cmd) in [
+        (
+            "operations-list",
+            vec!["operation", "list", "tasks.obi.json"],
+        ),
+        ("bindings-list", vec!["binding", "list", "tasks.obi.json"]),
+        (
+            "dependencies-list",
+            vec!["dependency", "list", "tasks.obi.json"],
+        ),
+        (
+            "binding-add",
+            vec![
+                "binding",
+                "add",
+                "tasks.obi.json",
+                "new",
+                "--operation",
+                "createTask",
+                "--source",
+                "httpApi",
+                "--data",
+                "null",
+                "--dry-run",
+            ],
+        ),
+        (
+            "operation-rename",
+            vec![
+                "operation",
+                "rename",
+                "tasks.obi.json",
+                "createTask",
+                "x",
+                "--dry-run",
+                "--keep-alias",
+            ],
+        ),
+        (
+            "operation-remove",
+            vec![
+                "operation",
+                "remove",
+                "tasks.obi.json",
+                "createTask",
+                "--dry-run",
+                "--cascade",
+            ],
+        ),
+    ] {
+        let args: Vec<_> = cmd.into_iter().chain(["-F", "json"]).collect();
+        let validator = resources
+            .prepare(
+                &format!("{base}{schema}.schema.json"),
+                &DefaultEvaluator::new(),
+            )
+            .unwrap();
+        let out = w.run(&args);
+        status(&out, 0);
+        let val = JsonValue::parse(&out.stdout).unwrap();
+        assert!(
+            matches!(validator.evaluate(&val), ValueOutcome::Satisfies),
+            "{schema}"
+        );
+        let bad = Document::from_json(val).remove("/formatVersion").unwrap();
+        assert!(
+            matches!(validator.evaluate(bad.value()), ValueOutcome::Fails { .. }),
+            "{schema}"
+        );
+    }
+}
+
+#[test]
+fn binding_add_lays_out_data_as_ob_does_and_reports_the_value_on_one_line() {
+    let w = Work::new();
+    let long = "a".repeat(60);
+    let data =
+        format!(r#"{{"target":"z","adapt":{{"input":"{long}","list":[1,2.50,{{"a":[]}}]}}}}"#);
+    let args = [
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "k",
+        "--operation",
+        "createTask",
+        "--source",
+        "httpApi",
+        "--data",
+        &data,
+        "--idempotent",
+    ];
+    let mut dry = args.to_vec();
+    dry.extend(["--dry-run", "-F", "json"]);
+    let out = w.run(&dry);
+    status(&out, 0);
+    // The document's indentation stays out of the report: one line, tokens exact.
+    let value = format!(
+        r#"      "value": {{ "operation": "createTask", "source": "httpApi", "data": {{ "target": "z", "adapt": {{ "input": "{long}", "list": [1, 2.50, {{ "a": [] }}] }} }}, "idempotent": true }}"#
+    );
+    assert!(
+        stdout(&out).contains(&format!("{value}\n")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+    status(&w.run(&args), 0);
+    let written = format!(
+        r#"    "k": {{
+      "operation": "createTask",
+      "source": "httpApi",
+      "data": {{
+        "target": "z",
+        "adapt": {{
+          "input": "{long}",
+          "list": [1, 2.50, {{ "a": [] }}]
+        }}
+      }},
+      "idempotent": true
+    }}
+  }},"#
+    );
+    let after = w.read("tasks.obi.json");
+    assert!(after.contains(&written), "{after}");
+    // Short data stays on one line, in the samples' style.
+    status(
+        &w.run(&[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "s",
+            "--operation",
+            "createTask",
+            "--source",
+            "httpApi",
+            "--data",
+            r##"{"target":"#/paths/~1tasks/post"}"##,
+        ]),
+        0,
+    );
+    assert!(
+        w.read("tasks.obi.json")
+            .contains("      \"data\": { \"target\": \"#/paths/~1tasks/post\" }\n    }\n  },")
+    );
+}
+
+#[test]
+fn binding_add_without_a_descriptor_needs_data_and_prompts_for_nothing() {
+    let w = Work::new();
+    let out = w.run(&[
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "k",
+        "--operation",
+        "createTask",
+        "--source",
+        "httpApi",
+    ]);
+    status(&out, 2);
+    assert_eq!(
+        stderr(&out),
+        "error: no descriptor for example.openapi@1 gives its binding-data schema to prompt \
+         from; give --data to record the data unchecked, or write the binding in your editor \
+         and run ob validate\n"
+    );
+    assert!(stdout(&out).is_empty());
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+#[test]
+fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"a":{"description":"First.\n\nSecond \u001b[31mred\r\nthird.","examples":{"e":{"description":"x\ny","input":1}}}},"dependencies":{"d":{"operation":"a","description":"One\nTwo"}}}"#;
+    let out = w.input(&["operation", "show", "-", "a"], d);
+    status(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "a\nFirst.\n\nSecond \\u001b[31mred\nthird.\n\nAliases           none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
+    );
+    let out = w.input(&["dependency", "show", "-", "d"], d);
+    status(&out, 0);
+    assert!(
+        stdout(&out).starts_with("d\nOne\nTwo\n\n"),
+        "{}",
+        stdout(&out)
+    );
+}

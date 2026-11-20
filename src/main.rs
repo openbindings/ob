@@ -3,7 +3,9 @@ mod commands;
 mod exit;
 mod findings;
 mod json;
+mod kinds;
 mod obi;
+mod parts;
 mod syntax;
 mod text;
 mod validate;
@@ -203,6 +205,9 @@ fn run() -> io::Result<u8> {
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
+    if parts::handles(id) {
+        return parts::run(id, leaf);
+    }
     writeln!(
         io::stderr(),
         "ob: '{path}' is not implemented in this Rust command-surface build; no operation ran."
@@ -251,5 +256,9 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
-    Some(format!("{}\n\n{text}", commands::notice(&path)))
+    Some(if parts::command_path(&path) {
+        text.to_owned()
+    } else {
+        format!("{}\n\n{text}", commands::notice(&path))
+    })
 }

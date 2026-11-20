@@ -327,6 +327,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "errno"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fancy-regex"
 version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -336,6 +346,12 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
 ]
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "find-msvc-tools"
@@ -826,6 +842,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -984,10 +1006,24 @@ dependencies = [
  "clap_complete",
  "openbindings",
  "openbindings-http-discovery",
+ "openbindings-invocation",
  "openbindings-json-schema-evaluator",
+ "openbindings-kind-description",
+ "openbindings-source-pull",
+ "percent-encoding",
  "reqwest",
  "serde_json",
+ "similar",
+ "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "openbindings-context"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
 ]
 
 [[package]]
@@ -1039,6 +1075,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "openbindings-invocation"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "futures-core",
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openbindings-json-schema-evaluator"
 version = "0.2.0-alpha.1"
 source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
@@ -1052,6 +1101,27 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "openbindings-kind-description"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+]
+
+[[package]]
+name = "openbindings-source-pull"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
+dependencies = [
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+ "openbindings-internal-json",
 ]
 
 [[package]]
@@ -1369,6 +1439,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1568,6 +1651,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "similar"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e24979f63a11545f5f2c60141afe249d4f19f84581ea2138065e400941d83d3"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1668,6 +1757,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

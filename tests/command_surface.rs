@@ -49,7 +49,9 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
+        if args != ["operation"] {
+            assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
+        }
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
     }
     // -h is the summary cut; --help is the whole page.
@@ -106,7 +108,18 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 1] = ["ob validate"];
+const IMPLEMENTED: [&str; 10] = [
+    "ob validate",
+    "ob operation list",
+    "ob operation show",
+    "ob operation rename",
+    "ob operation remove",
+    "ob binding list",
+    "ob binding show",
+    "ob binding add",
+    "ob dependency list",
+    "ob dependency show",
+];
 
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
@@ -213,18 +226,6 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
             "k",
             "--kind",
             "example@1",
-            "--description",
-            "-",
-        ],
-        vec![
-            "binding",
-            "add",
-            "-",
-            "b",
-            "--operation",
-            "op",
-            "--source",
-            "s",
             "--description",
             "-",
         ],

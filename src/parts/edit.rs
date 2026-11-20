@@ -1,0 +1,418 @@
+use super::*;
+use crate::{
+    findings,
+    json::quoted,
+    obi::Loaded,
+    values::{Outcome, Side},
+};
+use openbindings::{ConformantDocument, Document, Evidence, JsonValue};
+use std::{collections::HashSet, fs, ops::Range, path::Path};
+use tempfile::NamedTempFile;
+
+pub(super) struct Change {
+    pub doc: Document,
+    pub summary: String,
+    pub patch: Vec<Json>,
+    pub fields: Vec<(&'static str, Json)>,
+    pub renamed: Option<(String, String)>,
+}
+
+impl Change {
+    pub fn new(doc: &Document) -> Self {
+        Self {
+            doc: doc.clone(),
+            summary: "no change".into(),
+            patch: vec![],
+            fields: vec![],
+            renamed: None,
+        }
+    }
+    pub fn record(&mut self, op: &str, target: &str, value: Option<Json>) {
+        let mut f = vec![("op", Json::string(op)), ("path", Json::string(target))];
+        if let Some(v) = value {
+            f.push(("value", v));
+        }
+        self.patch.push(Json::Object(f));
+    }
+}
+
+/// Name-token edits and layout-sensitive insertions have no equivalent SDK edit.
+/// All offsets refer to the same SDK revision; SDK admission checks the result.
+struct Splice {
+    range: Range<usize>,
+    text: String,
+}
+impl Splice {
+    pub fn replace(v: JsonRef<'_>, text: String) -> Self {
+        let at = v.location().byte_offset;
+        Self {
+            range: at..at + v.text().len(),
+            text,
+        }
+    }
+
+    pub fn append(parent: JsonRef<'_>, name: Option<&str>, value: &str) -> Result<Self> {
+        let original = parent.text();
+        let base = parent.location().byte_offset;
+        let multiline = original.contains('\n');
+        let (first, last) = if let Some(mut m) = parent.members() {
+            let first = m.next();
+            (first.map(|x| x.name), m.last().or(first).map(|x| x.value))
+        } else if let Some(mut items) = parent.elements() {
+            let first = items.next();
+            (first, items.last().or(first))
+        } else {
+            return Err(Error::refused("the destination is not an object or array"));
+        };
+        let at = last.map_or(base + 1, |x| x.location().byte_offset + x.text().len());
+        let separator = if multiline {
+            let newline = if original.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let indent = first
+                .map(|x| indent_before(original, x.location().byte_offset - base))
+                .unwrap_or_else(|| format!("{}  ", indent_before(original, original.len() - 1)));
+            format!("{newline}{indent}")
+        } else if original == "{}" || original == "[]" {
+            "".into()
+        } else if original.as_bytes().get(1) == Some(&b' ')
+            || original.contains(", ")
+            || name.is_none()
+        {
+            " ".into()
+        } else {
+            "".into()
+        };
+        let comma = if last.is_some() { "," } else { "" };
+        let member = name
+            .map(|n| {
+                format!(
+                    "{}:{}",
+                    quoted(n),
+                    if separator.is_empty() { "" } else { " " }
+                )
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            range: at..at,
+            text: format!("{comma}{separator}{member}{value}"),
+        })
+    }
+}
+fn indent_before(source: &str, offset: usize) -> String {
+    source[..offset]
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .collect()
+}
+
+pub(super) struct ByteEdits<'a> {
+    doc: &'a Document,
+    edits: Vec<Splice>,
+    inserted_bytes: usize,
+}
+
+impl<'a> ByteEdits<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            edits: Vec::new(),
+            inserted_bytes: 0,
+        }
+    }
+
+    pub fn replace(&mut self, v: JsonRef<'_>, raw: String) -> Result<()> {
+        self.add(Splice::replace(v, raw))
+    }
+    pub fn append(&mut self, parent: JsonRef<'_>, name: Option<&str>, raw: &str) -> Result<()> {
+        self.add(Splice::append(parent, name, raw)?)
+    }
+    fn add(&mut self, splice: Splice) -> Result<()> {
+        // Non-overlapping replacement texts all survive in the final document.
+        // Stop while planning if those texts alone cannot fit SDK admission.
+        self.inserted_bytes = self.inserted_bytes.saturating_add(splice.text.len());
+        if self.inserted_bytes > self.doc.limits().max_bytes {
+            return Err(Error::refused("the edited document exceeds the byte limit"));
+        }
+        self.edits.push(splice);
+        Ok(())
+    }
+
+    pub fn apply(self) -> Result<Document> {
+        let Self { doc, mut edits, .. } = self;
+        edits.sort_by_key(|s| (s.range.start, s.range.end));
+        let old = doc.as_bytes();
+        let mut bytes = Vec::new();
+        let mut previous = 0;
+        for s in edits {
+            if s.range.start < previous {
+                return Err(Error::refused("the requested edits overlap"));
+            }
+            bytes.extend_from_slice(&old[previous..s.range.start]);
+            bytes.extend_from_slice(s.text.as_bytes());
+            previous = s.range.end;
+            if bytes.len() > doc.limits().max_bytes {
+                return Err(Error::refused("the edited document exceeds the byte limit"));
+            }
+        }
+        bytes.extend_from_slice(&old[previous..]);
+        Document::parse_owned_with_limits(bytes, doc.limits())
+            .map_err(|e| Error::refused(format!("cannot admit the edited document: {e}")))
+    }
+}
+
+/// A patch value for a report: every token spelled as written, on one line in
+/// the report's own style, since the document's indentation would not fit it.
+pub(super) fn exact(raw: &str) -> Result<Json> {
+    let invalid = |e| Error::usage(format!("invalid JSON value: {e}"));
+    let value = JsonValue::parse(raw).map_err(invalid)?;
+    Ok(Json::Exact(
+        JsonValue::parse(inline(value.view())).map_err(invalid)?,
+    ))
+}
+
+pub(super) fn finish(parts: &Parts<'_>, m: &ArgMatches, change: Change) -> Result<()> {
+    finish_to(
+        parts,
+        m,
+        change,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    )
+}
+
+pub(super) fn finish_to(
+    parts: &Parts<'_>,
+    m: &ArgMatches,
+    change: Change,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<()> {
+    let dry = m.get_flag("dry-run");
+    let changed = !change.patch.is_empty();
+    if changed {
+        guard(parts, &change, err)?;
+    }
+    let new = change.doc.as_bytes();
+    if !dry && parts.argument != "-" && changed {
+        replace_file(parts.argument, &parts.loaded.text, new)?;
+    }
+    if arg(m, "format") == "json" {
+        let mut f = vec![
+            ("formatVersion", Json::Number(1)),
+            ("document", Json::string(&parts.loaded.name)),
+            (
+                "change",
+                Json::string(if changed { "changed" } else { "no-change" }),
+            ),
+            ("applied", Json::Bool(!dry)),
+            ("patch", Json::Array(change.patch)),
+        ];
+        f.extend(change.fields);
+        json::write(out, &Json::Object(f))?;
+    } else if dry && changed {
+        let old = std::str::from_utf8(&parts.loaded.text)
+            .map_err(|_| Error::usage("document is not UTF-8"))?;
+        let next =
+            std::str::from_utf8(new).map_err(|_| Error::refused("edited document is not UTF-8"))?;
+        let diff = similar::TextDiff::from_lines(old, next);
+        write!(
+            out,
+            "{}",
+            diff.unified_diff()
+                .header(&parts.loaded.name, &parts.loaded.name)
+        )?;
+    } else if !dry && parts.argument == "-" {
+        out.write_all(new)?;
+    }
+    if !dry || !changed {
+        writeln!(err, "{}", change.summary)?;
+    }
+    Ok(())
+}
+
+fn replace_file(argument: &str, old: &[u8], new: &[u8]) -> Result<()> {
+    let target = fs::canonicalize(Path::new(argument))?;
+    let file = fs::File::open(&target)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::usage(
+            "a document changed in place must be a regular file",
+        ));
+    }
+    // Writers on the original inode serialize the comparison and replacement.
+    file.lock()?;
+    let current = fs::File::open(&target)?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    current.take(old.len() as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes != old {
+        return Err(Error::refused(
+            "the document changed since it was read; retry the edit",
+        ));
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| Error::usage("document has no parent directory"))?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(new)?;
+    temp.as_file()
+        .set_permissions(file.metadata()?.permissions())?;
+    temp.as_file().sync_all()?;
+    temp.persist(&target).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()> {
+    let before = &parts.loaded.validation;
+    let after = change
+        .doc
+        .validate()
+        .map_err(|_| Error::refused("the edited document declares an unsupported version"))?;
+    let new_rules: HashSet<_> = after
+        .report()
+        .evidence
+        .iter()
+        .filter_map(|(&rule, e)| {
+            (*e == Evidence::Violated
+                && before.report().evidence.get(rule) != Some(&Evidence::Violated))
+            .then_some(rule)
+        })
+        .collect();
+    let loaded = Loaded {
+        name: parts.loaded.name.clone(),
+        text: change.doc.as_bytes().into(),
+        validation: after,
+    };
+    let shown = findings::shown(&loaded);
+    if !new_rules.is_empty() {
+        let mut rules: Vec<_> = new_rules.iter().copied().collect();
+        rules.sort_unstable();
+        let mut message = format!(
+            "the change would break {}; nothing was written",
+            rules.join(", ")
+        );
+        for f in shown.iter().filter(|f| new_rules.contains(f.finding.rule)) {
+            message.push_str(&format!("\n  {}", f.line(&loaded.name)));
+            if let Some(h) = &f.hint {
+                message.push_str(&format!("\nhint: {h}"));
+            }
+        }
+        return Err(Error::refused(message));
+    }
+    if before.conformant().is_some() && loaded.validation.conformant().is_none() {
+        return Err(Error::refused(
+            "cannot establish conformance of the edited document; nothing was written",
+        ));
+    }
+    let existing: HashSet<_> = before
+        .report()
+        .findings
+        .iter()
+        .map(|f| {
+            let old = finding_path(f);
+            let new = change
+                .renamed
+                .as_ref()
+                .and_then(|(a, b)| remap(&old, a, b))
+                .unwrap_or(old);
+            (f.rule, f.code, f.keyword, new, f.message.as_str())
+        })
+        .collect();
+    for f in shown {
+        if !existing.contains(&(
+            f.finding.rule,
+            f.finding.code,
+            f.finding.keyword,
+            finding_path(f.finding),
+            f.finding.message.as_str(),
+        )) {
+            writeln!(err, "warning: {}", f.line(&loaded.name))?;
+            if let Some(h) = &f.hint {
+                writeln!(err, "hint: {h}")?;
+            }
+        }
+    }
+    if let (Some(old), Some(new)) = (before.conformant(), loaded.validation.conformant()) {
+        example_warnings(&old, &new, change, err)?;
+    }
+    Ok(())
+}
+fn finding_path(f: &openbindings::Finding) -> String {
+    f.location
+        .as_ref()
+        .and_then(|l| l.pointer.as_ref())
+        .map(text::pointer)
+        .unwrap_or_default()
+}
+pub(super) fn remap(pointer: &str, old: &str, new: &str) -> Option<String> {
+    let prefix = path("/operations", old);
+    let suffix = pointer.strip_prefix(&prefix)?;
+    (suffix.is_empty() || suffix.starts_with('/'))
+        .then(|| format!("{}{suffix}", path("/operations", new)))
+}
+fn example_warnings(
+    old: &ConformantDocument,
+    new: &ConformantDocument,
+    change: &Change,
+    err: &mut impl Write,
+) -> Result<()> {
+    for op in new.operations() {
+        let examples = op.examples().unwrap_or_default();
+        if examples.is_empty() {
+            continue;
+        }
+        let old_key = change
+            .renamed
+            .as_ref()
+            .filter(|(_, to)| to == op.key())
+            .map_or(op.key(), |(from, _)| from);
+        let Some(old_op) = old.operation(old_key) else {
+            continue;
+        };
+        for (side, prepare, value) in [
+            (
+                "input",
+                Side::input as fn(&openbindings::Operation) -> Side,
+                openbindings::Example::input as fn(&openbindings::Example) -> Option<JsonValue>,
+            ),
+            (
+                "output",
+                Side::output as fn(&openbindings::Operation) -> Side,
+                openbindings::Example::output as fn(&openbindings::Example) -> Option<JsonValue>,
+            ),
+        ] {
+            let now = prepare(&op);
+            let previous = std::cell::LazyCell::new(|| prepare(&old_op));
+            for e in &examples {
+                let Some(v) = value(e) else {
+                    continue;
+                };
+                if !now.fails(&v) {
+                    continue;
+                }
+                let Some(before) = old_op.example(e.key()).and_then(|e| value(&e)) else {
+                    continue;
+                };
+                if matches!(previous.check(&before, old), Outcome::Satisfies)
+                    && let Outcome::Fails(problems) = now.check(&v, new)
+                {
+                    writeln!(
+                        err,
+                        "warning: example {} of {} now fails the {side} schema",
+                        text::visible(e.key()),
+                        text::visible(op.key())
+                    )?;
+                    for p in problems {
+                        writeln!(err, "  at {}: {}", text::at(&p.pointer), p.message)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
