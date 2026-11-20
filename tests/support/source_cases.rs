@@ -413,7 +413,11 @@ fn rename_and_remove_only_defined_references() {
         .code(0)
         .json();
     assert_eq!(r["applied"], false);
-    assert_eq!(r["updated"], json!(["/bindings/one/source"]));
+    // Locations, as every part edit reports them (STYLE S12).
+    assert_eq!(
+        r["updated"],
+        json!([{"pointer":"/bindings/one/source","line":8,"column":48,"offset":239}])
+    );
     assert_eq!(r["renamed"], json!(["old", "new"]));
     assert_eq!(
         r["patch"],
@@ -443,7 +447,8 @@ fn rename_and_remove_only_defined_references() {
         .cmd(&["remove", "doc", "new", "--cascade", "-F", "json"])
         .code(0)
         .json();
-    assert_eq!(j["cascaded"], json!(["/bindings/one"]));
+    assert_eq!(j["cascaded"][0]["pointer"], "/bindings/one");
+    assert_eq!(j["cascaded"][0]["line"], 8);
     assert_eq!(j["removed"], json!(["new"]));
     assert_eq!(j["applied"], true);
     assert!(s.doc()["operations"]["op"].is_object());
@@ -459,7 +464,8 @@ fn draft_shape_version_and_name_failures() {
         r#"{"title":"\ud800"}"#,
     ] {
         let r = s.stdin(&["list", "-"], raw).code(2);
-        assert!(r.stderr.contains("ob validate -"));
+        // Standard input cannot be read twice: the hint names its placeholder.
+        assert!(r.stderr.contains("ob validate <obi> lists the findings"));
     }
     s.stdin(&["list", "-"], r#"{"openbindings":"0.3.0"}"#)
         .code(3);
@@ -1032,6 +1038,7 @@ fn version_one_schemas_validate_each_report() {
     let s = Session::new();
     s.put("doc", EMPTY);
     let names = [
+        "schema-common",
         "source-edit",
         "source-list",
         "source-add",
@@ -1445,7 +1452,7 @@ fn add_refuses_a_taken_key_before_the_check() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source \"s\" already exists\nhint: give --replace to replace it\n"
+        "error: source s already exists; give --replace to replace it\n"
     );
     s.cmd(&[
         "add",
@@ -1569,5 +1576,126 @@ fn report_lines_name_entries_and_say_what_is_left() {
     assert_eq!(
         r.stderr,
         "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+    );
+}
+
+// Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
+
+#[test]
+fn refusals_name_the_entry_and_the_remedy() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"x@1"},"t":{"kind":"x@1"}},"bindings":{"b":{"operation":"op","source":"s"},"c":{"operation":"op","source":"s"}}}).to_string();
+    s.put("doc", &doc);
+    // S4-12, S6-3: the remove refusal every part shares.
+    assert_eq!(
+        s.cmd(&["remove", "doc", "s"]).code(3).stderr,
+        "error: source s is still named by 2 bindings, so nothing was written\n  binding b (at /bindings/b/source)\n  binding c (at /bindings/c/source)\nhint: ob source remove doc s --cascade removes them too\n"
+    );
+    // S6-1: standard input cannot be read twice, so its placeholder.
+    assert_eq!(
+        s.stdin(&["remove", "-", "s"], &doc)
+            .code(3)
+            .stderr
+            .lines()
+            .last(),
+        Some("hint: ob source remove <obi> s --cascade removes them too")
+    );
+    // S3-2: a key the document holds, plain, and the consequence.
+    assert_eq!(
+        s.cmd(&["rename", "doc", "s", "t"]).code(3).stderr,
+        "error: t already names another source; nothing was written\n"
+    );
+    let r = s.cmd(&["rename", "doc", "s", "bad/key"]).code(3);
+    assert!(
+        r.stderr.starts_with("error: \"bad/key\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter"),
+        "{}",
+        r.stderr
+    );
+    // S3-3: a suggestion names something that exists, plain.
+    assert_eq!(
+        s.cmd(&["show", "doc", "ss"]).code(2).stderr,
+        "error: no source named \"ss\" in doc\nhint: did you mean s?\n"
+    );
+    assert_eq!(s.text("doc"), doc);
+    // S10: a dry run that changes nothing says so.
+    let r = s.cmd(&["rename", "doc", "s", "s", "--dry-run"]).code(0);
+    assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", "no change\n"));
+}
+
+#[test]
+fn add_errors_name_the_value_and_the_way_out() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    for (args, expected) in [
+        (
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--kind",
+                "test@1",
+                "--data",
+                "@nope.json",
+            ],
+            "error: --data file nope.json does not exist\n",
+        ),
+        (
+            vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
+            "error: --data is not JSON: expected a quoted object member name at byte 1\n",
+        ),
+        (
+            vec!["add", "doc", "x"],
+            "error: --kind is required without a terminal\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec!["add", "doc", "x", "--kind", "test@1"],
+            "error: --data is required without a terminal\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec!["add", "https://host/doc", "x", "--kind", "test@1"],
+            "error: a URL cannot be edited; give a file or -\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--kind",
+                "private@1",
+                "--data",
+                "null",
+                "--context",
+                "@nope.json",
+            ],
+            "error: --context file nope.json does not exist\n",
+        ),
+    ] {
+        assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
+    }
+    assert_eq!(s.text("doc"), EMPTY);
+}
+
+#[test]
+fn add_reports_the_entry_as_written_and_where() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let data =
+        r#"{"title":"a value long enough that the entry needs more than one line","n":1.50}"#;
+    let r = s
+        .cmd(&[
+            "add", "doc", "s", "--kind", "test@1", "--data", data, "-F", "json",
+        ])
+        .code(0);
+    // S12-5: every add reports where its entry is; S12-1: the patch holds
+    // the entry as the document now holds it, every token kept, laid out at
+    // its depth in the report.
+    assert_eq!(
+        r.json()["locations"],
+        json!([{"pointer":"/sources/s","line":5,"column":10,"offset":73}])
+    );
+    assert!(
+        r.stdout.contains("\"value\": {\n        \"kind\": \"test@1\",\n        \"data\": {\n          \"title\": \"a value long enough that the entry needs more than one line\",\n          \"n\": 1.50\n        }\n      }\n"),
+        "{}",
+        r.stdout
     );
 }

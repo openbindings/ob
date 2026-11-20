@@ -290,7 +290,7 @@ fn add_refuses_a_taken_key_before_the_check_sends_anything() {
     assert!(!server.hits().iter().any(|h| h.contains("probe=4")));
     assert_eq!(
         r.stderr,
-        "error: source \"httpApi\" already exists\nhint: give --replace to replace it\n"
+        "error: source httpApi already exists; give --replace to replace it\n"
     );
     assert_eq!(s.text("taken.json"), before);
     // The same entry as given is no change, and nothing is sent either.
