@@ -13,12 +13,13 @@ use openbindings::{Conformance, ConformantDocument, Evidence, Operation, Validat
 use std::io::{self, Write};
 
 pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
+    let quiet = flag(matches, "quiet");
+    let json = matches
+        .get_one::<String>("format")
+        .is_some_and(|f| f == "json");
     let mut output = Output {
-        quiet: flag(matches, "quiet"),
-        json: matches
-            .get_one::<String>("format")
-            .is_some_and(|f| f == "json"),
-        entries: Vec::new(),
+        quiet,
+        report: (!quiet && json).then(json::Documents::default),
     };
     let kinds = flag(matches, "kinds");
     let documents = strings(matches, "obi");
@@ -44,7 +45,11 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
             }
         }
     }
-    output.finish()?;
+    if let Some(report) = output.report
+        && !report.finish()?
+    {
+        return Ok(Status::Done.code());
+    }
     Ok(status.code())
 }
 
@@ -54,13 +59,12 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
 /// report written at the end.
 struct Output {
     quiet: bool,
-    json: bool,
-    entries: Vec<Json>,
+    report: Option<json::Documents>,
 }
 
 impl Output {
     fn line(&self, line: &str) -> io::Result<()> {
-        if self.quiet || self.json {
+        if self.quiet || self.report.is_some() {
             return Ok(());
         }
         writeln!(io::stdout(), "{}", text::visible(line))
@@ -94,19 +98,15 @@ impl Output {
                 ("message", Json::string(&problem.message)),
             ]),
         ));
-        self.entries.push(Json::Object(entry));
+        self.entry(|| Json::Object(entry))?;
         Ok(problem.status)
     }
 
-    fn finish(self) -> io::Result<()> {
-        if self.quiet || !self.json {
-            return Ok(());
+    fn entry(&mut self, make: impl FnOnce() -> Json) -> io::Result<()> {
+        match &mut self.report {
+            Some(report) => report.entry(make()),
+            None => Ok(()),
         }
-        let report = Json::Object(vec![
-            ("formatVersion", Json::Number(1)),
-            ("documents", Json::Array(self.entries)),
-        ]);
-        json::write(&mut io::stdout().lock(), &report)
     }
 }
 
@@ -144,9 +144,7 @@ fn check_document(
         Some(document) => warn_about_examples(argument, &document, output)?,
         None => 0,
     };
-    output.entries.push(Json::Object(document_entry(
-        argument, &loaded, &shown, failing,
-    )));
+    output.entry(|| Json::Object(document_entry(argument, &loaded, &shown, failing)))?;
     Ok(match report.conclusion {
         Conformance::Conformant => Status::Done,
         Conformance::NonConformant => Status::No,
@@ -185,7 +183,7 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
             "{}: {part} {key}: no-verdict (kind-unsupported): {message}",
             loaded.name
         ))?;
-        if output.json && !output.quiet {
+        if output.report.is_some() {
             kinds.push(Json::Object(vec![
                 ("part", Json::string(part)),
                 ("key", Json::string(key)),
@@ -210,11 +208,11 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
         short(report.revision)
     ))?;
     let failing = warn_about_examples(argument, &document, output)?;
-    if output.json && !output.quiet {
+    output.entry(|| {
         let mut entry = document_entry(argument, loaded, &[], failing);
         entry.push(("kinds", Json::Array(kinds)));
-        output.entries.push(Json::Object(entry));
-    }
+        Json::Object(entry)
+    })?;
     Ok(if count == 0 {
         Status::Done
     } else {
@@ -600,12 +598,14 @@ fn check_values(
     print(output, &checked, width(&checked))?;
     bundle_hint(output, &checked, argument)?;
     let identified = if key == name { "key" } else { "alias" };
-    output.entries.push(Json::Object(vec![
-        ("document", Json::string(argument)),
-        ("operation", Json::string(key)),
-        ("identifiedBy", Json::string(identified)),
-        ("results", results(checked.iter())),
-    ]));
+    output.entry(|| {
+        Json::Object(vec![
+            ("document", Json::string(argument)),
+            ("operation", Json::string(key)),
+            ("identifiedBy", Json::string(identified)),
+            ("results", results(checked.iter())),
+        ])
+    })?;
     // Values need a schema to check against: no-schema answers nothing.
     Ok(checked
         .iter()
@@ -709,10 +709,12 @@ fn check_examples(
         output.line(&format!("{}: {empty}", obi::name(argument)))?;
     }
     bundle_hint(output, checked.iter().map(|(_, c)| c), argument)?;
-    output.entries.push(Json::Object(vec![
-        ("document", Json::string(argument)),
-        ("results", results(checked.iter().map(|(_, c)| c))),
-    ]));
+    output.entry(|| {
+        Json::Object(vec![
+            ("document", Json::string(argument)),
+            ("results", results(checked.iter().map(|(_, c)| c))),
+        ])
+    })?;
     // An example makes no claim where its side has no schema (choice 29).
     Ok(checked
         .iter()

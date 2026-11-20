@@ -114,8 +114,54 @@ fn indent(text: &mut String, depth: usize) {
     }
 }
 
+/// One format-1 report on stdout, keeping only the current document entry.
+#[derive(Default)]
+pub(crate) struct Documents {
+    started: bool,
+    disconnected: bool,
+}
+
+impl Documents {
+    pub(crate) fn entry(&mut self, entry: Json) -> io::Result<()> {
+        if self.disconnected {
+            return Ok(());
+        }
+        let prefix = if self.started {
+            ",\n"
+        } else {
+            "{\n  \"formatVersion\": 1,\n  \"documents\": [\n"
+        };
+        let mut text = format!("{prefix}    ");
+        entry.render(&mut text, 2);
+        self.started = true;
+        let mut out = io::stdout().lock();
+        match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                // Keep processing later documents as before, even if stdout closed early.
+                self.disconnected = true;
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn finish(self) -> io::Result<bool> {
+        if self.disconnected {
+            return Ok(false);
+        }
+        let end = if self.started {
+            "\n  ]\n}\n"
+        } else {
+            "{\n  \"formatVersion\": 1,\n  \"documents\": []\n}\n"
+        };
+        io::stdout().lock().write_all(end.as_bytes())?;
+        Ok(true)
+    }
+}
+
 /// Write a report followed by a newline.
-pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
+#[cfg(test)]
+fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
     let mut text = String::new();
     report.render(&mut text, 0);
     text.push('\n');

@@ -1542,3 +1542,40 @@ fn json_keeps_the_number_of_failing_example_values_from_the_warning() {
     assert_eq!(report["documents"][0]["failingExampleValues"], 2);
     assert!(report["documents"][1].get("failingExampleValues").is_none());
 }
+
+#[test]
+fn writes_each_json_document_before_reading_the_next() {
+    let d = Dir::new();
+    use std::{sync::mpsc, time::Duration};
+    let mut child = d
+        .command(&["validate", "tasks.obi.json", "-", "-F", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let pipe = child.stdout.take().unwrap();
+    let (sent, found) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut output = String::new();
+        for line in BufReader::new(pipe).lines() {
+            let line = line.unwrap();
+            if line.contains("\"findingsTruncated\"") {
+                let _ = sent.send(());
+            }
+            output.push_str(&line);
+            output.push('\n');
+        }
+        output
+    });
+    let first = found.recv_timeout(Duration::from_secs(3)).is_ok();
+    input.write_all(TASKS.as_bytes()).unwrap();
+    drop(input);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let j: serde_json::Value = serde_json::from_str(&reader.join().unwrap()).unwrap();
+    assert_eq!(j["documents"].as_array().unwrap().len(), 2);
+    assert!(
+        first,
+        "the first report was retained while the next document waited for EOF"
+    );
+}
