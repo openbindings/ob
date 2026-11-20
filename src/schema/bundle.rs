@@ -92,11 +92,11 @@ pub(super) fn plan(
                 return Err(naming_the_rest(error, obi, rest));
             }
         };
-        let key = unique_key(&change.doc, &uri);
+        let Named { key, note } = unique_key(&change.doc, &uri);
         let first = added.len();
         if base == uri {
             embed(&mut change, &key, schema)?;
-            summaries.push(format!("{} as schemas/{key}", text::visible(&uri)));
+            summaries.push(format!("{} as schemas/{key}{note}", text::visible(&uri)));
             change.fetched.push((key.clone(), uri.clone()));
             added.push(key);
         } else {
@@ -107,16 +107,16 @@ pub(super) fn plan(
             added.push(key.clone());
             inventory = Inventory::read(&change.doc)?;
             let copy = if inventory.has_external(&base) {
-                let copy = unique_key(&change.doc, &base);
+                let Named { key: copy, note } = unique_key(&change.doc, &base);
                 embed(&mut change, &copy, schema)?;
                 change.fetched.push((copy.clone(), base.clone()));
                 added.push(copy.clone());
-                format!("as schemas/{copy}")
+                format!("as schemas/{copy}{note}")
             } else {
                 "which the document contains".to_owned()
             };
             summaries.push(format!(
-                "{} as schemas/{key} (served from {}, {copy})",
+                "{} as schemas/{key}{note} (served from {}, {copy})",
                 text::visible(&uri),
                 text::visible(&base)
             ));
@@ -330,7 +330,7 @@ fn empty_object() -> JsonValue {
     JsonValue::parse("{}").expect("constant JSON object")
 }
 
-fn unique_key(doc: &Document, uri: &str) -> String {
+fn unique_key(doc: &Document, uri: &str) -> Named {
     let url = fluent_uri::Uri::parse(uri).ok();
     let segment = url
         .as_ref()
@@ -353,14 +353,48 @@ fn unique_key(doc: &Document, uri: &str) -> String {
     if !openbindings::is_valid_name(&base) {
         base.insert_str(0, "schema-");
     }
-    let schemas = doc.value().get("schemas");
+    let keys: Vec<&str> = doc
+        .value()
+        .get("schemas")
+        .and_then(|map| map.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
+        .collect();
+    // A key differing only in case from one the document has would read as
+    // the same name to a person, and as the same symbol to many generators.
+    let taken = |key: &str| keys.iter().any(|k| k.eq_ignore_ascii_case(key));
     let mut key = base.clone();
     let mut n = 2;
-    while schemas.and_then(|map| map.get(&key)).is_some() {
+    while taken(&key) {
         key = format!("{base}-{n}");
         n += 1;
     }
-    key
+    let cased = keys
+        .iter()
+        .find(|k| **k != base && k.eq_ignore_ascii_case(&base))
+        .map(|k| (*k).to_owned());
+    match cased {
+        Some(other) => Named {
+            key,
+            note: format!(
+                " (not {}, which differs only in case from {})",
+                text::visible(&base),
+                text::visible(&other)
+            ),
+        },
+        None => Named {
+            key,
+            note: String::new(),
+        },
+    }
+}
+
+/// A key bundle chose, and why it is not the natural one when the reason is
+/// one the summary should give.
+struct Named {
+    key: String,
+    note: String,
 }
 
 fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {

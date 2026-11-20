@@ -687,3 +687,29 @@ fn a_refusal_inside_a_fetched_schema_names_where_it_came_from() {
         error.message
     );
 }
+
+// Round two (e2e-provider): bundling priority.json beside a Priority schema
+// created priority, a key differing only in case. It picks a key that does
+// not, and the summary says why it is not the natural one.
+#[test]
+fn a_key_differing_only_in_case_from_one_the_document_has_is_not_created() {
+    let uri = "https://schemas.example.com/priority.json";
+    let original = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{{"$ref":"{uri}"}}}}}},"schemas":{{"Priority":{{"type":"integer"}}}}}}"#
+    );
+    let before = load(&original);
+    let doc = before.validation.document().unwrap();
+    let change = plan(doc, "tasks.obi.json", &[], |u| {
+        at(u, format!(r#"{{"$id":"{uri}","enum":["low","high"]}}"#))
+    })
+    .unwrap();
+    assert_eq!(
+        change.summary,
+        format!(
+            "embedded {uri} as schemas/priority-2 (not priority, which differs only in case from Priority)"
+        )
+    );
+    let schemas = change.doc.value().get("schemas").unwrap();
+    assert!(schemas.get("priority").is_none());
+    assert!(schemas.get("priority-2").is_some());
+}
