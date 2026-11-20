@@ -340,6 +340,9 @@ fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()>
             if let Some(h) = &f.hint {
                 message.push_str(&format!("\nhint: {}", h.message));
             }
+            if let Some(h) = schema_suggestion(&change.doc, f.finding) {
+                message.push_str(&format!("\nhint: {h}"));
+            }
         }
         return Err(Error::refused(message));
     }
@@ -374,12 +377,41 @@ fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()>
             if let Some(h) = &f.hint {
                 writeln!(err, "hint: {}", h.message)?;
             }
+            if let Some(h) = schema_suggestion(&change.doc, f.finding) {
+                writeln!(err, "hint: {h}")?;
+            }
         }
     }
     if let (Some(old), Some(new)) = (before.conformant(), loaded.validation.conformant()) {
         example_warnings(&old, &new, change, err)?;
     }
     Ok(())
+}
+/// For a reference to a named schema the document lacks, the reference to the
+/// closest name it has (spine, R4), such as #/schemas/Task for #/schemas/Tsk.
+fn schema_suggestion(doc: &Document, finding: &openbindings::Finding) -> Option<String> {
+    if finding.code != "reference-target" {
+        return None;
+    }
+    let pointer = finding.location.as_ref()?.pointer.as_ref()?;
+    let reference = doc.value().at_pointer(pointer)?.as_str()?;
+    let fragment = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
+        .decode_utf8()
+        .ok()?;
+    let inside = fragment.strip_prefix("/schemas/")?;
+    let (token, rest) = inside
+        .find('/')
+        .map_or((inside, ""), |i| inside.split_at(i));
+    let name = token.replace("~1", "/").replace("~0", "~");
+    let schemas = doc.value().get("schemas");
+    if schemas.and_then(|s| s.get(&name)).is_some() {
+        return None;
+    }
+    let key = document::closest(&name, members(schemas).map(|(k, _)| k))?;
+    Some(format!(
+        "did you mean {}?",
+        text::visible(&super::schema_add::reference(key, rest))
+    ))
 }
 fn finding_path(f: &openbindings::Finding) -> String {
     f.location

@@ -361,14 +361,18 @@ pub(super) fn missing<'a>(
     name: &str,
     keys: impl Iterator<Item = &'a str>,
 ) -> Error {
-    let length = name.chars().count();
-    if let Some((_, key)) = keys
-        .filter(|k| k.len().abs_diff(name.len()) <= name.len())
-        .map(|k| (crate::validate::distance(name, k), k))
-        .filter(|(d, _)| *d <= length / 3)
-        .min_by_key(|(d, _)| *d)
-    {
+    if let Some(key) = closest(name, keys) {
         message.push_str(&format!("\nhint: did you mean {}?", text::visible(key)));
     }
     Error::usage(message)
+}
+
+/// The name among `keys` close enough to `name` to suggest (spine, R4).
+pub(super) fn closest<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let length = name.chars().count();
+    keys.filter(|k| k.len().abs_diff(name.len()) <= name.len())
+        .map(|k| (crate::validate::distance(name, k), k))
+        .filter(|(d, _)| *d <= length / 3)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, k)| k)
 }

@@ -1486,3 +1486,95 @@ fn dependency_show_on_standard_input_hints_a_document_placeholder() {
         "hint: ob compat <candidate> <obi> --dependency assigneeNotifier\n"
     );
 }
+
+// R4: a name that identifies nothing gets a suggestion when one is close,
+// wherever it is given, a reference to a named schema in an add included.
+#[test]
+fn every_name_argument_and_schema_reference_suggests_a_close_name() {
+    let w = Work::new();
+    let add = |extra: &[&str]| {
+        let mut args = vec!["binding", "add", "tasks.obi.json", "k", "--data", "{}"];
+        args.extend(extra);
+        w.run(&args)
+    };
+    for (extra, hint) in [
+        (
+            ["--operation", "createTsk", "--source", "httpApi"],
+            "createTask",
+        ),
+        (
+            ["--operation", "acme.tasks.listTask", "--source", "httpApi"],
+            "acme.tasks.listTasks",
+        ),
+        (
+            ["--operation", "createTask", "--source", "htpApi"],
+            "httpApi",
+        ),
+    ] {
+        let out = add(&extra);
+        status(&out, 2);
+        assert!(
+            stderr(&out).contains(&format!("\nhint: did you mean {hint}")),
+            "{}",
+            stderr(&out)
+        );
+    }
+    for (args, hint) in [
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--output",
+                "#/schemas/Tsk",
+            ],
+            Some("#/schemas/Task"),
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--output",
+                r##"{"type":"array","items":{"$ref":"#/schemas/Tsk/properties/id"}}"##,
+            ],
+            Some("#/schemas/Task/properties/id"),
+        ),
+        (
+            vec![
+                "schema",
+                "add",
+                "tasks.obi.json",
+                "Failure",
+                "#/schemas/Problm",
+            ],
+            Some("#/schemas/Problem"),
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "tasks.obi.json",
+                "zz",
+                "--output",
+                "#/schemas/Nothing",
+            ],
+            None,
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 3);
+        let err = stderr(&out);
+        assert!(err.contains("OBI-12"), "{err}");
+        match hint {
+            Some(hint) => assert!(
+                err.ends_with(&format!("\nhint: did you mean {hint}?\n")),
+                "{err}"
+            ),
+            None => assert!(!err.contains("hint:"), "{err}"),
+        }
+    }
+    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
