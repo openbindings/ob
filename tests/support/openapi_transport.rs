@@ -836,3 +836,70 @@ async fn input_failures_name_the_parameter_or_body_from_the_document() {
     }
     assert_eq!(api.0.calls(), 0);
 }
+
+#[tokio::test]
+async fn context_challenges_offer_titled_one_of_branches_with_the_needed_scopes() {
+    let challenge = |schemes: Value, security: Value| async move {
+        let api = api();
+        let mut s = spec();
+        s["components"]["securitySchemes"] = schemes;
+        s["security"] = security;
+        let doc = pulled(&api, json!({"artifact":s})).await;
+        let c = api
+            .preflight(
+                BindingRequest::new(doc, "listTasks.api"),
+                CancellationToken::new(),
+            )
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice::<Value>(c.value().value().bytes()).unwrap()["schema"].clone()
+    };
+    let oauth = json!({"type":"oauth2","description":"A bearer token for api.example.com.","flows":{
+        "clientCredentials":{"tokenUrl":"https://auth.example.com/cc","scopes":{}},
+        "authorizationCode":{"authorizationUrl":"https://auth.example.com/authorize",
+            "tokenUrl":"https://auth.example.com/token",
+            "scopes":{"tasks:read":"Read tasks","tasks:write":"Create and change tasks"}}}});
+    let key = json!({"type":"apiKey","in":"header","name":"X-Api-Key","description":"Create one under Settings."});
+    let schema = challenge(
+        json!({"accessToken":oauth,"apiKey":key}),
+        json!([{"accessToken":["tasks:read"]},{"apiKey":[]}]),
+    )
+    .await;
+    assert_eq!(
+        schema,
+        json!({"oneOf":[
+            {"title":"Access token","type":"object","required":["accessToken"],"properties":{"accessToken":{
+                "type":"string","minLength":1,"writeOnly":true,"description":"A bearer token for api.example.com.",
+                "oauth2":{"authorizationUrl":"https://auth.example.com/authorize","tokenUrl":"https://auth.example.com/token",
+                    "scopes":{"tasks:read":"Read tasks"}}}}},
+            {"title":"API key","type":"object","required":["apiKey"],"properties":{"apiKey":{
+                "type":"string","minLength":1,"writeOnly":true,"description":"Create one under Settings."}}}
+        ]})
+    );
+    let machine = json!({"type":"oauth2","flows":{"clientCredentials":{"tokenUrl":"https://auth.example.com/cc","scopes":{}}}});
+    let schema = challenge(
+        json!({"first":key,"second":key,"machine":machine}),
+        json!([{"first":[]},{"second":[]},{"first":[],"machine":[]}]),
+    )
+    .await;
+    let titles = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["title"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        titles,
+        [
+            "API key (first)",
+            "API key (second)",
+            "API key and access token"
+        ]
+    );
+    assert_eq!(
+        schema["oneOf"][2]["properties"]["machine"]["oauth2"],
+        json!({"tokenUrl":"https://auth.example.com/cc"})
+    );
+}

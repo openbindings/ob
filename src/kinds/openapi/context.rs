@@ -51,13 +51,59 @@ fn property(req: &SecurityRequirement) -> Value {
     {
         property["description"] = json!(description);
     }
-    if let SecurityScheme::OAuth2 { flows } = &req.scheme
-        && let Some(f) = flows.iter().find(|f| f.flow == "authorizationCode")
-        && let (Some(auth), Some(token)) = (&f.authorization_url, &f.token_url)
-    {
-        property["oauth2"] = json!({"authorizationUrl":auth,"tokenUrl":token,"scopes":f.scopes});
+    if let SecurityScheme::OAuth2 { flows } = &req.scheme {
+        // The authorization server's facts, preferring the authorization
+        // code flow, and the scopes this requirement needs (context README).
+        let rank = |flow: &str| {
+            [
+                "authorizationCode",
+                "implicit",
+                "clientCredentials",
+                "password",
+            ]
+            .iter()
+            .position(|f| *f == flow)
+            .unwrap_or(4)
+        };
+        let mut ordered = flows.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|f| rank(&f.flow));
+        let mut oauth2 = serde_json::Map::new();
+        if let Some(url) = ordered.iter().find_map(|f| f.authorization_url.as_ref()) {
+            oauth2.insert("authorizationUrl".into(), json!(url));
+        }
+        if let Some(url) = ordered.iter().find_map(|f| f.token_url.as_ref()) {
+            oauth2.insert("tokenUrl".into(), json!(url));
+        }
+        if !req.scopes.is_empty() {
+            let scopes = req
+                .scopes
+                .iter()
+                .map(|scope| {
+                    let about = ordered.iter().find_map(|f| f.scopes.get(scope));
+                    (scope, about.map_or("", String::as_str))
+                })
+                .collect::<BTreeMap<_, _>>();
+            oauth2.insert("scopes".into(), json!(scopes));
+        }
+        if !oauth2.is_empty() {
+            property["oauth2"] = Value::Object(oauth2);
+        }
     }
     property
+}
+
+/// A person's name for an alternative, from what each requirement is.
+fn title(alt: &SecurityAlternative) -> String {
+    alt.requirements
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match (&r.scheme, i) {
+            (SecurityScheme::ApiKey { .. }, _) => "API key",
+            (_, 0) => "Access token",
+            _ => "access token",
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
 
 pub(super) fn server_origin(context: Option<&Context>) -> Result<Option<&str>> {
@@ -179,6 +225,8 @@ pub(super) fn security(
             destination,
         });
     }
+    // Alternatives are oneOf branches, each with a title a person can choose
+    // by (interfaces/context README). Titles that would repeat name schemes.
     let mut branches = Vec::new();
     let mut bytes = 0usize;
     for (_, alt) in alternatives() {
@@ -189,23 +237,35 @@ pub(super) fn security(
             // Bound challenge expansion before cloning descriptions or scope maps.
             bytes = bytes
                 .saturating_add(req.declaration.target.raw().len().max(256))
-                .saturating_add(req.name.len().saturating_mul(3));
+                .saturating_add(req.name.len().saturating_mul(3))
+                .saturating_add(req.scopes.iter().map(String::len).sum());
             if bytes > MAX_BYTES {
                 return Err(CARRIER);
             }
             required.push(req.name.as_str());
             properties.insert(&req.name, property(req));
         }
-        branches.push(json!({"type":"object","title":required.join(" + "),
-            "required":required,"properties":properties}));
+        branches.push((title(alt), required, properties));
     }
     if branches.is_empty() {
         return Err(PROFILE);
     }
+    let titles = branches.iter().map(|b| b.0.clone()).collect::<Vec<_>>();
+    let mut branches = branches
+        .into_iter()
+        .map(|(title, required, properties)| {
+            let title = if titles.iter().filter(|t| **t == title).count() > 1 {
+                format!("{title} ({})", required.join(", "))
+            } else {
+                title
+            };
+            json!({"title":title,"type":"object","properties":properties,"required":required})
+        })
+        .collect::<Vec<_>>();
     let schema = if branches.len() == 1 {
         branches.pop().ok_or(PROFILE)?
     } else {
-        json!({"anyOf":branches})
+        json!({"oneOf":branches})
     };
     let challenge = ContextChallenge::try_from(exact(
         &json!({"message":"The HTTP API requires credentials.", "schema":schema}),
