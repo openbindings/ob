@@ -126,6 +126,7 @@ impl Reader {
     fn fetch_versioned(&mut self, url: &str) -> Result<Versioned, Problem> {
         let options = ClientOptions {
             allow_http: true,
+            timeout: Some(crate::resource_http::DEADLINE),
             ..self.options
         };
         if options.endpoint(url).is_err() {

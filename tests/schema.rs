@@ -729,6 +729,60 @@ mod http {
         }
     }
 
+    /// Review rv-schema M2. A server that accepts and never answers must not
+    /// hang ob: every retrieval has a deadline, and its expiry exits 2. The
+    /// external schema, a direct document URL and an origin wait together.
+    #[test]
+    #[ignore = "requires a loopback listener; waits for the fetch deadline"]
+    fn review_a_server_that_never_answers_ends_the_bundle_with_exit_2() {
+        let server = Open::new(|_| None);
+        let dir = dir();
+        let slow = format!("{}/slow.json", server.url);
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":slow}}}});
+        fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let commands = [
+            (vec!["schema", "bundle", "d.obi.json"], slow.clone()),
+            (vec!["schema", "list", slow.as_str()], slow.clone()),
+            (
+                vec!["schema", "list", server.url.as_str()],
+                server.url.clone(),
+            ),
+        ];
+        let children: Vec<_> = commands
+            .iter()
+            .map(|(args, _)| {
+                Command::new(env!("CARGO_BIN_EXE_ob"))
+                    .current_dir(dir.path())
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        for (mut child, (args, uri)) in children.into_iter().zip(&commands) {
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() > deadline {
+                    child.kill().unwrap();
+                    panic!("ob {args:?} was still waiting after 120 s");
+                }
+                thread::sleep(Duration::from_millis(200));
+            };
+            let err = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+            assert_eq!(status.code(), Some(2), "{args:?}: {err}");
+            assert_eq!(err, format!("error: {uri} timed out\n"), "{args:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("d.obi.json")).unwrap(),
+            doc.to_string()
+        );
+    }
+
     /// Review rv-schema M1. RFC 3986 §5.1.3, to which JSON Schema 2020-12
     /// §9.1.1 defers: after a redirect, a schema without an absolute $id has
     /// the URI that served it as its base. Its relative references resolve

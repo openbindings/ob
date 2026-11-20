@@ -15,7 +15,12 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use openbindings::JsonLimits;
+use std::time::Duration;
 use tokio::runtime::Runtime;
+
+/// How long one retrieval may take: connecting, every redirect and reading the
+/// body share it, as the SDK's discovery deadline bounds a whole attempt.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
 
 pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>> {
     Uri::parse(uri)
@@ -70,13 +75,24 @@ impl Http {
             self.0 = Some((runtime, client));
         }
         let (runtime, client) = self.0.as_ref().expect("initialized HTTP client");
-        runtime.block_on(fetch(url, purpose, async |target| {
+        let retrieval = fetch(url, purpose, async |target| {
             client
                 .get(target)
                 .await
                 .map_err(|e| Error::usage(format!("cannot fetch {}: {e}", text::public_url(uri))))
-        }))
+        });
+        runtime.block_on(within(DEADLINE, uri, retrieval))
     }
+}
+
+async fn within<T>(
+    deadline: Duration,
+    uri: &str,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(deadline, work)
+        .await
+        .unwrap_or_else(|_| Err(Error::usage(format!("{} timed out", text::public_url(uri)))))
 }
 
 /// Send the RFC 3986 request target. A WHATWG URL parser would turn an
@@ -263,6 +279,39 @@ mod tests {
             }
         }
     }
+    /// A body that never ends.
+    struct Stalled;
+
+    impl Body for Stalled {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Bytes>, Self::Error>>>
+        {
+            std::task::Poll::Pending
+        }
+    }
+
+    // Review (rv-schema) M2: the deadline covers the body read too.
+    #[test]
+    fn a_response_whose_body_never_ends_times_out_naming_the_uri() {
+        let uri = "http://test/slow.json?private=1";
+        let source = checked_url(uri).unwrap();
+        let retrieval = fetch(source, Purpose::Schema, async |_| {
+            Ok(Response::new(Stalled))
+        });
+        let error = runtime()
+            .block_on(within(Duration::from_millis(20), uri, retrieval))
+            .unwrap_err();
+        let Error::Command(status, message) = error else {
+            panic!("expected a fetch error")
+        };
+        assert_eq!(status.code(), 2);
+        assert_eq!(message, "http://test/slow.json timed out");
+    }
+
     #[test]
     fn a_body_past_the_sdk_default_size_stops_before_json_admission() {
         let bytes = Bytes::from(vec![b' '; JsonLimits::default().max_bytes + 1]);
