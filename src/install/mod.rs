@@ -74,6 +74,8 @@ enum Output {
 struct Answer {
     output: Output,
     warnings: Vec<String>,
+    /// What an edit changed, on standard error (spine, R5 and R7).
+    summary: Option<String>,
     hint: Option<&'static str>,
 }
 impl Answer {
@@ -81,6 +83,7 @@ impl Answer {
         Self {
             output: Output::Text(text),
             warnings: Vec::new(),
+            summary: None,
             hint: None,
         }
     }
@@ -93,6 +96,7 @@ impl Answer {
         Self {
             output: Output::Report(Json::Object(report)),
             warnings: Vec::new(),
+            summary: None,
             hint: None,
         }
     }
@@ -104,6 +108,10 @@ impl Answer {
         self.hint = Some(hint);
         self
     }
+    fn summary(mut self, summary: String) -> Self {
+        self.summary = Some(summary);
+        self
+    }
     fn write(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
         for warning in self.warnings {
             writeln!(err, "warning: {warning}")?;
@@ -112,8 +120,11 @@ impl Answer {
             Output::Text(text) => out.write_all(text.as_bytes()),
             Output::Report(report) => json::write(out, &report),
         }?;
+        out.flush()?;
+        if let Some(summary) = self.summary {
+            crate::output::summary(err, summary)?;
+        }
         if let Some(hint) = self.hint {
-            out.flush()?;
             writeln!(err, "hint: {hint}")?;
         }
         Ok(())

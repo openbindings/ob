@@ -221,30 +221,70 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
             .cloned()
             .collect()
     };
-    let mut changed = original != row.settings;
+    let mut replaced = false;
     if let Some(doc) = replacement {
-        changed |= doc.as_bytes() != row.document.as_bytes();
+        replaced = doc.as_bytes() != row.document.as_bytes();
         row.document = doc;
     }
+    let changed = replaced || original != row.settings;
     let given = args.get_one::<String>("obi").map(String::as_str);
     let warnings = admit(&row, to_check.into_iter(), given)?;
-    let message = if changed {
+    let summary = if changed {
         store.save(&row)?;
-        format!("changed {id}")
+        changes(&original, &row, replaced)
     } else {
         format!("{id}: no change")
     };
-    Ok(warn(single(json, &row, &message), warnings, unreachable))
+    let answer = if json {
+        single(true, &row, "")
+    } else {
+        Answer::text(String::new())
+    };
+    Ok(warn(answer.summary(summary), warnings, unreachable))
+}
+/// One line saying what a set changed, clause by clause.
+fn changes(before: &Settings, row: &Registration, replaced: bool) -> String {
+    let after = &row.settings;
+    let mut said = Vec::new();
+    if replaced {
+        said.push(format!("replaced its OBI with {}", row.label()));
+    }
+    said.extend(
+        after
+            .jobs
+            .difference(&before.jobs)
+            .map(|j| format!("added job {j}")),
+    );
+    said.extend(
+        before
+            .jobs
+            .difference(&after.jobs)
+            .map(|j| format!("removed job {j}")),
+    );
+    for (j, n) in &after.preferences {
+        if before.preferences.get(j) != Some(n) {
+            said.push(format!("set the {j} preference to {n}"));
+        }
+    }
+    for j in before.preferences.keys() {
+        if after.jobs.contains(j) && !after.preferences.contains_key(j) {
+            said.push(format!("removed the explicit {j} preference"));
+        }
+    }
+    format!("updated {}: {}", row.id, said.join("; "))
 }
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;
-    let removed = Store::update()?.remove(id)?;
+    let store = Store::update()?;
+    let label = store.listed(id, &mut Vec::new()).map(|row| row.label());
+    let removed = store.remove(id)?;
     let id = visible(id);
-    Ok(Answer::text(if removed {
-        format!("removed {id}\n")
-    } else {
-        format!("{id}: already absent\n")
-    }))
+    let summary = match (removed, label) {
+        (true, Some(label)) => format!("removed {id} ({label})"),
+        (true, None) => format!("removed {id}"),
+        (false, _) => format!("{id}: already absent"),
+    };
+    Ok(Answer::text(String::new()).summary(summary))
 }
 fn single(json: bool, row: &Registration, message: &str) -> Answer {
     if json {

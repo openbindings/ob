@@ -398,13 +398,35 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
         s.json(&["delegate", "list", "--job", "pull"])["delegates"][0],
         updated["delegate"]
     );
-    assert!(
-        text(
-            &s.call(&["delegate", "set", &id, "--add-job", "pull"], 0)
-                .stdout
-        )
-        .contains("no change")
+    // Summaries go to standard error and say what changed (R5, R7).
+    let same = s.call(&["delegate", "set", &id, "--add-job", "pull"], 0);
+    assert!(same.stdout.is_empty());
+    assert_eq!(text(&same.stderr), format!("{id}: no change\n"));
+    let set = s.call(&["delegate", "set", &id, "--preference", "invoke=10"], 0);
+    assert!(set.stdout.is_empty());
+    assert_eq!(
+        text(&set.stderr),
+        format!("updated {id}: set the invoke preference to 10\n")
     );
+    let set = s.call(
+        &[
+            "delegate",
+            "set",
+            &id,
+            "--preference",
+            "invoke=0",
+            "--unset",
+            "preference.pull",
+        ],
+        0,
+    );
+    assert_eq!(
+        text(&set.stderr),
+        format!(
+            "updated {id}: set the invoke preference to 0; removed the explicit pull preference\n"
+        )
+    );
+    s.call(&["delegate", "set", &id, "--preference", "pull=-1.5"], 0);
     s.call(
         &[
             "delegate",
@@ -439,6 +461,13 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
         PULL.as_bytes(),
         0,
     );
+    assert!(
+        text(&change.stderr).contains(&format!(
+            "updated {id}: replaced its OBI with Source Puller with Kind Descriptor 0.1.0; removed job invoke\n"
+        )),
+        "{}",
+        text(&change.stderr)
+    );
     let changed = serde_json::from_slice::<Value>(&change.stdout).unwrap();
     assert_eq!(changed["delegate"]["id"], id);
     assert_eq!(changed["delegate"]["jobs"], json!(["pull"]));
@@ -446,12 +475,14 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
         changed["delegate"]["interface"],
         serde_json::from_str::<Value>(PULL).unwrap()
     );
+    let removed = s.call(&["delegate", "remove", &id], 0);
+    assert!(removed.stdout.is_empty());
     assert_eq!(
-        text(&s.call(&["delegate", "remove", &id], 0).stdout),
-        format!("removed {id}\n")
+        text(&removed.stderr),
+        format!("removed {id} (Source Puller with Kind Descriptor 0.1.0)\n")
     );
     assert_eq!(
-        text(&s.call(&["delegate", "remove", &id], 0).stdout),
+        text(&s.call(&["delegate", "remove", &id], 0).stderr),
         format!("{id}: already absent\n")
     );
     assert!(
