@@ -1,0 +1,300 @@
+//! Source commands own document editing policy. Only add and pull execute under a kind.
+mod add;
+mod context;
+mod display;
+mod document;
+mod edit;
+mod prompt;
+mod pull;
+
+use crate::{
+    command_id::CommandId,
+    exit::Status,
+    findings,
+    json::{self, Json},
+    kinds::{Provider, Registry},
+    obi::{self, Loaded},
+    text,
+};
+use clap::ArgMatches;
+use openbindings::{Conformance, Document, Evidence, JsonRef, JsonValue};
+use openbindings_kind_description::{
+    CancellationToken, DescribeKindRequest, KindDescription, KindDescriptorExt, KindError,
+    KindSummary,
+};
+use std::io::{self, Write};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+struct Error {
+    status: Status,
+    message: String,
+    hints: Vec<String>,
+}
+impl Error {
+    fn new(status: Status, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            hints: vec![],
+        }
+    }
+    fn usage(message: impl Into<String>) -> Self {
+        Self::new(Status::Trouble, message)
+    }
+    fn refuse(message: impl Into<String>) -> Self {
+        Self::new(Status::Refused, message)
+    }
+    fn cancelled() -> Self {
+        Self::new(Status::Cancelled, "cancelled")
+    }
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hints.push(hint.into());
+        self
+    }
+}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::usage(obi::reason(&e))
+    }
+}
+impl From<crate::error::Error> for Error {
+    fn from(error: crate::error::Error) -> Self {
+        match error {
+            crate::error::Error::Command(status, message) => Self::new(status, message),
+            crate::error::Error::Output(e) => e.into(),
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct Output {
+    pub(crate) out: Vec<u8>,
+    pub(crate) err: Vec<u8>,
+}
+pub(crate) fn handles(id: CommandId) -> bool {
+    use CommandId::*;
+    matches!(
+        id,
+        SourceList | SourceShow | SourceRename | SourceRemove | SourceAdd | SourcePull
+    )
+}
+
+pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
+    let mut output = Output::default();
+    let status = execute(id, m, &crate::kinds::registry(), &mut output);
+    io::stderr().write_all(&output.err)?;
+    io::stdout().write_all(&output.out)?;
+    Ok(status.code())
+}
+
+pub(crate) fn execute(
+    id: CommandId,
+    m: &ArgMatches,
+    registry: &Registry,
+    io: &mut Output,
+) -> Status {
+    match dispatch(id, m, registry, io) {
+        Ok(s) => s,
+        Err(e) => {
+            io.out.clear();
+            let _ = crate::output::diagnostic(&mut io.err, "error", e.message);
+            for h in e.hints {
+                let _ = crate::output::diagnostic(&mut io.err, "hint", h);
+            }
+            e.status
+        }
+    }
+}
+
+fn dispatch(id: CommandId, m: &ArgMatches, registry: &Registry, io: &mut Output) -> Result<Status> {
+    use CommandId::*;
+    let arg = one(m, "obi");
+    let display = matches!(id, SourceList | SourceShow);
+    let lower = arg.get(..8).unwrap_or(arg).to_ascii_lowercase();
+    if !display && (lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(Error::usage("a URL cannot be edited; give a file or -"));
+    }
+    let loaded = document::read(arg)?;
+    let diagnosis = diagnosis(&loaded);
+    if let Some(reason) = diagnosis {
+        let hint = format!("ob validate {} lists the findings", text::shell(arg));
+        if id == SourcePull {
+            let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
+                "ERR_DOCUMENT_UNDETERMINED"
+            } else {
+                "ERR_DOCUMENT_NON_CONFORMANT"
+            };
+            return Err(Error::refuse(format!(
+                "{reason}, so its sources cannot be pulled ({code})"
+            ))
+            .hint(hint));
+        }
+        if display {
+            readable(&loaded, arg)?;
+            writeln!(io.err, "warning: {reason}; {hint}")?;
+        }
+    }
+    let doc = readable(&loaded, arg)?;
+    match id {
+        SourceList => display::list(doc, m, registry, io),
+        SourceShow => display::show(doc, m, io),
+        SourceRename | SourceRemove => edit::simple(id, &loaded, doc, m, io),
+        SourceAdd => add::run(&loaded, doc, m, registry, io),
+        SourcePull => pull::run(&loaded, doc, m, registry, io),
+        _ => Err(Error::usage("unknown source command")),
+    }
+}
+fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
+    if let Some(doc) = loaded.validation.document()
+        && doc.value().view().members().is_some()
+        && loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met)
+    {
+        return Ok(doc);
+    }
+    let line = findings::shown(loaded).first().map_or_else(
+        || format!("{} must be a JSON object", loaded.name),
+        |s| s.line(&loaded.name),
+    );
+    Err(Error::usage(line).hint(format!(
+        "ob validate {} lists the findings",
+        text::shell(arg)
+    )))
+}
+fn diagnosis(loaded: &Loaded) -> Option<String> {
+    let report = loaded.validation.report();
+    let label = match report.conclusion {
+        Conformance::Conformant => return None,
+        Conformance::NonConformant => "non-conformant",
+        Conformance::Undetermined => "undetermined",
+    };
+    let rules = report
+        .evidence
+        .iter()
+        .filter(|(_, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive))
+        .map(|(r, _)| *r)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "{} is {label} ({rules})",
+        text::visible(&loaded.name)
+    ))
+}
+fn arg<'a>(m: &'a ArgMatches, k: &str) -> Option<&'a str> {
+    m.try_get_one::<String>(k)
+        .ok()
+        .flatten()
+        .map(String::as_str)
+}
+fn one<'a>(m: &'a ArgMatches, k: &str) -> &'a str {
+    arg(m, k).unwrap_or_default()
+}
+fn flag(m: &ArgMatches, k: &str) -> bool {
+    m.try_get_one::<bool>(k).ok().flatten() == Some(&true)
+}
+fn many<'a>(m: &'a ArgMatches, k: &str) -> Vec<&'a str> {
+    m.get_many::<String>(k)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect()
+}
+fn string(v: &str) -> Result<JsonValue> {
+    JsonValue::string(v).map_err(|e| Error::usage(e.to_string()))
+}
+fn entries<'a>(root: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, JsonRef<'a>)> {
+    root.get(map)
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+}
+fn names<'a>(doc: &'a Document, map: &str, field: &str, value: &str) -> Vec<&'a str> {
+    entries(doc.value().view(), map)
+        .filter(|(_, v)| v.get(field).and_then(JsonRef::as_str) == Some(value))
+        .map(|(k, _)| k)
+        .collect()
+}
+fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>> {
+    doc.value()
+        .get("sources")
+        .and_then(|v| v.get(key))
+        .ok_or_else(|| {
+            let mut e = Error::usage(format!(
+                "no source named {} in {}",
+                json::quoted(key),
+                text::visible(obi::name(one(m, "obi")))
+            ));
+            if let Some(candidate) = entries(doc.value().view(), "sources")
+                .map(|(k, _)| k)
+                .filter(|k| k.len() <= 128 && key.len() <= 128 && strsim::levenshtein(k, key) <= 2)
+                .min_by_key(|k| strsim::levenshtein(k, key))
+            {
+                e = e.hint(format!("did you mean {}?", json::quoted(candidate)));
+            }
+            e
+        })
+}
+fn segment(s: &str) -> String {
+    s.replace('~', "~0").replace('/', "~1")
+}
+fn label(map: &str, key: &str) -> String {
+    format!("/{map}/{}", segment(key))
+}
+fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
+    Json::Array(
+        items
+            .into_iter()
+            .map(|s| Json::string(s.as_ref()))
+            .collect(),
+    )
+}
+fn unsupported(kind: &str, role: &str) -> Error {
+    Error::refuse(format!(
+        "this ob does not support {} for {role}",
+        text::visible(kind)
+    ))
+    .hint("ob kind list shows the kinds it supports, and for what")
+}
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?)
+}
+fn listed(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindSummary> {
+    let kind = provider.kind();
+    let summaries = rt
+        .block_on(provider.descriptor().list_kinds(CancellationToken::new()))
+        .map_err(|err| match err {
+            KindError::Cancelled => Error::cancelled(),
+            _ => Error::refuse(format!(
+                "could not list support for {}",
+                text::visible(kind)
+            )),
+        })?;
+    summaries
+        .into_iter()
+        .find(|s| s.kind().eq_str(kind))
+        .ok_or_else(|| {
+            Error::refuse(format!(
+                "the provider does not list {}",
+                text::visible(kind)
+            ))
+        })
+}
+fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDescription> {
+    let request =
+        DescribeKindRequest::new(provider.kind()).map_err(|e| Error::usage(e.to_string()))?;
+    rt.block_on(
+        provider
+            .descriptor()
+            .describe_kind(request, CancellationToken::new()),
+    )
+    .map_err(|err| match err {
+        KindError::Cancelled => Error::cancelled(),
+        _ => Error::refuse(format!(
+            "could not describe kind {}",
+            text::visible(provider.kind())
+        )),
+    })
+}

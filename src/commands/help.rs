@@ -1194,9 +1194,10 @@ Exit status:
 
 Usage: ob source <command> [options]
 
-A source is what a document reads operations and bindings from, under a
-key in sources: an exact kind, which names how the source's data and its
-bindings' data are read (§5.2, §6), and that data, whatever the kind
+A source is the document's name for something its bindings realize
+operations through, read under one kind (§5.2): an entry under a key in
+sources, with an exact kind, which names how the source's data and its
+bindings' data are read (§6), and optional data, whatever the kind
 defines for it: an embedded description such as an OpenAPI document, the
 URL of one read on every use, the command line of a server, or nothing at
 all. Bindings name a source and carry data of their own, read under the
@@ -1238,8 +1239,9 @@ Examples:
 
 Exit status:
   0    listed
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, or <obi> cannot be read or fetched
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL
+       that is not found included)
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -1265,9 +1267,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, or no
-       source has the key <key>
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), or no source has the key <key>
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -1291,10 +1293,13 @@ Options:
                                omitted
       --data <value>           The source's data, as the kind's schema
                                describes it: JSON, @FILE, or -
-      --description <text>     The source's description
+      --description <text>     The source's description, in place of the
+                               one the kind derives
       --replace                Replace a source already under <key>
       --yes                    Run a check that executes something without
                                asking
+      --context <@FILE|->      Context for the kind's check, a JSON
+                               object, in place of the stored context
       --dry-run                Write nothing; print the change
   -F, --format <format>        Output format: text (with --dry-run, a
                                unified diff) or json (a report holding the
@@ -1319,12 +1324,18 @@ Examples:
       --data '{"fetch":"https://api.example.com/openapi.json"}' --replace
   ob source pull tasks.obi.json httpApi
 
+  # A description behind sign-in, in CI: the context for this attempt
+  ob source add tasks.obi.json httpApi --kind example.openapi@1 \
+      --data '{"fetch":"https://api.example.com/openapi.json"}' \
+      --context @ci-context.json
+
 Exit status:
   0    the source was added or replaced, or an identical one was there
   2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -, no --data without a terminal, or data the kind's
-       schema does not accept; <obi> is a URL or cannot be read; or the
-       kind's check failed, saying what is wrong
+       <obi> is -, no --data without a terminal, --data for a kind whose
+       sources carry none, or data the kind's schema does not accept;
+       <obi> is a URL or cannot be read; or the kind's check failed,
+       saying what is wrong
   3    refused: <key> names a different source and --replace was not
        given, this ob does not support the kind for check, the check
        needs context ob cannot ask for, a check that executes was not
@@ -1340,20 +1351,30 @@ Usage: ob source pull [options] <obi> [<key>...]
 
 Read each source named, under its kind, and bring what it offers into the
 document: for each item the source offers, an operation, the schemas it
-needs, and a binding naming the source. With no <key>, every source is
-pulled, one at a time. Pull reads the source as the document holds it: an
-embedded description from the document, a referenced one from where its
-kind says, and nothing else; what a kind consults is its definition,
-which ob kind describe shows.
+needs, and a binding naming the source. With no <key>, every source this
+ob can pull is pulled, one at a time, and any other is skipped and named.
+Pull reads the source as the document holds it: an embedded description
+from the document, a referenced one from where its kind says, and
+nothing else; what a kind consults is its definition, which ob kind
+describe shows.
 
 Options:
-      --force[=<entry>]        Apply every proposal, or the named one
+      --add <binding>          Apply only this addition, with what it
+                               needs, named by its added binding's key
                                (repeatable)
-      --prune                  Remove bindings the source no longer offers
+      --apply[=<entry>]        Apply every proposal, or the named one:
+                               bindings/<key>, schemas/<key> or
+                               sources/<key> (repeatable)
+      --prune                  Remove unmatched bindings; needs a complete
+                               pull
       --no-reuse               Never bind to an existing operation; leave
-                               such items out as conflicts
+                               such items out, as withheld
       --check                  Write nothing; exit 1 when anything is stale
                                or unmatched
+      --yes                    Run a pull that executes something without
+                               asking
+      --context <@FILE|->      Context for this run, a JSON object, in
+                               place of the stored context
       --dry-run                Write nothing; print the change
   -F, --format <format>        Output format: text (with --dry-run, a
                                unified diff) or json (a report holding the
@@ -1365,28 +1386,38 @@ Options:
 Examples:
   ob source pull tasks.obi.json
   ob source pull tasks.obi.json httpApi
-  ob source pull tasks.obi.json httpApi --force
-  ob source pull tasks.obi.json httpApi --force=completeTask.http \
-      --force=Task
+  ob source pull tasks.obi.json httpApi --apply
+  ob source pull tasks.obi.json httpApi --apply=bindings/completeTask.http \
+      --apply=schemas/Task
+  ob source pull tasks.obi.json httpApi --add deleteTask.httpApi
   ob source pull tasks.obi.json httpApi --prune
   ob source pull tasks.obi.json --check
   ob source pull tasks.obi.json httpApi --dry-run
+  ob source pull tasks.obi.json httpApi --context @ci-context.json
   ob source pull tasks.obi.json -F json | jq '.sources[].report.existing'
 
 Exit status:
   0    pulled: additions applied, and the proposals and removals asked
-       for; with --check, nothing is stale or unmatched; or no change
-  1    with --check: something is stale or unmatched
-  2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -, --check with --force, --prune or --dry-run, --force
-       beside --force=<entry>, or a --force=<entry> that names no
-       proposal; a source key identifies nothing; <obi> is a URL or
-       cannot be read; or the kind could not read the source, saying why
+       for, or no change; with --check, nothing is stale, unmatched or
+       unassessed
+  1    with --check: something is stale, or unmatched in a complete pull
+  2    the arguments are wrong, such as -F json without --dry-run or
+       --check when <obi> is -, --check with --add, --apply, --prune or
+       --dry-run, --apply beside --apply=<entry>, an --apply=<entry> that
+       names no proposal, --add without exactly one <key> or naming no
+       addition; a source key identifies nothing; <obi> is a URL or
+       cannot be read; or a source named by <key> could not be read by
+       its kind, saying why
   3    refused: the document is non-conformant or its conformance is
-       undetermined, this ob does not support a source's kind for pull, a
-       source needs context ob cannot ask for, the result would violate a
-       rule, or the document declares a version outside the 0.2 line;
-       nothing was written
+       undetermined, this ob does not support a named source's kind for
+       pull, a named source needs context ob cannot ask for, a named
+       source's pull that executes was not confirmed, --prune in a pull
+       that is not complete, the result would violate a rule, or the
+       document declares a version outside the 0.2 line; nothing was
+       written
+  4    with no <key>, a source was skipped and nothing failed; with
+       --check, an entry is unassessed, or unmatched in a pull that is
+       not complete, and nothing is stale or unmatched in a complete pull
   See 'ob help exit-codes'.
 "####,
         ),
@@ -1398,7 +1429,10 @@ Usage: ob source rename [options] <obi> <key> <new-key>
 Change the key of the source <key> to <new-key>, and update every binding
 that names it to name the new key. Bindings are the only parts of a
 document that name a source. Context stored for the source (ob context
-set) is keyed by the old key and is not moved.
+set) does not move: it was stored for the exact entry under the old key,
+so ob removes it, and the summary says so, as ob source remove does. The
+renamed source starts with no stored context, and its kind asks again
+when it next needs some. A dry run removes nothing.
 
 Options:
       --dry-run            Write nothing; print the change
@@ -1431,7 +1465,8 @@ Usage: ob source remove [options] <obi> <key>
 Remove the source <key>. It refuses while bindings name the source, and
 lists them; --cascade removes those bindings too. Operations stay: one
 whose last binding is removed is no longer realized in this document.
-Context stored for the source (ob context set) is not removed.
+Context stored for the source (ob context set) is removed with it, and
+the summary says so; a dry run removes nothing.
 
 Options:
       --cascade            Also remove the bindings that name the source

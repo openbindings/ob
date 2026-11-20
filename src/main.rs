@@ -16,6 +16,10 @@ mod output;
 mod parts;
 mod resource_http;
 mod schema;
+#[cfg(test)]
+#[path = "../tests/support/source_cases.rs"]
+mod source_cases;
+mod sources;
 mod storage;
 mod syntax;
 mod text;
@@ -239,6 +243,9 @@ fn run() -> io::Result<u8> {
     }
     if let Some(command) = schema::Command::from_id(id) {
         return schema::run(command, leaf);
+    }
+    if sources::handles(id) {
+        return sources::run(id, leaf);
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.

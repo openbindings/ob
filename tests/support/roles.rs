@@ -1,0 +1,274 @@
+//! Test providers own the illustrative data, including a queue-free scripted pull
+//! result for exercising uncommon SDK role reports. Compiled only by test targets.
+use super::Provider;
+use openbindings::{JsonRef, JsonValue};
+use openbindings_kind_description::*;
+use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
+use serde_json::{Value, json};
+use std::future::{Ready, ready};
+
+pub(crate) struct Roles(&'static str);
+pub(super) fn providers() -> Vec<Provider> {
+    [
+        ("example.openapi@1", "built-in", true),
+        ("example.mcp@1", "d_91c2", false),
+        ("test@1", "built-in", true),
+        ("private@1", "built-in", true),
+        ("delegate@1", "d_test", true),
+        ("exec@1", "built-in", true),
+        ("empty@1", "built-in", false),
+    ]
+    .map(|(kind, origin, pulls)| {
+        let roles = std::rc::Rc::new(Roles(kind));
+        let mut provider = Provider::new(kind, origin, roles.clone()).with_checker(roles.clone());
+        if pulls {
+            provider = provider.with_puller(roles.clone(), 0);
+        }
+        if kind.starts_with("example.") {
+            provider = provider.with_invoker(roles, 0);
+        }
+        provider
+    })
+    .into()
+}
+fn exact(v: &Value) -> JsonValue {
+    JsonValue::parse(v.to_string()).expect("test carrier")
+}
+fn challenge() -> ContextChallenge {
+    ContextChallenge::from_json(exact(&json!({"message":"A credential is needed.","schema":{"type":"object","properties":{"token":{"type":"string","writeOnly":true}},"required":["token"]}})).as_object().unwrap()).unwrap()
+}
+impl Roles {
+    fn supports(&self) -> Vec<&'static str> {
+        let mut ops = Vec::new();
+        if self.0 != "example.mcp@1" {
+            ops.push(CHECK_SOURCE);
+        }
+        if !matches!(self.0, "example.mcp@1" | "empty@1") {
+            ops.push(PULL_SOURCE);
+        }
+        if self.0.starts_with("example.") {
+            ops.push(openbindings_invocation::INVOKE_BINDING);
+        }
+        ops
+    }
+}
+impl KindDescriptor for Roles {
+    type Error = std::io::Error;
+    type List<'a> = Ready<Result<Vec<KindSummary>, Self::Error>>;
+    type Describe<'a> = Ready<Result<KindDescription, Self::Error>>;
+    fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+        ready(
+            KindSummary::from_json(exact(&json!({"kind":self.0,"supports": self.supports()})))
+                .map(|s| vec![s])
+                .map_err(|_| std::io::Error::other("invalid fixture summary")),
+        )
+    }
+    fn handle_describe_kind(
+        &self,
+        _: DescribeKindRequest,
+        _: CancellationToken,
+    ) -> Self::Describe<'_> {
+        let d = json!({"description":"Read the test description.","executes":self.0=="exec@1"});
+        let mut doc = json!({"kind":self.0,"description":"Test fixture","supports":[]});
+        let supports = self.supports();
+        for (op, field) in [
+            (CHECK_SOURCE, "check"),
+            (PULL_SOURCE, "pull"),
+            (openbindings_invocation::INVOKE_BINDING, "invoke"),
+        ] {
+            if supports.contains(&op) {
+                doc[field] = d.clone();
+            }
+        }
+        if self.0 != "empty@1" {
+            doc["sourceData"] = if self.0 == "example.openapi@1" {
+                json!({"oneOf":[{"title":"Embedded","type":"object","properties":{"artifact":{}},"required":["artifact"]},{"title":"Fetched","type":"object","properties":{"fetch":{"type":"string"}},"required":["fetch"]}]})
+            } else {
+                json!(true)
+            };
+        }
+        doc["supports"] = json!(supports);
+        ready(
+            KindDescription::from_json(exact(&doc))
+                .map_err(|_| std::io::Error::other("invalid fixture description")),
+        )
+    }
+}
+fn permitted(kind: &str, context: Option<&Context>) -> bool {
+    if kind == "delegate@1" {
+        return context.is_none();
+    }
+    kind != "private@1"
+        || context.is_some_and(|c| {
+            c.value().value().get("token").and_then(JsonRef::as_str) == Some("test-secret")
+        })
+}
+impl SourceChecker for Roles {
+    type Error = std::io::Error;
+    type Check<'a> = Ready<Result<CheckedSource, CheckFailure<Self::Error>>>;
+    fn handle_check_source(&self, r: CheckSourceRequest, _: CancellationToken) -> Self::Check<'_> {
+        if !permitted(self.0, r.context().as_ref()) {
+            return ready(Err(CheckFailure::ContextRequired(challenge())));
+        }
+        if r.data().is_some_and(|v| v.get("cancel").is_some()) {
+            return ready(Err(CheckFailure::Cancelled));
+        }
+        if r.data().is_some_and(|v| v.get("reject").is_some()) {
+            let rejection = CheckRejection::from_json(exact(
+                &json!({"code":"BAD_SOURCE","message":"the description is incomplete"}),
+            ))
+            .unwrap();
+            return ready(Err(CheckFailure::Rejected(rejection)));
+        }
+        let data = r.data();
+        // The fixture, not the CLI, chooses the description and completes data.
+        let new = if self.0 == "example.openapi@1" {
+            let admin = data.as_ref().is_some_and(|d| d.get("fetch").is_some());
+            let (title, n) = if admin {
+                ("Task Manager Admin API 2.0.0", 8900)
+            } else {
+                ("Task Manager API 1.4.0", 11900)
+            };
+            json!({"kind":self.0,"data":{"artifact":{"info":{"title":title},"padding":"x".repeat(n)}},"description":title}).to_string()
+        } else {
+            format!(
+                "{{\"kind\":\"{}\"{}}}",
+                self.0,
+                data.map(|v| format!(",\"data\":{}", v.text()))
+                    .unwrap_or_default()
+            )
+        };
+        ready(
+            CheckedSource::from_json(JsonValue::parse(new).unwrap())
+                .map_err(|_| CheckFailure::Operational(std::io::Error::other("invalid fixture"))),
+        )
+    }
+}
+impl SourcePuller for Roles {
+    type Error = std::io::Error;
+    type Pull<'a> = Ready<Result<PullResult, PullFailure<Self::Error>>>;
+    fn handle_pull_source(&self, r: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
+        if !permitted(self.0, r.context()) {
+            return ready(Err(PullFailure::ContextRequired(challenge())));
+        }
+        let data = r.interface().source(r.source()).and_then(|s| s.data());
+        if data.as_ref().is_some_and(|v| v.get("cancel").is_some()) {
+            return ready(Err(PullFailure::Cancelled));
+        }
+        let result = if let Some(result) = data.as_ref().and_then(|d| d.get("result")) {
+            result.to_owned()
+        } else if self.0 == "example.openapi@1" {
+            exact(&tasks(&r))
+        } else {
+            exact(&json!({"additions":{},"report":{"added":[],"existing":[],"exhaustive":true}}))
+        };
+        ready(
+            PullResult::from_json(result)
+                .map_err(|_| PullFailure::Operational(std::io::Error::other("bad fixture"))),
+        )
+    }
+}
+fn tasks(r: &PullRequest) -> Value {
+    let source = r.source();
+    let mut additions = json!({});
+    let mut added = Vec::new();
+    let mut existing = Vec::new();
+    let embedded = r
+        .interface()
+        .source(source)
+        .and_then(|s| s.data())
+        .is_some_and(|d| d.get("artifact").is_some());
+    let is_admin = source == "adminApi";
+    let ops: &[&str] = if is_admin {
+        &["auditTasks", "exportTasks"]
+    } else {
+        &["createTask", "listTasks", "completeTask", "deleteTask"]
+    };
+    let bindings: Vec<_> = r
+        .interface()
+        .bindings()
+        .into_iter()
+        .flatten()
+        .filter(|b| b.source_key() == source)
+        .collect();
+    for op in ops {
+        let b = bindings.iter().find(|b| {
+            b.operation_key() == *op
+                || (*op == "deleteTask" && b.operation_key() == "acme.tasks.deleteTask")
+        });
+        if let Some(b) = b {
+            let row = json!({"binding":b.key(),"status":"current"});
+            let row = match (*op, embedded) {
+                ("createTask", false)
+                    if b.operation()
+                        .input()
+                        .and_then(|s| s.json().at("/properties/dueDate").map(JsonRef::to_owned))
+                        .is_none() =>
+                {
+                    let mut input: Value =
+                        serde_json::from_str(b.operation().input().unwrap().json().text()).unwrap();
+                    input["properties"]["dueDate"] = json!({"type":"string"});
+                    json!({"binding":b.key(),"status":"stale","message":"the operation's input gained the optional property dueDate","change":"non-breaking","proposal":{"input":input}})
+                }
+                ("completeTask", false)
+                    if b.data()
+                        .and_then(|d| d.get("target").and_then(JsonRef::as_str).map(str::to_owned))
+                        .as_deref()
+                        != Some("#/paths/~1tasks~1{id}~1done/post") =>
+                {
+                    json!({"binding":b.key(),"status":"stale","message":"target moved to POST /tasks/{id}/done","change":"non-breaking","proposal":{"data":{"target":"#/paths/~1tasks~1{id}~1done/post"}}})
+                }
+                _ => row,
+            };
+            existing.push(row);
+            continue;
+        }
+        let key = format!("{op}.{source}");
+        let mut row = json!({"binding":key,"operation":op});
+        if r.interface().operation(op).is_some() {
+            row["reused"] = json!(true);
+        } else {
+            additions["operations"][*op] = json!({});
+        }
+        additions["bindings"][&key] = json!({"operation":op,"source":source,"data":{"target":op}});
+        added.push(row);
+    }
+    let mut report = json!({"exhaustive":true,"added":added,"existing":existing});
+    if embedded {
+        let schemas: &[&str] = if is_admin {
+            &["Audit"]
+        } else {
+            &["Task", "Problem"]
+        };
+        for s in schemas {
+            if r.interface().schema(s).is_none() {
+                additions["schemas"][s] = json!({"type":"object"});
+            }
+        }
+        if !is_admin {
+            report["omitted"] = json!([{"status":"excluded","reasonCode":"example.openapi.webhooks","message":"Webhooks are not callable targets.","rule":"example.openapi@1 section 3","details":{"webhook":"taskCompleted"}}]);
+        }
+    }
+    json!({"additions":additions,"report":report})
+}
+
+impl openbindings_invocation::BindingInvoker for Roles {
+    type Invoke<'a> = Ready<Result<(), openbindings_invocation::InvocationError>>;
+    type Preflight<'a> =
+        Ready<Result<Option<ContextChallenge>, openbindings_invocation::InvocationError>>;
+    fn handle_invoke<'a>(
+        &'a self,
+        _: openbindings_invocation::BindingRequest,
+        _: openbindings_invocation::ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'a> {
+        ready(Ok(()))
+    }
+    fn handle_preflight<'a>(
+        &'a self,
+        _: openbindings_invocation::BindingRequest,
+        _: CancellationToken,
+    ) -> Self::Preflight<'a> {
+        ready(Ok(None))
+    }
+}

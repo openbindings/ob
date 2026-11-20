@@ -21,6 +21,8 @@ pub(crate) fn with_notice(path: &str, text: &str) -> String {
     match path {
         "ob kind" | "ob kind list" | "ob kind describe" | "ob diff" | "ob compat" | "ob merge"
         | "ob init" | "ob show" | "ob fmt" | "ob patch" => text.to_owned(),
+        "ob source" => text.to_owned(),
+        _ if path.starts_with("ob source ") => text.to_owned(),
         "ob schema" => text.to_owned(),
         _ if path.starts_with("ob schema ") => text.to_owned(),
         _ if crate::parts::command_path(path) => text.to_owned(),

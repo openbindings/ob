@@ -49,7 +49,7 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        if args != ["operation"] {
+        if args != ["operation"] && !args.contains(&"source") {
             assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
         }
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
@@ -108,8 +108,14 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 24] = [
+const IMPLEMENTED: [&str; 30] = [
     "ob validate",
+    "ob source list",
+    "ob source show",
+    "ob source add",
+    "ob source pull",
+    "ob source rename",
+    "ob source remove",
     "ob schema list",
     "ob schema show",
     "ob schema rename",
@@ -244,7 +250,9 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
         "--description",
         "-",
     ];
-    placeholder(&ob().args(args).output().unwrap());
+    let result = ob().args(args).output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("expected a JSON value"));
 }
 
 #[test]
@@ -252,17 +260,6 @@ fn placeholders_do_not_wait_for_stdin_or_launch_a_service() {
     for args in [
         vec!["invoke", "absent.obi", "operation", "--input", "-"],
         vec!["context", "set", "absent.obi", "s", "-"],
-        vec![
-            "source",
-            "add",
-            "absent.obi",
-            "k",
-            "--kind",
-            "example@1",
-            "--data",
-            "-",
-        ],
-        vec!["source", "pull", "absent.obi"],
     ] {
         let mut child = ob()
             .args(&args)
@@ -320,17 +317,6 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/interface", listener.local_addr().unwrap());
     for args in [
-        vec![
-            "source",
-            "add",
-            "existing",
-            "api",
-            "--kind",
-            "example@1",
-            "--data",
-            "@absent-data",
-        ],
-        vec!["source", "pull", "existing", "--force"],
         vec!["context", "set", "existing", "api", "@absent-context"],
         vec!["fetch", &url, "--out", "new-fetch"],
     ] {

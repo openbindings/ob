@@ -88,10 +88,18 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         && values(m, "obi").first() == Some(&"-")
         && values(m, "format").first() == Some(&"json")
         && !on(m, "dry-run")
+        && !(id == SourcePull && on(m, "check"))
     {
         return usage(
             "-F json needs --dry-run when <obi> is -: standard output carries the document",
         );
+    }
+    if matches!(id, SourceAdd | SourcePull)
+        && values(m, "context")
+            .first()
+            .is_some_and(|v| !input_reference(v))
+    {
+        return usage("--context takes @FILE or -; context values stay off the command line");
     }
     match id {
         Validate => {
@@ -143,15 +151,20 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         SourcePull => {
-            let force = values(m, "force");
-            if on(m, "check") && (!force.is_empty() || on(m, "prune") || on(m, "dry-run")) {
+            if present(m, "add") && values(m, "key").len() != 1 {
+                return usage("--add requires exactly one source key");
+            }
+            let apply = values(m, "apply");
+            if on(m, "check")
+                && (!apply.is_empty() || present(m, "add") || on(m, "prune") || on(m, "dry-run"))
+            {
                 return usage(
-                    "--check writes nothing: it does not combine with --force, --prune, or --dry-run",
+                    "--check writes nothing: it does not combine with --add, --apply, --prune, or --dry-run",
                 );
             }
-            if force.iter().any(|v| v.is_empty()) && force.iter().any(|v| !v.is_empty()) {
+            if apply.iter().any(|v| v.is_empty()) && apply.iter().any(|v| !v.is_empty()) {
                 return usage(
-                    "--force applies every proposal; give --force=<entry> for some, not both",
+                    "--apply applies every proposal; give --apply=<entry> for some, not both",
                 );
             }
         }

@@ -135,6 +135,11 @@ pub(crate) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
 
 /// Publish a planned edit only if the bytes that were used to plan it are still current.
 pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
+    let _guard = lock_snapshot(path, old)?;
+    write(path, new, true)
+}
+
+pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Handle> {
     let file = lock_current(path)
         .map_err(|e| Error::usage(format!("cannot read {path}: {}", obi::reason(&e))))?;
     let mut current = Vec::new();
@@ -146,7 +151,7 @@ pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
             "the document changed since it was read; retry the edit",
         ));
     }
-    write(path, new, true)
+    Ok(file)
 }
 
 pub(crate) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
