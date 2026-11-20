@@ -1240,3 +1240,33 @@ fn binding_add_into_empty_bindings_follows_the_document_layout() {
         r#"{"openbindings":"0.2.0","operations":{"c":{"aliases":["a"]}}}"#
     );
 }
+
+// R7: the R5 refusals of -F json and of a second standard-input reader are
+// error lines with a hint, not ob's placeholder-era prefix and footer.
+#[test]
+fn json_report_refusal_on_standard_input_is_an_error_line() {
+    let w = Work::new();
+    let d = "{\"openbindings\": \"0.2.0\", \"operations\": {\"a\": {}}}";
+    for args in [
+        vec!["operation", "rename", "-", "a", "b", "-F", "json"],
+        vec![
+            "binding",
+            "add",
+            "-",
+            "k",
+            "--operation",
+            "a",
+            "--source",
+            "s",
+            "--data",
+            "-",
+        ],
+    ] {
+        let out = w.input(&args, d);
+        status(&out, 2);
+        let err = stderr(&out);
+        assert!(err.starts_with("error: "), "{err}");
+        assert!(err.contains("\nhint: ob "), "{err}");
+        assert!(!err.contains("intended syntax"), "{err}");
+    }
+}
