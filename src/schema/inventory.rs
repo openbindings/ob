@@ -100,8 +100,15 @@ impl Inventory {
             .map(|i| &self.sites[*i])
     }
     pub fn removal_sites(&self, key: &str) -> Vec<&Site> {
-        let mut sites: Vec<_> = self.named(key).collect();
-        sites.extend(self.sites.iter().filter(|site| {
+        let mut sites: Vec<_> = self.named(key).chain(self.failed_into(key)).collect();
+        sites.sort_by_key(|s| s.place.offset);
+        sites
+    }
+
+    /// References that address the resource under `key` and whose fragment
+    /// identifies nothing in it.
+    pub fn failed_into(&self, key: &str) -> impl Iterator<Item = &Site> {
+        self.sites.iter().filter(move |site| {
             site.resource
                 .as_ref()
                 .filter(|r| r.retrieval_uri.is_none())
@@ -109,9 +116,7 @@ impl Inventory {
                 .and_then(named_key)
                 .as_deref()
                 == Some(key)
-        }));
-        sites.sort_by_key(|s| s.place.offset);
-        sites
+        })
     }
 
     pub fn has_external(&self, uri: &str) -> bool {

@@ -38,11 +38,23 @@ pub(crate) enum Purpose {
 
 type HttpClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
+/// A retrieved resource and the URI that served it, after any redirects: the
+/// base for the body's relative references (RFC 3986 §5.1.3).
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    pub(crate) uri: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
 #[derive(Default)]
 pub(crate) struct Http(Option<(Runtime, HttpClient)>);
 
 impl Http {
     pub fn get(&mut self, uri: &str, purpose: Purpose) -> Result<Vec<u8>> {
+        self.fetch(uri, purpose).map(|fetched| fetched.bytes)
+    }
+
+    pub fn fetch(&mut self, uri: &str, purpose: Purpose) -> Result<Fetched> {
         let url = checked_url(uri)?;
         if self.0.is_none() {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -73,7 +85,7 @@ async fn fetch<B>(
     url: Uri<&str>,
     purpose: Purpose,
     mut get: impl AsyncFnMut(hyper::Uri) -> Result<Response<B>>,
-) -> Result<Vec<u8>>
+) -> Result<Fetched>
 where
     B: Body<Data = Bytes> + Unpin,
 {
@@ -99,7 +111,11 @@ where
             url = redirect(&url, next)?;
             continue;
         }
-        return body(res, url.as_str(), purpose).await;
+        let bytes = body(res, url.as_str(), purpose).await?;
+        return Ok(Fetched {
+            uri: url.into_string(),
+            bytes,
+        });
     }
     Err(Error::usage("too many HTTP redirects"))
 }
@@ -206,7 +222,9 @@ mod tests {
                 "/assets/current.json"
             ]
         );
-        assert_eq!(result, b"false");
+        assert_eq!(result.bytes, b"false");
+        // The URI that served the body is its base (RFC 3986 §5.1.3).
+        assert_eq!(result.uri, "https://other.test/assets/current.json");
     }
 
     #[test]

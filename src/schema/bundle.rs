@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     json::{self, Json},
+    resource_http::Fetched,
     text,
 };
 use openbindings::{Document, Edit, Evidence, JsonKind, JsonRef, JsonValue};
@@ -14,7 +15,7 @@ use std::collections::HashSet;
 pub(super) fn plan(
     doc: &Document,
     requested: &[&str],
-    mut fetch: impl FnMut(&str) -> Result<Vec<u8>>,
+    mut fetch: impl FnMut(&str) -> Result<Fetched>,
 ) -> Result<Change> {
     let mut inventory = Inventory::read(doc)?;
     let selected = selection(&inventory, requested)?;
@@ -32,6 +33,7 @@ pub(super) fn plan(
     let mut added = Vec::new();
     let mut fetched = HashSet::new();
     let mut summaries = Vec::new();
+    let mut aliases = Vec::new();
     loop {
         let dependencies = if requested.is_empty() {
             HashSet::new()
@@ -43,21 +45,48 @@ pub(super) fn plan(
         }) else {
             break;
         };
+        let uri = uri.clone();
         if !fetched.insert(uri.clone()) {
             return Err(Error::refused(format!(
                 "the embedded schema did not resolve the reference to {}",
-                text::visible(uri)
+                text::visible(&uri)
             )));
         }
-        let bytes = fetch(uri)?;
-        let schema = identified(&bytes, uri)?;
-        let key = unique_key(&change.doc, uri);
-        embed(&mut change, &key, schema)?;
-        summaries.push(format!("{} as schemas/{key}", text::visible(uri)));
-        added.push(key);
+        let response = fetch(&uri)?;
+        let served = resource::identity(&response.uri).unwrap_or(response.uri);
+        let (schema, base) = identified(&response.bytes, &uri, &served)?;
+        let key = unique_key(&change.doc, &uri);
+        if base == uri {
+            embed(&mut change, &key, schema)?;
+            summaries.push(format!("{} as schemas/{key}", text::visible(&uri)));
+            added.push(key);
+        } else {
+            // The schema's base is the URI that served it. Embed it there, and
+            // make the requested URI an alias that evaluates exactly as it does.
+            embed(&mut change, &key, alias(&uri, &base)?)?;
+            added.push(key.clone());
+            inventory = Inventory::read(&change.doc)?;
+            let copy = if inventory.has_external(&base) {
+                let copy = unique_key(&change.doc, &base);
+                embed(&mut change, &copy, schema)?;
+                added.push(copy.clone());
+                format!("as schemas/{copy}")
+            } else {
+                "which the document contains".to_owned()
+            };
+            summaries.push(format!(
+                "{} as schemas/{key} (served from {}, {copy})",
+                text::visible(&uri),
+                text::visible(&base)
+            ));
+            aliases.push((key, uri, base));
+        }
         // A fetched copy can also declare other resource identities, including
         // one already on the worklist. Ask the SDK again before the next GET.
         inventory = Inventory::read(&change.doc)?;
+    }
+    for (key, uri, base) in &aliases {
+        unaliased(&inventory, key, uri, base)?;
     }
     if !added.is_empty() {
         change.summary = format!("embedded {}", summaries.join(", "));
@@ -89,7 +118,10 @@ fn selection(inventory: &Inventory, requested: &[&str]) -> Result<HashSet<String
         .collect()
 }
 
-fn identified(bytes: &[u8], uri: &str) -> Result<JsonValue> {
+/// The fetched schema, identified, and its base URI: `uri` itself, or after a
+/// redirect the URI that served it when the root declares no absolute `$id`
+/// (RFC 3986 §5.1, which JSON Schema 2020-12 §9.1.1 follows).
+fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, String)> {
     let shown = text::visible(uri);
     let value = JsonValue::parse(bytes)
         .map_err(|e| Error::trouble(format!("cannot read schema {shown} ({})", e.code())))?;
@@ -106,56 +138,104 @@ fn identified(bytes: &[u8], uri: &str) -> Result<JsonValue> {
             json::quoted(uri),
             value.text()
         ))
+        .map(|value| (value, uri.to_owned()))
         .map_err(|e| Error::refused(format!("cannot embed {shown} ({})", e.code())))?,
-        JsonKind::Object => object_with_id(value, uri)?,
+        JsonKind::Object => object_with_id(value, uri, served)?,
         _ => {
             return Err(Error::trouble(format!(
                 "cannot read schema {shown}: a schema must be an object or a boolean"
             )));
         }
     };
-    check_embeddable(&result, uri)?;
+    check_embeddable(&result.0, uri)?;
     Ok(result)
 }
 
-fn object_with_id(value: JsonValue, uri: &str) -> Result<JsonValue> {
+fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValue, String)> {
     let invalid_id = || {
+        let from = if served == uri {
+            String::new()
+        } else {
+            format!(" (served from {})", text::visible(served))
+        };
         Error::refused(format!(
-            "{} declares an $id other than its URI, so nothing was written",
+            "{}{from} declares an $id other than its URI, so nothing was written",
             text::visible(uri)
         ))
     };
     let Some(id) = value.get("$id") else {
         let doc = Document::from_json(value);
-        return Ok(insert(
+        let identified = insert(
             &doc,
             doc.value().view(),
             "$id",
-            &json::quoted(uri),
+            &json::quoted(served),
             Position::AfterDialect,
-        )?
-        .value()
-        .clone());
+        )?;
+        return Ok((identified.value().clone(), served.to_owned()));
     };
     let id = id.as_str().ok_or_else(invalid_id)?;
     if let Some(absolute) = resource::identity(id) {
         return if absolute == uri {
-            Ok(value)
+            Ok((value, absolute))
         } else {
             Err(invalid_id())
         };
     }
-    // A relative root identifier has a retrieval base only before embedding.
-    if resource::resolve(uri, id).as_deref() != Some(uri) {
-        return Err(invalid_id());
-    }
-    let absolute = JsonValue::string(uri)
+    // A relative root identifier has a retrieval base only before embedding:
+    // the URI that served it.
+    let base = resource::resolve(served, id)
+        .filter(|base| base == uri || base == served)
+        .ok_or_else(invalid_id)?;
+    let absolute = JsonValue::string(&base)
         .map_err(|_| Error::refused("schema identifier exceeds the SDK limit"))?;
-    Ok(Document::from_json(value)
+    let identified = Document::from_json(value)
         .set("/$id", &absolute)
-        .map_err(|e| Error::refused(e.to_string()))?
-        .value()
-        .clone())
+        .map_err(|e| Error::refused(e.to_string()))?;
+    Ok((identified.value().clone(), base))
+}
+
+/// A resource that identifies `uri` and evaluates as `served` does: `$ref`
+/// adds no validation or annotation result of its own, and no `$dynamicAnchor`.
+fn alias(uri: &str, served: &str) -> Result<JsonValue> {
+    JsonValue::parse(format!(
+        r#"{{"$id":{},"$ref":{}}}"#,
+        json::quoted(uri),
+        json::quoted(served)
+    ))
+    .map_err(|e| {
+        Error::refused(format!(
+            "cannot embed {} ({})",
+            text::visible(uri),
+            e.code()
+        ))
+    })
+}
+
+/// An alias carries no fragment of the schema it refers to. A reference that
+/// addresses part of the requested URI by pointer or plain name resolved
+/// against the served copy before, and would identify nothing now.
+fn unaliased(inventory: &Inventory, key: &str, uri: &str, served: &str) -> Result<()> {
+    let sites: Vec<_> = inventory.failed_into(key).collect();
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let mut error = Error::refused(format!(
+        "{} redirects to {}, and an alias cannot carry a fragment to it, so nothing was written",
+        text::visible(uri),
+        text::visible(served)
+    ));
+    for site in sites {
+        error.lines.push(format!(
+            "  {} (at {})",
+            json::quoted(site.reference.spelling.as_deref().unwrap_or("")),
+            text::at(&site.reference.location.pointer)
+        ));
+    }
+    Err(error.hint(format!(
+        "point those references at {} instead, then bundle again",
+        text::visible(served)
+    )))
 }
 
 fn check_embeddable(result: &JsonValue, uri: &str) -> Result<()> {

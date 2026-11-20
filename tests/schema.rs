@@ -589,8 +589,13 @@ mod http {
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
-        sync::mpsc::{Receiver, channel},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc::{Receiver, channel},
+        },
         thread::{self, JoinHandle},
+        time::Duration,
     };
 
     struct Server {
@@ -650,6 +655,128 @@ mod http {
         fn finish(self, expected: &[&str]) {
             self.handle.join().unwrap();
             assert_eq!(self.requests.into_iter().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    /// A loopback server that answers any number of requests until dropped and
+    /// records their paths. A handler that returns `None` holds the connection
+    /// open without answering.
+    struct Open {
+        url: String,
+        paths: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Open {
+        fn new(f: impl Fn(&str) -> Option<(u16, String, String)> + Send + Sync + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let f = Arc::new(f);
+            let (p, s) = (paths.clone(), stop.clone());
+            thread::spawn(move || {
+                while !s.load(Ordering::SeqCst) {
+                    let Ok((sock, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    let (p, s, f) = (p.clone(), s.clone(), f.clone());
+                    thread::spawn(move || {
+                        sock.set_nonblocking(false).unwrap();
+                        let mut r = BufReader::new(&sock);
+                        let mut line = String::new();
+                        if r.read_line(&mut line).is_err() {
+                            return;
+                        }
+                        let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                        loop {
+                            let mut h = String::new();
+                            if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                                break;
+                            }
+                        }
+                        p.lock().unwrap().push(path.clone());
+                        match f(&path) {
+                            Some((status, extra, body)) => {
+                                let mut sock = &sock;
+                                let _ = write!(
+                                    sock,
+                                    "HTTP/1.1 {status} x\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+                                    body.len()
+                                );
+                            }
+                            None => {
+                                while !s.load(Ordering::SeqCst) {
+                                    thread::sleep(Duration::from_millis(50));
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            Self { url, paths, stop }
+        }
+        fn paths(&self) -> Vec<String> {
+            self.paths.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Review rv-schema M1. RFC 3986 §5.1.3, to which JSON Schema 2020-12
+    /// §9.1.1 defers: after a redirect, a schema without an absolute $id has
+    /// the URI that served it as its base. Its relative references resolve
+    /// there; bundling must not resolve them against the requested alias.
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn review_relative_references_in_a_redirected_schema_keep_the_served_base() {
+        let server = Open::new(|path| {
+            Some(match path {
+                "/moved/x.json" => (301, "Location: /v2/x.json\r\n".into(), String::new()),
+                "/v2/x.json" => (
+                    200,
+                    String::new(),
+                    r#"{"type":"object","properties":{"n":{"$ref":"y.json"}}}"#.into(),
+                ),
+                "/v2/y.json" => (200, String::new(), r#"{"type":"integer"}"#.into()),
+                "/moved/y.json" => (200, String::new(), r#"{"type":"string"}"#.into()),
+                _ => (404, String::new(), String::new()),
+            })
+        });
+        let dir = dir();
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":format!("{}/moved/x.json", server.url)}}}});
+        fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let (out, err) = output(ob(dir.path(), &["schema", "bundle", "d.obi.json"], ""), 0);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            format!(
+                "embedded {0}/moved/x.json as schemas/x (served from {0}/v2/x.json, as schemas/x-2), \
+                 {0}/v2/y.json as schemas/y\n",
+                server.url
+            )
+        );
+        assert!(
+            !server.paths().contains(&"/moved/y.json".to_string()),
+            "y.json was resolved against the requested alias, not the served URI: {:?}",
+            server.paths()
+        );
+        for (value, status) in [(r#"{"n":7}"#, 0), (r#"{"n":"seven"}"#, 1)] {
+            let args = [
+                "validate",
+                "d.obi.json",
+                "--operation",
+                "get",
+                "--output",
+                value,
+            ];
+            output(ob(dir.path(), &args, ""), status);
         }
     }
 
