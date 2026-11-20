@@ -1,0 +1,633 @@
+use super::*;
+use dynamic_openapi_client::{
+    Cancellation, Header, Outcome,
+    transport::{
+        BodyState, HeaderDelivery, HostCapabilities, PreparedRequest, Provenance, ResponseInput,
+        TransportResult, UploadState,
+    },
+};
+use openbindings::{ConformantDocument, Document};
+use openbindings_context::Context;
+use openbindings_invocation::{
+    BindingInvokerExt, BindingRequest, CancellationToken, InvocationError, OutputEvent,
+};
+use openbindings_kind_description::{
+    CheckFailure, CheckSourceRequest, KindError, SourceCheckerExt,
+};
+use openbindings_source_pull::{PullRequest, SourcePullerExt};
+use serde_json::{Value, json};
+use std::{cell::RefCell, collections::VecDeque};
+
+const SPEC: &str = include_str!("../fixtures/kinds/tasks.openapi.json");
+const URL: &str = "https://api.example.com/openapi.json";
+const EXACT: &str = r#"{"id":1234567890123456789012345678901234567890,"scale":1.2300e-9}"#;
+
+struct Reply {
+    status: u16,
+    ty: &'static str,
+    body: Vec<u8>,
+    state: BodyState,
+}
+impl Reply {
+    fn json(status: u16, body: &str) -> Self {
+        Self {
+            status,
+            ty: "application/json",
+            body: body.as_bytes().to_vec(),
+            state: BodyState::Complete,
+        }
+    }
+}
+#[derive(Default)]
+struct Memory {
+    replies: RefCell<VecDeque<Reply>>,
+    requests: RefCell<Vec<PreparedRequest>>,
+}
+impl Memory {
+    fn reply(&self, r: Reply) {
+        self.replies.borrow_mut().push_back(r);
+    }
+    fn calls(&self) -> usize {
+        self.requests.borrow().len()
+    }
+}
+impl http::Transport for Memory {
+    async fn send(&self, request: &PreparedRequest, token: Cancellation) -> Result<Outcome> {
+        Ok(request
+            .invoke(token, &HostCapabilities::programmable(), |prepared, _| {
+                self.requests.borrow_mut().push(prepared);
+                let r = self
+                    .replies
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("unexpected HTTP request");
+                let mut response = ResponseInput::new(
+                    r.status,
+                    vec![Header::new("Content-Type", r.ty)],
+                    r.body.into(),
+                    r.state,
+                    Provenance::Wire,
+                );
+                response.header_delivery = HeaderDelivery::Complete;
+                std::future::ready(TransportResult {
+                    response: Some(response),
+                    upload: UploadState::Complete,
+                    error_detail: None,
+                })
+            })
+            .await)
+    }
+}
+fn api() -> OpenApi<Memory> {
+    OpenApi(Memory::default())
+}
+fn doc(data: Value) -> ConformantDocument {
+    Document::parse(
+        json!({"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":KIND,"data":data}}})
+            .to_string(),
+    )
+    .unwrap()
+    .validate()
+    .unwrap()
+    .conformant()
+    .unwrap()
+}
+fn checked(data: Value) -> CheckSourceRequest {
+    CheckSourceRequest::new(
+        KIND,
+        Some(JsonValue::parse(data.to_string()).unwrap()),
+        None,
+    )
+    .unwrap()
+}
+fn ctx(value: Value) -> Context {
+    Context::try_from(JsonValue::parse(value.to_string()).unwrap()).unwrap()
+}
+fn spec() -> Value {
+    serde_json::from_str(SPEC).unwrap()
+}
+async fn pulled(api: &OpenApi<Memory>, source: Value) -> ConformantDocument {
+    api.pull_source(
+        PullRequest::new(doc(source), "api"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .1
+}
+async fn invoke<P: openbindings_invocation::BindingInvoker>(
+    api: &P,
+    req: BindingRequest,
+    inputs: &[&str],
+) -> std::result::Result<Vec<JsonValue>, InvocationError> {
+    let (mut tx, mut rx) = api.invoke(req, CancellationToken::new()).unwrap().split();
+    let send = async {
+        for v in inputs {
+            if tx.send(JsonValue::parse(v).unwrap()).await.is_err() {
+                break;
+            }
+        }
+        tx.close();
+    };
+    let drain = async {
+        let mut values = Vec::new();
+        while let Some(e) = rx.next().await {
+            match e {
+                OutputEvent::Output(v) => values.push(v),
+                OutputEvent::Complete => return Ok(values),
+                OutputEvent::Error(e) => return Err(e),
+                _ => (),
+            }
+        }
+        panic!("missing terminal frame")
+    };
+    tokio::join!(send, drain).1
+}
+#[tokio::test]
+async fn fetch_embeds_once_origin_reads_each_time_and_preflight_never_dispatches_an_operation() {
+    let api = api();
+    api.0.reply(Reply::json(200, SPEC));
+    let entry = api
+        .check_source(checked(json!({"fetch":URL})), CancellationToken::new())
+        .await
+        .unwrap();
+    let data: Value = serde_json::from_slice(entry.data().unwrap().bytes()).unwrap();
+    assert_eq!(data, json!({"artifact":spec()}));
+    let document = pulled(&api, data).await;
+    let req = BindingRequest::new(document, "createTask.api");
+    assert!(
+        api.preflight(req.clone(), CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(api.0.calls(), 1);
+    api.0.reply(Reply::json(201, EXACT));
+    let outputs = invoke(&api, req, &[EXACT]).await.unwrap();
+    assert_eq!(outputs[0].text(), EXACT);
+    {
+        let requests = api.0.requests.borrow();
+        assert_eq!(requests[0].target(), URL);
+        assert_eq!(requests[0].method().as_str(), "GET");
+        assert_eq!(requests[1].target(), "https://api.example.com/v1/tasks");
+        assert_eq!(requests[1].body().unwrap().as_ref(), EXACT.as_bytes());
+    }
+    let data = json!({"origin":URL});
+    for _ in 0..4 {
+        api.0.reply(Reply::json(200, SPEC));
+    }
+    let entry = api
+        .check_source(checked(data.clone()), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        entry
+            .data()
+            .unwrap()
+            .semantic_eq(&JsonValue::parse(data.to_string()).unwrap()),
+        Some(true)
+    );
+    let document = pulled(&api, data).await;
+    let req = BindingRequest::new(document, "listTasks.api");
+    assert!(
+        api.preflight(req.clone(), CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    api.0.reply(Reply::json(200, "[]"));
+    assert_eq!(invoke(&api, req, &[]).await.unwrap()[0].text(), "[]");
+    let requests = api.0.requests.borrow();
+    assert!(
+        requests[2..6]
+            .iter()
+            .all(|r| r.method().as_str() == "GET" && r.target() == URL)
+    );
+    assert_eq!(requests[6].target(), "https://api.example.com/v1/tasks");
+}
+
+#[tokio::test]
+async fn no_execution_or_dispatch_on_invalid_multiplicity_context_challenge_or_bad_target() {
+    let api = api();
+    let mut s = spec();
+    s["components"]["securitySchemes"] = json!({"apiKey":{"type":"apiKey","in":"header","name":"X-Api-Key"},"accessToken":{"type":"http","scheme":"bearer"}});
+    s["security"] = json!([{"accessToken":[]},{"apiKey":[]}]);
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    let req = BindingRequest::new(doc, "createTask.api");
+    let challenge = api
+        .preflight(req.clone(), CancellationToken::new())
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(challenge.value().value().text().contains("writeOnly"));
+    let error = invoke(&api, req.clone(), &[]).await.unwrap_err();
+    assert_eq!(error.code(), "CONTEXT_REQUIRED");
+    let req = req.with_context(ctx(json!({"apiKey":"test-only"})));
+    assert!(
+        api.preflight(req.clone(), CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(invoke(&api, req.clone(), &["{}", "{}"]).await.is_err());
+    assert!(invoke(&api, req.clone(), &[]).await.is_err());
+    assert_eq!(api.0.calls(), 0);
+    api.0.reply(Reply::json(400, r#"{"problem":"invalid"}"#));
+    assert_eq!(
+        invoke(&api, req, &[r#"{"title":""}"#]).await.unwrap()[0].text(),
+        r#"{"problem":"invalid"}"#
+    );
+    let reqs = api.0.requests.borrow();
+    assert!(
+        reqs[0]
+            .headers()
+            .iter()
+            .any(|h| h.name().eq_ignore_ascii_case("X-Api-Key") && h.value() == b"test-only")
+    );
+}
+
+#[tokio::test]
+async fn source_credentials_are_challenged_and_never_reused_as_api_credentials() {
+    let api = api();
+    api.0.reply(Reply::json(401, "{}"));
+    let result = api
+        .check_source(checked(json!({"origin": URL})), CancellationToken::new())
+        .await
+        .unwrap_err();
+    let KindError::Provider(CheckFailure::ContextRequired(c)) = result else {
+        panic!("expected a challenge")
+    };
+    assert!(c.value().value().text().contains("documentToken"));
+    let c = ctx(json!({"documentToken":"test-document-secret","apiKey":"test-operation-secret"}));
+    api.0.reply(Reply::json(200, SPEC));
+    let data = JsonValue::parse(json!({"origin":URL}).to_string()).unwrap();
+    let entry = api
+        .check_source(
+            CheckSourceRequest::new(KIND, Some(data), Some(c)).unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!entry.value().value().text().contains("secret"));
+    let requests = api.0.requests.borrow();
+    assert!(
+        !requests[0]
+            .headers()
+            .iter()
+            .any(|h| h.name().eq_ignore_ascii_case("authorization"))
+    );
+    assert!(
+        requests[1]
+            .headers()
+            .iter()
+            .any(|h| h.value() == b"Bearer test-document-secret")
+    );
+    assert!(
+        !requests[1]
+            .headers()
+            .iter()
+            .any(|h| h.value() == b"test-operation-secret")
+    );
+}
+
+#[tokio::test]
+async fn mutable_artifact_cannot_redirect_source_context_to_another_host() {
+    let api = api();
+    let mut s = spec();
+    s["servers"] = json!([{"url":"https://other.example/v1"}]);
+    s["security"] = json!([{"accessToken":[]}]);
+    s["components"]["securitySchemes"] = json!({"accessToken":{"type":"http","scheme":"bearer"}});
+    let data = json!({"origin":URL});
+    api.0.reply(Reply::json(200, &s.to_string()));
+    let doc = pulled(&api, data).await;
+    api.0.reply(Reply::json(200, &s.to_string()));
+    let req = BindingRequest::new(doc, "listTasks.api")
+        .with_context(ctx(json!({"accessToken":"test-only"})));
+    let challenge = api
+        .preflight(req.clone(), CancellationToken::new())
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(challenge.value().value().text().contains("serverOrigin"));
+    api.0.reply(Reply::json(200, &s.to_string()));
+    assert_eq!(
+        invoke(&api, req.clone(), &[]).await.unwrap_err().code(),
+        "CONTEXT_REQUIRED"
+    );
+    assert!(api.0.requests.borrow().iter().all(
+        |r| r.target() == URL && !r.headers().iter().any(|h| h.value() == b"Bearer test-only")
+    ));
+    let scoped = req.with_context(ctx(
+        json!({"accessToken":"test-only","serverOrigin":"https://other.example"}),
+    ));
+    api.0.reply(Reply::json(200, &s.to_string()));
+    api.0.reply(Reply::json(200, "[]"));
+    assert_eq!(invoke(&api, scoped, &[]).await.unwrap()[0].text(), "[]");
+    let requests = api.0.requests.borrow();
+    let sent = requests.last().unwrap();
+    assert_eq!(sent.target(), "https://other.example/v1/tasks");
+    assert!(
+        sent.headers()
+            .iter()
+            .any(|h| h.value() == b"Bearer test-only")
+    );
+}
+
+#[tokio::test]
+async fn relative_servers_use_only_the_retained_origin_and_a_lone_path_parameter_is_bare() {
+    let api = api();
+    let mut s = spec();
+    s["servers"] = json!([{"url":"/v2"}]);
+    api.0.reply(Reply::json(200, &s.to_string()));
+    let doc = pulled(&api, json!({"origin":URL})).await;
+    api.0.reply(Reply::json(200, &s.to_string()));
+    api.0.reply(Reply::json(204, ""));
+    assert!(
+        invoke(
+            &api,
+            BindingRequest::new(doc, "completeTask.api"),
+            &[r#""a/b""#]
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+        api.0.requests.borrow()[2].target(),
+        "https://api.example.com/v2/tasks/a%2Fb/done"
+    );
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    assert!(
+        invoke(
+            &api,
+            BindingRequest::new(doc, "completeTask.api"),
+            &[r#""123""#]
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(api.0.calls(), 3);
+}
+
+#[tokio::test]
+async fn incomplete_invalid_and_undeclared_responses_never_produce_a_value() {
+    let api = api();
+    let doc = pulled(&api, json!({"artifact":spec()})).await;
+    let req = BindingRequest::new(doc, "listTasks.api");
+    for reply in [
+        Reply::json(502, "[]"),
+        Reply::json(200, "["),
+        Reply {
+            ty: "text/html",
+            ..Reply::json(200, "[]")
+        },
+        Reply {
+            state: BodyState::Truncated,
+            ..Reply::json(200, "[]")
+        },
+    ] {
+        api.0.reply(reply);
+        assert!(invoke(&api, req.clone(), &[]).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn representable_query_on_artifact_url_is_sent_verbatim() {
+    let api = api();
+    api.0.reply(Reply::json(200, SPEC));
+    let url = "https://api.example.com/specs/api.json?edition=3.1&env=staging&env=preview";
+    api.check_source(checked(json!({"origin":url})), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(api.0.requests.borrow()[0].target(), url);
+}
+
+#[tokio::test]
+async fn embedded_relative_server_uses_context_and_protected_artifact_preflight_returns_a_challenge()
+ {
+    let api = api();
+    let mut s = spec();
+    s["servers"] = json!([{"url":"/v2"}]);
+    let embedded = pulled(&api, json!({"artifact":s})).await;
+    let req = BindingRequest::new(embedded, "listTasks.api");
+    let challenge = api
+        .preflight(req.clone(), CancellationToken::new())
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(challenge.value().value().text().contains("serverOrigin"));
+    for base in [
+        "https://api.example/path",
+        "https://host////",
+        "ftp://host",
+        "https://user@host",
+    ] {
+        let invalid = req.clone().with_context(ctx(json!({"serverOrigin":base})));
+        assert!(
+            api.preflight(invalid, CancellationToken::new())
+                .unwrap()
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(api.0.calls(), 0);
+    let ready = req.with_context(ctx(json!({"serverOrigin":"https://embedded.example/"})));
+    assert!(
+        api.preflight(ready.clone(), CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    api.0.reply(Reply::json(200, "[]"));
+    assert_eq!(invoke(&api, ready, &[]).await.unwrap()[0].text(), "[]");
+    assert_eq!(
+        api.0.requests.borrow()[0].target(),
+        "https://embedded.example/v2/tasks"
+    );
+
+    api.0.reply(Reply::json(200, SPEC));
+    let live = pulled(&api, json!({"origin":URL})).await;
+    api.0.reply(Reply::json(401, "{}"));
+    let challenge = api
+        .preflight(
+            BindingRequest::new(live, "listTasks.api"),
+            CancellationToken::new(),
+        )
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(challenge.value().value().text().contains("documentToken"));
+    assert_eq!(api.0.requests.borrow()[2].target(), URL);
+    assert_eq!(api.0.calls(), 3);
+}
+
+#[tokio::test]
+async fn path_query_header_and_text_body_share_one_input_object() {
+    let api = api();
+    let mut s = spec();
+    s["paths"] = json!({"/echo/{id}":{"post":{
+        "operationId":"echo", "parameters":[
+            {"name":"id","in":"path","required":true,"schema":{"type":"string"}},
+            {"name":"q","in":"query","schema":{"type":"string"}},
+            {"name":"X-Note","in":"header","schema":{"type":"string"}}
+        ],"requestBody":{"required":true,"content":{"Text/Plain; charset=utf-8":{"schema":{"type":"string"}}}},
+        "responses":{"200":{"description":"echo","content":{"text/plain":{"schema":{"type":"string"}}}},
+                     "422":{"description":"problem","content":{"Application/Problem+Json":{}}}}
+    }}});
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    let req = BindingRequest::new(doc, "echo.api");
+    for input in [
+        r#"{"id":"a","extra":"ignored","body":"x"}"#,
+        r#"{"id":"a"}"#,
+        r#"{"id":"a","body":42}"#,
+    ] {
+        assert!(invoke(&api, req.clone(), &[input]).await.is_err());
+    }
+    assert_eq!(api.0.calls(), 0);
+    let input = r#"{"id":"a/b","q":"x y","X-Note":"a note","body":"café"}"#;
+    api.0.reply(Reply {
+        ty: "text/plain; charset=utf-8",
+        ..Reply::json(200, "café")
+    });
+    let out = invoke(&api, req.clone(), &[input]).await.unwrap();
+    assert_eq!(out[0].view().as_str(), Some("café"));
+    api.0.reply(Reply {
+        ty: "application/problem+json",
+        ..Reply::json(422, EXACT)
+    });
+    assert_eq!(invoke(&api, req, &[input]).await.unwrap()[0].text(), EXACT);
+    let requests = api.0.requests.borrow();
+    assert_eq!(
+        requests[0].target(),
+        "https://api.example.com/v1/echo/a%2Fb?q=x%20y"
+    );
+    assert!(
+        requests[0]
+            .headers()
+            .iter()
+            .any(|h| h.name().eq_ignore_ascii_case("X-Note") && h.value() == b"a note")
+    );
+    assert_eq!(requests[0].body().unwrap().as_ref(), "café".as_bytes());
+}
+
+#[tokio::test]
+async fn invalid_source_targets_make_no_requests_and_safe_authority_normalization_is_allowed() {
+    let api = api();
+    for url in [
+        "https://api.example.com/a/../secret",
+        "https://api.example.com/p%2Fq?k=x&between=y&k=z",
+        "https://api.example.com/openapi.json#fragment",
+        "file:///some-file",
+        "http://127.1/spec",
+        "http://0x7f000001/spec",
+        "https://user@api.example.com/spec",
+    ] {
+        assert!(
+            api.check_source(checked(json!({"origin":url})), CancellationToken::new())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(api.0.calls(), 0);
+    api.0.reply(Reply::json(200, SPEC));
+    api.check_source(
+        checked(json!({"origin":"HTTPS://API.EXAMPLE.COM:443"})),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        api.0.requests.borrow()[0].target(),
+        "https://api.example.com/"
+    );
+}
+
+#[tokio::test]
+async fn pull_proposes_completing_a_hand_authored_fetch_without_editing_its_source() {
+    let api = api();
+    let before = doc(json!({"fetch": URL}));
+    api.0.reply(Reply::json(200, SPEC));
+    let (result, added) = api
+        .pull_source(
+            PullRequest::new(before.clone(), "api"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    for root in [before, added] {
+        let source = root.source("api").unwrap();
+        assert_eq!(
+            source.data().unwrap().get("fetch").unwrap().as_str(),
+            Some(URL)
+        );
+    }
+    let r: Value = serde_json::from_slice(result.value().value().bytes()).unwrap();
+    let source = r["report"]["existing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["source"] == "api")
+        .unwrap();
+    assert_eq!(source["proposal"]["data"], json!({"artifact":spec()}));
+    assert_eq!(source["status"], "stale");
+    assert_eq!(api.0.calls(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_an_in_flight_artifact_read_cancels_the_engine_token() {
+    #[derive(Default)]
+    struct Waiting(RefCell<Option<Cancellation>>);
+    impl http::Transport for Waiting {
+        async fn send(&self, _: &PreparedRequest, cancel: Cancellation) -> Result<Outcome> {
+            self.0.replace(Some(cancel));
+            std::future::pending().await
+        }
+    }
+    let api = OpenApi(Waiting::default());
+    let control = CancellationToken::new();
+    let reading = api.check_source(checked(json!({"origin":URL})), control.clone());
+    let stop = async {
+        // poll both on the current-thread runtime
+        while api.0.0.borrow().is_none() {
+            tokio::task::yield_now().await;
+        }
+        control.cancel();
+    };
+    let (result, ()) = tokio::join!(reading, stop);
+    assert!(matches!(result, Err(KindError::Cancelled)));
+    assert!(api.0.0.borrow().as_ref().unwrap().is_cancelled());
+}
+
+#[tokio::test]
+async fn null_is_a_json_output_and_an_empty_declared_response_has_no_output() {
+    let api = api();
+    let mut spec = spec();
+    spec["paths"]["/tasks"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] =
+        json!({"type":"null"});
+    let doc = pulled(&api, json!({"artifact":spec})).await;
+    let json_response = BindingRequest::new(doc.clone(), "listTasks.api");
+    api.0.reply(Reply::json(200, "null"));
+    let out = invoke(&api, json_response.clone(), &[]).await.unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].text(), "null");
+    api.0.reply(Reply::json(200, ""));
+    assert!(invoke(&api, json_response, &[]).await.is_err());
+    let empty = BindingRequest::new(doc, "completeTask.api");
+    api.0.reply(Reply::json(204, ""));
+    assert!(
+        invoke(&api, empty.clone(), &[r#""id""#])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    api.0.reply(Reply::json(204, "null"));
+    assert!(invoke(&api, empty, &[r#""id""#]).await.is_err());
+}

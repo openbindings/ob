@@ -1,0 +1,52 @@
+# example.openapi@1
+
+This kind realizes an OpenBindings binding as one HTTP operation described by an OpenAPI 3.1 JSON document. Its identifier is the exact string `example.openapi@1`. Case, punctuation and version-like segments are significant. There is no lookup at the identifier or at the specification link printed in J27. The machine-readable source and binding schemas and the execution disclosures are in [descriptor.json](src/kinds/openapi/descriptor.json).
+
+## 1. Source data and check
+
+Source data is required. It is an object with exactly one of the following members.
+
+| Member | Value | What check returns |
+| --- | --- | --- |
+| `origin` | Absolute HTTP or HTTPS document URL | The original source data, after one successful GET. Pull and invoke read the URL afresh. |
+| `fetch` | Absolute HTTP or HTTPS document URL | After one successful GET, `{"artifact": <document>}`. The acquisition URL is discarded. |
+| `artifact` | OpenAPI 3.1 document as a JSON object | The embedded document, without a request. |
+
+Check returns the kind, the completed data and a description formed by joining `info.title` and `info.version` with one space. It requires an OpenAPI 3.1 patch version, both info strings, and at least one of the object members `paths`, `webhooks` or `components`. Pull determines which individual operations the engine can represent. A hand-authored `fetch` still reads its URL when used directly. The stored result of a successful fetch check is embedded and subsequent uses make no artifact request. A pull of a hand-authored fetch proposes this completed data on the source as a dangerous change, since applying it fixes the artifact at that version.
+
+Acquisition uses one GET to the given HTTP destination. User information and fragments are rejected. The transport must preserve the authored path and query. Consecutive values for a repeated query name are preserved. Encodings or interleaved parameter groups that would change on serialization are refused before dispatch. The response must be a complete 2xx response containing JSON. A 401 without document credentials elicits a context challenge for `documentToken`. A supplied token travels as bearer authorization on the artifact request only. An unsupported format, unavailable source, or incomplete response cannot yield a checked source. The provider never follows a document reference to fetch more resources.
+
+## 2. Binding data and the HTTP contract
+
+Binding data is required. It is an object with a single string member `target`, for example `{"target":"#/paths/~1tasks~1{id}/get"}`. Its value is a literal `#/paths/`, a JSON Pointer token for an absolute path template, a slash, and a lower-case HTTP method from OpenAPI 3.1. Encode `~` as `~0` and `/` as `~1` in the path token. The pointer names an operation in this source. It carries neither an operation ID nor a URL to call.
+
+| Operation declaration | Invocation input |
+| --- | --- |
+| Request body and no parameters | The bare body value |
+| One path parameter and no body | The bare parameter value |
+| Several parameters, a non-path parameter, or both parameters and body | One object with the effective OpenAPI parameter names and, if present, the body under `body` |
+| No parameters or body | An empty object or an empty input stream |
+
+The engine handles parameter serialization for the declared locations and styles it implements. A collision between parameter names, or between a parameter and the reserved body field when a body exists, prevents projection. The input schema marks required parameters and a required body. For media selection the provider prefers `application/json`, then the first representable request declaration. Finite application/json and concrete application subtypes with a `+json` suffix carry exact JSON values. Media type matching is case-insensitive and accepts an optional UTF-8 charset. UTF-8 `text/plain` carries a string. A request without a required value or with an unknown field fails before the operation is sent.
+
+The output is the bare response value. A declared response without content produces no output when its body is empty. Distinct declared body schemas become alternatives in the output schema, including declared HTTP error representations. For example, a declared 404 problem document is an output value. Undeclared status, unsupported or unmatched content type, malformed JSON, invalid UTF-8 for text, incomplete delivery or unexpected bytes in a bodyless response fail invocation. The provider emits at most one output.
+
+For example, given the server `https://api.example.com/v1` and a body-only operation at `#/paths/~1tasks/post`, input `{"title":"Ship the release"}` becomes the body of `POST /v1/tasks`. A declared 201 JSON body becomes one output value.
+
+## 3. Pull and reconciliation
+
+Pull reads the embedded document or acquires the URL once. Its inventory contains callable operations under `paths`. **Webhooks are excluded** because they describe calls into a receiver. Each declared webhook gets an `excluded` report entry citing `example.openapi@1 section 3`. Callbacks, streaming, unsupported media and security mechanisms, and references that the finite, self-contained implementation cannot resolve receive an omission or discovery limitation. Independent representable operations can still be offered.
+
+A unique valid OpenBindings `operationId` becomes the offered operation name. Without a valid ID the name is `http.<lowercase method>.<lowercase hex of the UTF-8 path>`. Colliding names are omitted. A new binding uses `<offered operation>.<source key>` and records the target pointer. Referenced local `#/components/schemas/Name` schemas are offered once under `schemas/Name` and schema references are relocated to `#/schemas/Name`. Boolean schemas and exact number values are preserved. This mapping handles the OpenAPI 3.1 base dialect and JSON Schema 2020-12. Other dialects, schema resource identifiers, anchors, dynamic references and references outside this mapping require a different projection. Literal values in examples and constants are data.
+
+Pull reconciles the selected source's bindings. An unreadable binding or an ambiguous move is left unassessed and never receives a duplicate binding. A current target takes precedence. When an old target vanishes, a matching operation ID can identify a move. An identical existing operation, including one found through an alias, can be reused. Colliding contracts produce a conflict. The SDK compares schema identity and the direction of slot changes. Changed slots and targets are proposals on stale rows. A changed named schema is conservatively marked dangerous. A missing target is unmatched when discovery was exhaustive. An unresolved comparison or unreadable binding is unassessed. The SDK checks the proposed additions against the input document. Pull returns additions and a report, and never edits a file or dispatches an API operation.
+
+## 4. Invocation, context and execution
+
+The invoker resolves the named binding and its source through the SDK, decodes their data, chooses the first effective OpenAPI server with its declared defaults, and prepares the method, target, parameters and body through the engine. A relative server resolves against the retained source URL. An embedded source with a relative or default server needs `serverOrigin` in runtime context. Supply an absolute HTTP(S) origin with an optional port. Context is never included in a checked source, report or operation output.
+
+Supported security alternatives are HTTP bearer, OAuth2 with a supplied bearer token, and API keys. Context contains nonempty strings under the exact scheme names. Every requirement in one alternative must be met. The first satisfiable alternative wins, including anonymous access when offered. An unsatisfied supported alternative yields a schema for the required context. The provider neither obtains nor refreshes tokens. API credentials default to the origin of the live document URL, or to the selected absolute server origin for an embedded source. A caller can explicitly scope credentials to another API origin with `serverOrigin`. The engine checks the credential destination before dispatch. The keys `documentToken` and `serverOrigin` are reserved.
+
+Preflight can read a live artifact and return a context challenge. It never calls the API operation. Invoke waits for end-of-input, rejects a second item, and makes one operation request once the target, input and context are ready. A live source can therefore require two HTTP exchanges per invocation. The supplied native transport sends HTTP/1.1 without automatic replay or redirects. Cancellation drops outstanding work. A cancelled request already dispatched may have reached the server.
+
+The descriptor discloses `executes: false` for check, pull and invoke. None launches a local program. Invocation performs the HTTP method the author described, including methods that change remote state. The artifact and raw response body limits are 4 MiB and the engine nesting limit is 64. The generated pull inventory has an 8 MiB retention budget including a minimum charge per entry. Other engine and SDK admission limits still apply. The native transport sets a 10-second connection timeout and a 30-second request timeout. Provider diagnostics use fixed messages and omit credential values, payloads and raw transport messages.

@@ -1,0 +1,664 @@
+use openbindings::{Document, JsonValue};
+use openbindings_cli::kinds;
+use openbindings_kind_description::{
+    CancellationToken, CheckFailure, CheckSourceRequest, DescribeKindRequest, KindDescriptorExt,
+    KindError, SourceCheckerExt,
+};
+use openbindings_source_pull::{PullRequest, SourcePullerExt};
+use serde_json::{Value, json};
+use std::process::{Command, Output};
+
+const KIND: &str = "example.openapi@1";
+const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in\n";
+const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
+
+fn ob(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ob"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn out(args: &[&str]) -> String {
+    let result = ob(args);
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    String::from_utf8(result.stdout).unwrap()
+}
+fn value(v: &Value) -> JsonValue {
+    JsonValue::parse(v.to_string()).unwrap()
+}
+fn data() -> Value {
+    json!({"artifact":serde_json::from_str::<Value>(ARTIFACT).unwrap()})
+}
+fn original() -> Value {
+    json!({"openbindings":"0.2.0","operations":{},"sources":{"httpApi":{"kind":KIND,"data":data()}}})
+}
+
+#[test]
+fn j27_description_and_j29_builtin_table() {
+    assert_eq!(out(&["kind", "list"]), LIST);
+    for op in ["check", "pull", "invoke"] {
+        assert_eq!(out(&["kind", "list", "--supports", op]), LIST);
+    }
+    assert_eq!(
+        out(&["kind", "describe", KIND]),
+        include_str!("fixtures/kinds/j27-describe.txt")
+    );
+    for unknown in [
+        "example.grpc@1",
+        "Example.openapi@1",
+        "example.openapi@2",
+        "example.mcp@1",
+    ] {
+        let result = ob(&["kind", "describe", unknown]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            result.stderr,
+            format!("error: nothing supports {unknown}\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn parser_and_help_cover_the_published_surface() {
+    for args in [
+        &["kind", "list", "--supports", "call"][..],
+        &["kind", "describe"],
+        &["kind", "list", "-F", "xml"],
+        &["kind", "list", "file"],
+    ] {
+        let result = ob(args);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+    }
+    for name in ["list", "describe"] {
+        let page = out(&["kind", name, "--help"]);
+        assert_eq!(page, out(&["help", "kind", name]));
+        assert!(page.starts_with(if name == "list" {
+            "List the kinds"
+        } else {
+            "Describe a kind"
+        }));
+        assert!(page.contains("Exit status:") && out(&["kind", name, "-h"]).len() < page.len());
+    }
+    let result = ob(&["kind", "describe", "x\n\u{1b}[2J"]);
+    assert_eq!(
+        result.stderr,
+        b"error: nothing supports x\\u000a\\u001b[2J\n"
+    );
+}
+
+#[tokio::test]
+async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
+    let registry = kinds::registry();
+    let p = registry.get(KIND).unwrap();
+    let d = p
+        .descriptor()
+        .describe_kind(
+            DescribeKindRequest::new(KIND).unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let report = out(&["kind", "describe", KIND, "-F", "json"]);
+    assert!(report.starts_with("{\n  \"formatVersion\": 1,"));
+    let mut reported: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(
+        reported.as_object_mut().unwrap().remove("formatVersion"),
+        Some(json!(1))
+    );
+    assert_eq!(
+        reported.as_object_mut().unwrap().remove("provider"),
+        Some(json!("built-in"))
+    );
+    assert_eq!(
+        reported,
+        serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
+    );
+    for role in ["check", "pull", "invoke"] {
+        assert_eq!(reported[role]["executes"], false);
+    }
+    let list: Value =
+        serde_json::from_str(&out(&["kind", "list", "--supports", "pull", "-F", "json"])).unwrap();
+    assert_eq!(
+        list,
+        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in"}],"unasked":[]})
+    );
+}
+
+#[tokio::test]
+async fn j13_embedded_source_four_operations_two_schemas_four_bindings_excluded_webhook() {
+    let r = kinds::registry();
+    let provider = r.get(KIND).unwrap();
+    let check = CheckSourceRequest::new(KIND, Some(value(&data())), None).unwrap();
+    let source = provider
+        .descriptor()
+        .check_source(check, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        source.description().unwrap().as_str(),
+        Some("Task Manager API 1.4.0")
+    );
+    assert_eq!(
+        source.data().unwrap().semantic_eq(&value(&data())),
+        Some(true)
+    );
+    let doc = Document::parse(original().to_string())
+        .unwrap()
+        .validate()
+        .unwrap()
+        .conformant()
+        .unwrap();
+    let puller = provider.puller().unwrap();
+    let (result, after) = puller
+        .pull_source(
+            PullRequest::new(doc.clone(), "httpApi"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(doc.operations().is_empty());
+    assert_eq!(after.operations().len(), 4);
+    assert_eq!(after.bindings().unwrap().len(), 4);
+    assert_eq!(after.schemas().unwrap().len(), 2);
+    let raw: Value = serde_json::from_slice(result.value().value().bytes()).unwrap();
+    assert_eq!(
+        raw["report"]["omitted"],
+        json!([{"status":"excluded","reasonCode":"example.openapi.webhooks",
+        "message":"Webhooks are not callable targets.","rule":"example.openapi@1 section 3","details":{"webhook":"taskCompleted"}}])
+    );
+    assert_eq!(
+        raw["additions"]["bindings"]["createTask.httpApi"]["data"],
+        json!({"target":"#/paths/~1tasks/post"})
+    );
+    assert_eq!(
+        raw["additions"]["operations"]["createTask"]["output"]["anyOf"][0]["$ref"],
+        "#/schemas/Task"
+    );
+    let (again, _) = puller
+        .pull_source(PullRequest::new(after, "httpApi"), CancellationToken::new())
+        .await
+        .unwrap();
+    let again: Value = serde_json::from_slice(again.value().value().bytes()).unwrap();
+    assert_eq!(again["additions"], json!({}));
+    assert_eq!(again["report"]["existing"].as_array().unwrap().len(), 6);
+    assert!(
+        again["report"]["existing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "current")
+    );
+}
+
+#[tokio::test]
+async fn invalid_source_forms_return_safe_check_rejections() {
+    let r = kinds::registry();
+    let checker = r.get(KIND).unwrap().descriptor();
+    for src in [
+        None,
+        Some(json!(null)),
+        Some(json!({})),
+        Some(json!({"artifact":[],"x":1})),
+        Some(json!({"origin":"file:///secret"})),
+        Some(json!({"fetch":"https://user:secret@example.org/openapi.json"})),
+        Some(
+            json!({"artifact":{"openapi":"3.0.3","info":{"title":"secret","version":"1"},"paths":{}}}),
+        ),
+    ] {
+        let e = checker
+            .check_source(
+                CheckSourceRequest::new(KIND, src.as_ref().map(value), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        let KindError::Provider(CheckFailure::Rejected(r)) = e else {
+            panic!("expected kind rejection")
+        };
+        assert!(!r.value().value().text().contains("secret"));
+    }
+}
+
+#[tokio::test]
+async fn public_role_boundary_is_lazy_and_cancellable() {
+    let r = kinds::registry();
+    let p = r.get(KIND).unwrap();
+    assert_eq!(p.origin(), "built-in");
+    assert_eq!(r.iter().len(), 1);
+    assert!(p.invoker().is_some());
+    let control = CancellationToken::new();
+    control.cancel();
+    assert!(matches!(
+        p.descriptor().list_kinds(control).await,
+        Err(KindError::Cancelled)
+    ));
+}
+
+async fn pull(v: &Value, source: &str) -> (Value, Value) {
+    let original = Document::parse(v.to_string())
+        .unwrap()
+        .validate()
+        .unwrap()
+        .conformant()
+        .unwrap();
+    let registry = kinds::registry();
+    let (result, prospective) = registry
+        .get(KIND)
+        .unwrap()
+        .puller()
+        .unwrap()
+        .pull_source(PullRequest::new(original, source), CancellationToken::new())
+        .await
+        .unwrap();
+    (
+        serde_json::from_slice(result.value().value().bytes()).unwrap(),
+        serde_json::from_str(prospective.value().text()).unwrap(),
+    )
+}
+fn row<'a>(report: &'a Value, field: &str, key: &str) -> &'a Value {
+    report["report"]["existing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s[field] == key)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn j11_stale_slots_moved_target_and_unmatched_are_proposals_against_the_original() {
+    let mut v = original();
+    let artifact = &mut v["sources"]["httpApi"]["data"]["artifact"];
+    let old = artifact.clone();
+    artifact["paths"]["/tasks"]["post"]["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] =
+        json!(false);
+    artifact["paths"]["/tasks/{id}/complete"] = artifact["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/tasks/{id}/done")
+        .unwrap();
+    artifact["paths"]
+        .as_object_mut()
+        .unwrap()
+        .remove("/tasks/{id}");
+    let (_, mut current) = pull(&v, "httpApi").await;
+    let mut new = old;
+    let schema =
+        &mut new["paths"]["/tasks"]["post"]["requestBody"]["content"]["application/json"]["schema"];
+    schema["properties"]["dueDate"] = json!({"type":"string"});
+    schema["additionalProperties"] = json!(false);
+    current["sources"]["httpApi"]["data"]["artifact"] = new;
+    current["bindings"]["createTask.httpApi"]["preference"] = json!(10);
+    current["bindings"]["createTask.httpApi"]["idempotent"] = json!(false);
+    current["bindings"]["gone"] = json!({"source":"httpApi","operation":"listTasks","data":{"target":"#/paths/~1noLongerThere/post"}});
+    let (result, after) = pull(&current, "httpApi").await;
+    assert_eq!(row(&result, "binding", "gone")["status"], "unmatched");
+    let created = row(&result, "binding", "createTask.httpApi");
+    assert_eq!(created["status"], "stale");
+    assert_eq!(created["change"], "non-breaking");
+    assert_eq!(
+        created["proposal"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["input"]
+    );
+    let moved = row(&result, "binding", "completeTask.httpApi");
+    assert_eq!(moved["change"], "non-breaking");
+    assert_eq!(
+        moved["proposal"],
+        json!({"data":{"target":"#/paths/~1tasks~1{id}~1done/post"}})
+    );
+    assert_eq!(
+        row(&result, "binding", "listTasks.httpApi")["status"],
+        "current"
+    );
+    assert_eq!(
+        after["bindings"]["completeTask.httpApi"],
+        current["bindings"]["completeTask.httpApi"]
+    );
+    assert_eq!(
+        result["report"]["added"],
+        json!([{"binding":"deleteTask.httpApi","operation":"deleteTask"}])
+    );
+}
+
+#[tokio::test]
+async fn alias_reuse_and_named_schema_conflict_use_the_sdk_comparison_profile() {
+    let (_, mut original) = pull(&original(), "httpApi").await;
+    original["sources"]["second"] = original["sources"]["httpApi"].clone();
+    let mut renamed = original["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask")
+        .unwrap();
+    renamed["aliases"] = json!(["createTask"]);
+    renamed["input"]["description"] = json!("Authored annotation.");
+    original["operations"]["renamed"] = renamed;
+    original["bindings"]["createTask.httpApi"]["operation"] = json!("renamed");
+    let (r, _) = pull(&original, "second").await;
+    assert!(r["additions"].get("operations").is_none());
+    assert!(
+        r["report"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["reused"] == true)
+    );
+    assert_eq!(
+        r["additions"]["bindings"]["createTask.second"]["operation"],
+        "renamed"
+    );
+    original["schemas"]["Task"]["type"] = json!("array");
+    let (r, _) = pull(&original, "second").await;
+    let conflict = r["report"]["omitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["item"] == "operations/createTask")
+        .unwrap();
+    assert_eq!(conflict["status"], "conflict");
+    assert_eq!(conflict["existing"], "schemas/Task");
+    assert_eq!(conflict["offered"]["type"], "object");
+    assert!(
+        r["additions"]["bindings"]
+            .get("createTask.second")
+            .is_none()
+    );
+    let (r, _) = pull(&original, "httpApi").await;
+    assert_eq!(
+        row(&r, "binding", "createTask.httpApi")["status"],
+        "current"
+    );
+    assert_eq!(row(&r, "schema", "Task")["status"], "stale");
+}
+
+#[tokio::test]
+async fn unresolved_refs_streams_and_callbacks_are_explained_without_duplicate_bindings() {
+    let (_, mut v) = pull(&original(), "httpApi").await;
+    let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+    paths["/tasks"]["get"]["responses"]["200"]["content"] =
+        json!({"text/event-stream":{"schema":{"type":"string"}}});
+    paths["/tasks"]["post"]["callbacks"] = json!({});
+    paths["/never"] = json!({"get":{"operationId":"unknownSchema","responses":{"200":{"description":"a","content":{"application/json":{"schema":{"$ref":"https://example.com/external.json"}}}}}}});
+    let (r, _) = pull(&v, "httpApi").await;
+    for key in ["createTask.httpApi", "listTasks.httpApi"] {
+        let entry = row(&r, "binding", key);
+        assert_eq!(entry["status"], "unassessed");
+        assert!(entry["reasonCode"].is_string());
+    }
+    assert_eq!(r["additions"], json!({}));
+    assert!(
+        r["report"]["omitted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["item"] == "operations/unknownSchema"
+                && v["status"] == "implementation-unsupported")
+    );
+}
+
+fn schema_accepts(schema: JsonValue, instance: &JsonValue) -> bool {
+    use openbindings::{ExternalSchema, ExternalSchemas, ValueOutcome};
+    let uri = "urn:test:ob:kind-schema";
+    let schemas = ExternalSchemas::new([ExternalSchema {
+        uri: uri.into(),
+        document: schema,
+    }])
+    .unwrap();
+    let prepared = schemas
+        .prepare(
+            uri,
+            &openbindings_json_schema_evaluator::DefaultEvaluator::new(),
+        )
+        .unwrap();
+    match prepared.evaluate(instance) {
+        ValueOutcome::Satisfies => true,
+        ValueOutcome::Fails { .. } => false,
+        unknown => panic!("schema gave no verdict: {unknown:?}"),
+    }
+}
+
+#[test]
+fn versioned_reports_and_both_published_data_schemas_validate_real_values() {
+    let listing = JsonValue::parse(out(&["kind", "list", "-F", "json"])).unwrap();
+    let descriptor = JsonValue::parse(out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    for (schema, report) in [
+        (
+            include_str!("../schemas/reports/v1/kind-list.json"),
+            &listing,
+        ),
+        (
+            include_str!("../schemas/reports/v1/kind-describe.json"),
+            &descriptor,
+        ),
+    ] {
+        assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
+    }
+    let source = descriptor.get("sourceData").unwrap().to_owned();
+    let binding = descriptor.get("bindingData").unwrap().to_owned();
+    for d in [
+        data(),
+        json!({"origin":"https://example.org/spec"}),
+        json!({"fetch":"http://api.test/file?version=2"}),
+    ] {
+        assert!(schema_accepts(source.clone(), &value(&d)));
+    }
+    for d in [
+        json!({}),
+        json!({"origin":"https://u:p@example.test/path"}),
+        json!({"origin":"file:///private"}),
+        json!({"fetch":"https://test/a","artifact":{}}),
+    ] {
+        assert!(!schema_accepts(source.clone(), &value(&d)));
+    }
+    assert!(schema_accepts(
+        binding.clone(),
+        &value(&json!({"target":"#/paths/~1tasks~1{id}/delete"}))
+    ));
+    for d in [
+        json!({}),
+        json!({"target":"/tasks"}),
+        json!({"target":"#/paths/~1a~2/get"}),
+        json!({"target":"#/paths/~1tasks/GET"}),
+        json!({"target":"#/paths/~1tasks/get","other":1}),
+    ] {
+        assert!(!schema_accepts(binding.clone(), &value(&d)));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+async fn native_artifact_fetch_and_operation_use_the_supplied_http_transport() {
+    use openbindings_invocation::{BindingInvokerExt, BindingRequest, OutputEvent};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", socket.local_addr().unwrap());
+    let mut spec: Value = serde_json::from_str(ARTIFACT).unwrap();
+    spec["servers"] = json!([{"url":host}]);
+    let serve = std::thread::spawn(move || {
+        for (path, body) in [("/spec", spec.to_string()), ("/tasks", "[]".into())] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert_eq!(first, format!("GET {path} HTTP/1.1\r\n"));
+            for line in reader.lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    let registry = kinds::registry();
+    let p = registry.get(KIND).unwrap();
+    let checked = p
+        .descriptor()
+        .check_source(
+            CheckSourceRequest::new(
+                KIND,
+                Some(value(&json!({"fetch":format!("{host}/spec")}))),
+                None,
+            )
+            .unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let mut v = original();
+    v["sources"]["httpApi"] = serde_json::from_slice(checked.value().value().bytes()).unwrap();
+    let doc = Document::parse(v.to_string())
+        .unwrap()
+        .validate()
+        .unwrap()
+        .conformant()
+        .unwrap();
+    let (_, after) = p
+        .puller()
+        .unwrap()
+        .pull_source(PullRequest::new(doc, "httpApi"), CancellationToken::new())
+        .await
+        .unwrap();
+    let invoker = p.invoker().unwrap();
+    let (mut input, mut output) = invoker
+        .invoke(
+            BindingRequest::new(after, "listTasks.httpApi"),
+            CancellationToken::new(),
+        )
+        .unwrap()
+        .split();
+    input.close();
+    assert!(matches!(output.next().await,Some(OutputEvent::Output(v)) if v.text()=="[]"));
+    assert!(matches!(output.next().await, Some(OutputEvent::Complete)));
+    serve.join().unwrap();
+}
+
+#[tokio::test]
+async fn schema_relocation_visits_schema_positions_and_preserves_literal_references() {
+    let mut v = original();
+    let artifact = &mut v["sources"]["httpApi"]["data"]["artifact"];
+    let local = json!({"$ref":"#/components/schemas/Task"});
+    let schema = json!({"type":"object","definitions":{"old":local},
+        "dependencies":{"a":["b"],"b":local},"examples":[local],"const":local});
+    artifact["paths"]["/tasks"]["post"]["requestBody"]["content"]["application/json"]["schema"] =
+        schema;
+    let (report, _) = pull(&v, "httpApi").await;
+    let input = &report["additions"]["operations"]["createTask"]["input"];
+    let relocated = json!({"$ref":"#/schemas/Task"});
+    assert_eq!(input["definitions"]["old"], relocated);
+    assert_eq!(input["dependencies"]["b"], relocated);
+    assert_eq!(input["dependencies"]["a"], json!(["b"]));
+    assert_eq!(input["examples"][0], local);
+    assert_eq!(input["const"], local);
+}
+
+#[tokio::test]
+async fn unsupported_or_malformed_media_do_not_turn_an_operation_into_an_empty_response() {
+    for content in [
+        json!({"application/*+json":{}}),
+        json!({"broken+json":{}}),
+        json!(42),
+    ] {
+        let mut v = original();
+        let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+        paths["/tasks"]["get"]["responses"]["200"]["content"] = content;
+        let (r, _) = pull(&v, "httpApi").await;
+        assert!(r["additions"]["operations"].get("listTasks").is_none());
+        assert!(r["additions"]["operations"].get("createTask").is_some());
+        assert!(
+            r["report"]["omitted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["item"] == "operations/listTasks")
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_operation_and_component_schemas_leave_independent_offers_usable() {
+    let mut v = original();
+    let artifact = &mut v["sources"]["httpApi"]["data"]["artifact"];
+    artifact["components"]["schemas"]["Bad"] = json!({"type":99});
+    artifact["paths"]["/tasks"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] =
+        json!({"required":42});
+    artifact["paths"]["/bad"] = json!({"get":{"operationId":"bad","responses":{"200":{
+        "description":"bad","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Bad"}}}
+    }}}});
+    let (r, _) = pull(&v, "httpApi").await;
+    let omitted = r["report"]["omitted"].as_array().unwrap();
+    for invalid in ["operations/listTasks", "schemas/Bad"] {
+        assert!(
+            omitted
+                .iter()
+                .any(|row| row["item"] == invalid && row["status"] == "invalid")
+        );
+    }
+    assert!(omitted.iter().any(|row| row["item"] == "operations/bad"));
+    assert!(r["additions"]["operations"].get("createTask").is_some());
+    assert!(r["additions"]["operations"].get("bad").is_none());
+}
+
+#[tokio::test]
+async fn an_unassessed_binding_or_ambiguous_old_targets_never_gain_a_duplicate() {
+    let (_, mut v) = pull(&original(), "httpApi").await;
+    let b = v["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listTasks.httpApi")
+        .unwrap();
+    v["bindings"]["authored"] = b.clone();
+    v["bindings"]["authored"]["data"] = json!({"broken":true});
+    let (r, _) = pull(&v, "httpApi").await;
+    assert_eq!(row(&r, "binding", "authored")["status"], "unassessed");
+    assert_eq!(r["additions"], json!({}));
+
+    v["bindings"]["other"] = b;
+    for (key, address) in [
+        ("authored", "#/paths/~1old/get"),
+        ("other", "#/paths/~1older/get"),
+    ] {
+        v["bindings"][key]["data"] = json!({"target":address});
+    }
+    let (r, _) = pull(&v, "httpApi").await;
+    assert_eq!(r["additions"], json!({}));
+    assert_eq!(row(&r, "binding", "authored")["status"], "unassessed");
+    assert_eq!(row(&r, "binding", "other")["status"], "unassessed");
+}
+
+#[tokio::test]
+async fn unnamed_operations_keep_stable_names_and_escaped_targets_across_pulls() {
+    let mut v = original();
+    let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+    let op = json!({"responses":{"204":{"description":"done"}}});
+    paths["/a~b/c"] = json!({"head":op});
+    for path in ["/one", "/two"] {
+        paths[path] =
+            json!({"get":{"operationId":"collision","responses":{"204":{"description":"done"}}}});
+    }
+    let (r, after) = pull(&v, "httpApi").await;
+    let key = "http.head.2f617e622f63.httpApi";
+    assert_eq!(
+        r["additions"]["bindings"][key]["data"],
+        json!({"target":"#/paths/~1a~0b~1c/head"})
+    );
+    assert!(r["additions"]["operations"].get("collision").is_none());
+    let omitted = r["report"]["omitted"].as_array().unwrap();
+    assert_eq!(
+        omitted
+            .iter()
+            .filter(|row| row["item"] == "operations/collision" && row["status"] == "invalid")
+            .count(),
+        2
+    );
+    let (r, _) = pull(&after, "httpApi").await;
+    assert_eq!(r["additions"], json!({}));
+    assert_eq!(row(&r, "binding", key)["status"], "current");
+}

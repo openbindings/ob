@@ -82,6 +82,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -312,6 +318,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "dynamic-openapi-client"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "fluent-uri",
+ "granit-parser",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "email_address"
 version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -457,6 +474,16 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "granit-parser"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e20f99e46474f56bd905c56e817ebddcf377a611f94c53ac4649e4d3fa3c0cd0"
+dependencies = [
+ "arraydeque",
+ "smallvec",
 ]
 
 [[package]]
@@ -954,6 +981,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ob-openapi-native"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "dynamic-openapi-client",
+ "http",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -968,7 +1008,6 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "openbindings"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
  "openbindings-internal-json",
  "openbindings-internal-schema",
@@ -982,18 +1021,32 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "clap",
  "clap_complete",
+ "dynamic-openapi-client",
+ "ob-openapi-native",
  "openbindings",
+ "openbindings-context",
  "openbindings-http-discovery",
+ "openbindings-invocation",
  "openbindings-json-schema-evaluator",
+ "openbindings-kind-description",
+ "openbindings-schema-comparison",
+ "openbindings-source-pull",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
+name = "openbindings-context"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "openbindings",
+]
+
+[[package]]
 name = "openbindings-http-discovery"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
  "bytes",
  "fluent-uri",
@@ -1008,7 +1061,6 @@ dependencies = [
 [[package]]
 name = "openbindings-internal-cancellation"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
  "openbindings",
 ]
@@ -1016,7 +1068,6 @@ dependencies = [
 [[package]]
 name = "openbindings-internal-json"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
  "itoa",
  "jsonschema-value",
@@ -1029,7 +1080,6 @@ dependencies = [
 [[package]]
 name = "openbindings-internal-schema"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
  "fluent-uri",
  "jsonschema",
@@ -1039,9 +1089,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "openbindings-invocation"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "futures-core",
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openbindings-json-schema-evaluator"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=0ef997233defca4ad0bfceae0e8b9ed86aab5414#0ef997233defca4ad0bfceae0e8b9ed86aab5414"
 dependencies = [
  "jsonschema",
  "openbindings",
@@ -1052,6 +1113,34 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "openbindings-kind-description"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+]
+
+[[package]]
+name = "openbindings-schema-comparison"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "openbindings",
+ "openbindings-internal-json",
+ "openbindings-internal-schema",
+]
+
+[[package]]
+name = "openbindings-source-pull"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "openbindings",
+ "openbindings-context",
+ "openbindings-internal-cancellation",
+ "openbindings-internal-json",
 ]
 
 [[package]]
@@ -1717,7 +1806,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]

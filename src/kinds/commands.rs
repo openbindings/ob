@@ -1,0 +1,452 @@
+use crate::{
+    command_id::CommandId,
+    exit::Status,
+    json::{self, Json},
+    kinds::{self, Registry},
+    text::visible,
+};
+use clap::ArgMatches;
+use openbindings::{JsonRef, JsonValue};
+use openbindings_invocation::INVOKE_BINDING;
+use openbindings_kind_description::{
+    CHECK_SOURCE, CancellationToken, DescribeKindRequest, KindDescription, KindDescriptorExt,
+};
+use openbindings_source_pull::PULL_SOURCE;
+use std::io::{self, Write};
+
+const OPS: [(&str, &str); 3] = [
+    ("check", CHECK_SOURCE),
+    ("pull", PULL_SOURCE),
+    ("invoke", INVOKE_BINDING),
+];
+
+pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let registry = kinds::registry();
+    let json = args
+        .get_one::<String>("format")
+        .is_some_and(|s| s == "json");
+    let mut out = io::stdout().lock();
+    let mut err = io::stderr().lock();
+    let status = if id == CommandId::KindList {
+        let filter = args
+            .get_one::<String>("supports")
+            .and_then(|s| OPS.iter().find(|(name, _)| name == s))
+            .map(|p| p.1);
+        runtime.block_on(list(&registry, filter, json, &mut out, &mut err))?
+    } else {
+        let kind = args
+            .get_one::<String>("kind")
+            .ok_or_else(|| io::Error::other("missing kind"))?;
+        runtime.block_on(describe(&registry, kind, json, &mut out, &mut err))?
+    };
+    Ok(status.code())
+}
+
+fn labels(supports: &[String]) -> String {
+    let known = OPS
+        .iter()
+        .filter(|(_, key)| supports.iter().any(|s| s == key))
+        .map(|(name, _)| (*name).to_owned());
+    let other = supports
+        .iter()
+        .filter(|op| !OPS.iter().any(|(_, key)| op == key))
+        .map(|op| visible(op).into_owned());
+    known.chain(other).collect::<Vec<_>>().join(", ")
+}
+fn origin(id: &str) -> String {
+    if id == "built-in" {
+        "built in".into()
+    } else {
+        format!("delegate {}", visible(id))
+    }
+}
+
+async fn list(
+    registry: &Registry,
+    filter: Option<&str>,
+    as_json: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<Status> {
+    let mut kinds = Vec::new();
+    let mut unasked = registry.unasked().to_vec();
+    // A descriptor advertises every kind it provides. Query it once per
+    // registration even if multiple entries are installed for selection.
+    let mut asked = std::collections::BTreeSet::new();
+    for provider in registry.iter() {
+        let id = provider.origin();
+        if unasked.iter().any(|unavailable| unavailable == id)
+            || id != "built-in" && !asked.insert(id)
+        {
+            continue;
+        }
+        let listed = match provider
+            .descriptor()
+            .list_kinds(CancellationToken::new())
+            .await
+        {
+            Ok(listed) => listed,
+            Err(_) if id != "built-in" => {
+                unasked.push(id.into());
+                continue;
+            }
+            Err(_) => {
+                return Err(io::Error::other(
+                    "could not read the built-in kind descriptor",
+                ));
+            }
+        };
+        for summary in listed {
+            let kind = summary
+                .kind()
+                .as_str()
+                .ok_or_else(|| io::Error::other("invalid advertised kind"))?;
+            if id == "built-in" && kind != provider.kind() {
+                continue;
+            }
+            let supports = summary
+                .supports()
+                .map(|s| String::from_utf16_lossy(&s.utf16_units().collect::<Vec<_>>()))
+                .collect::<Vec<_>>();
+            if filter.is_none_or(|f| supports.iter().any(|s| s == f)) {
+                kinds.push((kind.to_owned(), supports, id));
+            }
+        }
+    }
+    for id in &unasked {
+        writeln!(err, "warning: could not ask delegate {}", visible(id))?;
+    }
+    if as_json {
+        let rows = kinds
+            .into_iter()
+            .map(|(k, s, id)| {
+                Json::Object(vec![
+                    ("kind", Json::string(k)),
+                    (
+                        "supports",
+                        Json::Array(s.into_iter().map(Json::string).collect()),
+                    ),
+                    ("provider", Json::string(id)),
+                ])
+            })
+            .collect();
+        let unavailable = unasked
+            .into_iter()
+            .map(|id| {
+                Json::Object(vec![
+                    ("delegate", Json::string(id)),
+                    ("reason", Json::string("delegate-unavailable")),
+                ])
+            })
+            .collect();
+        json::write(
+            out,
+            &Json::Object(vec![
+                ("formatVersion", Json::Number(1)),
+                ("kinds", Json::Array(rows)),
+                ("unasked", Json::Array(unavailable)),
+            ]),
+        )?;
+    } else {
+        let rows = kinds
+            .into_iter()
+            .map(|(k, s, id)| (visible(&k).into_owned(), labels(&s), origin(id)))
+            .collect::<Vec<_>>();
+        let w = rows
+            .iter()
+            .map(|r| r.0.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(4);
+        let v = rows
+            .iter()
+            .map(|r| r.1.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(8);
+        writeln!(out, "{:<w$}   {:<v$}    PROVIDER", "KIND", "SUPPORTS")?;
+        for (k, s, p) in rows {
+            writeln!(out, "{k:<w$}   {s:<v$}    {p}")?;
+        }
+    }
+    Ok(Status::Done)
+}
+
+async fn describe(
+    registry: &Registry,
+    kind: &str,
+    as_json: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<Status> {
+    let req = match DescribeKindRequest::new(kind) {
+        Ok(request) => request,
+        Err(_) => {
+            writeln!(err, "error: the kind must be a nonempty exact string")?;
+            return Ok(Status::Trouble);
+        }
+    };
+    for id in registry.unasked() {
+        writeln!(err, "warning: could not ask delegate {}", visible(id))?;
+    }
+    if let Some(provider) = registry.get(kind) {
+        match provider
+            .descriptor()
+            .describe_kind(req, CancellationToken::new())
+            .await
+        {
+            Ok(d) => {
+                render_description(out, &d, provider.origin(), as_json)?;
+                return Ok(Status::Done);
+            }
+            Err(_) if provider.origin() != "built-in" => {
+                writeln!(
+                    err,
+                    "error: could not describe {} through {}",
+                    visible(kind),
+                    origin(provider.origin())
+                )?;
+                return Ok(Status::NoVerdict);
+            }
+            Err(_) => {
+                return Err(io::Error::other(
+                    "could not read the built-in kind descriptor",
+                ));
+            }
+        }
+    }
+    if !registry.unasked().is_empty() {
+        writeln!(
+            err,
+            "error: could not establish support for {}",
+            visible(kind)
+        )?;
+        Ok(Status::NoVerdict)
+    } else {
+        writeln!(err, "error: nothing supports {}", visible(kind))?;
+        Ok(Status::No)
+    }
+}
+
+fn render_description(
+    out: &mut impl Write,
+    d: &KindDescription,
+    id: &str,
+    as_json: bool,
+) -> io::Result<()> {
+    if as_json {
+        writeln!(out, "{{\n  \"formatVersion\": 1,")?;
+        for m in d.value().value().view().members().into_iter().flatten() {
+            if matches!(m.name.as_str(), Some("formatVersion" | "provider")) {
+                continue;
+            }
+            write!(out, "  {}: ", m.name.text())?;
+            json_value(out, m.value, 1)?;
+            writeln!(out, ",")?;
+        }
+        writeln!(out, "  \"provider\": {}\n}}", json::quoted(id))?;
+    } else {
+        show_description(out, d, id)?;
+    }
+    Ok(())
+}
+
+// Keep exact numeric and string tokens in provider schemas and extensions.
+// Deep values retain their original layout beyond the display indent bound.
+fn json_value(w: &mut impl Write, v: JsonRef<'_>, depth: usize) -> io::Result<()> {
+    if depth >= 32 {
+        return write!(w, "{}", v.text());
+    }
+    let pad = "  ".repeat(depth);
+    if let Some(ms) = v.members() {
+        write!(w, "{{")?;
+        for (i, m) in ms.enumerate() {
+            if i > 0 {
+                write!(w, ",")?;
+            }
+            write!(w, "\n{pad}  {}: ", m.name.text())?;
+            json_value(w, m.value, depth + 1)?;
+        }
+        if v.members().is_some_and(|m| m.len() > 0) {
+            write!(w, "\n{pad}")?;
+        }
+        write!(w, "}}")
+    } else if let Some(es) = v.elements() {
+        let block = v
+            .elements()
+            .into_iter()
+            .flatten()
+            .any(|e| e.elements().is_some() || e.members().is_some());
+        write!(w, "[")?;
+        for (i, e) in es.enumerate() {
+            if i > 0 {
+                write!(w, "{}", if block { "," } else { ", " })?;
+            }
+            if block {
+                write!(w, "\n{pad}  ")?;
+            }
+            json_value(w, e, depth + 1)?;
+        }
+        if block {
+            write!(w, "\n{pad}")?;
+        }
+        write!(w, "]")
+    } else {
+        write!(w, "{}", v.text())
+    }
+}
+
+fn wrap(w: &mut impl Write, label: &str, words: &str) -> io::Result<()> {
+    let indent = label.len();
+    let mut line = label.to_owned();
+    for word in words.split_whitespace() {
+        if line.len() > indent
+            && (line.chars().count() + 1 + word.chars().count() > 76
+                || (line.ends_with(';') && line.len() >= 68))
+        {
+            writeln!(w, "{line}")?;
+            line = " ".repeat(indent);
+        }
+        if line.len() > indent {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    writeln!(w, "{line}")
+}
+
+fn show_description(out: &mut impl Write, d: &KindDescription, id: &str) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} ({})",
+        visible(d.kind().as_str().unwrap_or_default()),
+        origin(id)
+    )?;
+    wrap(
+        out,
+        "",
+        &visible(d.description().as_str().unwrap_or_default()),
+    )?;
+    let supports = d
+        .supports()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    writeln!(out, "\nSupports   {}", labels(&supports))?;
+    for (label, action) in [
+        ("Check", d.check().map(|s| s.value().clone())),
+        ("Pull", d.pull().map(|s| s.value().clone())),
+        ("Invoke", d.invoke().map(|s| s.value().clone())),
+    ] {
+        if let Some(action) = action {
+            let v = action.value();
+            let description = v
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let executes = v.get("executes").and_then(|v| v.as_bool()) == Some(true);
+            wrap(
+                out,
+                &format!("{label:<11}"),
+                &format!(
+                    "{} ({})",
+                    visible(description),
+                    if executes {
+                        "executes"
+                    } else {
+                        "does not execute"
+                    }
+                ),
+            )?;
+        }
+    }
+    show_schema(out, "Source data", d.source_data())?;
+    show_schema(out, "Binding data", d.binding_data())
+}
+
+fn show_schema(out: &mut impl Write, label: &str, schema: Option<JsonValue>) -> io::Result<()> {
+    let Some(s) = schema else {
+        return writeln!(out, "\n{label}   none");
+    };
+    if let Some(branches) = s.get("oneOf").and_then(|v| v.elements()) {
+        let rows = branches
+            .map(|b| {
+                (
+                    visible(
+                        b.get("title")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("Alternative"),
+                    )
+                    .into_owned(),
+                    {
+                        let fields = fields(b);
+                        if fields.is_empty() {
+                            visible(b.text()).into_owned()
+                        } else {
+                            fields
+                                .into_iter()
+                                .map(|(name, _)| name)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        }
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let width = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+        writeln!(out, "\n{label} (one of)")?;
+        for (title, shape) in rows {
+            writeln!(out, "  {title:<width$}   {shape}")?;
+        }
+    } else {
+        writeln!(out, "\n{label}")?;
+        let fields = fields(s.view());
+        if fields.is_empty() {
+            writeln!(out, "  {}", visible(s.text()))?;
+        }
+        for (name, description) in fields {
+            if description.is_empty() {
+                writeln!(out, "  {name}")?;
+            } else {
+                writeln!(out, "  {name}   {description}")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fields(v: JsonRef<'_>) -> Vec<(String, String)> {
+    v.get("properties")
+        .and_then(|p| p.members())
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let ty = m
+                .value
+                .get("format")
+                .or_else(|| m.value.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("JSON");
+            (
+                format!(
+                    "{}: {}",
+                    visible(m.name.as_str().unwrap_or_default()),
+                    visible(ty)
+                ),
+                visible(
+                    m.value
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default(),
+                )
+                .into_owned(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "../../tests/support/kind_delegates.rs"]
+mod delegate_tests;

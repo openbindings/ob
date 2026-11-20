@@ -3,6 +3,9 @@ mod commands;
 mod exit;
 mod findings;
 mod json;
+use openbindings_cli::kinds;
+#[path = "kinds/commands.rs"]
+mod kind_commands;
 mod obi;
 mod syntax;
 mod text;
@@ -200,6 +203,9 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if matches!(id, CommandId::KindList | CommandId::KindDescribe) {
+        return kind_commands::run(id, leaf);
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -251,5 +257,11 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
+    if matches!(
+        path.as_str(),
+        "ob kind" | "ob kind list" | "ob kind describe"
+    ) {
+        return Some(text.to_owned());
+    }
     Some(format!("{}\n\n{text}", commands::notice(&path)))
 }

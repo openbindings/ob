@@ -15,10 +15,18 @@ path = "src/main.rs"
 [dependencies]
 clap = "4.6.7"
 clap_complete = "4.6.11"
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
-openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
-openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414", features = ["native"] }
+openbindings = { path = "../in20/sdk/crates/openbindings" }
+openbindings-json-schema-evaluator = { path = "../in20/sdk/crates/openbindings-json-schema-evaluator" }
+openbindings-http-discovery = { path = "../in20/sdk/crates/openbindings-http-discovery", features = ["native"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde_json = "1.0.151"
 tokio = { version = "1.54.1", features = ["rt", "time"] }
 
+openbindings-kind-description = { path = "../in20/sdk/crates/openbindings-kind-description" }
+openbindings-source-pull = { path = "../in20/sdk/crates/openbindings-source-pull" }
+openbindings-invocation = { path = "../in20/sdk/crates/openbindings-invocation" }
+openbindings-context = { path = "../in20/sdk/crates/openbindings-context" }
+openbindings-schema-comparison = { path = "../in20/sdk/crates/openbindings-schema-comparison" }
+dynamic-openapi-client = { path = "../in20/openapi-client/rust/client" }
+ob-openapi-native = { path = "src/kinds/native" }
+serde = "1.0.229"

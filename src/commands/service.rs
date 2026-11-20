@@ -533,6 +533,7 @@ pub(super) fn cmd_kind() -> Command {
         PAGE_KIND,
         "ob kind <command> [options]",
     )
+    .override_help(PAGE_KIND)
     .subcommand(cmd_kind_list())
     .subcommand(cmd_kind_describe())
 }
@@ -545,14 +546,19 @@ bindings' data are read (§6). Kinds are compared whole: example.openapi@1
 and example.openapi@2 are unrelated kinds, and so are two strings that
 differ only in case. Support is per exact kind and per operation, built
 in or through a delegate: check, pull and invoke are ob's names for the Kind
-Descriptor's checkSource (what ob source add and ob binding add use),
-the Source Puller's pullSource (ob source pull) and the Binding Invoker's
-invokeBinding (ob invoke), so ob may support a kind for invoke and not
-for pull. These commands report what this installation can do with a
-kind; they never judge a document, which may use any kind.
+Descriptor's checkSource (ob source add), the Source Puller's pullSource
+(ob source pull) and the Binding Invoker's invokeBinding (ob invoke), so
+ob may support a kind for invoke and not for pull. Where more than one
+provider carries a kind, the descriptor ob consults for it, for the
+schemas ob source add and ob binding add prompt from and for its check,
+is the one of the provider ob would pull the kind with, or, where nothing
+pulls it, invoke it with; ob delegate resolve shows which that is. These
+commands report what this installation can do with a kind; they never
+judge a document, which may use any kind.
 
 Commands:
-  list        List the kinds this ob supports, and the jobs for each
+  list        List the kinds this ob supports, and the operations for
+              each
   describe    Describe a kind: what it reads, its check, and the schemas
               of its data
 
@@ -564,10 +570,11 @@ Run 'ob kind <command> --help' for details."####;
 pub(super) fn cmd_kind_list() -> Command {
     leaf(
         "list",
-        "List the kinds this ob supports, and the jobs for each",
+        "List the kinds this ob supports, and the operations for each",
         PAGE_KIND_LIST,
         "ob kind list [options]",
     )
+    .override_help(PAGE_KIND_LIST)
     .arg(choice(
         "supports",
         "Only kinds supported for this operation: check, pull, or invoke",
@@ -575,7 +582,7 @@ pub(super) fn cmd_kind_list() -> Command {
     ))
     .arg(format(&["text", "json"]))
 }
-const PAGE_KIND_LIST: &str = r####"List the kinds this ob supports, and the jobs for each
+const PAGE_KIND_LIST: &str = r####"List the kinds this ob supports, and the operations for each
 
 Usage: ob kind list [options]
 
@@ -605,8 +612,9 @@ Options:
 Examples:
   ob kind list
   ob kind list --supports pull
-  ob kind list -F json \
-      | jq -r '.kinds[] | select(.supports | index("invoke")).kind'
+  ob kind list -F json | jq -r \
+      --arg op openbindings.binding-invoker.invokeBinding \
+      '.kinds[] | select(.supports | index($op)).kind'
 
 Exit status:
   0    listed, including when no kind is supported
@@ -620,6 +628,7 @@ pub(super) fn cmd_kind_describe() -> Command {
         PAGE_KIND_DESCRIBE,
         "ob kind describe [options] <kind>",
     )
+    .override_help(PAGE_KIND_DESCRIBE)
     .arg(positional(
         "kind",
         "The exact kind, such as example.openapi@1",
@@ -632,19 +641,26 @@ const PAGE_KIND_DESCRIBE: &str = r####"Describe a kind: what it reads, its check
 
 Usage: ob kind describe [options] <kind>
 
-Describe an exact kind as its Kind Descriptor describes it, built in or
-through the delegate ob would use for it: a description of what the kind
+Describe an exact kind as its Kind Descriptor describes it, from the
+provider ob consults for the kind: built-in support, or the delegate ob
+would pull the kind with, or, where nothing pulls it, invoke it with (ob
+delegate resolve shows which): a description of what the kind
 reads and how its bindings reach their targets, the operations the
-provider supports it for, what its check does and whether that runs
-anything (ob source add asks before a check that executes), its
-source-data schema, and its binding-data schema. The schemas are what
-ob source add and ob binding add prompt from and check against; an agent
-fills them as it fills any JSON Schema. The kind is compared whole, so
-example.openapi@1 says nothing about example.openapi@2.
+provider supports it for, and for each of them what it does, in one
+sentence, and whether it runs anything: its check (ob source add asks
+before a check that executes), its pull (ob source pull asks before a
+pull that executes) and a call under it (ob invoke asks before a call
+that executes); then its source-data schema, and its binding-data
+schema. The schemas are what ob source add and ob binding add prompt
+from and check against; an agent fills them as it fills any JSON Schema.
+The kind is compared whole, so example.openapi@1 says nothing about
+example.openapi@2.
 
 -F json prints the Kind Descriptor's describeKind result exactly as
-returned (kind, description, supports, check, sourceData, bindingData)
-with provider added: built-in, or the delegate's registration ID.
+returned (kind, description, supports, check, pull and invoke, each with
+description and executes and present exactly when supports names its
+operation, sourceData, bindingData) with provider added: built-in, or
+the delegate's registration ID.
 
 Arguments:
   <kind>    The exact kind, such as example.openapi@1

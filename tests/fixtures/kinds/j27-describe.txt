@@ -1,0 +1,22 @@
+example.openapi@1 (built in)
+An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the
+document becomes an operation; its request body and parameters become the
+input, its success response the output; the binding's data points at the
+path item and method. An embedded document is the source: nothing is
+re-fetched for it. Specification: https://openbindings.com/kinds/openapi-3.1
+
+Supports   check, pull, invoke
+Check      fetches the OpenAPI document when asked to embed it, or confirms
+           it is served at origin; sends no other request (does not execute)
+Pull       reads the embedded document, or fetches the one at origin;
+           sends no other request (does not execute)
+Invoke     sends the HTTP request the binding's path item and method
+           describe to the API (does not execute)
+
+Source data (one of)
+  Reference the document at a URL         origin: uri
+  Embed the document fetched from a URL   fetch: uri
+  Embed a document you have               artifact: object
+
+Binding data
+  target: string   A JSON Pointer to the path item and method
