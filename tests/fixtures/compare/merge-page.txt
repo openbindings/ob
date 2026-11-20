@@ -169,12 +169,11 @@ Exit status:
   2    bad arguments, such as a URL as <obi>, --ours with --theirs, or
        --onto without exactly one --operation; a name, file or URL that
        does not exist; input ob cannot read; a network failure
-  3    refused, as the paragraphs above say: a conflict without --ours or
-       --theirs; a source key both documents hold differently; a name
-       that identifies two operations of <obi>; a copied reference the
-       result would rebind; --theirs replacing a schema that other
-       operations use; --onto with incompatible schemas or a name that is
-       taken; a result that would break a rule; or a document that does
-       not conform or declares a version outside the 0.2 line; nothing
-       was written
+  3    refused: a conflict without --ours or --theirs; a source key
+       both documents hold differently; a name that identifies two
+       operations of <obi>; a copied reference the result would rebind;
+       --theirs replacing a schema that other operations use; --onto with
+       incompatible schemas or a name that is taken; a result that would
+       break a rule; or a document that does not conform or declares a
+       version outside the 0.2 line; nothing was written
   See 'ob help exit-codes'.

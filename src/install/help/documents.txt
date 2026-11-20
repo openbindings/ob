@@ -11,9 +11,11 @@ Commands that read a document take it as <obi>:
                 /.well-known/openbindings (HTTP Discovery)
 
 Commands that change a document take a path, or - to read standard input
-and write the result to standard output. A path that starts with -, such
-as -h.obi.json, is written ./-h.obi.json, or after --, so that ob does
-not read it as an option: ob validate -- -h.obi.json.
+and write the result to standard output.
+
+A path that starts with -, such as -h.obi.json, is written
+./-h.obi.json, or given after --, so that ob does not read it as an
+option: ob validate -- -h.obi.json.
 
 Sign-in: ob fetches with no credentials of its own. A URL that answers
 401 or 403 is one ob cannot read (exit 2): fetch it with a tool that
@@ -30,10 +32,9 @@ http), gives up on a retrieval that has not finished within 30 seconds
 on the user's network.
 
 Limits: ob admits a document, from a file, standard input or a URL, up
-to the SDK's default limits: 32 MiB, 1,000,000 JSON values and 10,000
-levels of nesting. ob reads no further than that: ob validate finds a
-larger document's conformance undetermined (exit 4), and other commands
-refuse it.
+to the SDK's default limits, 32 MiB and 1,000,000 JSON values, and
+reads no further: ob validate finds a larger document's conformance
+undetermined (exit 4), and other commands refuse it.
 
 Stored context lives in the OS keychain where there is one, otherwise in
 files under ob's per-user config directory, readable only by you. That

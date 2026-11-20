@@ -70,7 +70,7 @@
     "ob merge": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "b3e3a379c67a8006d3a4b87ab32ac10a80d98b72635b13ac37300ee5b6ec75ae",
+      "pageSha256": "b38ff1f95312dfb798c05cb7214e36b501adbaf018e8e7a15e420bf02f9facb2",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/merge-page.txt",
       "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."

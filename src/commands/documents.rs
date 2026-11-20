@@ -896,14 +896,13 @@ Exit status:
   2    bad arguments, such as a URL as <obi>, --ours with --theirs, or
        --onto without exactly one --operation; a name, file or URL that
        does not exist; input ob cannot read; a network failure
-  3    refused, as the paragraphs above say: a conflict without --ours or
-       --theirs; a source key both documents hold differently; a name
-       that identifies two operations of <obi>; a copied reference the
-       result would rebind; --theirs replacing a schema that other
-       operations use; --onto with incompatible schemas or a name that is
-       taken; a result that would break a rule; or a document that does
-       not conform or declares a version outside the 0.2 line; nothing
-       was written
+  3    refused: a conflict without --ours or --theirs; a source key
+       both documents hold differently; a name that identifies two
+       operations of <obi>; a copied reference the result would rebind;
+       --theirs replacing a schema that other operations use; --onto with
+       incompatible schemas or a name that is taken; a result that would
+       break a rule; or a document that does not conform or declares a
+       version outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_patch() -> Command {
@@ -1060,15 +1059,15 @@ schemas, data and every other value.
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
 
---check changes nothing: it prints the name of each file that would
-change and exits 1 if any would. --dry-run writes nothing and prints each
-change as a unified diff. Together, --check --dry-run prints the diffs
-and exits 1 if any file would change, as black --check --diff does. (fmt
-takes no -F: formatting changes no value, so a JSON Patch of it would
-always be empty.) Without --check, the summary on standard error says
-formatted <document> for each document it rewrote, and no change for
-one already in ob's layout, as every edit says. Give - as <obi> to format standard input to standard
-output; at most one <obi> may be -.
+--check changes nothing: it prints the name of each file that would change
+and exits 1 if any would. --dry-run writes nothing and prints each change
+as a unified diff. Together, --check --dry-run prints the diffs and exits
+1 if any file would change, as black --check --diff does. (fmt takes no
+-F: formatting changes no value, so a JSON Patch of it would always be
+empty.) Without --check, the summary on standard error says formatted
+<document> for each document it rewrote, and no change for one already in
+ob's layout, as every edit says. Give - as <obi> to format standard input
+to standard output; at most one <obi> may be -.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not

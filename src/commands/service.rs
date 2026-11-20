@@ -113,11 +113,11 @@ output value, as one line of JSON, as it arrives. --preflight calls
 nothing and prints what the binding knows it will ask for.
 
 The document must conform (ob help documents). What the binding needs
-beyond the input comes from ob's context store, or from --context for
-this call alone. An invocation is an exchange, whatever the operation's shape: ob opens it,
-writes your input values to it, prints each output value as it arrives,
-and finishes when the binding does. One value in and one out, a stream in,
-a stream out, or both at once all work the same way.
+beyond the input comes from ob's context store, or from --context for this
+call alone. An invocation is an exchange, whatever the operation's shape:
+ob opens it, writes your input values to it, prints each output value as
+it arrives, and finishes when the binding does. One value in and one out,
+a stream in, a stream out, or both at once all work the same way.
 
 Input: each --input writes, in order; then ob closes the input.
   --input VALUE   one value (JSON)
@@ -127,22 +127,23 @@ Input: each --input writes, in order; then ob closes the input.
   no --input      nothing; ob closes the input at once
 
 Output: each output value, as one line of JSON, as it arrives. --frames
-prints every frame the invocation returns instead, one per line, exactly as
-the Operation Invoker interface defines them and with nothing added: each
-output, the binding closing its input early, and the final complete or error
-frame. A refusal ends with its error frame too; a CONTEXT_REQUIRED frame
-carries the challenge as its data, and the binding the call went through is
-on standard error, as for every call, so a script knows where to store the
-answer. Without --frames, an error's message, and any data it carries, go to
-standard error; with --frames, the error frame carries them on standard
-output, and the error: line still goes to standard error. The message ends with the error's code, which its error
-frame carries too: an interface's code where one defines the failure,
-such as the Operation Invoker's ERR_OPERATION_NOT_FOUND,
-ERR_BINDING_NOT_FOUND, ERR_BINDING_SELECTION_REQUIRED,
-ERR_OPERATION_VALIDATION_FAILED and ERR_CANCELLED, or the Binding
-Invoker's CONTEXT_REQUIRED and ERR_REFUSED; a kind's own code for a
-failure the kind defines; and for ob's own refusals ob's own code for the
-class of refusal: ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
+prints every frame the invocation returns instead, one per line, exactly
+as the Operation Invoker interface defines them and with nothing added:
+each output, the binding closing its input early, and the final complete
+or error frame. A refusal ends with its error frame too; a
+CONTEXT_REQUIRED frame carries the challenge as its data, and the binding
+the call went through is on standard error, as for every call, so a script
+knows where to store the answer. Without --frames, an error's message, and
+any data it carries, go to standard error; with --frames, the error frame
+carries them on standard output, and the error: line still goes to
+standard error. The message ends with the error's code, which its error
+frame carries too: an interface's code where one defines the failure, such
+as the Operation Invoker's ERR_OPERATION_NOT_FOUND, ERR_BINDING_NOT_FOUND,
+ERR_BINDING_SELECTION_REQUIRED, ERR_OPERATION_VALIDATION_FAILED and
+ERR_CANCELLED, or the Binding Invoker's CONTEXT_REQUIRED and ERR_REFUSED;
+a kind's own code for a failure the kind defines; and for ob's own
+refusals ob's own code for the class of refusal:
+ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
 ERR_UNSUPPORTED_VERSION or ERR_EXTERNAL_SCHEMA.
 
 Choosing a binding: --binding names one; repeat it to give an ordered
