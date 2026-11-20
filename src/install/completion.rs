@@ -54,14 +54,15 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
     Ok(())
 }
 
-/// An option whose value must follow `=` in the same word, such as
-/// `--examples` or `--examples=false`, takes no value from the next word,
+/// An option whose value is optional and must follow `=` in the same word,
+/// such as `--examples` or `--examples=false`, takes no value from the next word,
 /// so to a shell it is a flag: completing after it offers what follows it,
 /// never its values as separate words. This copy only generates scripts.
 fn attached(command: Command) -> Command {
     command
         .mut_args(|arg| {
-            if arg.is_positional() || !arg.is_require_equals_set() {
+            let optional = arg.get_num_args().is_some_and(|n| n.min_values() == 0);
+            if arg.is_positional() || !arg.is_require_equals_set() || !optional {
                 return arg;
             }
             arg.num_args(0)
