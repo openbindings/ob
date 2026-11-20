@@ -255,6 +255,48 @@ fn withheld(req: &BindingRequest, prepared: &PreparedRequest) -> Vec<String> {
     values
 }
 
+/// An object or array for a parameter whose schema's `type` allows neither:
+/// its style would flatten it into a value the API never declared, such as
+/// `id,t_1` for `{"id":"t_1"}`. The types allowed and what was given.
+fn flattened(
+    p: &dynamic_openapi_client::inspect::Parameter,
+    v: &Value,
+) -> Option<(String, &'static str)> {
+    let (given, structure) = if v.members().is_some() {
+        ("an object", "object")
+    } else if v.elements().is_some() {
+        ("an array", "array")
+    } else {
+        return None;
+    };
+    let schema = p.schema_description()?;
+    let ty = schema.value.get("type")?;
+    let types = match ty.as_str() {
+        Some(t) => vec![t.to_owned()],
+        None => ty
+            .elements()?
+            .map(|t| t.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+    };
+    let word = |t: &str| match t {
+        "string" => Some("a string"),
+        "number" => Some("a number"),
+        "integer" => Some("an integer"),
+        "boolean" => Some("a boolean"),
+        "null" => Some("null"),
+        _ => None,
+    };
+    if types.is_empty() || types.iter().any(|t| t == structure) {
+        return None;
+    }
+    let allowed = types
+        .iter()
+        .map(|t| word(t))
+        .collect::<Option<Vec<_>>>()?
+        .join(" or ");
+    Some((allowed, given))
+}
+
 fn prepare(
     mut req: RequestBuilder,
     d: &Description,
@@ -277,6 +319,12 @@ fn prepare(
         (InputShape::Body, value) => body = value.cloned(),
         (InputShape::Path, Some(v)) => {
             let p = &d.parameters[0];
+            if let Some((allowed, given)) = flattened(p, v) {
+                return Err(INPUT.detailed(&format!(
+                    "The operation takes its one parameter, {}, as the input itself: {allowed}, not {given}.",
+                    p.name()
+                )));
+            }
             req = req.parameter_exact(p.location(), p.name(), v);
         }
         (InputShape::Path, None) => return Err(missing(d.parameters[0].name())),
@@ -307,6 +355,11 @@ fn prepare(
                             "The operation has no parameter or body named {name}."
                         ))
                     })?;
+                if let Some((allowed, given)) = flattened(p, &value) {
+                    return Err(INPUT.detailed(&format!(
+                        "The parameter {name} takes {allowed}, not {given}."
+                    )));
+                }
                 own_agent |= p.location() == dynamic_openapi_client::ParameterLocation::Header
                     && name.eq_ignore_ascii_case("user-agent");
                 req = req.parameter_exact(p.location(), name, &value);

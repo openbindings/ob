@@ -1362,3 +1362,53 @@ async fn response_failures_name_the_status_content_type_and_length() {
         )
     );
 }
+
+#[tokio::test]
+async fn a_structured_value_for_a_scalar_parameter_is_refused_not_flattened() {
+    let api = api();
+    let mut s = spec();
+    s["paths"]["/docs/{key}"] = json!({"put":{"operationId":"putDoc",
+        "parameters":[
+            {"name":"key","in":"path","required":true,"schema":{"type":"string"}},
+            {"name":"tags","in":"query","schema":{"type":"array","items":{"type":"string"}}},
+            {"name":"rev","in":"query","schema":{"type":["integer","null"]}}],
+        "responses":{"204":{"description":"stored"}}}});
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    // The one path parameter is the input itself: an object would have
+    // been sent as /tasks/id,t_1/done.
+    let complete = BindingRequest::new(doc.clone(), "completeTask.api");
+    let e = invoke(&api, complete, &[r#"{"id":"t_1"}"#])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair(
+            "ERR_REFUSED",
+            "The operation takes its one parameter, id, as the input itself: a string, not an object."
+        )
+    );
+    let put = BindingRequest::new(doc, "putDoc.api");
+    for (input, message) in [
+        (
+            r#"{"key":["a","b"]}"#,
+            "The parameter key takes a string, not an array.",
+        ),
+        (
+            r#"{"key":"a","rev":{"n":1}}"#,
+            "The parameter rev takes an integer or null, not an object.",
+        ),
+    ] {
+        let e = invoke(&api, put.clone(), &[input]).await.unwrap_err();
+        assert_eq!(said(&e), pair("ERR_REFUSED", message));
+    }
+    assert_eq!(api.0.calls(), 0);
+    // An array where the schema allows one is sent as declared.
+    api.0.reply(Reply::json(204, ""));
+    invoke(&api, put, &[r#"{"key":"a","tags":["x","y"]}"#])
+        .await
+        .unwrap();
+    assert_eq!(
+        api.0.requests.borrow()[0].target(),
+        "https://api.example.com/v1/docs/a?tags=x&tags=y"
+    );
+}
