@@ -1118,6 +1118,7 @@ fn serve(status: u16, body: &'static str) -> String {
 }
 
 #[test]
+#[ignore = "requires a loopback listener"]
 fn an_origin_is_read_through_http_discovery() {
     let dir = Dir::new();
     let found = serve(200, TASKS);
@@ -1148,7 +1149,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(
         run.stderr,
         format!(
-            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {gated}/.well-known/openbindings > <file>\n"
+            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
         )
     );
     let failing = serve(500, "");

@@ -133,15 +133,7 @@ impl Reader {
             }
             DiscoveryOutcome::Gated => {
                 let status = result.metadata.as_ref().map_or(401, |m| m.status);
-                return Err(Problem::new(
-                    Status::Trouble,
-                    "ERR_DOCUMENT_UNREADABLE",
-                    format!("{requested} asks for sign-in ({status}), which ob does not supply"),
-                )
-                .hint(format!(
-                    "fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {} > <file>",
-                    text::shell(requested)
-                )));
+                return Err(gated(requested, status));
             }
             DiscoveryOutcome::HttpStatus => {
                 let status = result.metadata.as_ref().map_or(0, |m| m.status);
@@ -189,6 +181,15 @@ fn judge(
     }
 }
 
+fn gated(requested: &str, status: u16) -> Problem {
+    Problem::new(
+        Status::Trouble,
+        "ERR_DOCUMENT_UNREADABLE",
+        format!("{requested} asks for sign-in ({status}), which ob does not supply"),
+    )
+    .hint("fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
+}
+
 fn is_url(argument: &str) -> bool {
     let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
@@ -234,4 +235,22 @@ fn start(options: ClientOptions) -> Result<(tokio::runtime::Runtime, Client), St
     let client = Client::new(reqwest::Client::builder(), options)
         .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
     Ok((runtime, client))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gated_hint_hands_off_to_a_tool_that_holds_the_credential() {
+        let problem = gated("https://example.invalid/.well-known/openbindings", 401);
+        assert_eq!(problem.status.code(), 2);
+        assert!(problem.message.contains("asks for sign-in (401)"));
+        assert_eq!(
+            problem.hints,
+            [
+                "fetch it with a tool that holds the credential, then give ob the file or the document on standard input"
+            ]
+        );
+    }
 }

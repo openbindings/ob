@@ -298,6 +298,7 @@ impl Drop for Scratch {
 }
 
 #[test]
+#[ignore = "requires a loopback listener"]
 fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
     let scratch = Scratch::new();
     let original = b"not an OBI; must not be read, parsed, or replaced";
