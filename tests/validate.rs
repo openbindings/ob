@@ -1271,3 +1271,20 @@ fn validate_preflight_formats_its_own_error_and_hint() {
     assert!(run.stderr.starts_with("error: "));
     assert!(run.stderr.contains("\nhint: ob validate --help "));
 }
+
+#[test]
+fn a_malformed_member_pointer_preserves_its_exact_target() {
+    let dir = Dir::new();
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"\ud800":1,"\ufffd":2}"#;
+    dir.write("names", doc);
+    let run = dir.run(&["validate", "names", "-F", "json"]);
+    assert_eq!(run.code, 1);
+    let report = openbindings::JsonValue::parse(&run.stdout).unwrap();
+    let location = report.at("/documents/0/findings/0/location").unwrap();
+    let units = location.get("pointer").unwrap().utf16_units().unwrap();
+    assert_eq!(units, [u16::from(b'/'), 0xd800]);
+    assert_eq!(
+        location.get("offset").unwrap().text(),
+        doc.find(r#""\ud800""#).unwrap().to_string()
+    );
+}

@@ -248,7 +248,7 @@ fn evidence(status: Evidence) -> &'static str {
 fn location(place: &Place) -> Json {
     let mut members = Vec::new();
     if let Some(pointer) = &place.pointer {
-        members.push(("pointer", Json::string(text::pointer(pointer))));
+        members.push(("pointer", Json::Pointer(pointer.clone())));
     }
     members.extend([
         ("line", Json::Number(place.line)),
@@ -648,7 +648,7 @@ fn results<'a>(checked: impl Iterator<Item = &'a Checked>) -> Json {
                                 Some(place) => location(place),
                                 None => Json::Line(vec![(
                                     "pointer",
-                                    Json::string(text::pointer(&problem.pointer)),
+                                    Json::Pointer(problem.pointer.clone()),
                                 )]),
                             };
                             Json::Object(vec![

@@ -2,6 +2,7 @@
 //! written in one layout: two spaces per level, one member per line, except
 //! that an array of scalars, and an object the report marks as a `Line` (a
 //! location, an error), is written on one line.
+use openbindings::Pointer;
 use std::io::{self, Write};
 
 #[derive(Clone)]
@@ -9,6 +10,7 @@ pub(crate) enum Json {
     Bool(bool),
     Number(usize),
     String(String),
+    Pointer(Pointer),
     Array(Vec<Json>),
     Object(Vec<(&'static str, Json)>),
     /// An object written on one line.
@@ -21,7 +23,10 @@ impl Json {
     }
 
     fn scalar(&self) -> bool {
-        matches!(self, Self::Bool(_) | Self::Number(_) | Self::String(_))
+        matches!(
+            self,
+            Self::Bool(_) | Self::Number(_) | Self::String(_) | Self::Pointer(_)
+        )
     }
 
     fn render(&self, text: &mut String, depth: usize) {
@@ -29,6 +34,10 @@ impl Json {
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
             Self::String(value) => text.push_str(&quoted(value)),
+            Self::Pointer(pointer) => match pointer.as_str() {
+                Some(value) => text.push_str(&quoted(value)),
+                None => text.push_str(&pointer.to_exact_json()),
+            },
             Self::Array(items) if items.iter().all(Self::scalar) => {
                 text.push('[');
                 for (index, item) in items.iter().enumerate() {

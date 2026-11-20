@@ -46,15 +46,6 @@ pub(crate) fn at(pointer: &Pointer) -> String {
     }
 }
 
-/// A pointer as JSON carries it: exact text, or, through a member name holding
-/// an unpaired surrogate, each such unit replaced as the SDK serializes it.
-pub(crate) fn pointer(pointer: &Pointer) -> String {
-    match pointer.as_str() {
-        Some(text) => text.to_owned(),
-        None => String::from_utf16_lossy(&pointer.utf16_units().collect::<Vec<_>>()),
-    }
-}
-
 /// The one-based character column of a location the SDK gives in UTF-8 bytes,
 /// counted in the text the location refers to.
 pub(crate) fn column(text: &[u8], at: &SourceLocation) -> usize {
