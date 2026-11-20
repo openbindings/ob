@@ -1102,7 +1102,7 @@ fn http_origin_discovery_and_direct_document_urls() {
             expected,
         );
         if code == 403 {
-            assert!(stderr(&out).contains("sign in"));
+            assert!(stderr(&out).contains("asks for sign-in (403)"));
         }
         server_thread.join().unwrap();
     }
