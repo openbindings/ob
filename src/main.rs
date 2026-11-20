@@ -50,15 +50,7 @@ const REMOVED: &[(&str, &str)] = &[
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
-        "schema add",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
         "schema set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "dependency add",
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
@@ -153,7 +145,7 @@ fn run() -> io::Result<u8> {
         return Ok(0);
     }
     let is_validate = words.first().is_some_and(|word| word == "validate");
-    let matches = match command.try_get_matches_from_mut(validate_value_arguments(args)) {
+    let matches = match command.try_get_matches_from_mut(json_value_arguments(args)) {
         Ok(matches) => matches,
         Err(error) => {
             let code = if matches!(
@@ -265,7 +257,12 @@ fn validate_parser_error(error: &clap::Error) -> io::Result<()> {
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
 /// JSON token to its value option without making unrelated flags valid as operands.
-fn validate_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+fn json_value_arguments(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if args.get(1).is_some_and(|arg| arg == "schema") && args.get(2).is_some_and(|arg| arg == "add")
+    {
+        commands::schema_value_argument(&mut args[3..]);
+        return args;
+    }
     if args.get(1).is_none_or(|arg| arg != "validate") {
         return args;
     }

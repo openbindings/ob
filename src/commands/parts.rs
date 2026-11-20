@@ -688,15 +688,16 @@ Exit status:
 pub(super) fn cmd_dependency() -> Command {
     group(
         "dependency",
-        "Read dependencies",
+        "Read and add dependencies",
         PAGE_DEPENDENCY,
         "ob dependency <command> [options]",
     )
     .subcommand(cmd_dependency_list())
     .subcommand(cmd_dependency_show())
+    .subcommand(super::add_parts::dependency())
     .override_help(PAGE_DEPENDENCY)
 }
-const PAGE_DEPENDENCY: &str = r####"Read dependencies
+const PAGE_DEPENDENCY: &str = r####"Read and add dependencies
 
 Usage: ob dependency <command> [options]
 
@@ -722,14 +723,14 @@ declares, have a source whose kind meets the dependency's kinds. Whether
 this ob can invoke one is a question for ob kind list. ob dependency
 show prints the command for its dependency.
 
-Commands here read dependencies. You add, change, rename and remove
-dependencies in your editor, then run ob validate to check the result;
-scripts use ob patch, which refuses a change that breaks a rule the
-document met.
+Use ob dependency add to declare a consumption point. Change, rename or
+remove it in your editor and check the result with ob validate, or apply
+a change with ob patch.
 
 Commands:
   list    List dependencies, with their operation and kinds constraint
   show    Show one dependency
+  add     Add a dependency on an operation
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -869,36 +870,35 @@ Exit status:
 pub(super) fn cmd_schema() -> Command {
     group(
         "schema",
-        "Read, rename, remove, and bundle schemas",
+        "Read, add, rename, remove, and bundle schemas",
         PAGE_SCHEMA,
         "ob schema <command> [options]",
     )
     .subcommand(cmd_schema_list())
     .subcommand(cmd_schema_show())
+    .subcommand(super::add_parts::schema())
     .subcommand(cmd_schema_rename())
     .subcommand(cmd_schema_remove())
     .subcommand(cmd_schema_bundle())
 }
-const PAGE_SCHEMA: &str = r####"Read, rename, remove, and bundle schemas
+const PAGE_SCHEMA: &str = r####"Read, add, rename, remove, and bundle schemas
 
 Usage: ob schema <command> [options]
 
 The schemas map holds named JSON Schemas, which operations and other
-schemas reference, as in {"$ref": "#/schemas/Task"} (§5.2). Every schema
+schemas reference, as in {"$ref": "#/schemas/Task"} (§5.5). Every schema
 the document contains is read as JSON Schema 2020-12, and its references
 resolve as §7 defines. An external schema is one a reference in the
 document identifies, once resolved (against the enclosing $id, inside a
 schema that declares one), that the document does not contain.
 
-Commands here read schemas, rename or remove one while accounting for
-every reference to it, and bundle external schemas into the document. You
-add a schema or change one in your editor, then run ob validate to check
-the result; scripts use ob patch, which refuses a change that breaks a
-rule the document met.
+Use ob schema add to give a schema a name. To change its contents, edit
+the document and run ob validate, or apply a change with ob patch.
 
 Commands:
   list      List named schemas, what references each, and external schemas
   show      Show one named schema
+  add       Add a named schema
   rename    Rename a named schema and every same-document reference to it
   remove    Remove a named schema that nothing references
   bundle    Embed the external schemas the document references

@@ -1,10 +1,14 @@
 //! Operation, binding and dependency commands. Readers retain the SDK's
 //! document revision throughout selection, rendering and edit planning.
+mod add;
 mod binding;
+mod dependency_add;
 mod document;
 mod edit;
+mod input;
 mod list;
 mod operation;
+mod schema_add;
 mod show;
 
 use crate::{
@@ -19,10 +23,11 @@ use openbindings::JsonRef;
 use std::io::{self, Write};
 
 pub(super) fn command_path(path: &str) -> bool {
-    matches!(
-        path.split_whitespace().nth(1),
-        Some("operation" | "binding" | "dependency")
-    )
+    path == "ob schema add"
+        || matches!(
+            path.split_whitespace().nth(1),
+            Some("operation" | "binding" | "dependency")
+        )
 }
 
 pub(super) fn handles(id: CommandId) -> bool {
@@ -38,6 +43,8 @@ pub(super) fn handles(id: CommandId) -> bool {
             | BindingAdd
             | DependencyList
             | DependencyShow
+            | DependencyAdd
+            | SchemaAdd
     )
 }
 
@@ -120,7 +127,10 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
 
 fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
     use CommandId::*;
-    let editing = matches!(id, OperationRename | OperationRemove | BindingAdd);
+    let editing = matches!(
+        id,
+        OperationRename | OperationRemove | BindingAdd | SchemaAdd | DependencyAdd
+    );
     let argument = arg(m, "obi");
     let loaded = document::load(argument, editing)?;
     let parts = Parts::new(&loaded, argument, editing)?;
@@ -129,6 +139,8 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
         OperationShow | BindingShow | DependencyShow => show::run(&parts, id, m),
         OperationRename => edit::finish(&parts, m, operation::rename(&parts, m)?),
         OperationRemove => edit::finish(&parts, m, operation::remove(&parts, m)?),
+        SchemaAdd => edit::finish(&parts, m, schema_add::plan(&parts, m)?),
+        DependencyAdd => edit::finish(&parts, m, dependency_add::plan(&parts, m)?),
         BindingAdd => {
             let mut err = io::stderr().lock();
             let change = binding::add(&parts, m, &mut err)?;
@@ -230,40 +242,41 @@ fn words<'a>(items: impl IntoIterator<Item = &'a str>, empty: &str) -> String {
 
 /// A value on one line in ob's layout: `{ "a": 1 }`, `[1, 2]`, tokens exact.
 fn inline(v: JsonRef<'_>) -> String {
-    if let Some(members) = v.members() {
-        let items: Vec<_> = members
-            .map(|m| format!("{}: {}", m.name.text(), inline(m.value)))
-            .collect();
-        return if items.is_empty() {
-            "{}".into()
-        } else {
-            format!("{{ {} }}", items.join(", "))
-        };
-    }
-    if let Some(elements) = v.elements() {
-        return format!("[{}]", elements.map(inline).collect::<Vec<_>>().join(", "));
-    }
-    v.text().to_owned()
+    one_line(v, true)
 }
 
-/// Strip only inter-token JSON whitespace, preserving escape and number spellings.
-fn compact(value: JsonRef<'_>) -> String {
+fn compact(v: JsonRef<'_>) -> String {
+    one_line(v, false)
+}
+
+/// Only inter-token whitespace changes. Scanning the admitted text keeps report
+/// rendering linear and independent of the depth of an author-supplied schema.
+fn one_line(value: JsonRef<'_>, spaced: bool) -> String {
+    let mut output = String::new();
     let mut quoted = false;
-    let mut escape = false;
-    value
-        .text()
-        .chars()
-        .filter(|&c| {
-            if escape {
-                escape = false;
-            } else if c == '"' {
-                quoted = !quoted;
-            } else if quoted && c == '\\' {
-                escape = true;
-            } else if !quoted && c.is_ascii_whitespace() {
-                return false;
+    let mut escaped = false;
+    for c in value.text().chars() {
+        if quoted {
+            output.push(c);
+            if !escaped && c == '"' {
+                quoted = false;
             }
-            true
-        })
-        .collect()
+            escaped = !escaped && c == '\\';
+        } else if !c.is_ascii_whitespace() {
+            if spaced {
+                let after_open = output.ends_with('{');
+                let before_close = c == '}';
+                // Leave {} empty; a nonempty object's braces enclose a space.
+                if after_open != before_close {
+                    output.push(' ');
+                }
+            }
+            quoted = c == '"';
+            output.push(c);
+            if spaced && matches!(c, ':' | ',') {
+                output.push(' ');
+            }
+        }
+    }
+    output
 }

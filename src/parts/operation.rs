@@ -147,11 +147,11 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     change.fields.push(("renamed", array([old, new])));
     change
         .fields
-        .push(("updated", locations(&change.doc, &updated)?));
+        .push(("updated", edit::locations(&change.doc, &updated)?));
     if let Some(alias) = alias {
         change
             .fields
-            .push(("aliasesAdded", locations(&change.doc, &[alias])?));
+            .push(("aliasesAdded", edit::locations(&change.doc, &[alias])?));
     }
     change.summary = format!(
         "renamed operation {} to {}",
@@ -258,18 +258,6 @@ fn add_alias(
         Ok(format!("{at}/0"))
     }
 }
-fn locations(d: &Document, pointers: &[String]) -> Result<Json> {
-    pointers
-        .iter()
-        .map(|at| {
-            d.value()
-                .at(at)
-                .map(|v| location(d.as_bytes(), v))
-                .ok_or_else(|| Error::refused("cannot locate the edited part"))
-        })
-        .collect::<Result<Vec<_>>>()
-        .map(Json::Array)
-}
 fn count(n: usize, noun: &str) -> String {
     let plural = match (n, noun) {
         (1, _) => noun.to_owned(),
@@ -349,7 +337,7 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     if cascade {
         change
             .fields
-            .push(("cascaded", locations(parts.doc, &cascaded)?));
+            .push(("cascaded", edit::locations(parts.doc, &cascaded)?));
     }
     change.summary = format!("removed operation {}", text::visible(key));
     if !counts.is_empty() {

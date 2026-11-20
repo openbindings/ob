@@ -71,7 +71,7 @@ impl Splice {
                 "\n"
             };
             let indent = first
-                .map(|x| indent_before(original, x.location().byte_offset - base))
+                .map(|x| indent_before(original, x.location().byte_offset - base).to_owned())
                 .unwrap_or_else(|| format!("{}  ", indent_before(original, original.len() - 1)));
             format!("{newline}{indent}")
         } else if original == "{}" || original == "[]" {
@@ -100,14 +100,31 @@ impl Splice {
         })
     }
 }
-fn indent_before(source: &str, offset: usize) -> String {
-    source[..offset]
-        .rsplit('\n')
-        .next()
-        .unwrap_or("")
-        .chars()
-        .take_while(|c| matches!(c, ' ' | '\t'))
-        .collect()
+fn indent_before(source: &str, offset: usize) -> &str {
+    let prefix = source[..offset].rsplit('\n').next().unwrap_or("");
+    &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()]
+}
+
+/// Indentation of the first root member and the document's line ending.
+pub(super) fn whitespace(root: JsonRef<'_>) -> (&str, &'static str) {
+    let source = root.text();
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let indent = root
+        .members()
+        .and_then(|mut m| m.next())
+        .map(|first| {
+            indent_before(
+                source,
+                first.name.location().byte_offset - root.location().byte_offset,
+            )
+        })
+        .filter(|indent| !indent.is_empty())
+        .unwrap_or("  ");
+    (indent, newline)
 }
 
 pub(super) struct ByteEdits<'a> {
@@ -130,6 +147,24 @@ impl<'a> ByteEdits<'a> {
     }
     pub fn append(&mut self, parent: JsonRef<'_>, name: Option<&str>, raw: &str) -> Result<()> {
         self.add(Splice::append(parent, name, raw)?)
+    }
+    /// Insert a member before an existing name without moving any original bytes.
+    pub fn before_member(
+        &mut self,
+        parent: JsonRef<'_>,
+        next: JsonRef<'_>,
+        name: &str,
+        raw: &str,
+    ) -> Result<()> {
+        let start = next.location().byte_offset;
+        let source = parent.text();
+        let prefix = &source[..start - parent.location().byte_offset];
+        let gap = &prefix[prefix.trim_end_matches([' ', '\t', '\r', '\n']).len()..];
+        let colon = if gap.is_empty() { ":" } else { ": " };
+        self.add(Splice {
+            range: start..start,
+            text: format!("{}{colon}{raw},{gap}", quoted(name)),
+        })
     }
     fn add(&mut self, splice: Splice) -> Result<()> {
         // Non-overlapping replacement texts all survive in the final document.
@@ -165,14 +200,31 @@ impl<'a> ByteEdits<'a> {
     }
 }
 
+pub(super) fn locations(d: &Document, pointers: &[String]) -> Result<Json> {
+    pointers
+        .iter()
+        .map(|at| {
+            d.value()
+                .at(at)
+                .map(|v| location(d.as_bytes(), v))
+                .ok_or_else(|| Error::refused("cannot locate the edited part"))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Json::Array)
+}
+
 /// A patch value for a report: every token spelled as written, on one line in
 /// the report's own style, since the document's indentation would not fit it.
 pub(super) fn exact(raw: &str) -> Result<Json> {
-    let invalid = |e| Error::usage(format!("invalid JSON value: {e}"));
-    let value = JsonValue::parse(raw).map_err(invalid)?;
-    Ok(Json::Exact(
-        JsonValue::parse(inline(value.view())).map_err(invalid)?,
-    ))
+    let value =
+        JsonValue::parse(raw).map_err(|e| Error::usage(format!("invalid JSON value: {e}")))?;
+    exact_value(value.view())
+}
+
+pub(super) fn exact_value(value: JsonRef<'_>) -> Result<Json> {
+    JsonValue::parse(inline(value))
+        .map(Json::Exact)
+        .map_err(|e| Error::usage(format!("invalid JSON value: {e}")))
 }
 
 pub(super) fn finish(parts: &Parts<'_>, m: &ArgMatches, change: Change) -> Result<()> {

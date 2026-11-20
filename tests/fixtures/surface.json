@@ -879,8 +879,8 @@
       "path": "ob dependency",
       "id": "",
       "usage": "ob dependency <command> [options]",
-      "summary": "Read dependencies",
-      "description": "A dependency is a named point where the described component consumes a\nrealization of an operation, under a key in dependencies; the key\nidentifies the consumption point (\u00a73, \u00a75.5). It names the operation by its\nkey (OBI-08), and may limit the kinds acceptable there with kinds, an\nany-of constraint. It names no realization to serve it, not even one of\nthe document's own bindings (\u00a75.5). Where a dependency names its\noperation by an alias, ob validate gives a hint with the key, and in a\ndocument that meets OBI-08, an edit that makes that change is refused\nwith the same hint.\n\nTo check a candidate for a dependency, such as the OBI of a service whose\nbindings might serve it, run:\n\n  ob compat <candidate> <obi> --dependency <key>\n\nIt judges each operation of the candidate that a published name (key or\nalias) of the dependency's operation identifies: whether it is\ncompatible as realized, and which of its bindings, the realizations it\ndeclares, have a source whose kind meets the dependency's kinds. Whether\nthis ob can invoke one is a question for ob kind list. ob dependency\nshow prints the command for its dependency.\n\nCommands here read dependencies. You add, change, rename and remove\ndependencies in your editor, then run ob validate to check the result;\nscripts use ob patch, which refuses a change that breaks a rule the\ndocument met.",
+      "summary": "Read and add dependencies",
+      "description": "A dependency is a named point where the software the document describes\nconsumes a realization of an operation, under a key in dependencies; the\nkey identifies the consumption point (\u00a73, \u00a75.4). It names the operation\nby its key (OBI-08), and may limit the kinds acceptable there with\nkinds, an any-of constraint. It names no realization to serve it, not\neven one of the document's own bindings (\u00a75.4). Where a dependency names its\noperation by an alias, ob validate gives a hint with the key, and in a\ndocument that meets OBI-08, an edit that makes that change is refused\nwith the same hint.\n\nTo check a candidate for a dependency, such as the OBI of a service whose\nbindings might serve it, run:\n\n  ob compat <candidate> <obi> --dependency <key>\n\nIt judges each operation of the candidate that a published name (key or\nalias) of the dependency's operation identifies: whether it is\ncompatible as realized, and which of its bindings, the realizations it\ndeclares, have a source whose kind meets the dependency's kinds. Whether\nthis ob can invoke one is a question for ob kind list. ob dependency\nshow prints the command for its dependency.\n\nUse ob dependency add to declare a consumption point. Change, rename or\nremove it in your editor and check the result with ob validate, or apply\na change with ob patch.",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
@@ -949,6 +949,86 @@
             }
           ],
           "children": null
+        },
+        {
+          "path": "ob dependency add",
+          "id": "dependency-add",
+          "usage": "ob dependency add [options] <obi> <key>",
+          "summary": "Add a dependency on an operation",
+          "description": "Declare a consumption point under <key> in dependencies (\u00a75.4). Name the\noperation the software consumes with --operation. ob accepts its key or\nan alias and writes the key. Repeat --kind to list acceptable kinds.\n\nThe operation in this document supplies the contract. Each --kind is one\nexact, non-empty kind name. The kinds must be distinct. A realization\nunder any listed kind meets the constraint. With no --kind, the field is\nabsent and every kind is acceptable. Repeating an add with the same kinds\nin a different order keeps their stored order. A dependency can be\ndeclared before the document has any sources or bindings.\n\nAt a terminal, omit --operation to enter its key or alias at a prompt.\nGive --operation explicitly when using --yes or reading the document\nfrom standard input.\n\nThe edit preserves untouched bytes and replaces a file atomically. With\n<obi> given as -, the edited document goes to standard output. With\n-F json the report holds the RFC 6902 patch, added (the new key), and\nlocations (its position in the resulting document). Both arrays are empty\non an identical add. Use --dry-run with -F json when <obi> is -. See\n'ob help documents' for the edit guard.",
+          "examples": "  ob dependency add tasks.obi.json queue --operation createTask\n  ob dependency add tasks.obi.json inbox --operation acme.tasks.listTasks \\\n      --kind example.openapi@1 --kind example.mcp@1 --description \"Inbox view\"\n  ob dependency add tasks.obi.json audit --operation completeTask --dry-run -F json",
+          "exitStatus": "  0    added, or an identical dependency was already under <key>\n  2    invalid arguments, unreadable input, a URL for <obi>, a missing\n       operation without a prompt, or an operation name that identifies none\n  3    refused because the operation name is ambiguous, <key> holds a\n       different dependency, dependencies is not an object, the result\n       would break a rule, the file changed since it was read, or the\n       document declares an unsupported version\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "obi",
+              "required": true,
+              "repeated": false,
+              "help": "The document to change"
+            },
+            {
+              "name": "key",
+              "required": true,
+              "repeated": false,
+              "help": "The new consumption point's key"
+            }
+          ],
+          "flags": [
+            {
+              "name": "operation",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "kind",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "description",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "yes",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "dry-run",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
         }
       ]
     },
@@ -956,8 +1036,8 @@
       "path": "ob schema",
       "id": "",
       "usage": "ob schema <command> [options]",
-      "summary": "Read, rename, remove, and bundle schemas",
-      "description": "The schemas map holds named JSON Schemas, which operations and other\nschemas reference, as in {\"$ref\": \"#/schemas/Task\"} (\u00a75.2). Every schema\nthe document contains is read as JSON Schema 2020-12, and its references\nresolve as \u00a77 defines. An external schema is one a reference in the\ndocument identifies, once resolved (against the enclosing $id, inside a\nschema that declares one), that the document does not contain.\n\nCommands here read schemas, rename or remove one while accounting for\nevery reference to it, and bundle external schemas into the document. You\nadd a schema or change one in your editor, then run ob validate to check\nthe result; scripts use ob patch, which refuses a change that breaks a\nrule the document met.",
+      "summary": "Read, add, rename, remove, and bundle schemas",
+      "description": "The schemas map holds named JSON Schemas, which operations and other\nschemas reference, as in {\"$ref\": \"#/schemas/Task\"} (\u00a75.5). Every schema\nthe document contains is read as JSON Schema 2020-12, and its references\nresolve as \u00a77 defines. An external schema is one a reference in the\ndocument identifies, once resolved (against the enclosing $id, inside a\nschema that declares one), that the document does not contain.\n\nUse ob schema add to give a schema a name. To change its contents, edit\nthe document and run ob validate, or apply a change with ob patch.",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
@@ -1015,6 +1095,65 @@
             }
           ],
           "flags": [
+            {
+              "name": "format",
+              "short": "F",
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": "text"
+            }
+          ],
+          "children": null
+        },
+        {
+          "path": "ob schema add",
+          "id": "schema-add",
+          "usage": "ob schema add [options] <obi> <name> [<schema>]",
+          "summary": "Add a named schema",
+          "description": "Add a JSON Schema 2020-12 object or boolean to the document's schemas\nmap (\u00a75.5). Refer to it from another schema with {\"$ref\":\"#/schemas/Task\"}\nwhen its name is Task. The success message includes the reference.\n\nUse a reference as the schema argument to write a $ref object. Quote a\nleading # in the shell. ob checks the schema and its references in the\nedited document under the same rules as ob validate. At a terminal, omit\n<schema> to enter it at a prompt. Give the value explicitly when using\n--yes or reading the document from standard input.\n\nThe edit preserves untouched bytes and replaces a file atomically. With\n<obi> given as -, the edited document goes to standard output. Only one\ninput can be -. With -F json the report holds the RFC 6902 patch, added\n(the new name), and locations (its position in the resulting document).\nBoth arrays are empty on an identical add. Use --dry-run with -F json\nwhen <obi> is -. See 'ob help documents' for the edit guard.",
+          "examples": "  ob schema add tasks.obi.json TaskId '{\"type\":\"string\"}'\n  ob schema add tasks.obi.json Assignee @assignee-schema.json --dry-run\n  ob schema add tasks.obi.json Result '#/schemas/Task'\n  printf '%s\\n' 'false' | ob schema add tasks.obi.json Never - -F json",
+          "exitStatus": "  0    added, or an identical schema was already under <name>\n  2    invalid arguments, unreadable input, a URL for <obi>, a missing\n       schema without a prompt, or a value that cannot be read as JSON\n  3    refused because <name> holds a different schema, schemas is not\n       an object, the result would break a rule, the file changed since\n       it was read, or the document declares an unsupported version\n  See 'ob help exit-codes'.",
+          "arguments": [
+            {
+              "name": "obi",
+              "required": true,
+              "repeated": false,
+              "help": "The document to change"
+            },
+            {
+              "name": "name",
+              "required": true,
+              "repeated": false,
+              "help": "The new schema's name"
+            },
+            {
+              "name": "schema",
+              "required": false,
+              "repeated": false,
+              "help": "One schema as JSON, @FILE, -, or #/schemas/name"
+            }
+          ],
+          "flags": [
+            {
+              "name": "yes",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "dry-run",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
             {
               "name": "format",
               "short": "F",

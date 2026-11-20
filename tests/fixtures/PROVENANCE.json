@@ -1,7 +1,7 @@
 {
   "sourceDesign": "design/ob-cli-surface-rethink-2026-10-22/surface in the openbindings-project container repository",
   "generator": "design/ob-cli-surface-rethink-2026-10-22/tools/gen_ob_surface.py",
-  "domainCommands": 44,
+  "domainCommands": 46,
   "sourceHashes": {
     "help/documents.md": "46e6c6e06e86d45377d83ed13f285880162af85c51437be993b23acf14895940",
     "help/parts.md": "88b3dc8f7cb215014f191d2d5e465d05f4e0161f5ae0650622505d28a8b9dadc",
@@ -24,6 +24,18 @@
       "adopted": "2026-11-16",
       "copy": "tests/fixtures/validate-page.txt",
       "note": "Only this page was brought up to the draft; the other pages keep the hashes above."
+    },
+    "ob schema add": {
+      "source": "2026-11-20 owner ruling for add commands",
+      "adopted": "2026-11-20",
+      "copy": "HELP.md",
+      "pageSha256": "4320d3ab0fafb4923288e37db219a48e471741a6c5628ae1921f8e5bca11a496"
+    },
+    "ob dependency add": {
+      "source": "2026-11-20 owner ruling for add commands",
+      "adopted": "2026-11-20",
+      "copy": "HELP.md",
+      "pageSha256": "b3bfd238aa853e5eabbce1eb0dab10c1df508687f39c3c34ee8d3388ac279d77"
     }
   }
 }

@@ -102,7 +102,9 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 44);
+    let provenance: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/PROVENANCE.json")).unwrap();
+    assert_eq!(provenance["domainCommands"], count);
 }
 
 #[test]

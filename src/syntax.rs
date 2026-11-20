@@ -38,6 +38,8 @@ fn edits_document(id: CommandId) -> bool {
             | OperationRename
             | OperationRemove
             | BindingAdd
+            | DependencyAdd
+            | SchemaAdd
             | SchemaRename
             | SchemaRemove
             | SchemaBundle
@@ -69,6 +71,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                         | "shared-contract"
                         | "from"
                         | "patch"
+                        | "schema"
                         | "delegate-obi"
                         | "value"
                 ) && id != Init

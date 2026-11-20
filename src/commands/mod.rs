@@ -1,12 +1,14 @@
 // The command surface: one clap Command per page of the surface draft. The
 // family modules are generated from the draft's help pages; this module holds
 // the helpers they call and assembles the root.
+mod add_parts;
 mod documents;
 mod help;
 mod parts;
 mod service;
 mod sources;
 
+pub(crate) use add_parts::schema_value_argument;
 pub(crate) use help::{ROOT_HELP, summary};
 
 use clap::{Arg, ArgAction, Command};

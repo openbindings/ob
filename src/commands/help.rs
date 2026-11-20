@@ -10,9 +10,13 @@ Start here:
   ob init tasks.obi.json --name "Task Manager"
                                             start a document (ob fetch gets
                                             a published one)
+  ob schema add tasks.obi.json TaskId '{"type":"string"}'
+                                            name a reusable schema
   ob source add tasks.obi.json httpApi      add a source, such as an OpenAPI
                                             description
   ob source pull tasks.obi.json             pull its operations in
+  ob dependency add tasks.obi.json queue --operation completeTask
+                                            declare a consumption point
   ob show tasks.obi.json                    see what a document describes
   ob validate tasks.obi.json                check that it conforms
   ob invoke tasks.obi.json completeTask --input '{"id":"t_1"}'
@@ -33,8 +37,8 @@ Documents:
 Parts of a document:
   operation     Read, rename, and remove operations
   binding       Read bindings, and add one by hand
-  dependency    Read dependencies
-  schema        Read, rename, remove, and bundle schemas
+  dependency    Read and add dependencies
+  schema        Read, add, rename, remove, and bundle schemas
 
 Sources:
   source        Add sources and pull what they offer
@@ -927,7 +931,7 @@ Exit status:
 "####,
         ),
         "ob dependency" => Some(
-            r####"Read dependencies
+            r####"Read and add dependencies
 
 Usage: ob dependency <command> [options]
 
@@ -944,6 +948,7 @@ with the same hint.
 Commands:
   list    List dependencies, with their operation and kinds constraint
   show    Show one dependency
+  add     Add a dependency on an operation
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -951,6 +956,7 @@ Options:
 Run 'ob dependency <command> --help' for details.
 "####,
         ),
+        "ob dependency add" => Some(super::add_parts::DEPENDENCY_SHORT),
         "ob dependency list" => Some(
             r####"List dependencies, with their operation and kinds constraint
 
@@ -1004,12 +1010,12 @@ Exit status:
 "####,
         ),
         "ob schema" => Some(
-            r####"Read, rename, remove, and bundle schemas
+            r####"Read, add, rename, remove, and bundle schemas
 
 Usage: ob schema <command> [options]
 
 The schemas map holds named JSON Schemas, which operations and other
-schemas reference, as in {"$ref": "#/schemas/Task"} (§5.2). Every schema
+schemas reference, as in {"$ref": "#/schemas/Task"} (§5.5). Every schema
 the document contains is read as JSON Schema 2020-12, and its references
 resolve as §7 defines. An external schema is one a reference in the
 document identifies, once resolved (against the enclosing $id, inside a
@@ -1018,6 +1024,7 @@ schema that declares one), that the document does not contain.
 Commands:
   list      List named schemas, what references each, and external schemas
   show      Show one named schema
+  add       Add a named schema
   rename    Rename a named schema and every same-document reference to it
   remove    Remove a named schema that nothing references
   bundle    Embed the external schemas the document references
@@ -1028,6 +1035,7 @@ Options:
 Run 'ob schema <command> --help' for details.
 "####,
         ),
+        "ob schema add" => Some(super::add_parts::SCHEMA_SHORT),
         "ob schema list" => Some(
             r####"List named schemas, what references each, and external schemas
 
