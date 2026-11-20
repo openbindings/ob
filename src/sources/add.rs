@@ -207,16 +207,23 @@ fn checked(
 ) -> Result<(CheckedSource, Option<Context>)> {
     let kind = provider.kind();
     let key = one(m, "key");
-    let call = |ctx| -> Result<_> {
-        let request = CheckSourceRequest::new(kind, data.clone(), ctx)
+    let call = |ctx: Option<Context>, prompted: bool| -> Result<_> {
+        let request = CheckSourceRequest::new(kind, data.clone(), ctx.clone())
             .map_err(|e| Error::usage(e.to_string()))?;
-        Ok(rt.block_on(
+        let answer = crate::install::answer::Answer::check(
+            provider.origin(),
+            &request,
+            ctx.as_ref().filter(|_| prompted),
+        )
+        .map_err(|e| Error::refuse(e.to_string()))?;
+        Ok(rt.block_on(crate::install::answer::run(
+            answer,
             provider
                 .descriptor()
                 .check_source(request, CancellationToken::new()),
-        ))
+        )))
     };
-    let mut result = call(context)?;
+    let mut result = call(context, false)?;
     let mut acquired = None;
     loop {
         match result {
@@ -236,7 +243,7 @@ fn checked(
                     )
                 };
                 let ctx = prompt::challenge(&c, provider, key, hint)?;
-                result = call(Some(ctx.clone()))?;
+                result = call(Some(ctx.clone()), true)?;
                 acquired = Some(ctx);
             }
             Err(KindError::Cancelled) => return Err(Error::cancelled()),

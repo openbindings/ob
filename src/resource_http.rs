@@ -112,19 +112,19 @@ fn redirect(base: &Uri<String>, location: UriRef<&str>) -> Result<Uri<String>> {
     let reference = location.strip_fragment();
     let absolute = crate::schema::resource::resolve(base.as_str(), reference.as_str())
         .ok_or_else(|| Error::usage("cannot resolve the HTTP redirect"))?;
-    Ok(checked_url(&absolute)?.to_owned())
+    let target = checked_url(&absolute)?;
+    if base.scheme().as_str().eq_ignore_ascii_case("https")
+        && !target.scheme().as_str().eq_ignore_ascii_case("https")
+    {
+        return Err(Error::usage("refusing an HTTPS redirect to HTTP"));
+    }
+    Ok(target.to_owned())
 }
 
-async fn body<B: Body<Data = Bytes> + Unpin>(
-    mut res: Response<B>,
-    uri: &str,
-    purpose: Purpose,
-) -> Result<Vec<u8>> {
-    let shown = safe_url(uri);
-    let status = res.status();
+pub(crate) fn check_status(shown: &str, status: StatusCode, purpose: Purpose) -> Result<()> {
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         if matches!(purpose, Purpose::Document) {
-            return Err(obi::gated(&shown, status.as_u16()).into());
+            return Err(obi::gated(shown, status.as_u16()).into());
         }
         return Err(Error::usage(format!(
             "{shown} asks for sign-in ({}), which ob does not supply\nhint: fetch the schema with a tool that can sign in and embed it under schemas with its URI as its $id",
@@ -140,6 +140,17 @@ async fn body<B: Body<Data = Bytes> + Unpin>(
             status.as_u16()
         )));
     }
+    Ok(())
+}
+
+async fn body<B: Body<Data = Bytes> + Unpin>(
+    mut res: Response<B>,
+    uri: &str,
+    purpose: Purpose,
+) -> Result<Vec<u8>> {
+    let shown = safe_url(uri);
+    let status = res.status();
+    check_status(&shown, status, purpose)?;
     let limit = JsonLimits::default().max_bytes;
     let mut bytes = Vec::new();
     while let Some(frame) = res.body_mut().frame().await {

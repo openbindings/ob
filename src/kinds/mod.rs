@@ -30,9 +30,9 @@ mod invoke;
 mod openapi;
 mod provider;
 
-pub use provider::Provider;
+pub use provider::{Provider, ProviderError};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Registry {
     providers: Vec<Provider>,
     unasked: Vec<String>,
@@ -73,13 +73,17 @@ impl Registry {
         self.select(kind, Provider::invoke_preference)
     }
 
-    fn select(&self, kind: &str, preference: fn(&Provider) -> Option<i64>) -> Option<&Provider> {
+    fn select(
+        &self,
+        kind: &str,
+        preference: fn(&Provider) -> Option<&openbindings_internal_json::decimal::Decimal>,
+    ) -> Option<&Provider> {
         self.providers
             .iter()
             .rev()
             .filter(|p| p.kind() == kind && self.answered(p))
             .filter_map(|p| Some(((preference(p)?, p.origin() == "built-in"), p)))
-            .max_by_key(|(rank, _)| *rank)
+            .max_by(|(a, _), (b, _)| a.0.compare(b.0).then(a.1.cmp(&b.1)))
             .map(|(_, p)| p)
     }
 

@@ -738,7 +738,9 @@ keeps a copy of its OBI, and gives the registration an ID and a
 preference per job, as the Delegate Manager interface describes. A
 delegate for either job also implements the Kind Descriptor for its
 kinds, which answers ob kind list and ob kind describe and checks a
-source entry for ob source add.
+source entry for ob source add; where several providers carry a kind,
+ob consults the descriptor of the one it would pull the kind with, or,
+where nothing pulls it, invoke it with.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
 per-user config directory. OB_CONFIG_DIR points ob at another directory
@@ -905,15 +907,15 @@ or under OB_CONFIG_DIR when that is set (ob delegate --help). Adding the
 same OBI again creates a second registration; to change one, use ob
 delegate set.
 
---preference JOB=NUMBER sets this delegate's preference for a requested
-job: any finite number, negative and fractional included, kept exactly
-as given (an explicit zero too). It ranks the delegate under the job's
-rule (ob delegate jobs): at 0, the effective preference without one, it
-comes after built-in support; a positive one puts it ahead of built-in
-support, and a negative one makes it a last resort. It counts for every
-kind the delegate supports for the job and never pins the delegate,
-however large. It belongs to ob's registration and is unrelated to a
-binding's preference in a document.
+--preference takes JOB=NUMBER and sets this delegate's preference for a
+requested job: any finite number, negative and fractional included, kept
+exactly as given (an explicit zero too). It ranks the delegate under the
+job's rule (ob delegate jobs): at 0, the effective preference without one,
+it comes after built-in support; a positive one puts it ahead of built-in
+support, and a negative one makes it a last resort. It counts for every kind
+the delegate supports for the job and never pins the delegate, however
+large. It belongs to ob's registration and is unrelated to a binding's
+preference in a document.
 
 -F json prints a report whose delegate member is the registration: id,
 interface (the retained OBI), jobs, and jobPreferences.
@@ -993,7 +995,8 @@ pub(super) fn cmd_delegate_set() -> Command {
             "unset",
             "Remove its explicit preference for a job (repeatable)",
         )
-        .value_name("preference.JOB"),
+        .value_name("preference.JOB")
+        .value_parser(["preference.pull", "preference.invoke"]),
     )
     .arg(format(&["text", "json"]))
 }
@@ -1014,11 +1017,11 @@ updated. --add-job registers it for another job, with the same check.
 at least one job must remain (ob delegate remove removes the whole
 registration). A job removed and added again starts with no preference.
 
---preference JOB=NUMBER sets the preference for a job the registration
-has, or gains in this change, which ranks it for that job under the
-job's rule (ob delegate jobs): any finite number, negative and
-fractional included, kept exactly as given. --unset preference.JOB
-removes the explicit preference, leaving an effective preference of
+--preference takes JOB=NUMBER and sets the preference for a job the
+registration has, or gains in this change, which ranks it for that job
+under the job's rule (ob delegate jobs): any finite number, negative and
+fractional included, kept exactly as given. --unset takes preference.JOB
+and removes the explicit preference, leaving an effective preference of
 zero, which ranks it after built-in support.
 Contradictory changes, such as --add-job and --remove-job for one job,
 are a usage error.
@@ -1080,7 +1083,10 @@ const PAGE_DELEGATE_REMOVE: &str = r####"Remove a registration
 Usage: ob delegate remove <id>
 
 Remove a registered delegate. ob stops using it for every job and
-deletes its copy of the delegate's OBI and its preferences.
+deletes its copy of the delegate's OBI and its preferences. An ID that
+no registration has is already absent: ob says so and exits 0, as the
+Delegate Manager's own operation does, so a script that removes what it
+registered can run twice.
 
 Arguments:
   <id>    The registration's ID, as ob delegate list shows it
@@ -1094,8 +1100,8 @@ Examples:
       | jq -r '.delegates[].id' | xargs -n1 ob delegate remove
 
 Exit status:
-  0    removed
-  2    bad arguments, or no registration with that ID
+  0    removed, or already absent
+  2    bad arguments
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_delegate_list() -> Command {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::kinds::Provider;
+use crate::kinds::{self, Provider};
 use openbindings_context::ContextChallenge;
 use openbindings_invocation::{BindingInvoker, BindingRequest, InvocationError, ProviderIo};
 use openbindings_kind_description::{KindDescriptor, KindSummary};

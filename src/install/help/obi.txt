@@ -1,0 +1,53 @@
+OBI: what a document contains, and which command does what
+
+An OBI (OpenBindings interface document) is one JSON object that declares
+the OpenBindings version it follows and describes a piece of software's
+interface in five maps:
+
+  operations     What it can do: each a named capability with optional
+                 input and output schemas (JSON Schema 2020-12) for the
+                 values a caller sends and receives, plus aliases and
+                 examples
+  sources        What its operations are realized through: each an exact
+                 kind, which names how its data and its bindings' data
+                 are read, and that data (an API description, a URL, a
+                 command line, or nothing)
+  bindings       Each a declaration that an operation is realized through
+                 a source, with data read under the source's kind: the
+                 author's claim, which conformance does not judge
+  dependencies   Where the software described consumes an operation,
+                 optionally limited to some kinds
+  schemas        Named JSON Schemas that operations and other schemas
+                 reference
+
+The document also carries its own name, interface-version label and
+description. Conformance (ob validate) is about the document's shape and
+its cross-references, rules OBI-01 to OBI-14; whether a binding's claim
+is true, or an example's, is outside it. What a source's or a binding's
+data means is its kind's definition, which ob never interprets: it shows
+the kind's schemas and records what the kind returns.
+
+The jobs, and the command for each:
+
+  see a document         ob show; ob operation, binding, dependency,
+                         source and schema list and show
+  check it               ob validate: the rules; --operation for values;
+                         --examples; --kinds for source and binding data
+  compare                ob diff, what changed; ob compat, whether it
+                         serves a shared contract or a dependency
+  start one              ob init; ob fetch, a published one; ob merge,
+                         from a shared contract
+  add a source and
+  pull what it offers    ob source add; ob source pull (--check in CI)
+  bind by hand           ob binding add
+  edit                   your editor, then ob validate; ob patch in
+                         scripts; ob operation, schema and source rename
+                         and remove
+  tidy and sign          ob fmt; ob fmt --canonical
+  call an operation      ob invoke; ob context set for what a call needs
+                         beyond its input
+  this installation      ob kind list and describe; ob delegate; ob
+                         describe
+
+Each group's help (ob operation --help, ob source --help, and so on) says
+what that part is, in the specification's words.

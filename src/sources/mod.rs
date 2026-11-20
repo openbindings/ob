@@ -97,7 +97,21 @@ pub(crate) fn handles(id: CommandId) -> bool {
 
 pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
     let mut output = Output::default();
-    let status = execute(id, m, &crate::kinds::registry(), &mut output);
+    let registry = if matches!(
+        id,
+        CommandId::SourceAdd | CommandId::SourcePull | CommandId::SourceList
+    ) {
+        match crate::installed_kinds::registry() {
+            Ok(r) => r,
+            Err(e) => {
+                crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
+                return Ok(e.status.code());
+            }
+        }
+    } else {
+        Registry::default()
+    };
+    let status = execute(id, m, &registry, &mut output);
     io::stderr().write_all(&output.err)?;
     io::stdout().write_all(&output.out)?;
     Ok(status.code())

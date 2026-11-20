@@ -1,0 +1,1109 @@
+// Installation commands through the release CLI's actual entry point, with a
+// private store per test. External mutable state is never consulted.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+};
+
+const INVOKE: &str = include_str!("../src/install/contracts/invoke.json");
+const PULL: &str = include_str!("../src/install/contracts/pull.json");
+
+struct Install(PathBuf);
+impl Install {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ob-install-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ob"));
+        cmd.current_dir(&self.0)
+            .env("OB_CONFIG_DIR", self.0.join("config"))
+            .env("NO_COLOR", "1")
+            .args(args);
+        cmd
+    }
+    fn call(&self, args: &[&str], code: i32) -> Output {
+        let output = self.command(args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+    fn input(&self, args: &[&str], input: &[u8], code: i32) -> Output {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.extend(["-F", "json"]);
+        serde_json::from_slice(&self.call(&args, 0).stdout).unwrap()
+    }
+    fn file(&self, name: &str, value: impl AsRef<[u8]>) {
+        fs::write(self.0.join(name), value).unwrap();
+    }
+    fn add(&self, doc: &str, job: &str) -> String {
+        let result = self.input(&["delegate", "add", "-", "--job", job], doc.as_bytes(), 0);
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    }
+}
+impl Drop for Install {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn text(b: &[u8]) -> &str {
+    std::str::from_utf8(b).unwrap()
+}
+
+fn combined() -> Value {
+    let mut invoke: Value = serde_json::from_str(INVOKE).unwrap();
+    let pull: Value = serde_json::from_str(PULL).unwrap();
+    for field in ["operations", "schemas"] {
+        invoke[field]
+            .as_object_mut()
+            .unwrap()
+            .extend(pull[field].as_object().unwrap().clone());
+    }
+    invoke
+}
+
+#[test]
+fn j28_advertise_register_inspect_and_resolve() {
+    let s = Install::new();
+    assert_eq!(
+        s.call(&["delegate", "jobs"], 0).stdout,
+        include_bytes!("fixtures/install/jobs.txt")
+    );
+    let jobs = s.json(&["delegate", "jobs"]);
+    assert_eq!(jobs["formatVersion"], 1);
+    for (i, (id, contract)) in [("pull", PULL), ("invoke", INVOKE)].iter().enumerate() {
+        let job = &jobs["jobs"][i];
+        assert_eq!(job["id"], *id);
+        assert!(
+            job["description"]
+                .as_str()
+                .unwrap()
+                .contains("earlier registration")
+        );
+        assert_eq!(
+            job["acceptedInterfaces"],
+            json!([serde_json::from_str::<Value>(contract).unwrap()])
+        );
+        let obi = &job["acceptedInterfaces"][0];
+        assert!(obi.get("bindings").is_none() && obi.get("dependencies").is_none());
+        assert!(
+            openbindings::validate_document(obi.to_string().as_bytes())
+                .unwrap()
+                .conformant()
+                .is_some()
+        );
+    }
+    assert_eq!(
+        s.json(&["delegate", "list"]),
+        json!({"formatVersion":1,"delegates":[]})
+    );
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc["name"] = "MCP Bridge".into();
+    doc["version"] = "1.2.0".into();
+    let mcp = s.add(&doc.to_string(), "invoke");
+    assert_eq!(
+        text(&s.call(&["delegate", "list"], 0).stdout),
+        format!(
+            "ID       INTERFACE          JOBS     PREFERENCES\n{mcp}   MCP Bridge 1.2.0   invoke   none\n"
+        )
+    );
+    doc["name"] = "gRPC Bridge".into();
+    doc["version"] = "0.4.0".into();
+    let grpc = s.add(&doc.to_string(), "invoke");
+    assert_ne!(mcp, grpc);
+    let result = s.call(
+        &[
+            "delegate",
+            "resolve",
+            "--job",
+            "invoke",
+            "--kind",
+            "example.grpc@1",
+            "-F",
+            "json",
+        ],
+        0,
+    );
+    // The shipping stand-in has no bootstrap invoker. A successful descriptor
+    // response and the exact J28 table are exercised with the test-only host.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+        json!({"formatVersion":1,"job":"invoke","kind":"example.grpc@1","candidates":[
+        {"provider":"built-in","preference":0,"supported":false},{"provider":mcp,"preference":0,"answered":false,"reason":"delegate-unavailable"},{"provider":grpc,"preference":0,"answered":false,"reason":"delegate-unavailable"}]})
+    );
+    assert_eq!(
+        text(&result.stderr),
+        format!(
+            "warning: delegate {mcp} could not be asked\nwarning: delegate {grpc} could not be asked\n"
+        )
+    );
+    assert!(
+        s.json(&["delegate", "list", "--job", "pull"])["delegates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn j29_build_identity_is_stable_and_version_has_one_line() {
+    let s = Install::new();
+    let before = s.call(&["describe"], 0);
+    assert_eq!(
+        before.stderr,
+        b"hint: ob kind list shows current support, delegates included\n"
+    );
+    let expected = include_str!("fixtures/install/describe.txt").replacen(
+        "ob 0.3.0",
+        concat!("ob ", env!("CARGO_PKG_VERSION")),
+        1,
+    );
+    assert_eq!(
+        format!("{}{}", text(&before.stdout), text(&before.stderr)),
+        expected
+    );
+    let descriptor = s.json(&["describe"]);
+    assert_eq!(descriptor["name"], "ob");
+    assert_eq!(descriptor["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        descriptor["repository"],
+        "https://github.com/openbindings/ob"
+    );
+    assert_eq!(
+        descriptor["openbindings"],
+        json!({"line":"0.2","release":"0.2.0","revision":"c1419c9"})
+    );
+    assert_eq!(
+        descriptor["profiles"],
+        json!([{"name":"OB-2020-12","version":"0.1"}])
+    );
+    assert_eq!(
+        descriptor["kinds"],
+        json!([{"kind":"example.openapi@1","supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in"}])
+    );
+    // Even unreadable state cannot change a description of this build.
+    fs::write(s.0.join("config"), b"not a directory").unwrap();
+    assert_eq!(s.call(&["describe"], 0).stdout, before.stdout);
+    for version in ["--version", "-V"] {
+        assert_eq!(
+            s.call(&[version], 0).stdout,
+            concat!("ob ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+    }
+    let missing = s.call(&["version"], 2);
+    assert!(missing.stdout.is_empty());
+    assert_eq!(missing.stderr,b"error: ob has no version command\nhint: ob --version prints the version; ob describe describes this ob\n");
+}
+
+#[test]
+fn retained_obi_and_preferences_keep_their_exact_spelling() {
+    let s = Install::new();
+    let original = format!(
+        " \n{}\n",
+        INVOKE.replacen(
+            '{',
+            r#"{ "x-opaque": [1.2000000000000000000e+88, "\u0061",null, false],"#,
+            1
+        )
+    );
+    s.file("bridge", &original);
+    let out = s.call(
+        &[
+            "delegate",
+            "add",
+            "bridge",
+            "--job",
+            "invoke",
+            "--preference",
+            "invoke=-0.000",
+            "-F",
+            "json",
+        ],
+        0,
+    );
+    let report = text(&out.stdout);
+    assert!(report.contains(original.trim()));
+    assert!(report.contains("\"invoke\": -0.000"));
+    let id = serde_json::from_str::<Value>(report).unwrap()["delegate"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fs::remove_file(s.0.join("bridge")).unwrap();
+    let show = s.call(&["delegate", "show", &id, "-F", "json"], 0);
+    assert_eq!(show.stdout, out.stdout);
+    assert!(
+        text(&s.call(&["delegate", "show", &id], 0).stdout)
+            .contains("openbindings.kind-descriptor.checkSource")
+    );
+    let record = fs::read(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
+    assert!(record.ends_with(original.as_bytes()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata =
+            fs::metadata(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o077, 0);
+    }
+    s.call(
+        &[
+            "delegate",
+            "set",
+            &id,
+            "--preference",
+            "invoke=900719925474099312345.00000",
+        ],
+        0,
+    );
+    assert!(
+        text(&s.call(&["delegate", "list", "-F", "json"], 0).stdout)
+            .contains("\"invoke\": 900719925474099312345.00000")
+    );
+    s.call(&["delegate", "set", &id, "--unset", "preference.invoke"], 0);
+    assert_eq!(
+        s.json(&["delegate", "show", &id])["delegate"]["jobPreferences"],
+        json!({})
+    );
+}
+
+#[test]
+fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
+    let s = Install::new();
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    let key = "openbindings.kind-descriptor.describeKind";
+    let mut operation = doc["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove(key)
+        .unwrap();
+    operation["aliases"] = json!([key]);
+    doc["operations"]["describeOne"] = operation;
+    let id = s.add(&doc.to_string(), "invoke");
+    // Refuse a narrower input and a broader output while preserving the original record.
+    for (slot, bad) in [
+        ("input", json!({"type":"null"})),
+        ("output", json!({"type":"string"})),
+    ] {
+        let mut changed = doc.clone();
+        changed["operations"]["describeOne"][slot] = bad;
+        let output = s.input(
+            &[
+                "delegate",
+                "set",
+                &id,
+                "--obi",
+                "-",
+                "--preference",
+                "invoke=3",
+            ],
+            changed.to_string().as_bytes(),
+            3,
+        );
+        assert!(text(&output.stderr).contains(&format!("the {slot} of {key} is incompatible")));
+        assert!(output.stdout.is_empty());
+        let kept = &s.json(&["delegate", "show", &id])["delegate"];
+        assert_eq!(kept["interface"], doc);
+        assert_eq!(kept["jobPreferences"], json!({}));
+    }
+    doc["operations"]["describeOne"]["aliases"] = json!(["different"]);
+    let no = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        doc.to_string().as_bytes(),
+        3,
+    );
+    assert!(text(&no.stderr).contains("missing operation"));
+    let mut undecidable: Value = serde_json::from_str(INVOKE).unwrap();
+    undecidable["operations"][key]["input"] =
+        json!({"$ref":"https://schemas.example.invalid/missing"});
+    let yes = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        undecidable.to_string().as_bytes(),
+        0,
+    );
+    assert!(text(&yes.stderr).contains("could not establish compatibility"));
+    assert!(!yes.stdout.is_empty());
+}
+
+#[test]
+fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
+    let s = Install::new();
+    let doc = combined();
+    let id = s.add(&doc.to_string(), "invoke");
+    let updated = s.json(&[
+        "delegate",
+        "set",
+        &id,
+        "--add-job",
+        "pull",
+        "--preference",
+        "pull=-1.5",
+        "--preference",
+        "invoke=0",
+    ]);
+    assert_eq!(
+        updated["delegate"]["jobPreferences"],
+        json!({"pull":-1.5,"invoke":0})
+    );
+    assert_eq!(
+        s.json(&["delegate", "list", "--job", "pull"])["delegates"][0],
+        updated["delegate"]
+    );
+    assert!(
+        text(
+            &s.call(&["delegate", "set", &id, "--add-job", "pull"], 0)
+                .stdout
+        )
+        .contains("no change")
+    );
+    s.call(
+        &[
+            "delegate",
+            "set",
+            &id,
+            "--remove-job",
+            "pull",
+            "--remove-job",
+            "invoke",
+        ],
+        2,
+    );
+    assert_eq!(s.json(&["delegate", "show", &id]), updated);
+    s.call(&["delegate", "set", &id, "--remove-job", "pull"], 0);
+    s.call(&["delegate", "set", &id, "--add-job", "pull"], 0);
+    assert_eq!(
+        s.json(&["delegate", "show", &id])["delegate"]["jobPreferences"],
+        json!({"invoke":0})
+    );
+    let change = s.input(
+        &[
+            "delegate",
+            "set",
+            &id,
+            "--obi",
+            "-",
+            "--remove-job",
+            "invoke",
+            "-F",
+            "json",
+        ],
+        PULL.as_bytes(),
+        0,
+    );
+    let changed = serde_json::from_slice::<Value>(&change.stdout).unwrap();
+    assert_eq!(changed["delegate"]["id"], id);
+    assert_eq!(changed["delegate"]["jobs"], json!(["pull"]));
+    assert_eq!(
+        changed["delegate"]["interface"],
+        serde_json::from_str::<Value>(PULL).unwrap()
+    );
+    assert_eq!(
+        text(&s.call(&["delegate", "remove", &id], 0).stdout),
+        format!("removed {id}\n")
+    );
+    assert_eq!(
+        text(&s.call(&["delegate", "remove", &id], 0).stdout),
+        format!("{id}: already absent\n")
+    );
+    assert!(
+        s.json(&["delegate", "list"])["delegates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s.call(&["delegate", "set", &id, "--preference", "pull=9"], 2);
+    s.call(&["delegate", "show", &id], 2);
+    assert_ne!(s.add(PULL, "pull"), id);
+}
+
+#[test]
+fn bad_arguments_and_refusals_leave_no_partial_enrollment() {
+    let s = Install::new();
+    s.file("bridge", INVOKE);
+    for flags in [
+        vec![],
+        vec!["--job", "pull", "--job", "pull"],
+        vec!["--job", "unknown"],
+        vec!["--job", "invoke", "--preference", "pull=1"],
+        vec!["--job", "invoke", "--preference", "invoke=NaN"],
+        vec!["--job", "invoke", "--preference", "invoke=Infinity"],
+        vec![
+            "--job",
+            "invoke",
+            "--preference",
+            "invoke=0",
+            "--preference",
+            "invoke=1",
+        ],
+    ] {
+        let mut args = vec!["delegate", "add", "bridge"];
+        args.extend(flags);
+        assert!(s.call(&args, 2).stdout.is_empty());
+    }
+    s.call(&["delegate", "add", "missing", "--job", "pull"], 2);
+    s.call(
+        &[
+            "delegate", "add", "bridge", "--job", "invoke", "--job", "pull",
+        ],
+        3,
+    );
+    for (bad, code) in [
+        (b"not JSON".as_slice(), "ERR_DOCUMENT_NON_CONFORMANT"),
+        (br#"{"openbindings":"0.3.0"}"#, "ERR_UNSUPPORTED_VERSION"),
+    ] {
+        assert!(
+            text(
+                &s.input(&["delegate", "add", "-", "--job", "invoke"], bad, 3)
+                    .stderr
+            )
+            .contains(code)
+        );
+    }
+    assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
+    let id = s.add(INVOKE, "invoke");
+    let before = s.json(&["delegate", "show", &id]);
+    for flags in [
+        vec!["--add-job", "pull", "--remove-job", "pull"],
+        vec!["--unset", "bad"],
+        vec!["--unset", "preference.pull"],
+        vec!["--unset", "preference.invoke", "--preference", "invoke=1"],
+        vec!["--remove-job", "invoke"],
+    ] {
+        let mut args = vec!["delegate", "set", &id];
+        args.extend(flags);
+        s.call(&args, 2);
+    }
+    assert_eq!(s.json(&["delegate", "show", &id]), before);
+    s.call(&["delegate", "remove", "../../other"], 0);
+    assert_eq!(s.json(&["delegate", "show", &id]), before);
+}
+
+#[test]
+fn concurrent_registrations_and_independent_preferences_are_not_lost() {
+    let s = Install::new();
+    s.file("bridge", combined().to_string());
+    let ids: Vec<_> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    s.call(
+                        &[
+                            "delegate", "add", "bridge", "--job", "pull", "--job", "invoke",
+                        ],
+                        0,
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                String::from_utf8(h.join().unwrap().stdout)
+                    .unwrap()
+                    .trim()
+                    .to_owned()
+            })
+            .collect()
+    });
+    assert_eq!(
+        s.json(&["delegate", "list"])["delegates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let id = &ids[0];
+    thread::scope(|scope| {
+        for pref in ["pull=-13.5", "invoke=0"] {
+            let s = &s;
+            scope.spawn(move || s.call(&["delegate", "set", id, "--preference", pref], 0));
+        }
+    });
+    assert_eq!(
+        s.json(&["delegate", "show", id])["delegate"]["jobPreferences"],
+        json!({"pull":-13.5,"invoke":0})
+    );
+}
+
+#[test]
+fn help_topics_and_full_and_short_command_pages() {
+    let s = Install::new();
+    for (name, expected) in [
+        ("obi", include_str!("../src/install/help/obi.txt")),
+        (
+            "documents",
+            include_str!("../src/install/help/documents.txt"),
+        ),
+        (
+            "exit-codes",
+            include_str!("../src/install/help/exit-codes.txt"),
+        ),
+        ("output", include_str!("../src/install/help/output.txt")),
+    ] {
+        for args in [vec!["help", name], vec!["help", name, "-h"]] {
+            assert_eq!(s.call(&args, 0).stdout, expected.as_bytes());
+        }
+        s.call(&[name], 2);
+    }
+    assert_eq!(s.call(&["help"], 0).stdout, s.call(&["--help"], 0).stdout);
+    assert_eq!(
+        s.call(&["help", "help"], 0).stdout,
+        s.call(&["help", "--help"], 0).stdout
+    );
+    assert_eq!(
+        s.call(&["help", "--help"], 0).stdout,
+        include_bytes!("../src/install/help/help.txt")
+    );
+    assert_eq!(
+        s.call(&["completion", "--help"], 0).stdout,
+        include_bytes!("../src/install/help/completion.txt")
+    );
+    for parts in [
+        vec!["describe"],
+        vec!["delegate"],
+        vec!["delegate", "jobs"],
+        vec!["delegate", "add"],
+        vec!["delegate", "set"],
+        vec!["delegate", "list"],
+        vec!["delegate", "show"],
+        vec!["delegate", "remove"],
+        vec!["delegate", "resolve"],
+        vec!["completion"],
+        vec!["source", "pull"],
+    ] {
+        let mut full = parts.clone();
+        full.push("--help");
+        let mut alias = vec!["help"];
+        alias.extend(&parts);
+        assert_eq!(
+            s.call(&alias, 0).stdout,
+            s.call(&full, 0).stdout,
+            "{alias:?}"
+        );
+        let mut short = parts.clone();
+        short.push("-h");
+        alias.push("-h");
+        assert_eq!(s.call(&alias, 0).stdout, s.call(&short, 0).stdout);
+    }
+    s.call(&["help", "absent", "-h"], 2);
+    s.call(&["completion", "unknown"], 2);
+}
+
+#[test]
+fn completion_covers_the_generated_tree_in_all_four_shells() {
+    let s = Install::new();
+    let surface: Value = serde_json::from_str(include_str!("fixtures/surface.json")).unwrap();
+    fn visit(node: &Value, rows: &mut Vec<(String, Vec<String>)>) {
+        let mut flags = vec!["-h".to_owned(), "--help".to_owned()];
+        for flag in node["flags"].as_array().into_iter().flatten() {
+            flags.push(format!("--{}", flag["name"].as_str().unwrap()));
+            if let Some(short) = flag["short"].as_str() {
+                flags.push(format!("-{short}"));
+            }
+        }
+        rows.push((node["path"].as_str().unwrap().to_owned(), flags));
+        for child in node["children"].as_array().into_iter().flatten() {
+            visit(child, rows);
+        }
+    }
+    let mut commands = Vec::new();
+    visit(&surface, &mut commands);
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let output = s.call(&["completion", shell], 0);
+        let script = text(&output.stdout);
+        assert!(output.stderr.is_empty());
+        assert!(!script.contains("createTask.http"));
+        for topic in ["obi", "documents", "exit-codes", "output"] {
+            assert!(script.contains(topic), "{shell}: {topic}");
+        }
+        for (path, flags) in &commands {
+            let mut words = path.split_whitespace().skip(1);
+            let mut fish_condition = words.next().map_or_else(
+                || "__fish_ob_needs_command".to_owned(),
+                |root| format!("__fish_ob_using_subcommand {root}"),
+            );
+            for word in words {
+                fish_condition.push_str(&format!("; and __fish_seen_subcommand_from {word}"));
+            }
+            let fish_prefix = format!("complete -c ob -n \"{fish_condition}");
+            let in_fish_context = |line: &str| {
+                line.strip_prefix(&fish_prefix).is_some_and(|rest| {
+                    rest.starts_with("\" ")
+                        || rest.starts_with("; and not __fish_seen_subcommand_from ")
+                })
+            };
+            for flag in flags {
+                let spelling = if shell == "fish" {
+                    if let Some(long) = flag.strip_prefix("--") {
+                        format!("-l {long} ")
+                    } else {
+                        format!("-s {} ", &flag[1..])
+                    }
+                } else {
+                    flag.to_string()
+                };
+                if shell == "fish" {
+                    assert!(
+                        script
+                            .lines()
+                            .filter(|line| in_fish_context(line))
+                            .any(|line| line.contains(&spelling)),
+                        "{shell}: {path} {flag}"
+                    );
+                } else {
+                    assert!(script.contains(&spelling), "{shell}: {path} {flag}");
+                }
+            }
+        }
+        // Execute bash's completer in every command context. Also verify the
+        // powershell completer's per-command model (pwsh is optional).
+        if shell == "bash" && Command::new("bash").arg("--version").output().is_ok() {
+            s.file("ob.bash", script);
+            let mut calls = String::from("source ob.bash\n");
+            for (path, flags) in &commands {
+                if let Some((parent, child)) = path.rsplit_once(' ') {
+                    calls.push_str(&format!(
+                        "COMP_WORDS=({parent} {child}); COMP_CWORD={}; _ob ob {child} ''; case \" ${{COMPREPLY[*]}} \" in *' {child} '*) ;; *) echo '{parent} lacks {child}'; exit 1;; esac\n",
+                        parent.split_whitespace().count()
+                    ));
+                }
+                calls.push_str(&format!(
+                    "COMP_WORDS=({path} -); COMP_CWORD={}; _ob ob - ''; ",
+                    path.split_whitespace().count()
+                ));
+                for flag in flags {
+                    calls.push_str(&format!("case \" ${{COMPREPLY[*]}} \" in *' {flag} '*) ;; *) echo '{path} lacks {flag}'; exit 1;; esac\n"));
+                }
+            }
+            calls.push_str("COMP_WORDS=(ob delegate add --job in); COMP_CWORD=4; _ob ob in --job; [[ \"${COMPREPLY[*]}\" == invoke ]] || exit 1\n");
+            calls.push_str("COMP_WORDS=(ob help ex); COMP_CWORD=2; _ob ob ex help; [[ \"${COMPREPLY[*]}\" == exit-codes ]] || exit 1\n");
+            s.file("check.bash", calls);
+            let run = Command::new("bash")
+                .current_dir(&s.0)
+                .arg("check.bash")
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{}{}",
+                text(&run.stdout),
+                text(&run.stderr)
+            );
+        }
+        if shell == "powershell" {
+            let model = script
+                .lines()
+                .find_map(|l| l.strip_prefix("$obCommands = ConvertFrom-Json -InputObject '"))
+                .unwrap()
+                .trim_end_matches('\'')
+                .replace("''", "'");
+            let model: Value = serde_json::from_str(&model).unwrap();
+            for (path, flags) in &commands {
+                if let Some((parent, child)) = path.rsplit_once(' ') {
+                    assert!(
+                        model[parent]["commands"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!(child)),
+                        "{parent} lacks {child}"
+                    );
+                }
+                let present = model[path]["flags"].as_array().unwrap();
+                for f in flags {
+                    assert!(present.contains(&json!(f)), "{path} {f}");
+                }
+            }
+            assert_eq!(
+                model["ob delegate resolve"]["choices"]["--job"],
+                json!(["pull", "invoke"])
+            );
+        }
+        if shell == "powershell" && Command::new("pwsh").arg("--version").output().is_ok() {
+            s.file("ob.ps1", script);
+            s.file(
+                "check.ps1",
+                r#"
+$ErrorActionPreference = 'Stop'
+. ./ob.ps1
+foreach ($case in @(
+    @{ line = 'ob help ex'; expected = 'exit-codes' },
+    @{ line = 'ob delegate add bridge --jo'; expected = '--job' },
+    @{ line = 'ob delegate add bridge --job in'; expected = 'invoke' },
+    @{ line = 'ob describe --format=j'; expected = '--format=json' }
+)) {
+    $matches = (TabExpansion2 $case.line ($case.line.Length)).CompletionMatches.CompletionText
+    if ($matches -cnotcontains $case.expected) { throw "Completion failed for $($case.line)" }
+}
+"#,
+            );
+            let mut directories = vec![
+                std::path::Path::new(env!("CARGO_BIN_EXE_ob"))
+                    .parent()
+                    .unwrap()
+                    .to_owned(),
+            ];
+            directories.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            let run = Command::new("pwsh")
+                .current_dir(&s.0)
+                .env("PATH", std::env::join_paths(directories).unwrap())
+                .args(["-NoProfile", "-File", "check.ps1"])
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{}", text(&run.stderr));
+        }
+        if shell == "zsh" && Command::new("zsh").arg("--version").output().is_ok() {
+            s.file("_ob", script);
+            let mut check = include_str!("support/completion.zsh").to_owned();
+            for (path, flags) in &commands {
+                if let Some((parent, child)) = path.rsplit_once(' ') {
+                    let function = format!("_{}_commands", parent.replace(' ', "__subcmd__"));
+                    check.push_str(&format!("check_child {function} {child} || exit 1\n"));
+                }
+                check.push_str(&format!(
+                    "check_case '{path}' {} || exit 1\n",
+                    flags.join(" ")
+                ));
+            }
+            s.file("check.zsh", check);
+            let run = Command::new("zsh")
+                .current_dir(&s.0)
+                .args(["-f", "check.zsh"])
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{}", text(&run.stderr));
+        }
+        if shell == "fish" && Command::new("fish").arg("--version").output().is_ok() {
+            s.file("ob.fish", script);
+            let output = Command::new("fish")
+                .args([
+                    "--no-config",
+                    "-c",
+                    "source ob.fish; complete -C 'ob delegate add --job in'",
+                ])
+                .current_dir(&s.0)
+                .output()
+                .unwrap();
+            assert!(output.status.success() && text(&output.stdout).contains("invoke"));
+        }
+    }
+}
+
+#[test]
+fn undetermined_refusal_names_the_rules_and_changes_nothing() {
+    let s = Install::new();
+    let too_deep = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{}},"x-nested":{}0{}}}"#,
+        "[".repeat(10_001),
+        "]".repeat(10_001)
+    );
+    let out = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        too_deep.as_bytes(),
+        3,
+    );
+    assert!(out.stdout.is_empty());
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("OBI-01") && err.contains("ERR_DOCUMENT_UNDETERMINED"),
+        "{err}"
+    );
+    assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
+}
+
+#[test]
+fn exact_preferences_sort_and_unknown_support_stays_distinct() {
+    let s = Install::new();
+    let mut ids = Vec::new();
+    for pref in [
+        "9007199254740992",
+        "9007199254740993",
+        "1e9999",
+        "-1e-9999",
+        "-0.00",
+    ] {
+        let flag = format!("invoke={pref}");
+        let out = s.input(
+            &[
+                "delegate",
+                "add",
+                "-",
+                "--job",
+                "invoke",
+                "--preference",
+                &flag,
+            ],
+            INVOKE.as_bytes(),
+            0,
+        );
+        ids.push(text(&out.stdout).trim().to_owned());
+    }
+    // Parse as exact JSON: this report includes a finite number outside binary64.
+    let out = s.call(
+        &[
+            "delegate", "resolve", "--job", "invoke", "--kind", "?", "-F", "json",
+        ],
+        0,
+    );
+    let value = openbindings::JsonValue::parse(out.stdout).unwrap();
+    let order: Vec<_> = value
+        .get("candidates")
+        .unwrap()
+        .elements()
+        .unwrap()
+        .map(|c| {
+            (
+                c.get("provider").unwrap().as_str().unwrap(),
+                c.get("preference").unwrap().text(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (&*ids[2], "1e9999"),
+            (&*ids[1], "9007199254740993"),
+            (&*ids[0], "9007199254740992"),
+            ("built-in", "0"),
+            (&*ids[4], "-0.00"),
+            (&*ids[3], "-1e-9999")
+        ]
+    );
+    assert!(value.get("provider").is_none() && value.get("reason").is_none());
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    fn serve(
+        status: u16,
+        body: &'static str,
+        expected: &'static str,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            assert_eq!(
+                lines.next().unwrap().unwrap(),
+                format!("GET {expected} HTTP/1.1")
+            );
+            for line in lines {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+            }
+            write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        (origin, handle)
+    }
+    let s = Install::new();
+    for (path, request, status, code) in [
+        ("/grpc-bridge.obi.json", "/grpc-bridge.obi.json", 200, 0),
+        ("", "/.well-known/openbindings", 200, 0),
+        ("", "/.well-known/openbindings", 404, 1),
+        ("/", "/.well-known/openbindings", 401, 2),
+        ("/?v=2#section", "/?v=2", 200, 0),
+        ("/missing", "/missing", 404, 2),
+        ("/gated", "/gated", 403, 2),
+    ] {
+        let (origin, server) = serve(status, INVOKE, request);
+        let result = s.call(
+            &[
+                "delegate",
+                "add",
+                &format!("{origin}{path}"),
+                "--job",
+                "invoke",
+            ],
+            code,
+        );
+        server.join().unwrap();
+        if code == 0 {
+            let id = text(&result.stdout).trim();
+            assert_eq!(
+                s.json(&["delegate", "show", id])["delegate"]["interface"],
+                serde_json::from_str::<Value>(INVOKE).unwrap()
+            );
+        }
+    }
+    // The signed URL is sent as supplied, but is never echoed in an error or hint.
+    for body in [
+        r#"{"openbindings":"9.0.0"}"#,
+        r#"{"openbindings":"0.2.0","operations":null}"#,
+    ] {
+        let path = "/doc?sig=DO_NOT_ECHO";
+        let (origin, server) = serve(200, body, path);
+        let error = s.call(
+            &[
+                "delegate",
+                "add",
+                &format!("{origin}{path}"),
+                "--job",
+                "invoke",
+            ],
+            3,
+        );
+        server.join().unwrap();
+        assert!(!text(&error.stderr).contains("DO_NOT_ECHO"));
+    }
+}
+
+#[test]
+fn published_schemas_accept_the_actual_five_reports() {
+    use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+    use openbindings_json_schema_evaluator::DefaultEvaluator;
+    let s = Install::new();
+    let id = s.add(INVOKE, "invoke");
+    let cases: [(&str, &str, Vec<&str>); 5] = [
+        (
+            "describe",
+            include_str!("../schemas/reports/1/describe.schema.json"),
+            vec!["describe"],
+        ),
+        (
+            "delegate",
+            include_str!("../schemas/reports/1/delegate.schema.json"),
+            vec!["delegate", "show", &id],
+        ),
+        (
+            "delegate-list",
+            include_str!("../schemas/reports/1/delegate-list.schema.json"),
+            vec!["delegate", "list"],
+        ),
+        (
+            "delegate-jobs",
+            include_str!("../schemas/reports/1/delegate-jobs.schema.json"),
+            vec!["delegate", "jobs"],
+        ),
+        (
+            "delegate-resolve",
+            include_str!("../schemas/reports/1/delegate-resolve.schema.json"),
+            vec!["delegate", "resolve", "--job", "invoke", "--kind", "?"],
+        ),
+    ];
+    let uri = |name: &str| format!("https://example.test/reports/1/{name}.schema.json");
+    let resources = ExternalSchemas::new(cases.iter().map(|(name, data, _)| ExternalSchema {
+        uri: uri(name),
+        document: JsonValue::parse(data).unwrap(),
+    }))
+    .unwrap();
+    for (name, _, mut args) in cases {
+        args.extend(["-F", "json"]);
+        let json = JsonValue::parse(s.call(&args, 0).stdout).unwrap();
+        let schema = resources
+            .prepare(&uri(name), &DefaultEvaluator::new())
+            .unwrap();
+        assert!(
+            matches!(schema.evaluate(&json), ValueOutcome::Satisfies),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn invalid_replacement_options_are_rejected_before_document_acquisition() {
+    let s = Install::new();
+    let id = s.add(INVOKE, "invoke");
+    for (flag, value, expected) in [
+        ("--preference", "invoke=NaN", "finite JSON number"),
+        ("--remove-job", "invoke", "at least one job"),
+        (
+            "--unset",
+            "preference.pull",
+            "job pull is not in this registration",
+        ),
+    ] {
+        let result = s.call(
+            &["delegate", "set", &id, flag, value, "--obi", "missing"],
+            2,
+        );
+        assert!(
+            text(&result.stderr).contains(expected),
+            "{}",
+            text(&result.stderr)
+        );
+        assert!(!text(&result.stderr).contains("cannot read missing"));
+    }
+}
+
+#[test]
+fn document_url_credentials_are_refused_without_disclosure() {
+    let s = Install::new();
+    for url in [
+        "http://user:DO_NOT_ECHO@localhost",
+        "ftp://user:DO_NOT_ECHO@localhost/doc",
+    ] {
+        let refused = s.call(&["delegate", "add", url, "--job", "invoke"], 2);
+        assert!(refused.stdout.is_empty());
+        assert!(!text(&refused.stderr).contains("DO_NOT_ECHO"));
+        assert!(text(&refused.stderr).contains("document URL"));
+    }
+    assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
+}
+
+#[test]
+fn damaged_state_cannot_yield_a_partial_list_or_reassign_an_old_id() {
+    let s = Install::new();
+    let first = s.add(INVOKE, "invoke");
+    let second = s.add(INVOKE, "invoke");
+    let dir = s.0.join("config/delegates");
+    fs::write(
+        dir.join(format!("{second}.obi")),
+        b"PRIVATE_CORRUPT_CONTENT",
+    )
+    .unwrap();
+    let list = s.call(&["delegate", "list", "-F", "json"], 2);
+    assert!(list.stdout.is_empty());
+    assert!(text(&list.stderr).contains("invalid stored record"));
+    assert!(!text(&list.stderr).contains("PRIVATE_CORRUPT_CONTENT"));
+    s.call(&["delegate", "remove", &first], 0);
+    fs::remove_file(dir.join("sequence")).unwrap();
+    let add = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        INVOKE.as_bytes(),
+        2,
+    );
+    assert!(text(&add.stderr).contains("registration sequence is missing"));
+    assert!(!dir.join(format!("{first}.obi")).exists());
+    s.call(&["delegate", "remove", &second], 0);
+}

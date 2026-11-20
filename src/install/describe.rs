@@ -1,0 +1,137 @@
+use super::{Answer, Result, table};
+use crate::{json::Json, kinds};
+use openbindings::{APPLIED_SPEC_RELEASE, APPLIED_SPEC_REVISION};
+use openbindings_http_discovery::COMPANION_VERSION;
+use openbindings_invocation::INVOKE_BINDING;
+use openbindings_kind_description::{
+    CHECK_SOURCE, CancellationToken, DescribeKindRequest, KindDescriptorExt,
+};
+use openbindings_schema_comparison::{PROFILE_IDENTIFIER, PROFILE_VERSION};
+use openbindings_source_pull::PULL_SOURCE;
+
+const DESCRIPTION: &str = "Work with OpenBindings interface documents.";
+const HOMEPAGE: &str = "https://openbindings.com";
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const MAINTAINER: &str = "the OpenBindings maintainers";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const INTERFACES: [(&str, &str); 7] = [
+    (
+        "Operation Invoker",
+        openbindings_invocation::INTERFACE_VERSION,
+    ),
+    (
+        "Binding Invoker",
+        openbindings_invocation::INTERFACE_VERSION,
+    ),
+    ("Source Puller", openbindings_source_pull::INTERFACE_VERSION),
+    (
+        "Kind Descriptor",
+        openbindings_kind_description::INTERFACE_VERSION,
+    ),
+    (
+        "the context document",
+        openbindings_context::CONTEXT_VERSION,
+    ),
+    ("Delegate Manager", "0.1.0"),
+    ("Software Descriptor", "0.2.0"),
+];
+pub(super) fn run(json: bool) -> Result<Answer> {
+    // Never open installation state while describing the build.
+    super::runtime()?.block_on(describe(&kinds::registry(), json))
+}
+pub(super) async fn describe(registry: &kinds::Registry, json: bool) -> Result<Answer> {
+    let mut rows = vec![vec!["KIND".into(), "SUPPORTS".into(), "PROVIDER".into()]];
+    let mut reports = Vec::new();
+    for p in registry.iter().filter(|p| p.origin() == "built-in") {
+        let error = || super::trouble("cannot read a built-in kind description");
+        let request = DescribeKindRequest::new(p.kind()).map_err(|_| error())?;
+        let description = p
+            .descriptor()
+            .describe_kind(request, CancellationToken::new())
+            .await
+            .map_err(|_| error())?;
+        let keys: Vec<_> = description
+            .supports()
+            .map(|k| k.as_str().map(str::to_owned).ok_or_else(error))
+            .collect::<Result<_>>()?;
+        let labels = [
+            (CHECK_SOURCE, "check"),
+            (PULL_SOURCE, "pull"),
+            (INVOKE_BINDING, "invoke"),
+        ]
+        .into_iter()
+        .filter_map(|(k, name)| keys.iter().any(|s| s == k).then_some(name))
+        .collect::<Vec<_>>()
+        .join(", ");
+        rows.push(vec![p.kind().to_owned(), labels, "built in".into()]);
+        reports.push(Json::Object(vec![
+            ("kind", Json::string(p.kind())),
+            (
+                "supports",
+                Json::Array(keys.into_iter().map(Json::string).collect()),
+            ),
+            ("provider", Json::string("built-in")),
+        ]));
+    }
+    let revision = &APPLIED_SPEC_REVISION[..7];
+    if json {
+        let named = |(name, version): (&str, &str)| {
+            Json::Object(vec![
+                ("name", Json::string(name)),
+                ("version", Json::string(version)),
+            ])
+        };
+        return Ok(Answer::fields(vec![
+            ("name", Json::string("ob")),
+            ("version", Json::string(VERSION)),
+            ("description", Json::string(DESCRIPTION)),
+            ("homepage", Json::string(HOMEPAGE)),
+            ("repository", Json::string(REPOSITORY)),
+            ("maintainer", Json::string(MAINTAINER)),
+            (
+                "openbindings",
+                Json::Object(vec![
+                    ("line", Json::string("0.2")),
+                    ("release", Json::string(APPLIED_SPEC_RELEASE)),
+                    ("revision", Json::string(revision)),
+                ]),
+            ),
+            ("httpDiscovery", Json::string(COMPANION_VERSION)),
+            ("interfaces", Json::Array(INTERFACES.map(named).into())),
+            (
+                "profiles",
+                Json::Array(vec![named((PROFILE_IDENTIFIER, PROFILE_VERSION))]),
+            ),
+            ("kinds", Json::Array(reports)),
+        ]));
+    }
+    let kinds = if rows.len() == 1 {
+        "Built-in kinds   none\n".to_owned()
+    } else {
+        table(&rows, &[3, 4])
+    };
+    let [
+        operation,
+        binding,
+        pull,
+        descriptor,
+        context,
+        manager,
+        software,
+    ] = INTERFACES.map(|(_, version)| version);
+    let text = format!(
+        "ob {VERSION}\n{DESCRIPTION}\n\n\
+         Homepage         {HOMEPAGE}\n\
+         Repository       {REPOSITORY}\n\
+         Maintainer       {MAINTAINER}\n\
+         OpenBindings     the 0.2 line; applies {APPLIED_SPEC_RELEASE}, revision {revision}\n\
+         HTTP Discovery   {COMPANION_VERSION}\n\
+         Interfaces       Operation Invoker {operation}, Binding Invoker {binding},\n\
+         {indent}Source Puller {pull}, Kind Descriptor {descriptor}, the context\n\
+         {indent}document {context}, Delegate Manager {manager},\n\
+         {indent}Software Descriptor {software}\n\
+         Profiles         {PROFILE_IDENTIFIER} {PROFILE_VERSION}\n\n{kinds}",
+        indent = "                 "
+    );
+    Ok(Answer::text(text).hint("ob kind list shows current support, delegates included"))
+}

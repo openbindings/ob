@@ -1,4 +1,5 @@
 use openbindings_context::ContextChallenge;
+use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, InvocationError, InvocationSupport, ProviderIo,
 };
@@ -13,7 +14,7 @@ use std::{future::Future, io, pin::Pin, rc::Rc};
 // objects. Erase only the callables internally. The public boundary uses the
 // SDK traits, including their checked blanket extensions, for every provider.
 type Job<T> = Pin<Box<dyn Future<Output = T>>>;
-type Call<A, T> = Box<dyn Fn(A, CancellationToken) -> Job<T>>;
+type Call<A, T> = Rc<dyn Fn(A, CancellationToken) -> Job<T>>;
 type Result<T> = io::Result<T>;
 type Check = std::result::Result<CheckedSource, CheckFailure<io::Error>>;
 type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
@@ -21,34 +22,59 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 
+#[derive(Clone)]
 pub struct Provider {
     kind: String,
     origin: String,
+    advertised: Option<KindSummary>,
     list: Call<(), Result<Vec<KindSummary>>>,
     describe: Call<DescribeKindRequest, Result<KindDescription>>,
     check: Option<Call<CheckSourceRequest, Check>>,
-    pull: Option<(i64, Call<PullRequest, Pull>)>,
-    invoke: Option<(i64, InvokeCall)>,
+    pull: Option<(Decimal, Call<PullRequest, Pull>)>,
+    invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
 }
 
+pub trait ProviderError {
+    fn into_io(self) -> io::Error;
+}
+impl ProviderError for io::Error {
+    fn into_io(self) -> io::Error {
+        self
+    }
+}
+impl ProviderError for InvocationError {
+    fn into_io(self) -> io::Error {
+        io::Error::other(self.to_string())
+    }
+}
 impl Provider {
     pub fn new<D>(kind: &str, origin: &str, descriptor: Rc<D>) -> Self
     where
-        D: KindDescriptor<Error = io::Error> + 'static,
+        D: KindDescriptor + 'static,
+        D::Error: ProviderError,
     {
         let list = descriptor.clone();
         let describe = descriptor;
         Self {
             kind: kind.into(),
             origin: origin.into(),
-            list: Box::new(move |(), control| {
+            advertised: None,
+            list: Rc::new(move |(), control| {
                 let d = list.clone();
-                Box::pin(async move { d.handle_list_kinds(control).await })
+                Box::pin(async move {
+                    d.handle_list_kinds(control)
+                        .await
+                        .map_err(ProviderError::into_io)
+                })
             }),
-            describe: Box::new(move |req, control| {
+            describe: Rc::new(move |req, control| {
                 let d = describe.clone();
-                Box::pin(async move { d.handle_describe_kind(req, control).await })
+                Box::pin(async move {
+                    d.handle_describe_kind(req, control)
+                        .await
+                        .map_err(ProviderError::into_io)
+                })
             }),
             check: None,
             pull: None,
@@ -58,43 +84,68 @@ impl Provider {
     }
 
     #[must_use]
-    pub fn with_checker<C: SourceChecker<Error = io::Error> + 'static>(
-        mut self,
-        checker: Rc<C>,
-    ) -> Self {
-        self.check = Some(Box::new(move |request, control| {
+    pub fn with_checker<C: SourceChecker + 'static>(mut self, checker: Rc<C>) -> Self
+    where
+        C::Error: ProviderError,
+    {
+        self.check = Some(Rc::new(move |request, control| {
             let checker = checker.clone();
-            Box::pin(async move { checker.handle_check_source(request, control).await })
+            Box::pin(async move {
+                checker
+                    .handle_check_source(request, control)
+                    .await
+                    .map_err(|e| e.map_error(ProviderError::into_io))
+            })
         }));
         self
     }
 
     #[must_use]
-    pub fn with_puller<P: SourcePuller<Error = io::Error> + 'static>(
+    pub fn with_puller<P: SourcePuller + 'static>(self, p: Rc<P>, preference: i64) -> Self
+    where
+        P::Error: ProviderError,
+    {
+        self.with_pull_rank(p, Decimal::parse(&preference.to_string()))
+    }
+    pub fn with_pull_rank<P: SourcePuller + 'static>(
         mut self,
         p: Rc<P>,
-        preference: i64,
-    ) -> Self {
+        preference: Decimal,
+    ) -> Self
+    where
+        P::Error: ProviderError,
+    {
         self.pull = Some((
             preference,
-            Box::new(move |req, control| {
+            Rc::new(move |req, control| {
                 let p = p.clone();
-                Box::pin(async move { p.handle_pull_source(req, control).await })
+                Box::pin(async move {
+                    p.handle_pull_source(req, control)
+                        .await
+                        .map_err(|e| e.map_error(ProviderError::into_io))
+                })
             }),
         ));
         self
     }
 
     #[must_use]
-    pub fn with_invoker<I: BindingInvoker + 'static>(mut self, i: Rc<I>, preference: i64) -> Self {
+    pub fn with_invoker<I: BindingInvoker + 'static>(self, i: Rc<I>, preference: i64) -> Self {
+        self.with_invoke_rank(i, Decimal::parse(&preference.to_string()))
+    }
+    pub fn with_invoke_rank<I: BindingInvoker + 'static>(
+        mut self,
+        i: Rc<I>,
+        preference: Decimal,
+    ) -> Self {
         let advisory = i.clone();
-        self.preflight = Some(Box::new(move |req, control| {
+        self.preflight = Some(Rc::new(move |req, control| {
             let i = advisory.clone();
             Box::pin(async move { i.handle_preflight(req, control).await })
         }));
         self.invoke = Some((
             preference,
-            Box::new(move |(req, io), control| {
+            Rc::new(move |(req, io), control| {
                 let i = i.clone();
                 Box::pin(async move { i.handle_invoke(req, io, control).await })
             }),
@@ -102,6 +153,13 @@ impl Provider {
         self
     }
 
+    pub fn advertised(mut self, summary: KindSummary) -> Self {
+        self.advertised = Some(summary);
+        self
+    }
+    pub fn summary(&self) -> Option<&KindSummary> {
+        self.advertised.as_ref()
+    }
     pub fn kind(&self) -> &str {
         &self.kind
     }
@@ -119,11 +177,11 @@ impl Provider {
     pub fn invoker(&self) -> Option<&(impl BindingInvoker + InvocationSupport)> {
         self.invoke.as_ref().map(|_| self)
     }
-    pub(super) fn pull_preference(&self) -> Option<i64> {
-        self.pull.as_ref().map(|p| p.0)
+    pub(super) fn pull_preference(&self) -> Option<&Decimal> {
+        self.pull.as_ref().map(|p| &p.0)
     }
-    pub(super) fn invoke_preference(&self) -> Option<i64> {
-        self.invoke.as_ref().map(|p| p.0)
+    pub(super) fn invoke_preference(&self) -> Option<&Decimal> {
+        self.invoke.as_ref().map(|p| &p.0)
     }
 }
 

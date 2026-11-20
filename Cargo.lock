@@ -1111,6 +1111,7 @@ dependencies = [
  "openbindings",
  "openbindings-context",
  "openbindings-http-discovery",
+ "openbindings-internal-json",
  "openbindings-invocation",
  "openbindings-json-schema-evaluator",
  "openbindings-kind-description",

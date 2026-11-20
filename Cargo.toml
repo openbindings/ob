@@ -13,7 +13,7 @@ name = "ob"
 path = "src/main.rs"
 
 [dependencies]
-clap = "4.6.7"
+clap = {version="4.6.7",features=["string"]}
 clap_complete = "4.6.11"
 openbindings = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
 openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
@@ -48,6 +48,7 @@ strsim = "0.11.1"
 base64 = "0.22"
 getrandom = "0.4"
 
+openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["termios", "fs", "process"] }
 

@@ -6,6 +6,11 @@ mod documents;
 mod error;
 mod exit;
 mod findings;
+mod install;
+#[cfg(test)]
+#[path = "../tests/support/install_kind.rs"]
+mod install_fake;
+mod installed_kinds;
 mod json;
 use openbindings_cli::kinds;
 #[path = "kinds/commands.rs"]
@@ -153,16 +158,17 @@ fn run() -> io::Result<u8> {
         return Ok(2);
     }
     let mut command = commands::root();
-    if words.first().is_none_or(|word| word != "validate")
-        && let Some(text) = short_help(&command, &words)
-    {
-        write!(io::stdout(), "{text}")?;
-        return Ok(0);
-    }
+    let short = short_help(&command, &words);
     let is_validate = words.first().is_some_and(|word| word == "validate");
     let matches = match command.try_get_matches_from_mut(json_value_arguments(args)) {
         Ok(matches) => matches,
         Err(error) => {
+            if error.kind() == ErrorKind::DisplayHelp
+                && let Some(text) = short
+            {
+                write!(io::stdout(), "{text}")?;
+                return Ok(0);
+            }
             let code = if matches!(
                 error.kind(),
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
@@ -186,17 +192,7 @@ fn run() -> io::Result<u8> {
     if let Some(("completion", sub)) = matches.subcommand()
         && let Some((shell, _)) = sub.subcommand()
     {
-        let shell = match shell {
-            "bash" => clap_complete::Shell::Bash,
-            "fish" => clap_complete::Shell::Fish,
-            "powershell" => clap_complete::Shell::PowerShell,
-            "zsh" => clap_complete::Shell::Zsh,
-            _ => unreachable!("parser limits completion shells"),
-        };
-        // Generate to memory so writing a closed pipe is handled without a generator panic.
-        let mut output = Vec::new();
-        clap_complete::generate(shell, &mut command, "ob", &mut output);
-        io::stdout().write_all(&output)?;
+        install::completion::write(shell, &mut command, &mut io::stdout().lock())?;
         return Ok(0);
     }
 
@@ -211,12 +207,13 @@ fn run() -> io::Result<u8> {
             .find_subcommand_mut(name)
             .expect("parsed command exists");
     }
+    if path == "ob help" {
+        command.print_long_help()?;
+        return Ok(0);
+    }
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand, or a help topic: print its page.
         definition.print_long_help()?;
-        if path != "ob schema" {
-            writeln!(io::stdout())?;
-        }
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
@@ -245,6 +242,9 @@ fn run() -> io::Result<u8> {
     }
     if let Some(status) = service::run(id, leaf) {
         return status;
+    }
+    if let Some(result) = install::dispatch(id, leaf) {
+        return result;
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
@@ -340,35 +340,39 @@ fn removed_command(args: &[std::borrow::Cow<'_, str>]) -> Option<(&'static str, 
 /// paragraph, commands, options, examples, exit status); `--help` and
 /// `ob help <command>` print the whole page.
 fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Option<String> {
-    if args == ["help", "validate", "-h"] {
-        let path = "ob validate";
-        return Some(commands::with_notice(path, commands::summary(path)?));
+    if !args.iter().take_while(|s| *s != "--").any(|s| s == "-h") {
+        return None;
     }
-    let mut words = args.iter().take_while(|word| *word != "--");
+    let mut words = args.iter().map(|word| word.as_ref()).peekable();
     let mut path = String::from("ob");
     let mut current = root;
-    let mut seen = false;
-    for word in words.by_ref() {
-        if word == "-h" {
-            seen = true;
-            break;
-        }
-        match current.find_subcommand(word.as_ref()) {
-            Some(sub) if !word.starts_with('-') => {
-                path.push(' ');
-                path.push_str(word);
-                current = sub;
+    if words.peek() == Some(&"help") {
+        words.next();
+        match words.peek() {
+            Some(&"-h") => return commands::summary("ob help").map(str::to_owned),
+            Some(topic) if commands::topic(topic).is_some() => {
+                return commands::topic(topic).map(str::to_owned);
             }
-            _ => break,
+            _ => (),
         }
     }
-    if !seen && !words.any(|word| word == "-h") {
-        return None;
+    for word in words {
+        let Some(sub) = current.find_subcommand(word) else {
+            break;
+        };
+        path.push(' ');
+        path.push_str(word);
+        current = sub;
     }
     let text = if path == "ob" {
         commands::ROOT_HELP
     } else {
         commands::summary(&path)?
     };
-    Some(commands::with_notice(&path, text))
+    let notice = commands::notice(&path);
+    Some(if notice.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{notice}\n\n{}\n", text.trim_end())
+    })
 }

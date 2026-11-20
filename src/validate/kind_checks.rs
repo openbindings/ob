@@ -65,8 +65,8 @@ impl Checks {
         doc: &ConformantDocument,
         loaded: &Loaded,
         output: &Output,
+        registry: &Registry,
     ) -> io::Result<Self> {
-        let registry = crate::kinds::registry();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -85,7 +85,7 @@ impl Checks {
         for (part, key, kind, entry) in entries {
             let schemas = cache
                 .entry(kind.clone())
-                .or_insert_with(|| Schemas::load(&kind, &registry, &runtime));
+                .or_insert_with(|| Schemas::load(&kind, registry, &runtime));
             let schema = if part == "source" {
                 &schemas.source
             } else {

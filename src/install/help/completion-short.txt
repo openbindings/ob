@@ -1,0 +1,21 @@
+Print a shell completion script
+
+Usage: ob completion <shell>
+
+Print a completion script for bash, zsh, fish or powershell on standard
+output. It completes command names, option names and fixed choices, such
+as -F text|json and the names of help topics. It does not complete names
+read from a document, such as operation keys, since completing them
+would mean reading the document at each keystroke.
+
+Options:
+  -h, --help    Print help (see a summary with '-h')
+
+Examples:
+  ob completion zsh
+  ob completion bash > ~/.local/share/bash-completion/completions/ob
+
+Exit status:
+  0    printed
+  2    the shell is not one of the four
+  See 'ob help exit-codes'.

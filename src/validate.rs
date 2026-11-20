@@ -166,7 +166,19 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
             );
         }
     };
-    let checks = kind_checks::Checks::run(&document, loaded, output)?;
+    let registry = match crate::installed_kinds::registry() {
+        Ok(registry) => registry,
+        Err(e) => {
+            return output.problem(
+                vec![
+                    ("document", Json::string(argument)),
+                    ("conclusion", Json::string("not-checked")),
+                ],
+                &e,
+            );
+        }
+    };
+    let checks = kind_checks::Checks::run(&document, loaded, output, &registry)?;
     let summary = checks.summary(
         document.sources().map_or(0, |s| s.len()),
         document.bindings().map_or(0, |s| s.len()),

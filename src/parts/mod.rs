@@ -20,13 +20,6 @@ use document::Parts;
 use openbindings::JsonRef;
 use std::io::{self, Write};
 
-pub(super) fn command_path(path: &str) -> bool {
-    matches!(
-        path.split_whitespace().nth(1),
-        Some("operation" | "binding" | "dependency")
-    )
-}
-
 pub(super) fn handles(id: CommandId) -> bool {
     use CommandId::*;
     matches!(

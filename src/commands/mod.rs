@@ -12,34 +12,43 @@ pub(crate) use help::{ROOT_HELP, summary};
 
 use clap::{Arg, ArgAction, Command};
 
-pub(crate) const NOTICE: &str = "COMMAND SURFACE ONLY: this preview implements part of the CLI.\nCommands awaiting implementation describe their intended behavior and exit 3.";
-
-/// Limits of this build when validating a document.
 const VALIDATE_NOTICE: &str =
     "PREVIEW: A URL is read only as an origin,\nlooked up at /.well-known/openbindings.";
-
-pub(crate) fn with_notice(path: &str, text: &str) -> String {
-    match path {
-        "ob kind" | "ob kind list" | "ob kind describe" | "ob diff" | "ob compat" | "ob merge"
-        | "ob init" | "ob show" | "ob fmt" | "ob patch" => text.to_owned(),
-        "ob fetch" | "ob invoke" | "ob context" => text.to_owned(),
-        _ if path.starts_with("ob context ") => text.to_owned(),
-        "ob source" => text.to_owned(),
-        _ if path.starts_with("ob source ") => text.to_owned(),
-        "ob schema" => text.to_owned(),
-        _ if path.starts_with("ob schema ") => text.to_owned(),
-        _ if crate::parts::command_path(path) => text.to_owned(),
-        "ob validate" => format!("{VALIDATE_NOTICE}\n\n{text}"),
-        _ => format!("{NOTICE}\n\n{text}"),
+pub(crate) fn notice(path: &str) -> &'static str {
+    if path == "ob validate" {
+        VALIDATE_NOTICE
+    } else {
+        ""
     }
 }
-
-/// The help topics `ob help documents`, `ob help exit-codes` and `ob help output`.
-pub(crate) const TOPICS: [(&str, &str); 3] = [
-    ("documents", help::TOPIC_DOCUMENTS),
-    ("exit-codes", help::TOPIC_EXIT_CODES),
-    ("output", help::TOPIC_OUTPUT),
+pub(crate) fn with_notice(path: &str, text: &str) -> String {
+    if path == "ob validate" {
+        format!("{VALIDATE_NOTICE}\n\n{text}")
+    } else {
+        text.to_owned()
+    }
+}
+const TOPICS: [(&str, &str); 4] = [
+    ("obi", include_str!("../install/help/obi.txt")),
+    ("documents", include_str!("../install/help/documents.txt")),
+    ("exit-codes", include_str!("../install/help/exit-codes.txt")),
+    ("output", include_str!("../install/help/output.txt")),
 ];
+
+pub(crate) fn topic(name: &str) -> Option<&'static str> {
+    TOPICS
+        .iter()
+        .find_map(|(key, text)| (*key == name).then_some(*text))
+}
+
+fn help_branch(command: &Command) -> Command {
+    // Model the help tree for shell generators without exposing topics as root commands.
+    let mut rendered = command.clone();
+    Command::new(command.get_name().to_owned())
+        .about(command.get_about().cloned().unwrap_or_default())
+        .override_help(rendered.render_long_help())
+        .subcommands(command.get_subcommands().map(help_branch))
+}
 
 pub(crate) fn root() -> Command {
     let mut commands: Vec<_> = documents::commands()
@@ -49,20 +58,27 @@ pub(crate) fn root() -> Command {
         .chain(service::commands())
         .collect();
     commands.push(completion());
-    for (name, text) in TOPICS {
-        commands.push(
+    let help = Command::new("help")
+        .about("Print help for a command or a topic")
+        .override_help(include_str!("../install/help/help.txt").trim_end())
+        .subcommand(
+            Command::new("help")
+                .about("Print help for a command or a topic")
+                .override_help(include_str!("../install/help/help.txt").trim_end()),
+        )
+        .subcommands(commands.iter().map(help_branch))
+        .subcommands(TOPICS.map(|(name, text)| {
             Command::new(name)
                 .about("Help topic")
-                .hide(true)
-                .override_usage(format!("ob help {name}"))
-                .override_help(format!("{NOTICE}\n\n{text}")),
-        );
-    }
+                .override_help(text.trim_end())
+        }));
+    commands.push(help);
     Command::new("ob")
+        .disable_help_subcommand(true)
         .version(env!("CARGO_PKG_VERSION"))
         .about("Work with OpenBindings interface documents")
         .override_usage("ob <command> [options]")
-        .override_help(format!("{NOTICE}\n\n{ROOT_HELP}"))
+        .override_help(ROOT_HELP)
         .subcommands(commands)
 }
 
@@ -74,13 +90,21 @@ fn page(
     text: &'static str,
     usage: &'static str,
 ) -> Command {
+    let path = usage.split(" [").next().unwrap_or(usage);
+    let notice = if name == "validate" {
+        VALIDATE_NOTICE
+    } else {
+        notice(path)
+    };
+    let help = if notice.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{notice}\n\n{text}")
+    };
     Command::new(name)
         .about(summary)
         .override_usage(usage)
-        .override_help(with_notice(
-            usage.split_once(" [").map_or(usage, |(path, _)| path),
-            text,
-        ))
+        .override_help(help)
 }
 
 fn leaf(
@@ -177,7 +201,8 @@ fn format(allowed: &'static [&'static str]) -> Arg {
 fn completion() -> Command {
     let mut command = Command::new("completion")
         .about("Print a shell completion script")
-        .long_about("Print completion for command names, flags, and fixed choices.\nDocument-derived names await the operational implementation.\nRedirect stdout to save the script, then install it using your shell's instructions.");
+        .subcommand_required(true)
+        .override_help(include_str!("../install/help/completion.txt").trim_end());
     for shell in ["bash", "fish", "powershell", "zsh"] {
         command = command.subcommand(Command::new(shell).about("Print completion for this shell"));
     }

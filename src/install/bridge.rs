@@ -1,0 +1,410 @@
+//! Invoke a delegate's own operations through bindings in the retained OBI.
+//! Only built-ins bootstrap these calls. A registration never selects its own
+//! transport, and caller/stored context is never copied into a delegate request.
+use crate::kinds::{Provider, Registry};
+use openbindings::{ConformantDocument, ExternalSchemas, JsonValue};
+use openbindings_invocation::{
+    BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
+    INVOKE_BINDING, InvocationError, InvocationSupport, OperationRequest, OutputEvent,
+    PREFLIGHT_BINDING, ProviderIo,
+};
+use openbindings_json_schema_evaluator::DefaultEvaluator;
+use openbindings_kind_description::{
+    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, DESCRIBE_KIND,
+    DescribeKindRequest, KindDescription, KindDescriptor, KindDescriptorExt, KindSummary,
+    LIST_KINDS, SourceChecker,
+};
+use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
+use std::{future::Future, pin::Pin, rc::Rc};
+
+pub(crate) type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+type Call<T> = Result<T, InvocationError>;
+type Invoker = DefaultOperationInvoker<Host, DefaultEvaluator>;
+
+#[derive(Clone)]
+pub(crate) struct Delegate {
+    id: Rc<str>,
+    /// An answer entered for one challenge on this pinned registration.
+    /// Registry providers always start without one.
+    prompted: Option<Rc<Prompted>>,
+    interface: ConformantDocument,
+    invoker: Rc<Invoker>,
+}
+
+#[derive(Clone)]
+struct Host(Rc<Registry>);
+impl Host {
+    fn builtin(&self, kind: &str) -> Option<&Provider> {
+        self.0.for_invoke(kind).filter(|p| p.origin() == "built-in")
+    }
+}
+impl InvocationSupport for Host {
+    fn can_invoke(&self, kind: &str) -> bool {
+        self.builtin(kind).is_some()
+    }
+}
+impl BindingInvoker for Host {
+    type Invoke<'a> = Task<'a, Call<()>>;
+    type Preflight<'a> = Task<'a, Call<Option<ContextChallenge>>>;
+    fn handle_invoke<'a>(
+        &'a self,
+        request: BindingRequest,
+        io: ProviderIo,
+        control: CancellationToken,
+    ) -> Self::Invoke<'a> {
+        Box::pin(async move {
+            let binding = request
+                .interface
+                .binding(&request.binding)
+                .ok_or_else(InvocationError::binding_not_found)?;
+            let source = binding.source();
+            let provider = self
+                .builtin(source.kind())
+                .ok_or_else(InvocationError::binding_not_found)?;
+            // No --yes or approval for executing source/binding data accompanies
+            // a background descriptor query. Only bootstrap non-executing calls.
+            let probe =
+                DescribeKindRequest::new(source.kind()).map_err(|_| InvocationError::refused())?;
+            let description = provider
+                .descriptor()
+                .describe_kind(probe, control.clone())
+                .await
+                .map_err(|_| InvocationError::refused())?;
+            if description.invoke().is_none_or(|d| d.executes()) {
+                return Err(InvocationError::refused());
+            }
+            provider
+                .invoker()
+                .ok_or_else(InvocationError::binding_not_found)?
+                .handle_invoke(request, io, control)
+                .await
+        })
+    }
+    fn handle_preflight<'a>(
+        &'a self,
+        _: BindingRequest,
+        _: CancellationToken,
+    ) -> Self::Preflight<'a> {
+        Box::pin(async { Ok(None) })
+    }
+}
+impl Delegate {
+    pub(crate) fn new(id: String, interface: ConformantDocument, builtins: Rc<Registry>) -> Self {
+        let invoker = DefaultOperationInvoker::new(
+            Host(builtins),
+            DefaultEvaluator::new(),
+            ExternalSchemas::default(),
+        );
+        Self {
+            id: id.into(),
+            prompted: None,
+            interface,
+            invoker: Rc::new(invoker),
+        }
+    }
+    fn request(&self, key: &'static str) -> OperationRequest {
+        OperationRequest::operation(self.interface.clone(), key)
+    }
+    fn payload(&self, op: &'static str, clean: JsonValue) -> Call<JsonValue> {
+        let answer = self
+            .prompted
+            .as_ref()
+            .filter(|grant| op == grant.operation && clean.bytes() == grant.request.bytes())
+            .and_then(|grant| grant.answer.take())
+            .or_else(|| super::answer::take(&self.id, op, &clean));
+        let Some(answer) = answer else {
+            return Ok(clean);
+        };
+        let fields = clean
+            .view()
+            .members()
+            .ok_or_else(InvocationError::frame_protocol)?;
+        let mut fields = fields
+            .map(|m| {
+                Ok((
+                    m.name
+                        .as_str()
+                        .ok_or_else(InvocationError::frame_protocol)?,
+                    m.value.to_owned(),
+                ))
+            })
+            .collect::<Call<std::collections::BTreeMap<_, _>>>()?;
+        fields.insert("context", answer.value().value().clone());
+        JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
+    }
+    async fn one(
+        &self,
+        key: &'static str,
+        value: Option<JsonValue>,
+        control: CancellationToken,
+    ) -> Call<JsonValue> {
+        let invocation = self
+            .invoker
+            .invoke(self.request(key), control)
+            .map_err(|_| InvocationError::execution_failed())?;
+        let (mut input, mut output) = invocation.split();
+        if let Some(value) = value {
+            input
+                .send(value)
+                .await
+                .map_err(|_| InvocationError::transport_closed())?;
+        }
+        input.close();
+        let mut result = None;
+        while let Some(event) = output.next().await {
+            match event {
+                OutputEvent::Output(value) if result.is_none() => result = Some(value),
+                OutputEvent::InputClosed => (),
+                OutputEvent::Complete => return result.ok_or_else(InvocationError::frame_protocol),
+                OutputEvent::Error(error) => return Err(error),
+                _ => return Err(InvocationError::frame_protocol()),
+            }
+        }
+        Err(InvocationError::transport_closed())
+    }
+}
+
+impl KindDescriptor for Delegate {
+    type Error = InvocationError;
+    type List<'a> = Task<'a, Call<Vec<KindSummary>>>;
+    type Describe<'a> = Task<'a, Call<KindDescription>>;
+    fn handle_list_kinds(&self, control: CancellationToken) -> Self::List<'_> {
+        Box::pin(async move {
+            let value = self.one(LIST_KINDS, None, control).await?;
+            let items = value
+                .view()
+                .elements()
+                .ok_or_else(InvocationError::frame_protocol)?;
+            if items.len()
+                > openbindings_kind_description::DescriptionLimits::default().max_listed_kinds
+            {
+                return Err(InvocationError::frame_protocol());
+            }
+            items
+                .map(|i| {
+                    KindSummary::from_json(i.to_owned())
+                        .map_err(|_| InvocationError::frame_protocol())
+                })
+                .collect()
+        })
+    }
+    fn handle_describe_kind(
+        &self,
+        request: DescribeKindRequest,
+        control: CancellationToken,
+    ) -> Self::Describe<'_> {
+        Box::pin(async move {
+            let value = self
+                .one(
+                    DESCRIBE_KIND,
+                    Some(request.value().value().clone()),
+                    control,
+                )
+                .await?;
+            KindDescription::from_json(value).map_err(|_| InvocationError::frame_protocol())
+        })
+    }
+}
+impl SourceChecker for Delegate {
+    type Error = InvocationError;
+    type Check<'a> = Task<'a, Result<CheckedSource, CheckFailure<InvocationError>>>;
+    fn handle_check_source(
+        &self,
+        request: CheckSourceRequest,
+        control: CancellationToken,
+    ) -> Self::Check<'_> {
+        Box::pin(async move {
+            let fail = || CheckFailure::Operational(InvocationError::frame_protocol());
+            let clean = check_payload(&request).map_err(CheckFailure::Operational)?;
+            let payload = self
+                .payload(CHECK_SOURCE, clean)
+                .map_err(CheckFailure::Operational)?;
+            let result = self
+                .one(CHECK_SOURCE, Some(payload), control)
+                .await
+                .map_err(|e| match e.context_required() {
+                    Some(c) => CheckFailure::ContextRequired(c),
+                    None => CheckFailure::Operational(e),
+                })?;
+            CheckedSource::from_json(result).map_err(|_| fail())
+        })
+    }
+}
+impl SourcePuller for Delegate {
+    type Error = InvocationError;
+    type Pull<'a> = Task<'a, Result<PullResult, PullFailure<InvocationError>>>;
+    fn handle_pull_source(
+        &self,
+        request: PullRequest,
+        control: CancellationToken,
+    ) -> Self::Pull<'_> {
+        Box::pin(async move {
+            let fail = || PullFailure::Operational(InvocationError::frame_protocol());
+            let payload = pull_payload(&request).map_err(PullFailure::Operational)?;
+            let payload = self
+                .payload(PULL_SOURCE, payload)
+                .map_err(PullFailure::Operational)?;
+            let value = self
+                .one(PULL_SOURCE, Some(payload), control)
+                .await
+                .map_err(|e| match e.context_required() {
+                    Some(c) => PullFailure::ContextRequired(c),
+                    None => PullFailure::Operational(e),
+                })?;
+            PullResult::from_json(value).map_err(|_| fail())
+        })
+    }
+}
+impl BindingInvoker for Delegate {
+    type Invoke<'a> = Task<'a, Call<()>>;
+    type Preflight<'a> = Task<'a, Call<Option<ContextChallenge>>>;
+    fn handle_preflight<'a>(
+        &'a self,
+        mut request: BindingRequest,
+        control: CancellationToken,
+    ) -> Self::Preflight<'a> {
+        Box::pin(async move {
+            request.context = None;
+            let payload = request
+                .to_json()
+                .map_err(|_| InvocationError::frame_protocol())?;
+            let payload = self.payload(PREFLIGHT_BINDING, payload)?;
+            let response = self.one(PREFLIGHT_BINDING, Some(payload), control).await?;
+            if response.view().kind() == openbindings::JsonKind::Null {
+                Ok(None)
+            } else {
+                ContextChallenge::try_from(response)
+                    .map(Some)
+                    .map_err(|_| InvocationError::frame_protocol())
+            }
+        })
+    }
+    fn handle_invoke<'a>(
+        &'a self,
+        mut request: BindingRequest,
+        io: ProviderIo,
+        control: CancellationToken,
+    ) -> Self::Invoke<'a> {
+        Box::pin(async move {
+            request.context = None;
+            let opening = request
+                .to_json()
+                .map_err(|_| InvocationError::frame_protocol())?;
+            let opening = self.payload(INVOKE_BINDING, opening)?;
+            let wire = self
+                .invoker
+                .invoke(self.request(INVOKE_BINDING), control)
+                .map_err(|_| InvocationError::refused())?;
+            super::frames::relay(opening, io, wire).await
+        })
+    }
+}
+
+struct Prompted {
+    operation: &'static str,
+    request: JsonValue,
+    answer: std::cell::Cell<Option<openbindings_context::Context>>,
+}
+
+// Called by the service/source seats' terminal challenge collector. The
+// collector gets the selected registration ID and the source being requested.
+// Returning None declines disclosure. The original registry entry is immutable.
+#[allow(dead_code)]
+impl Delegate {
+    pub(crate) fn prompted_binding(
+        &self,
+        request: &BindingRequest,
+        challenge: &ContextChallenge,
+        ask: impl FnOnce(&str, &str, &ContextChallenge) -> Option<openbindings_context::Context>,
+    ) -> Call<Option<Self>> {
+        let binding = request
+            .interface
+            .binding(&request.binding)
+            .ok_or_else(InvocationError::binding_not_found)?;
+        let clean = BindingRequest::new(request.interface.clone(), request.binding.clone())
+            .to_json()
+            .map_err(|_| InvocationError::frame_protocol())?;
+        Ok(self.prompted(
+            INVOKE_BINDING,
+            clean,
+            ask(&self.id, binding.source_key(), challenge),
+        ))
+    }
+
+    pub(crate) fn prompted_pull(
+        &self,
+        request: &PullRequest,
+        challenge: &ContextChallenge,
+        ask: impl FnOnce(&str, &str, &ContextChallenge) -> Option<openbindings_context::Context>,
+    ) -> Call<Option<Self>> {
+        let clean = pull_payload(request)?;
+        Ok(self.prompted(
+            PULL_SOURCE,
+            clean,
+            ask(&self.id, request.source(), challenge),
+        ))
+    }
+
+    /// The SDK check carrier has no source key. Keep its answered check inside
+    /// this call so an identical kind/data pair at another source cannot use it.
+    pub(crate) async fn prompted_check(
+        &self,
+        source_key: &str,
+        request: CheckSourceRequest,
+        challenge: &ContextChallenge,
+        control: CancellationToken,
+        ask: impl FnOnce(&str, &str, &ContextChallenge) -> Option<openbindings_context::Context>,
+    ) -> Result<
+        Option<CheckedSource>,
+        openbindings_kind_description::KindError<CheckFailure<InvocationError>>,
+    > {
+        use openbindings_kind_description::{KindError, SourceCheckerExt};
+        if control.is_cancelled() {
+            return Err(KindError::Cancelled);
+        }
+        let clean = check_payload(&request)
+            .map_err(|error| KindError::Provider(CheckFailure::Operational(error)))?;
+        let Some(attempt) =
+            self.prompted(CHECK_SOURCE, clean, ask(&self.id, source_key, challenge))
+        else {
+            return Ok(None);
+        };
+        attempt.check_source(request, control).await.map(Some)
+    }
+
+    fn prompted(
+        &self,
+        operation: &'static str,
+        request: JsonValue,
+        answer: Option<openbindings_context::Context>,
+    ) -> Option<Self> {
+        Some(Self {
+            prompted: Some(Rc::new(Prompted {
+                operation,
+                request,
+                answer: std::cell::Cell::new(Some(answer?)),
+            })),
+            ..self.clone()
+        })
+    }
+}
+
+pub(super) fn pull_payload(request: &PullRequest) -> Call<JsonValue> {
+    let fields = std::collections::BTreeMap::from([
+        ("interface", request.interface().value().to_owned()),
+        (
+            "source",
+            JsonValue::string(request.source()).map_err(|_| InvocationError::frame_protocol())?,
+        ),
+    ]);
+    JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
+}
+pub(super) fn check_payload(request: &CheckSourceRequest) -> Call<JsonValue> {
+    let kind = request
+        .kind()
+        .as_str()
+        .ok_or_else(InvocationError::frame_protocol)?;
+    let clean = CheckSourceRequest::new(kind, request.data(), None)
+        .map_err(|_| InvocationError::frame_protocol())?;
+    Ok(clean.value().value().clone())
+}

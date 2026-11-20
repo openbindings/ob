@@ -2,7 +2,7 @@ use crate::{
     command_id::CommandId,
     exit::Status,
     json::{self, Json},
-    kinds::{self, Registry},
+    kinds::Registry,
     text::visible,
 };
 use clap::ArgMatches;
@@ -24,7 +24,13 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let registry = kinds::registry();
+    let registry = match crate::installed_kinds::registry() {
+        Ok(r) => r,
+        Err(e) => {
+            crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
+            return Ok(e.status.code());
+        }
+    };
     let json = args
         .get_one::<String>("format")
         .is_some_and(|s| s == "json");
@@ -79,24 +85,28 @@ async fn list(
     for provider in registry.iter() {
         let id = provider.origin();
         if unasked.iter().any(|unavailable| unavailable == id)
-            || id != "built-in" && !asked.insert(id)
+            || provider.summary().is_none() && id != "built-in" && !asked.insert(id)
         {
             continue;
         }
-        let listed = match provider
-            .descriptor()
-            .list_kinds(CancellationToken::new())
-            .await
-        {
-            Ok(listed) => listed,
-            Err(_) if id != "built-in" => {
-                unasked.push(id.into());
-                continue;
-            }
-            Err(_) => {
-                return Err(io::Error::other(
-                    "could not read the built-in kind descriptor",
-                ));
+        let listed = if let Some(summary) = provider.summary() {
+            vec![summary.clone()]
+        } else {
+            match provider
+                .descriptor()
+                .list_kinds(CancellationToken::new())
+                .await
+            {
+                Ok(listed) => listed,
+                Err(_) if id != "built-in" => {
+                    unasked.push(id.into());
+                    continue;
+                }
+                Err(_) => {
+                    return Err(io::Error::other(
+                        "could not read the built-in kind descriptor",
+                    ));
+                }
             }
         };
         for summary in listed {

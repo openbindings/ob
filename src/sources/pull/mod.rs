@@ -278,10 +278,16 @@ fn observe(
     let mut acquired = None;
     loop {
         let mut request = PullRequest::new(doc.clone(), key);
+        let answer =
+            crate::install::answer::Answer::pull(provider.origin(), &request, ctx.as_ref())
+                .map_err(|e| unreadable(Error::refuse(e.to_string())))?;
         if let Some(value) = ctx.take() {
             request = request.with_context(value);
         }
-        match rt.block_on(puller.pull_source(request, CancellationToken::new())) {
+        match rt.block_on(crate::install::answer::run(
+            answer,
+            puller.pull_source(request, CancellationToken::new()),
+        )) {
             Ok((r, full)) => return Ok((r, full, acquired)),
             Err(PullError::Provider(PullFailure::ContextRequired(c))) => {
                 let hint = if builtin {

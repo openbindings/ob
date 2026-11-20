@@ -1,32 +1,9 @@
-use std::{
-    collections::BTreeSet,
-    fs,
-    net::TcpListener,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
-    thread,
-    time::{Duration, Instant},
-};
-
-use serde_json::Value;
+use std::process::Command;
 
 fn ob() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
     command.env("NO_COLOR", "1");
     command
-}
-
-fn placeholder(output: &Output) -> String {
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    assert!(
-        output.stdout.is_empty(),
-        "no success-shaped output: {output:?}"
-    );
-    let error = String::from_utf8(output.stderr.clone()).unwrap();
-    assert!(error.contains("is not implemented"), "{error}");
-    assert!(error.contains("no operation ran"), "{error}");
-    error
 }
 
 #[test]
@@ -49,9 +26,6 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        if args != ["operation"] && !args.contains(&"source") && !args.contains(&"invoke") {
-            assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
-        }
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
     }
     // -h is the summary cut; --help is the whole page.
@@ -100,94 +74,6 @@ fn removed_commands_get_a_fixed_hint() {
         assert!(error.starts_with("error: ob has no "), "{error}");
         assert!(error.contains(hint), "{error}");
     }
-}
-
-/// Commands that are implemented, so their examples would do real work (read
-/// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 38] = [
-    "ob validate",
-    "ob invoke",
-    "ob fetch",
-    "ob context list",
-    "ob context show",
-    "ob context set",
-    "ob context remove",
-    "ob source list",
-    "ob source show",
-    "ob source add",
-    "ob source pull",
-    "ob source rename",
-    "ob source remove",
-    "ob schema list",
-    "ob schema show",
-    "ob schema rename",
-    "ob schema remove",
-    "ob schema bundle",
-    "ob kind list",
-    "ob kind describe",
-    "ob diff",
-    "ob compat",
-    "ob merge",
-    "ob init",
-    "ob fmt",
-    "ob patch",
-    "ob show",
-    "ob operation add",
-    "ob operation example add",
-    "ob operation list",
-    "ob operation show",
-    "ob operation rename",
-    "ob operation remove",
-    "ob binding list",
-    "ob binding show",
-    "ob binding add",
-    "ob dependency list",
-    "ob dependency show",
-];
-
-#[test]
-fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
-    let examples: Value =
-        serde_json::from_str(include_str!("fixtures/command-examples.json")).unwrap();
-    let mut reached = BTreeSet::new();
-    for example in examples.as_array().unwrap() {
-        let args: Vec<_> = example["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s.as_str().unwrap())
-            .collect();
-        if IMPLEMENTED
-            .iter()
-            .any(|path| args.starts_with(&path.split_whitespace().skip(1).collect::<Vec<_>>()))
-        {
-            continue;
-        }
-        let output = ob().args(&args).output().unwrap();
-        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
-        let error = placeholder(&output);
-        reached.insert(error.split('\'').nth(1).unwrap().to_owned());
-    }
-    // The frozen surface prevents a missing Rust command from quietly
-    // disappearing from both the test inputs and the expected coverage.
-    fn collect_paths(command: &Value, paths: &mut BTreeSet<String>) {
-        if command["id"].as_str().is_some_and(|s| !s.is_empty()) {
-            paths.insert(command["path"].as_str().unwrap().to_owned());
-        }
-        if let Some(children) = command["children"].as_array() {
-            for child in children {
-                collect_paths(child, paths);
-            }
-        }
-    }
-    let reference: Value = serde_json::from_str(include_str!("fixtures/surface.json")).unwrap();
-    let mut expected = BTreeSet::new();
-    collect_paths(&reference, &mut expected);
-    for path in IMPLEMENTED {
-        assert!(expected.remove(path), "{path}");
-    }
-    assert_eq!(reached, expected);
-    assert_eq!(reached.len(), 46 - IMPLEMENTED.len());
 }
 
 #[test]
@@ -257,87 +143,4 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
     let result = ob().args(args).output().unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("expected a JSON value"));
-}
-
-#[test]
-fn placeholders_do_not_wait_for_stdin_or_launch_a_service() {
-    {
-        let args = ["delegate", "add", "-", "--job", "invoke"];
-        let mut child = ob()
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // Keep the writer open: a placeholder that tries to read stdin will
-        // block rather than receive the convenient EOF provided by output().
-        let input = child.stdin.take().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{args:?} read stdin or started a service");
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        drop(input);
-        placeholder(&child.wait_with_output().unwrap());
-    }
-}
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "ob-surface-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[test]
-#[ignore = "requires a loopback listener"]
-fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
-    let scratch = Scratch::new();
-    let original = b"not an OBI; must not be read, parsed, or replaced";
-    fs::write(scratch.0.join("existing"), original).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}/interface", listener.local_addr().unwrap());
-    {
-        let args = ["delegate", "add", &url, "--job", "invoke"];
-        let output = ob()
-            .args(args)
-            .current_dir(&scratch.0)
-            .env("HOME", &scratch.0)
-            .env("XDG_CONFIG_HOME", &scratch.0)
-            .env("OB_CONFIG_DIR", &scratch.0)
-            .output()
-            .unwrap();
-        placeholder(&output);
-        assert_eq!(fs::read(scratch.0.join("existing")).unwrap(), original);
-        assert_eq!(
-            fs::read_dir(&scratch.0).unwrap().count(),
-            1,
-            "{args:?} created files"
-        );
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
 }

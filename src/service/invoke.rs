@@ -182,7 +182,16 @@ async fn execute(
         let invocation = invoker
             .invoke(request, control.clone())
             .map_err(|e| Error::usage(e.to_string()))?;
-        let outcome = drive(invocation, &mut inputs, opts.frames).await?;
+        let answer = crate::install::answer::Answer::binding(
+            call.provider.origin(),
+            openbindings_invocation::INVOKE_BINDING,
+            &call.binding,
+            context.as_ref(),
+        )
+        .map_err(|e| Error::usage(e.to_string()))?;
+        let outcome =
+            crate::install::answer::run(answer, drive(invocation, &mut inputs, opts.frames))
+                .await?;
         match outcome {
             None => return Ok(0),
             Some(error) => match error.context_required() {
@@ -377,10 +386,17 @@ impl Call<'_> {
     ) -> Result<Option<u8>> {
         loop {
             let request = self.request(context.clone());
-            let prediction = invoker
+            let answer = crate::install::answer::Answer::binding(
+                self.provider.origin(),
+                openbindings_invocation::PREFLIGHT_BINDING,
+                &self.binding,
+                context.as_ref(),
+            )
+            .map_err(|e| Error::usage(e.to_string()))?;
+            let pending = invoker
                 .preflight(request, control.clone())
-                .map_err(|e| Error::usage(e.to_string()))?
-                .await;
+                .map_err(|e| Error::usage(e.to_string()))?;
+            let prediction = crate::install::answer::run(answer, pending).await;
             let challenge = match prediction {
                 Ok(value) => value,
                 Err(e)

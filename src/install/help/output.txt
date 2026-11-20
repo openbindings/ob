@@ -1,0 +1,38 @@
+Output
+
+Results go to standard output; error:, warning: and hint: lines go to
+standard error.
+
+-F text (the default) is for people and may change between versions.
+
+-F json is for programs. Each report is one JSON object with a
+formatVersion. Within a format version, fields are only added; read the
+fields you need and ignore the rest. Fields use the specification's and
+interfaces' words. Absent, null, false and 0 stay distinct. Values copied
+from a document keep their exact spelling; numbers are never rounded. JSON
+carries every fact the text shows.
+
+Some commands print a value rather than a report, whatever -F says:
+
+  ob show -F json, and each part's show   the document, or the part, as
+                                          stored
+  ob invoke                               output values, or frames
+  ob diff --patch                         an RFC 6902 patch
+  ob fmt --canonical                      the RFC 8785 bytes
+  ob fetch                                the document as served
+  ob init -                               the new document
+
+Locations in JSON: pointer (a JSON Pointer), line and column (from 1; the
+column counts characters), and offset (bytes, from 0).
+
+Edit reports hold the RFC 6902 patch an edit would apply (with --dry-run)
+or applied, and the summary members its help names.
+
+The report schemas, one JSON Schema file per report with ob's
+diagnostic codes, are published with ob's source, by format version.
+
+Presence: a member copied from the document keeps the document's
+presence; a list ob computes is always present, possibly empty; a member
+that does not apply is omitted. In a document that does not conform, an
+entry whose shape is wrong appears with unreadable: true and its
+location, in place of the facts ob cannot read.

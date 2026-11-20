@@ -23,7 +23,14 @@ use openbindings::{Conformance, DocumentValidation, Evidence};
 use std::io::{self, Write};
 
 pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
-    run_using(id, m, crate::kinds::registry)
+    if id == CommandId::Invoke {
+        match crate::installed_kinds::registry() {
+            Ok(registry) => run_using(id, m, || registry),
+            Err(e) => Some(Error::from(e).print(m.get_flag("frames"))),
+        }
+    } else {
+        run_using(id, m, crate::kinds::Registry::default)
+    }
 }
 
 pub(crate) fn run_using(
