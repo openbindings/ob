@@ -189,6 +189,12 @@ fn judge(
     }
 }
 
+/// Judge exact bytes acquired from a direct document URL under R1.
+pub(crate) fn from_bytes(argument: &str, bytes: Vec<u8>) -> Result<Loaded, Problem> {
+    let validation = validate_document(&bytes);
+    judge(argument, bytes.into(), validation)
+}
+
 fn is_url(argument: &str) -> bool {
     let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")

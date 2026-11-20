@@ -49,7 +49,11 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
+        assert_eq!(
+            help.contains("COMMAND SURFACE ONLY"),
+            !args.contains(&"source"),
+            "{args:?}: {help}"
+        );
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
     }
     // -h is the summary cut; --help is the whole page.
@@ -70,7 +74,7 @@ fn help_and_version_work_without_a_document() {
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()
-            .contains("only ob validate is implemented")
+            .contains("ob validate and ob source implemented")
     );
     let output = ob().args(["help", "primer"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -106,7 +110,15 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 1] = ["ob validate"];
+const IMPLEMENTED: [&str; 7] = [
+    "ob validate",
+    "ob source list",
+    "ob source show",
+    "ob source add",
+    "ob source pull",
+    "ob source rename",
+    "ob source remove",
+];
 
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
@@ -114,7 +126,9 @@ fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
         serde_json::from_str(include_str!("fixtures/command-examples.json")).unwrap();
     let mut reached = BTreeSet::new();
     for example in examples.as_array().unwrap() {
-        if IMPLEMENTED.contains(&example["source_path"].as_str().unwrap()) {
+        if IMPLEMENTED.contains(&example["source_path"].as_str().unwrap())
+            || example["args"][0] == "source"
+        {
             continue;
         }
         let args: Vec<_> = example["args"]
@@ -207,16 +221,6 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
     for args in [
         vec!["init", "-", "--description", "-"],
         vec![
-            "source",
-            "add",
-            "-",
-            "k",
-            "--kind",
-            "example@1",
-            "--description",
-            "-",
-        ],
-        vec![
             "binding",
             "add",
             "-",
@@ -239,17 +243,6 @@ fn placeholders_do_not_wait_for_stdin_or_launch_a_service() {
         vec!["show", "-"],
         vec!["invoke", "absent.obi", "operation", "--input", "-"],
         vec!["context", "set", "absent.obi", "s", "-"],
-        vec![
-            "source",
-            "add",
-            "absent.obi",
-            "k",
-            "--kind",
-            "example@1",
-            "--data",
-            "-",
-        ],
-        vec!["source", "pull", "absent.obi"],
     ] {
         let mut child = ob()
             .args(&args)
@@ -309,17 +302,6 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
         vec!["init", "existing", "--force"],
         vec!["init", "new-document"],
         vec!["show", "existing"],
-        vec![
-            "source",
-            "add",
-            "existing",
-            "api",
-            "--kind",
-            "example@1",
-            "--data",
-            "@absent-data",
-        ],
-        vec!["source", "pull", "existing", "--force"],
         vec!["context", "set", "existing", "api", "@absent-context"],
         vec!["fetch", &url, "--out", "new-fetch"],
         vec!["schema", "bundle", "existing", &url],

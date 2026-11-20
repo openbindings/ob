@@ -1,5 +1,5 @@
 //! Exit statuses (spine, R8) and how the statuses of several documents
-//! combine: the most serious wins, 2, then 3, then 1, then 4, then 0.
+//! combine: a cancellation stops the command; otherwise 2, 3, 1, 4, then 0.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -13,6 +13,8 @@ pub(crate) enum Status {
     Refused,
     /// 4: no verdict.
     NoVerdict,
+    /// 130: an interrupted command.
+    Cancelled,
 }
 
 impl Status {
@@ -23,6 +25,7 @@ impl Status {
             Self::Trouble => 2,
             Self::Refused => 3,
             Self::NoVerdict => 4,
+            Self::Cancelled => 130,
         }
     }
 
@@ -33,6 +36,7 @@ impl Status {
             Self::No => 2,
             Self::Refused => 3,
             Self::Trouble => 4,
+            Self::Cancelled => 5,
         }
     }
 
@@ -52,7 +56,7 @@ mod tests {
 
     #[test]
     fn the_most_serious_status_wins() {
-        let order = [Trouble, Refused, No, NoVerdict, Done];
+        let order = [Cancelled, Trouble, Refused, No, NoVerdict, Done];
         for (index, status) in order.iter().enumerate() {
             for later in &order[index..] {
                 assert_eq!(status.and(*later), *status);

@@ -948,7 +948,7 @@
       "pull",
       "tasks.obi.json",
       "httpApi",
-      "--force"
+      "--apply"
     ]
   },
   {
@@ -958,8 +958,8 @@
       "pull",
       "tasks.obi.json",
       "httpApi",
-      "--force=completeTask.http",
-      "--force=Task"
+      "--apply=bindings/completeTask.http",
+      "--apply=schemas/Task"
     ]
   },
   {

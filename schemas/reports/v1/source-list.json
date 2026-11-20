@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "sources": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "unreadable": {
+              "const": true
+            },
+            "location": {
+              "type": "object",
+              "properties": {
+                "pointer": {
+                  "type": "string",
+                  "pattern": "^(/([^~]|~[01])*)?$"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "column": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "pointer",
+                "line",
+                "column",
+                "offset"
+              ]
+            }
+          },
+          "required": [
+            "unreadable",
+            "location"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "bindingCount": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "supports": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "provider"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "key",
+                  "kind",
+                  "bindingCount",
+                  "supports"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "unreadable": {
+                    "const": true
+                  },
+                  "location": {
+                    "type": "object",
+                    "properties": {
+                      "pointer": {
+                        "type": "string",
+                        "pattern": "^(/([^~]|~[01])*)?$"
+                      },
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "column": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "pointer",
+                      "line",
+                      "column",
+                      "offset"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "unreadable",
+                  "location"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "formatVersion",
+    "sources"
+  ]
+}

@@ -1,0 +1,1124 @@
+//! Source CLI sessions. The child test process parses the real clap command and
+//! calls the same dispatcher as ob, with SDK-role providers compiled only here.
+#[path = "../src/command_id.rs"]
+mod command_id;
+#[allow(dead_code)] // This fixture uses only the source-command portion.
+#[path = "../src/commands/mod.rs"]
+mod commands;
+#[path = "../src/exit.rs"]
+mod exit;
+#[path = "../src/findings.rs"]
+mod findings;
+#[path = "../src/json.rs"]
+mod json;
+#[path = "support/kinds.rs"]
+mod kinds;
+#[path = "../src/obi.rs"]
+mod obi;
+#[path = "../src/sources/mod.rs"]
+mod sources;
+#[path = "../src/syntax.rs"]
+mod syntax;
+#[allow(dead_code)] // This fixture uses only the source-command portion.
+#[path = "../src/text.rs"]
+mod text;
+#[allow(dead_code)] // This fixture uses only the source-command portion.
+#[path = "../src/values.rs"]
+mod values;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use tempfile::TempDir;
+
+const SAMPLE: &str = include_str!("fixtures/validate/tasks.obi.json");
+const DRAFT: &str = include_str!("fixtures/validate/draft.obi.json");
+const EMPTY: &str = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {}\n}\n";
+
+#[test]
+fn fixture_cli() {
+    let Some(args) = std::env::var_os("OB_SOURCE_FIXTURE_ARGS") else {
+        return;
+    };
+    let argv: Vec<String> = serde_json::from_str(args.to_str().unwrap()).unwrap();
+    let root = commands::root();
+    let parsed = root
+        .clone()
+        .try_get_matches_from(argv)
+        .unwrap_or_else(|e| e.exit());
+    let family = parsed.subcommand_matches("source").unwrap();
+    let (sub, m) = family.subcommand().unwrap();
+    let id = command_id::CommandId::from_path(&format!("ob source {sub}")).unwrap();
+    let command = root
+        .find_subcommand("source")
+        .unwrap()
+        .find_subcommand(sub)
+        .unwrap();
+    if let Err(e) = syntax::validate(id, m, command) {
+        eprintln!("ob: {e}");
+        std::process::exit(2);
+    }
+    assert!(sources::handles(id));
+    std::process::exit(sources::run(id, m).unwrap() as i32)
+}
+
+struct Session {
+    dir: TempDir,
+}
+struct Reply {
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+impl Reply {
+    fn code(self, n: i32) -> Self {
+        assert_eq!(
+            self.code, n,
+            "stdout={}\nstderr={}",
+            self.stdout, self.stderr
+        );
+        self
+    }
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| panic!("{e}: {}", self.stdout))
+    }
+}
+impl Session {
+    fn new() -> Self {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/source-tests");
+        fs::create_dir_all(&dir).unwrap();
+        Self {
+            dir: tempfile::tempdir_in(dir).unwrap(),
+        }
+    }
+    fn path(&self, file: &str) -> PathBuf {
+        self.dir.path().join(file)
+    }
+    fn put(&self, file: &str, data: &str) {
+        fs::write(self.path(file), data).unwrap();
+    }
+    fn text(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).unwrap()
+    }
+    fn doc(&self) -> Value {
+        serde_json::from_str(&self.text("doc")).unwrap()
+    }
+    fn cmd(&self, args: &[&str]) -> Reply {
+        self.stdin(args, "")
+    }
+    fn stdin(&self, args: &[&str], input: &str) -> Reply {
+        let argv: Vec<_> = ["ob", "source"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fixture_cli", "--nocapture", "--quiet"])
+            .env(
+                "OB_SOURCE_FIXTURE_ARGS",
+                serde_json::to_string(&argv).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .current_dir(self.dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let raw = String::from_utf8(output.stdout).unwrap();
+        Reply {
+            stdout: raw
+                .strip_prefix("\nrunning 1 test\n")
+                .unwrap_or(&raw)
+                .into(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+            code: output.status.code().unwrap_or(-1),
+        }
+    }
+    fn put_result(&self, report: Value, additions: Value) {
+        let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"report":report,"additions":additions}}}},"bindings":{"b":{"source":"s","operation":"op"}}});
+        self.put("doc", &doc.to_string());
+    }
+}
+#[test]
+fn j3_show_and_exact_source() {
+    let s = Session::new();
+    s.put("tasks.obi.json", SAMPLE);
+    let r = s.cmd(&["show", "tasks.obi.json", "httpApi"]).code(0);
+    assert_eq!(
+        r.stdout,
+        "httpApi\nTask Manager API 1.4.0\n\nKind       example.openapi@1\nData       {\"origin\":\"https://api.example.com/openapi.json\"}\nBindings   createTask.http, listTasks.http, completeTask.http\n"
+    );
+    let r = s
+        .cmd(&["show", "tasks.obi.json", "httpApi", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stdout,
+        "{\n  \"kind\": \"example.openapi@1\",\n  \"data\": { \"origin\": \"https://api.example.com/openapi.json\" },\n  \"description\": \"Task Manager API 1.4.0\"\n}\n"
+    );
+    // J3's transcript does not state the description. For that input it is absent.
+    s.put(
+        "tasks.obi.json",
+        &SAMPLE.replace(",\n      \"description\": \"Task Manager API 1.4.0\"", ""),
+    );
+    assert_eq!(
+        s.cmd(&["show", "tasks.obi.json", "httpApi"]).code(0).stdout,
+        "httpApi\n\nKind       example.openapi@1\nData       {\"origin\":\"https://api.example.com/openapi.json\"}\nBindings   createTask.http, listTasks.http, completeTask.http\n"
+    );
+}
+#[test]
+fn j5_unreadable_source() {
+    let s = Session::new();
+    s.put("draft.obi.json", DRAFT);
+    let r = s.cmd(&["list", "draft.obi.json", "-F", "json"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "warning: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12); ob validate draft.obi.json lists the findings\n"
+    );
+    assert_eq!(
+        r.json()["sources"][0],
+        json!({"key":"httpApi","unreadable":true,"location":{"pointer":"/sources/httpApi","line":23,"column":16,"offset":539}})
+    );
+}
+const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; createTask is also realized by createTask.mcp)\n";
+const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done  (proposal, non-breaking)\n";
+#[test]
+fn j11_check_drift() {
+    let s = Session::new();
+    s.put("tasks.obi.json", SAMPLE);
+    let r = s.cmd(&["pull", "tasks.obi.json", "--check"]).code(1);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\n"
+        )
+    );
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
+    );
+    let r = s
+        .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
+        .code(1);
+    let j = r.json();
+    assert!(j.get("patch").is_none());
+    assert_eq!(j["applied"], false);
+    let stale: Vec<_> = j["sources"][0]["report"]["existing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["status"] == "stale")
+        .map(|e| json!({"binding":e["binding"],"change":e["change"]}))
+        .collect();
+    assert_eq!(
+        json!({"source":j["sources"][0]["source"],"stale":stale}),
+        json!({"source":"httpApi","stale":[{"binding":"createTask.http","change":"non-breaking"},{"binding":"completeTask.http","change":"non-breaking"}]})
+    );
+    assert_eq!(s.text("tasks.obi.json"), SAMPLE);
+}
+#[test]
+fn j13_check_embed_pull_exclusions_and_second_source() {
+    let s = Session::new();
+    let file = "tasks-new.obi.json";
+    s.put(file, EMPTY);
+    let r = s
+        .stdin(
+            &[
+                "add",
+                file,
+                "httpApi",
+                "--kind",
+                "example.openapi@1",
+                "--data",
+                "-",
+            ],
+            r#"{"artifact":{}}"#,
+        )
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "added source httpApi (example.openapi@1, Task Manager API 1.4.0, 12 KB)\n"
+    );
+    let r = s.cmd(&["pull", file, "httpApi"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "pulled httpApi: 4 operations, 2 schemas, 4 bindings added\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"
+    );
+    let j = s
+        .cmd(&["pull", file, "httpApi", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["change"], "no-change");
+    let r = &j["sources"][0]["report"];
+    assert_eq!(
+        json!({"exhaustive":r["exhaustive"],"omitted":r["omitted"]}),
+        json!({"exhaustive":true,"omitted":[{"status":"excluded","reasonCode":"example.openapi.webhooks","message":"Webhooks are not callable targets.","rule":"example.openapi@1 section 3","details":{"webhook":"taskCompleted"}}]})
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            file,
+            "adminApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            r#"{"fetch":"https://api.example.com/admin/openapi.json"}"#,
+        ])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "added source adminApi (example.openapi@1, Task Manager Admin API 2.0.0, 9 KB)\n"
+    );
+    assert_eq!(
+        s.cmd(&["pull", file, "adminApi"]).code(0).stderr,
+        "pulled adminApi: 2 operations, 1 schema, 2 bindings added\n"
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            file,
+            "mcpServer",
+            "--kind",
+            "example.mcp@1",
+            "--data",
+            r#"{"url":"https://api.example.com/mcp"}"#,
+        ])
+        .code(3);
+    assert_eq!(
+        r.stderr,
+        "error: this ob does not support example.mcp@1 for check\nhint: ob kind list shows the kinds it supports, and for what\n"
+    );
+}
+#[test]
+fn j16_partial_apply_all_and_repull() {
+    let s = Session::new();
+    let file = "tasks.obi.json";
+    s.put(
+        file,
+        &SAMPLE.replace("Task Manager API 1.4.0", "Task Manager API 1.5.0"),
+    );
+    let header = "pulled httpApi (Task Manager API 1.5.0, read in full)\n";
+    assert_eq!(
+        s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
+        format!(
+            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  added       deleteTask, deleteTask.httpApi\napplied 1 operation and 1 binding; 2 proposals left as they are\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+        )
+    );
+    assert_eq!(
+        s.cmd(&[
+            "pull",
+            file,
+            "httpApi",
+            "--apply=bindings/completeTask.http"
+        ])
+        .code(0)
+        .stderr,
+        format!("{header}  applied     bindings/completeTask.http\n{STALE_CREATE}")
+    );
+    let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
+    assert_eq!(
+        doc["bindings"]["completeTask.http"],
+        json!({"operation":"completeTask","source":"httpApi","data":{"target":"#/paths/~1tasks~1{id}~1done/post"},"idempotent":true})
+    );
+    assert_eq!(
+        s.cmd(&["pull", file, "httpApi", "--apply"]).code(0).stderr,
+        format!(
+            "{header}  applied     bindings/createTask.http\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n"
+        )
+    );
+    let current = "pulled httpApi: nothing to add; 4 bindings current\n";
+    let before = s.text(file);
+    assert_eq!(s.cmd(&["pull", file, "httpApi"]).code(0).stderr, current);
+    assert_eq!(s.text(file), before);
+    // J16's other seats perform the manual rebind and cascade. Supply that snapshot.
+    let mut manual: Value = serde_json::from_str(&before).unwrap();
+    manual["operations"]["acme.tasks.deleteTask"] = manual["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("deleteTask")
+        .unwrap();
+    manual["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("deleteTask.httpApi");
+    manual["bindings"]["acme.tasks.deleteTask.http"] = json!({"operation":"acme.tasks.deleteTask","source":"httpApi","data":{"target":"#/paths/~1tasks~1{id}/delete"},"idempotent":true});
+    s.put(file, &manual.to_string());
+    assert_eq!(s.cmd(&["pull", file, "httpApi"]).code(0).stderr, current);
+}
+#[test]
+fn j27_source_support() {
+    let s = Session::new();
+    s.put("tasks.obi.json", SAMPLE);
+    assert_eq!(
+        s.cmd(&["list", "tasks.obi.json"]).code(0).stdout,
+        "KEY         KIND                DESCRIPTION               BINDINGS   SUPPORTED FOR\nhttpApi     example.openapi@1   Task Manager API 1.4.0    3          check, pull, invoke\nmcpServer   example.mcp@1       Task Manager MCP server   1          invoke\n"
+    );
+    let j = s
+        .cmd(&["list", "tasks.obi.json", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        j["sources"][1]["supports"][openbindings_invocation::INVOKE_BINDING]["provider"],
+        "d_91c2"
+    );
+}
+
+#[test]
+fn rename_and_remove_only_defined_references() {
+    let s = Session::new();
+    let original = r#"{
+  "openbindings": "0.2.0",
+  "operations": {"op":{}},
+  "sources": {
+    "old" : {"kind":"unknown","data":{"n":1.230000000000000000e+300,"source":"old"}},
+    "other": {"kind":"other"}
+  },
+  "bindings":{"one":{"operation":"op","source":"old","data":{"source":"old"}}}
+}
+"#;
+    s.put("doc", original);
+    let r = s
+        .cmd(&["rename", "doc", "old", "new", "--dry-run", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(r["applied"], false);
+    assert_eq!(r["updated"], json!(["/bindings/one/source"]));
+    assert_eq!(r["renamed"], json!(["old", "new"]));
+    assert_eq!(
+        r["patch"],
+        json!([{"op":"move","from":"/sources/old","path":"/sources/new"},{"op":"replace","path":"/bindings/one/source","value":"new"}])
+    );
+    assert_eq!(s.text("doc"), original);
+    s.cmd(&["rename", "doc", "old", "other"]).code(3);
+    s.cmd(&["rename", "doc", "old", "bad/key"]).code(3);
+    s.cmd(&["rename", "doc", "old", "old"]).code(0);
+    assert_eq!(s.text("doc"), original);
+    let r = s.cmd(&["rename", "doc", "old", "new"]).code(0);
+    assert!(r.stdout.is_empty());
+    assert_eq!(
+        s.text("doc"),
+        original
+            .replacen("\"old\" :", "\"new\" :", 1)
+            .replace("\"op\",\"source\":\"old\"", "\"op\",\"source\":\"new\"")
+    );
+    let r = s.cmd(&["remove", "doc", "new"]).code(3);
+    assert!(r.stderr.contains("one"));
+    assert!(s.doc()["sources"].get("new").is_some());
+    let dry = s
+        .cmd(&["remove", "doc", "new", "--cascade", "--dry-run"])
+        .code(0);
+    assert!(dry.stdout.starts_with("--- a/doc\n+++ b/doc\n@@"));
+    let j = s
+        .cmd(&["remove", "doc", "new", "--cascade", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["cascaded"], json!(["/bindings/one"]));
+    assert_eq!(j["removed"], json!(["new"]));
+    assert_eq!(j["applied"], true);
+    assert!(s.doc()["operations"]["op"].is_object());
+    assert_eq!(s.doc()["bindings"], json!({}));
+}
+#[test]
+fn draft_shape_version_and_name_failures() {
+    let s = Session::new();
+    for raw in [
+        "{}{}",
+        "[]",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"a":{},"a":{}}}"#,
+        r#"{"title":"\ud800"}"#,
+    ] {
+        let r = s.stdin(&["list", "-"], raw).code(2);
+        assert!(r.stderr.contains("ob validate -"));
+    }
+    s.stdin(&["list", "-"], r#"{"openbindings":"0.3.0"}"#)
+        .code(3);
+    let raw = r#"{"openbindings":"0.2.0","operations":{},"sources":42}"#;
+    let r = s.stdin(&["list", "-", "-F", "json"], raw).code(0);
+    assert_eq!(r.json()["sources"]["unreadable"], true);
+    assert_eq!(r.json()["sources"]["location"]["pointer"], "/sources");
+    s.put("doc", DRAFT);
+    s.cmd(&["pull", "doc", "--check"]).code(3);
+    s.put("doc", SAMPLE);
+    let r = s.cmd(&["show", "doc", "httpAip"]).code(2);
+    assert!(r.stderr.contains("httpApi"));
+    let r = s.cmd(&["show", "doc", "bad\nkey"]).code(2);
+    assert!(r.stderr.contains(r"bad\nkey"));
+    s.cmd(&["rename", "https://user:secret@host/", "x", "y"])
+        .code(2);
+    let r = s.cmd(&["list", "https://user:secret@host/"]).code(2);
+    assert!(!r.stderr.contains("secret"));
+}
+#[test]
+fn grammar_stdin_and_filters() {
+    let s = Session::new();
+    assert_eq!(
+        s.stdin(&["pull", "-", "--check"], EMPTY).code(0).stdout,
+        "no sources to pull\n"
+    );
+
+    for args in [
+        vec!["pull", "doc", "--add", "b"],
+        vec!["pull", "doc", "s", "t", "--add", "b"],
+        vec!["pull", "doc", "s", "--check", "--add", "b"],
+        vec!["pull", "doc", "--check", "--apply"],
+        vec!["pull", "doc", "--check", "--dry-run"],
+        vec!["pull", "doc", "--check", "--prune"],
+        vec!["pull", "doc", "--apply", "--apply=schemas/S"],
+        vec!["pull", "-", "-F", "json"],
+        vec!["pull", "-", "--context", "-"],
+        vec!["add", "-", "s", "--data", "-"],
+        vec!["add", "doc", "s", "--context", "{\"token\":\"secret-val\"}"],
+    ] {
+        let r = s.cmd(&args).code(2);
+        assert!(!r.stderr.contains("secret-val"));
+    }
+    let check = s
+        .stdin(&["pull", "-", "--check", "-F", "json"], EMPTY)
+        .code(0);
+    assert_eq!(check.json()["sources"], json!([]));
+    let filter = s
+        .stdin(&["add", "-", "s", "--kind", "empty@1"], EMPTY)
+        .code(0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&filter.stdout).unwrap()["sources"]["s"],
+        json!({"kind":"empty@1"})
+    );
+    let dry = s
+        .stdin(
+            &[
+                "add",
+                "-",
+                "s",
+                "--kind",
+                "empty@1",
+                "-F",
+                "json",
+                "--dry-run",
+            ],
+            EMPTY,
+        )
+        .code(0);
+    assert_eq!(dry.json()["added"], json!(["s"]));
+    assert_eq!(dry.json()["applied"], false);
+}
+#[test]
+fn add_checked_data_confirmation_and_precision() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.cmd(&["add", "doc", "s"]).code(2);
+    s.cmd(&["add", "doc", "s", "--kind", "test@1"]).code(2);
+    s.cmd(&["add", "doc", "s", "--kind", "empty@1", "--data", "null"])
+        .code(2);
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "null",
+        ])
+        .code(2);
+    assert!(r.stderr.contains("source-data schema"));
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            "{\"reject\":true}",
+        ])
+        .code(2);
+    assert!(r.stderr.contains("BAD_SOURCE"));
+    assert_eq!(s.text("doc"), EMPTY);
+    s.put(
+        "data",
+        r#"{"n":9007199254740993.0000,"tokenSpelling":"\u0041"}"#,
+    );
+    let j = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            "@data",
+            "--description",
+            "A",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    assert!(j.stdout.contains("9007199254740993.0000"));
+    assert!(s.text("doc").contains(r#"\u0041"#));
+    assert_eq!(j.json()["added"], json!(["s"]));
+    let saved = s.text("doc");
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        "@data",
+        "--description",
+        "A",
+    ])
+    .code(0);
+    assert_eq!(s.text("doc"), saved);
+    s.cmd(&[
+        "add", "doc", "s", "--kind", "test@1", "--data", "null", "--yes",
+    ])
+    .code(3);
+    assert_eq!(s.text("doc"), saved);
+    let j = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            "null",
+            "--replace",
+            "-F",
+            "json",
+        ])
+        .code(0)
+        .json();
+    assert_eq!(j["replaced"], json!(["s"]));
+    assert_eq!(
+        s.doc()["sources"]["s"],
+        json!({"kind":"test@1","data":null})
+    );
+    let r = s
+        .cmd(&["add", "doc", "x", "--kind", "exec@1", "--data", "null"])
+        .code(3);
+    assert!(r.stderr.contains("Read the test description."));
+    s.cmd(&[
+        "add", "doc", "x", "--kind", "exec@1", "--data", "null", "--yes",
+    ])
+    .code(0);
+    s.cmd(&["pull", "doc", "x"]).code(3);
+    s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
+}
+#[test]
+fn context_is_separate_and_never_sent_to_a_delegate() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    let r = s
+        .cmd(&["add", "doc", "p", "--kind", "private@1", "--data", "null"])
+        .code(3);
+    assert!(
+        r.stderr.contains("CONTEXT_REQUIRED")
+            && r.stderr.contains("--context @FILE")
+            && r.stderr.contains("writeOnly")
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "p",
+            "--kind",
+            "private@1",
+            "--data",
+            "null",
+            "--context",
+            "@ctx",
+        ])
+        .code(0);
+    assert!(!r.stderr.contains("test-secret"));
+    assert!(!s.text("doc").contains("test-secret"));
+    let r = s.cmd(&["pull", "doc", "p"]).code(3);
+    assert!(r.stderr.contains("ob context set doc p @FILE"));
+    let j = s
+        .cmd(&["pull", "doc", "--check", "-F", "json"])
+        .code(4)
+        .json();
+    assert_eq!(j["sources"][0]["skipped"], "context-required");
+    s.stdin(
+        &["pull", "doc", "p", "--context", "-", "--check"],
+        r#"{"token":"test-secret"}"#,
+    )
+    .code(0);
+    s.put("malformed", r#"{"token":"test-secret","token":"other"}"#);
+    let r = s
+        .cmd(&["pull", "doc", "p", "--context", "@malformed"])
+        .code(2);
+    assert!(!r.stderr.contains("test-secret"));
+    s.cmd(&[
+        "add",
+        "doc",
+        "d",
+        "--kind",
+        "delegate@1",
+        "--context",
+        "@ctx",
+        "--data",
+        "null",
+    ])
+    .code(0);
+    s.cmd(&["pull", "doc", "d", "--context", "@ctx"]).code(0);
+}
+#[test]
+fn prune_and_check_use_the_role_completeness_test() {
+    let s = Session::new();
+    let removed =
+        json!({"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"});
+    for report in [
+        json!({"added":[],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},"existing":[removed]}),
+        json!({"added":[],"exhaustive":true,"omitted":[{"status":"implementation-unsupported","message":"unsupported protocol","reasonCode":"protocol"}],"existing":[removed]}),
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"unassessed","message":"missing permission","reasonCode":"auth"}]}),
+    ] {
+        s.put_result(report, json!({}));
+        let old = s.text("doc");
+        s.cmd(&["pull", "doc", "s", "--check"]).code(4);
+        let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
+        assert!(r.stderr.contains("cannot prune"));
+        assert_eq!(s.text("doc"), old);
+    }
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[removed]}),
+        json!({}),
+    );
+    s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    let j = s
+        .cmd(&["pull", "doc", "s", "--prune", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["pruned"], json!(["b"]));
+    assert!(s.doc()["operations"]["op"].is_object());
+    assert_eq!(s.doc()["bindings"], json!({}));
+}
+fn selective_doc() -> Value {
+    let additions = json!({
+        "operations":{"new":{"output":{"$ref":"#/schemas/Public"}},"unrelated":{}},
+        "schemas":{"Public":{"type":"array","items":{"$ref":"#/schemas/Leaf"}},"Leaf":{"type":"string"},"Opaque":true,"Extra":false},
+        "bindings":{"b":{"operation":"new","source":"s"},"u":{"operation":"unrelated","source":"s"},"reuse":{"source":"s","operation":"old"}}});
+    let report = json!({"added":[{"binding":"b","operation":"new","uses":["schemas/Opaque"]},{"binding":"u","operation":"unrelated","uses":["schemas/Extra"]},{"binding":"reuse","operation":"old","reused":true}],"exhaustive":true});
+    json!({"openbindings":"0.2.0","operations":{"old":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}})
+}
+#[test]
+fn selective_addition_carries_schema_and_opaque_closure() {
+    let s = Session::new();
+    let doc = selective_doc().to_string();
+    s.put("doc", &doc);
+    s.cmd(&["pull", "doc", "s", "--add", "missing"]).code(2);
+    assert_eq!(s.text("doc"), doc);
+    s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert_eq!(s.text("doc"), doc);
+    let r = s.cmd(&["pull", "doc", "s", "--add", "b"]).code(0);
+    assert!(r.stderr.contains("would add"));
+    let d = s.doc();
+    assert_eq!(
+        d["schemas"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["Leaf", "Opaque", "Public"]
+    );
+    assert_eq!(d["bindings"], json!({"b":{"operation":"new","source":"s"}}));
+    assert!(d["operations"].get("unrelated").is_none());
+    s.put("doc", &doc);
+    let j = s
+        .cmd(&["pull", "doc", "s", "--no-reuse", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        j["sources"][0]["withheld"],
+        json!([{"binding":"reuse","operation":"old","reason":"no-reuse"}])
+    );
+    assert!(s.doc()["bindings"].get("reuse").is_none());
+    assert_eq!(j["sources"][0]["report"]["added"][2]["reused"], true);
+}
+#[test]
+fn partial_selection_brings_proposal_dependencies() {
+    let s = Session::new();
+    let mut doc = selective_doc();
+    doc["bindings"] = json!({"existing":{"source":"s","operation":"old","idempotent":true}});
+    doc["sources"]["s"]["data"]["result"]["report"]["existing"] = json!([{"binding":"existing","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":"#/schemas/Extra"},"data":null,"uses":["bindings/u"]}}]);
+    s.put("doc", &doc.to_string());
+    s.cmd(&[
+        "pull",
+        "doc",
+        "s",
+        "--add",
+        "b",
+        "--apply=bindings/existing",
+    ])
+    .code(0);
+    let d = s.doc();
+    assert_eq!(d["schemas"]["Extra"], false);
+    assert!(d["bindings"].get("u").is_some());
+    assert!(d["operations"].get("unrelated").is_some());
+    assert!(d["bindings"].get("reuse").is_none());
+    assert_eq!(
+        d["bindings"]["existing"],
+        json!({"source":"s","operation":"old","idempotent":true,"data":null})
+    );
+}
+#[test]
+fn shared_breaking_proposal_and_source_data_removal() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"breaking","proposal":{"remove":["input","data"]}},{"source":"s","status":"stale","change":"non-breaking","proposal":{"remove":["data"]}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["operations"]["op"] = json!({"input":true,"description":"mine"});
+    d["bindings"]["b"]["data"] = json!(null);
+    d["bindings"]["b"]["preference"] = json!(9);
+    d["dependencies"] = json!({"consumer":{"operation":"op"}});
+    s.put("doc", &d.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["appliedProposals"], json!(["sources/s"]));
+    assert_eq!(
+        j["sources"][0]["affected"][0]["dependencies"],
+        json!(["consumer"])
+    );
+    let j = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/b", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["appliedProposals"], json!(["bindings/b"]));
+    let d = s.doc();
+    assert!(d["operations"]["op"].get("input").is_none());
+    assert_eq!(d["operations"]["op"]["description"], "mine");
+    assert!(d["bindings"]["b"].get("data").is_none());
+    assert_eq!(d["bindings"]["b"]["preference"], 9);
+}
+#[test]
+fn contention_refuses_both_writes_but_keeps_other_proposals() {
+    let s = Session::new();
+    let source = |value: Value| json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":value}}]}}}});
+    let doc = json!({"openbindings":"0.2.0","operations":{},"schemas":{"Item":{"type":"integer"}},"sources":{"a":source(json!(true)),"b":source(json!(false))}});
+    s.put("doc", &doc.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["change"], "no-change");
+    for row in j["sources"].as_array().unwrap() {
+        assert_eq!(
+            row["contested"],
+            json!([{"entry":"schemas/Item","sources":["a","b"]}])
+        );
+        assert_eq!(row["appliedProposals"], json!([]));
+    }
+    s.cmd(&["pull", "doc", "b", "--apply=schemas/Item"]).code(0);
+    assert_eq!(s.doc()["schemas"]["Item"], false);
+}
+#[test]
+fn later_failure_cannot_publish_earlier_additions() {
+    let s = Session::new();
+    let mut doc = selective_doc();
+    doc["sources"]["z"] = json!({"kind":"unsupported"});
+    s.put("doc", &doc.to_string());
+    let old = s.text("doc");
+    let r = s.cmd(&["pull", "doc", "s", "z"]).code(3);
+    assert!(r.stdout.is_empty());
+    assert_eq!(s.text("doc"), old);
+    s.cmd(&["pull", "doc", "s", "--apply=bindings/missing"])
+        .code(2);
+    assert_eq!(s.text("doc"), old);
+    let j = s.cmd(&["pull", "doc", "-F", "json"]).code(4).json();
+    assert_eq!(j["sources"][1]["skipped"], "unsupported-kind");
+    assert!(s.doc()["bindings"]["b"].is_object());
+}
+#[test]
+fn cancelled_sdk_checks_and_pulls_leave_the_original_document() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"cancel":true}}}}).to_string();
+    s.put("doc", &doc);
+    for args in [
+        vec![
+            "add",
+            "doc",
+            "new",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{"cancel":true}"#,
+        ],
+        vec!["pull", "doc", "s"],
+        vec!["pull", "doc", "--check"],
+    ] {
+        let reply = s.cmd(&args).code(130);
+        assert!(reply.stdout.is_empty());
+        assert_eq!(reply.stderr, "error: cancelled\n");
+        assert_eq!(s.text("doc"), doc);
+    }
+}
+#[test]
+fn proposed_invalid_schema_and_invalid_provider_result_are_atomic() {
+    let s = Session::new();
+    s.put_result(json!({"exhaustive":true,"added":[],"existing":[{"binding":"b","change":"dangerous","status":"stale","proposal":{"input":{"type":"nonsense"}}}]}),json!({}));
+    let original = s.text("doc");
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(3);
+    assert!(r.stderr.contains("OBI-"));
+    assert_eq!(s.text("doc"), original);
+    s.put_result(json!({"exhaustive":true,"added":[]}), json!({}));
+    let original = s.text("doc");
+    s.cmd(&["pull", "doc", "s"]).code(3);
+    assert_eq!(s.text("doc"), original);
+}
+
+#[test]
+fn fixtures_expose_only_the_registered_sdk_roles() {
+    let r = kinds::registry();
+    let p = r.get("example.mcp@1").unwrap();
+    assert_eq!(p.origin(), "d_91c2");
+    assert!(p.invoker().is_some());
+    assert!(p.puller().is_none());
+    assert!(r.get("empty@1").unwrap().invoker().is_none());
+}
+
+#[cfg(unix)]
+fn terminal(s: &Session, mode: &str) {
+    let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/terminal.py");
+    let output = Command::new("python3")
+        .arg(py)
+        .arg(std::env::current_exe().unwrap())
+        .arg(mode)
+        .env("OB_CONFIG_DIR", s.path("config"))
+        .current_dir(s.dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+#[cfg(unix)]
+#[test]
+fn terminal_add_chooses_kind_and_fills_schema() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "choose");
+    assert_eq!(
+        s.doc()["sources"]["api"]["description"],
+        "Task Manager API 1.4.0"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn add_keeps_a_concurrent_edit_made_during_confirmation() {
+    let s = Session::new();
+    let initial = json!({"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"test@1","description":"old"}}});
+    let mut changed = initial.clone();
+    changed["sources"]["api"]["description"] = json!("new");
+    s.put("doc", &initial.to_string());
+    s.put("concurrent", &changed.to_string());
+    terminal(&s, "race");
+    assert_eq!(s.doc(), changed);
+}
+#[cfg(unix)]
+#[test]
+fn terminal_context_keeps_exact_scope_and_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "context");
+    let dir = s.path("config/contexts");
+    let record = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(
+        fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    s.cmd(&["pull", "doc", "p", "--check"]).code(0);
+    s.put("wrong", r#"{"token":"wrong"}"#);
+    s.cmd(&["pull", "doc", "p", "--check", "--context", "@wrong"])
+        .code(3);
+    s.cmd(&[
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "null",
+        "--replace",
+        "--description",
+        "edited",
+    ])
+    .code(0);
+    s.cmd(&[
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "{}",
+        "--replace",
+    ])
+    .code(3);
+    s.cmd(&["rename", "doc", "p", "new", "--dry-run"]).code(0);
+    assert!(record.exists());
+    let j = s
+        .cmd(&["rename", "doc", "p", "new", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["contextRemoved"], true);
+    assert!(!record.exists());
+    assert!(!s.text("doc").contains("test-secret"));
+    s.cmd(&["pull", "doc", "new", "--check"]).code(3);
+}
+#[cfg(unix)]
+#[test]
+fn a_context_cleanup_failure_keeps_the_document() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "context");
+    let before = s.text("doc");
+    let file = fs::read_dir(s.path("config/contexts"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let r = s.cmd(&["remove", "doc", "p"]).code(3);
+    assert!(r.stdout.is_empty());
+    assert_eq!(s.text("doc"), before);
+}
+
+#[test]
+fn version_one_schemas_validate_each_report() {
+    use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let names = [
+        "source-edit",
+        "source-list",
+        "source-add",
+        "source-pull",
+        "source-rename",
+        "source-remove",
+    ];
+    let uri = |name: &str| format!("https://example.invalid/reports/v1/{name}.json");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/v1");
+    let resources = ExternalSchemas::new(names.iter().map(|name| ExternalSchema {
+        uri: uri(name),
+        document: JsonValue::parse(fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap(),
+    }))
+    .unwrap();
+    for (name, args) in [
+        ("source-list", vec!["list", "doc"]),
+        (
+            "source-add",
+            vec!["add", "doc", "s", "--kind", "test@1", "--data", "null"],
+        ),
+        ("source-pull", vec!["pull", "doc", "s"]),
+        ("source-pull", vec!["pull", "doc", "s", "--check"]),
+        ("source-rename", vec!["rename", "doc", "s", "new"]),
+        ("source-remove", vec!["remove", "doc", "new"]),
+    ] {
+        let mut args = args;
+        args.extend(["-F", "json"]);
+        let reply = s.cmd(&args).code(0);
+        let schema = resources
+            .prepare(
+                &uri(name),
+                &openbindings_json_schema_evaluator::DefaultEvaluator::new(),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                schema.evaluate(&JsonValue::parse(reply.stdout).unwrap()),
+                ValueOutcome::Satisfies
+            ),
+            "{name}"
+        );
+    }
+}
+#[test]
+fn a_later_binding_keeps_a_breaking_proposal_for_explicit_selection() {
+    let s = Session::new();
+    let a = json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"breaking","proposal":{"input":false}}]}}}});
+    let z = json!({"kind":"test@1","data":{"result":{"additions":{"bindings":{"later":{"source":"z","operation":"op"}}},"report":{"added":[{"binding":"later","operation":"op","reused":true}],"exhaustive":true}}}});
+    s.put("doc",&json!({"openbindings":"0.2.0","operations":{"op":{"input":true}},"bindings":{"b":{"source":"a","operation":"op"}},"sources":{"a":a,"z":z}}).to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["affected"][0]["bindings"], json!(["later"]));
+    assert_eq!(s.doc()["operations"]["op"]["input"], true);
+}
+#[test]
+fn example_regression_warns_and_invalid_result_never_claims_success() {
+    let s = Session::new();
+    s.put_result(json!({"added":[],"existing":[{"binding":"b","status":"stale","proposal":{"input":false},"change":"breaking"}],"exhaustive":true}),json!({}));
+    let mut d = s.doc();
+    d["operations"]["op"] = json!({"input":true,"examples":{"one":{"input":1}}});
+    s.put("doc", &d.to_string());
+    assert!(
+        s.cmd(&["pull", "doc", "s", "--apply"])
+            .code(0)
+            .stderr
+            .contains("warning: op example one input")
+    );
+    d["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"]["input"] =
+        json!({"type":"impossible"});
+    s.put("doc", &d.to_string());
+    let r = s.cmd(&["pull", "doc", "--apply"]).code(3);
+    assert!(!r.stderr.contains("  applied"));
+    assert_eq!(s.doc(), d);
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback TCP listener"]
+fn document_urls_and_discovery_use_distinct_statuses() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    let s = Session::new();
+    for (path, wire_path, status, expected) in [
+        ("", "/.well-known/openbindings", 200, 0),
+        ("/given", "/given", 200, 0),
+        ("", "/.well-known/openbindings", 404, 1),
+        ("/given", "/given", 404, 2),
+        ("/given", "/given", 403, 2),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}{path}", listener.local_addr().unwrap());
+        let responder = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert_eq!(request.split_whitespace().nth(1), Some(wire_path));
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+            }
+            write!(socket,"HTTP/1.1 {status} test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{EMPTY}",EMPTY.len()).unwrap();
+        });
+        let r = s.cmd(&["list", &url, "-F", "json"]).code(expected);
+        responder.join().unwrap();
+        if expected == 0 {
+            assert_eq!(r.json()["sources"], json!([]));
+        }
+    }
+}

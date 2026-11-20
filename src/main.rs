@@ -3,7 +3,9 @@ mod commands;
 mod exit;
 mod findings;
 mod json;
+mod kinds;
 mod obi;
+mod sources;
 mod syntax;
 mod text;
 mod validate;
@@ -125,7 +127,14 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Ok(args) = std::env::args_os()
+        .skip(1)
+        .map(|s| s.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        writeln!(io::stderr(), "ob: arguments must be UTF-8")?;
+        return Ok(2);
+    };
     if let Some((path, hint)) = removed_command(&args) {
         writeln!(
             io::stderr(),
@@ -200,6 +209,9 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if sources::handles(id) {
+        return sources::run(id, leaf);
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -251,5 +263,8 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
+    if path == "ob source" || path.starts_with("ob source ") {
+        return Some(text.to_owned());
+    }
     Some(format!("{}\n\n{text}", commands::notice(&path)))
 }

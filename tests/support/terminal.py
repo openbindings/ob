@@ -1,0 +1,62 @@
+"""Drive the source test provider through an actual terminal, including echo control."""
+import errno
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import sys
+import time
+
+binary, mode = sys.argv[1:]
+if mode == "choose":
+    args = ["add", "doc", "api"]
+    answers = [("Choose a kind:", "1"), ("Choose a form:", "1"), ("artifact (JSON):", "{}")]
+elif mode == "race":
+    args = ["add", "doc", "api", "--kind", "test@1", "--data", "null"]
+    answers = [("Replace source api? [y/N]", "y")]
+else:
+    args = ["add", "doc", "p", "--kind", "private@1", "--data", "null"]
+    answers = [("token:", "test-secret"), ("Store this context for the checked source? [y/N]", "y")]
+
+master, slave = pty.openpty()
+env = dict(os.environ, OB_SOURCE_FIXTURE_ARGS=json.dumps(["ob", "source"] + args))
+proc = subprocess.Popen([binary, "--exact", "fixture_cli", "--nocapture", "--quiet"],
+                        stdin=slave, stdout=slave, stderr=slave, env=env)
+os.close(slave)
+seen = b""
+start = 0
+deadline = time.monotonic() + 10
+try:
+    while time.monotonic() < deadline:
+        if not select.select([master], [], [], 0.15)[0]:
+            if proc.poll() is not None:
+                break
+            continue
+        try:
+            part = os.read(master, 8192)
+        except OSError as err:
+            if err.errno == errno.EIO:
+                break
+            raise
+        if not part:
+            break
+        seen += part
+        if answers and answers[0][0].encode() in seen[start:]:
+            _, answer = answers.pop(0)
+            if mode == "race":
+                Path("doc").write_bytes(Path("concurrent").read_bytes())
+            os.write(master, answer.encode() + b"\n")
+            start = len(seen)
+    if answers or proc.wait(timeout=2) != (3 if mode == "race" else 0):
+        raise AssertionError("source command did not complete the expected terminal dialogue")
+    if mode == "race" and b"the document changed while the command was running" not in seen:
+        raise AssertionError("source command did not report the concurrent edit")
+    if b"test-secret" in seen:
+        raise AssertionError("context was echoed in terminal output")
+finally:
+    os.close(master)
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()

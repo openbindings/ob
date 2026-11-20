@@ -163,19 +163,19 @@ fn explicit_false_repetition_and_opaque_values_are_preserved() {
             .collect::<Vec<_>>(),
         ["b2", "b1"]
     );
-    // --force alone and --force=<entry> are distinct values of one option.
-    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "--force=a.b", "--force=Task"]);
+    // --apply alone and --apply=<entry> are distinct values of one option.
+    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "--apply=a.b", "--apply=Task"]);
     assert_eq!(
-        m.get_many::<String>("force")
+        m.get_many::<String>("apply")
             .unwrap()
             .map(String::as_str)
             .collect::<Vec<_>>(),
         ["a.b", "Task"]
     );
     syntax::validate(id, &m, &command).unwrap();
-    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "httpApi", "--force"]);
+    let (id, m, command) = parsed(&["ob", "source", "pull", "x", "httpApi", "--apply"]);
     assert_eq!(
-        m.get_many::<String>("force")
+        m.get_many::<String>("apply")
             .unwrap()
             .map(String::as_str)
             .collect::<Vec<_>>(),
@@ -286,9 +286,9 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
         vec!["ob", "merge", "-", "y", "-F", "json"],
         vec!["ob", "fmt", "x", "y", "--canonical"],
         vec!["ob", "fmt", "x", "--canonical", "--check"],
-        vec!["ob", "source", "pull", "x", "--check", "--force"],
+        vec!["ob", "source", "pull", "x", "--check", "--apply"],
         vec!["ob", "source", "pull", "x", "--check", "--dry-run"],
-        vec!["ob", "source", "pull", "x", "--force", "--force=entry"],
+        vec!["ob", "source", "pull", "x", "--apply", "--apply=entry"],
         vec!["ob", "source", "rename", "-", "a", "b", "-F", "json"],
         vec!["ob", "invoke", "x", "op", "--frames", "--preflight"],
         vec![
