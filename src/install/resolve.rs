@@ -230,7 +230,7 @@ impl Candidate {
         let support = match self.supported {
             Some(true) => "yes",
             Some(false) => "no",
-            None => "could not be asked (delegate-unavailable)",
+            None => "could not be asked",
         };
         vec![
             self.label(false),
@@ -334,6 +334,9 @@ fn text_report(
     let mut text = format!("{job} {}: ", visible(kind));
     if let Some((candidate, reason)) = winner {
         text.push_str(&format!("{}\nreason: {reason}\n", candidate.label(true)));
+    } else if candidates.iter().any(|c| c.supported.is_none()) {
+        // A delegate that could not be asked might support it.
+        text.push_str("nothing that could be asked supports the kind\n");
     } else {
         text.push_str("nothing supports the kind\n");
     }

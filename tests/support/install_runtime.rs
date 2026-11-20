@@ -1028,3 +1028,40 @@ fn registration_warns_when_no_descriptor_call_can_be_made() {
             }
         });
 }
+
+#[test]
+fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
+    let unbound = store::Registration {
+        id: "d_0001".into(),
+        settings: store::Settings {
+            jobs: ["invoke".to_owned()].into(),
+            ..Default::default()
+        },
+        document: openbindings::validate_document(include_bytes!(
+            "../../src/install/contracts/invoke.json"
+        ))
+        .unwrap()
+        .conformant()
+        .unwrap(),
+    };
+    let resolve = |rows| {
+        let answer = runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(resolve::resolve(
+                install_fake::registry(Local::default()),
+                rows,
+                "invoke",
+                "example.x@1",
+                false,
+            ));
+        output(answer).0
+    };
+    assert_eq!(
+        resolve(vec![unbound.clone()]),
+        "invoke example.x@1: nothing that could be asked supports the kind\n\n\
+         CANDIDATE                                       PREFERENCE    SUPPORTS THE KIND\n\
+         built in                                        0 (fixed)     no\n\
+         d_0001 (Binding Invoker with Kind Descriptor)   0 (not set)   could not be asked\n"
+    );
+    assert!(resolve(Vec::new()).starts_with("invoke example.x@1: nothing supports the kind\n"));
+}
