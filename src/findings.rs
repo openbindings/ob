@@ -32,7 +32,12 @@ pub(crate) struct Shown<'a> {
     pub(crate) finding: &'a Finding,
     pub(crate) place: Option<Place>,
     pub(crate) message: String,
-    pub(crate) hint: Option<String>,
+    pub(crate) hint: Option<AliasHint>,
+}
+
+pub(crate) struct AliasHint {
+    pub(crate) operation: String,
+    pub(crate) message: String,
 }
 
 impl Shown<'_> {
@@ -114,7 +119,7 @@ fn message(finding: &Finding, document: &Document) -> Option<String> {
 
 /// For a binding or dependency that names its operation by an alias, the key
 /// that alias identifies (spine, R3 and choice 31).
-fn alias_hint(finding: &Finding, document: &Document) -> Option<String> {
+fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
     let parts = match (finding.rule, finding.code) {
         ("OBI-06", "unknown-operation") => "bindings",
         ("OBI-08", "unknown-operation") => "dependencies",
@@ -138,11 +143,14 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<String> {
     if keys.next().is_some() {
         return None;
     }
-    Some(format!(
-        "{} is an alias of {}; {parts} name operations by key",
-        text::visible(alias),
-        text::visible(key)
-    ))
+    Some(AliasHint {
+        operation: key.to_owned(),
+        message: format!(
+            "{} is an alias of {}; {parts} name operations by key",
+            text::visible(alias),
+            text::visible(key)
+        ),
+    })
 }
 
 /// A pointer's decoded segments, or `None` through an unpaired surrogate.

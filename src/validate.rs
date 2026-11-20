@@ -136,7 +136,7 @@ fn check_document(
     for finding in &shown {
         output.line(&finding.line(&loaded.name))?;
         if let Some(hint) = &finding.hint {
-            output.note("hint", hint)?;
+            output.note("hint", &hint.message)?;
         }
     }
     output.line(&result(&loaded.name, report))?;
@@ -297,6 +297,9 @@ fn document_entry(
             members.push(("location", location(place)));
         }
         members.push(("message", Json::string(&shown.message)));
+        if let Some(hint) = &shown.hint {
+            members.push(("operation", Json::string(&hint.operation)));
+        }
         Json::Object(members)
     });
     vec![

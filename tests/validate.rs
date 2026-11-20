@@ -1510,3 +1510,23 @@ fn undefined_values_show_the_known_schema_position() {
             .contains("/operations/op/input/pattern")
     );
 }
+
+#[test]
+fn json_alias_findings_include_the_canonical_operation_key() {
+    let dir = Dir::new();
+    dir.write("aliases", edited_in_j14("acme.tasks.listTasks"));
+    let run = dir.run(&["validate", "aliases", "draft.obi.json", "-F", "json"]);
+    assert_eq!(run.code, 1);
+    let report = run.json();
+    let findings = |index: usize| report["documents"][index]["findings"].as_array().unwrap();
+    let alias = findings(0)
+        .iter()
+        .find(|row| row["rule"] == "OBI-06")
+        .unwrap();
+    let typo = findings(1)
+        .iter()
+        .find(|row| row["rule"] == "OBI-06")
+        .unwrap();
+    assert_eq!(alias["operation"], "listTasks");
+    assert!(typo.get("operation").is_none());
+}
