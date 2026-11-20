@@ -1340,3 +1340,20 @@ fn fetch_names_a_redirect_target_without_its_query() {
     );
     assert!(!d.path("copy.json").exists());
 }
+#[test]
+fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
+    let d = Dir::new();
+    // The binding's preflight predicts a challenge its live call never makes.
+    d.echo("advisory-challenge", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--input", "1"], "")
+        .exact(0, "1\n", "");
+    d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "2")
+        .exact(
+            0,
+            "{\"kind\":\"output\",\"value\":2}\n{\"kind\":\"complete\"}\n",
+            "",
+        );
+    let preflight = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+    assert_eq!(preflight.code, 3);
+    assert!(preflight.out.contains(CHALLENGE.trim_end()));
+}

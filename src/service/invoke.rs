@@ -204,7 +204,13 @@ async fn execute(
         call.confirm(control).await?;
     }
     let mut context = call.context().await?;
-    if let Some(status) = call.preflight(&invoker, control, &mut context).await? {
+    // Preflight is advisory: the live call's challenge decides. Ask it first
+    // only for --preflight, or at a terminal before reading streamed input,
+    // so what it predicts is acquired before the stream is consumed.
+    let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
+    if (opts.preflight || streamed && prompt::interactive())
+        && let Some(status) = call.preflight(&invoker, control, &mut context).await?
+    {
         return Ok(status);
     }
     loop {
@@ -467,9 +473,6 @@ impl Call<'_> {
                     return Ok(Some(3));
                 }
                 return Ok(Some(0));
-            }
-            if let Some(ch) = challenge {
-                return Err(self.missing(&ch, context.is_some()));
             }
             return Ok(None);
         }

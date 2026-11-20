@@ -83,7 +83,9 @@ impl BindingInvoker for Fixture {
             "preflight-error" => Err(InvocationError::execution_failed()),
             "preflight-cancelled" => Err(InvocationError::cancelled()),
             "preflight-refused" => Err(InvocationError::refused()),
-            _ if self.0 == "example.openapi@1" || mode == "challenge" => {
+            _ if self.0 == "example.openapi@1"
+                || matches!(mode.as_str(), "challenge" | "advisory-challenge") =>
+            {
                 Ok(needs(&r).then(challenge))
             }
             _ => Ok(None),
