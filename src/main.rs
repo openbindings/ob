@@ -1,5 +1,6 @@
 mod command_id;
 mod commands;
+mod documents;
 mod exit;
 mod findings;
 mod json;
@@ -125,7 +126,10 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
     if let Some((path, hint)) = removed_command(&args) {
         writeln!(
             io::stderr(),
@@ -192,6 +196,10 @@ fn run() -> io::Result<u8> {
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
+        if id == CommandId::Fmt {
+            writeln!(io::stderr(), "error: {message}")?;
+            return Ok(2);
+        }
         writeln!(
             io::stderr(),
             "ob: {message}\nRun '{path} --help' for the intended syntax."
@@ -200,6 +208,12 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if matches!(
+        id,
+        CommandId::Init | CommandId::Show | CommandId::Fmt | CommandId::Patch
+    ) {
+        return documents::run(id, leaf);
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -251,5 +265,5 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
-    Some(format!("{}\n\n{text}", commands::notice(&path)))
+    Some(commands::with_notice(&path, text))
 }

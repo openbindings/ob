@@ -1,0 +1,75 @@
+use super::*;
+use crate::json::quoted;
+use std::fs::File;
+
+pub(super) fn run(m: &ArgMatches) -> Result<Status> {
+    let path = arg(m, "obi");
+    local(path)?;
+    let patch_path = arg(m, "patch");
+    let patch = read_patch(patch_path)?;
+    let dry = m.get_flag("dry-run");
+    let (before, _lock) = storage::read(path, !dry)?;
+    let original = before
+        .validation
+        .document()
+        .ok_or_else(|| unreadable_document(&before, path))?;
+    let changes = edit::apply(original, &patch)?;
+    let changed = original.as_bytes() != changes.doc.as_bytes()
+        && original.value().semantic_eq(changes.doc.value()) != Some(true);
+    let doc = if changed { &changes.doc } else { original };
+    if changed {
+        let validation = doc.validate().map_err(|r| Error::refused(format!(
+            "the patch would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written (ERR_UNSUPPORTED_VERSION)\nhint: ob help documents says which versions this ob reads",
+            text::visible(r.declared())
+        )))?;
+        let after = Loaded {
+            name: before.name.clone(),
+            text: doc.as_bytes().into(),
+            validation,
+        };
+        guard::check(&before, &after)?;
+    }
+    let json = arg(m, "format") == "json";
+    if !dry && (changed || path == "-") {
+        storage::write(path, doc.as_bytes(), true)?;
+    }
+    if json {
+        let change = if changed { "changed" } else { "no-change" };
+        writeln!(
+            io::stdout().lock(),
+            "{{\n  \"formatVersion\": 1,\n  \"document\": {},\n  \"change\": \"{change}\",\n  \"applied\": {},\n  \"patch\": {}\n}}",
+            quoted(&before.name),
+            !dry,
+            patch.text()
+        )?;
+    } else if dry && changed {
+        storage::diff(
+            &before.name,
+            std::str::from_utf8(original.as_bytes()).expect("admitted document"),
+            std::str::from_utf8(doc.as_bytes()).expect("admitted document"),
+        )?;
+    }
+    if !changed {
+        writeln!(io::stderr().lock(), "no change")?;
+    } else if !dry {
+        writeln!(io::stderr().lock(), "{}", changes.summary())?;
+    }
+    Ok(Status::Done)
+}
+
+fn read_patch(patch_path: &str) -> Result<JsonValue> {
+    let bytes = if patch_path == "-" {
+        obi::admitted(io::stdin().lock())
+    } else {
+        File::open(patch_path).and_then(obi::admitted)
+    }
+    .map_err(|e| {
+        Error::usage(format!(
+            "cannot read patch {}: {}",
+            obi::name(patch_path),
+            obi::reason(&e)
+        ))
+    })?;
+    JsonValue::parse_owned_with_limits(bytes, openbindings::JsonLimits::default())
+        .map_err(|e| Error::usage(format!("cannot read patch {}: {e}", obi::name(patch_path))))
+}

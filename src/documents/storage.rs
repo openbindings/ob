@@ -1,0 +1,161 @@
+use super::{Error, Result};
+use crate::obi;
+use same_file::Handle;
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+use tempfile::Builder;
+
+/// Serialize ob writers of one document. A waiter may have opened the old
+/// inode before its predecessor renamed the file; retry on the new inode.
+fn lock_current(path: &str) -> io::Result<Handle> {
+    loop {
+        if !fs::metadata(path)?.is_file() {
+            return Err(io::Error::other("expected a regular file"));
+        }
+        let file = fs::File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("expected a regular file"));
+        }
+        file.lock()?;
+        let locked = Handle::from_file(file)?;
+        if locked == Handle::from_path(path)? {
+            return Ok(locked);
+        }
+    }
+}
+
+pub(super) fn read(path: &str, writing: bool) -> Result<(obi::Loaded, Option<Handle>)> {
+    if path == "-" || !writing {
+        return Ok((obi::Reader::default().read(path)?, None));
+    }
+    let failure = |e: io::Error| Error::usage(format!("cannot read {path}: {}", obi::reason(&e)));
+    let lock = lock_current(path).map_err(failure)?;
+    let bytes = obi::admitted(lock.as_file()).map_err(failure)?;
+    let loaded = obi::Versioned::from_bytes(bytes).loaded(path)?;
+    Ok((loaded, Some(lock)))
+}
+
+pub(super) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
+    if path == "-" {
+        return write(path, bytes, false);
+    }
+    if !force {
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(exists(path));
+        }
+        return write(path, bytes, false);
+    }
+    loop {
+        match lock_current(path) {
+            Ok(_lock) => return write(path, bytes, true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(Error::usage(format!(
+                    "cannot write {path}: {}",
+                    obi::reason(&e)
+                )));
+            }
+        }
+        match write(path, bytes, false) {
+            // Another creator just won. Lock and replace the published file.
+            Err(Error::Command(crate::exit::Status::Refused, _)) => {
+                // A dangling symlink also occupies an entry with no openable file.
+                if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+                    return write(path, bytes, true);
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+fn exists(path: &str) -> Error {
+    Error::refused(format!("{path} already exists; give --force to replace it"))
+}
+
+/// Finish a complete sibling file before publishing the new directory entry.
+/// persist_noclobber checks existence at publication, including racing creators.
+pub(super) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
+    if path == "-" {
+        io::stdout().lock().write_all(bytes)?;
+        return Ok(());
+    }
+    let dest = Path::new(path);
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let failure = |e: io::Error| Error::usage(format!("cannot write {path}: {}", obi::reason(&e)));
+    let mut builder = Builder::new();
+    builder.prefix(".ob-");
+    #[cfg(unix)]
+    if !replace {
+        use std::os::unix::fs::PermissionsExt;
+        // Like File::create, leave a new document subject to the caller's umask.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temp = builder.tempfile_in(parent).map_err(failure)?;
+    temp.write_all(bytes).map_err(failure)?;
+    if replace && let Ok(meta) = fs::metadata(dest) {
+        temp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(failure)?;
+    }
+    temp.as_file().sync_all().map_err(failure)?;
+    let result = if replace {
+        temp.persist(dest)
+    } else {
+        temp.persist_noclobber(dest)
+    };
+    match result {
+        Ok(_) => Ok(()),
+        Err(e) if !replace && e.error.kind() == io::ErrorKind::AlreadyExists => Err(exists(path)),
+        Err(e) => Err(failure(e.error)),
+    }
+}
+
+pub(super) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
+    // Millions of empty lines are admissible in 32 MiB of JSON. Switch to
+    // a streamed replacement hunk before the diff's per-line indexes grow
+    // much larger than the document itself.
+    const INDEXED_LINES: usize = 250_000;
+    let old = before.split_inclusive('\n').count();
+    let new = after.split_inclusive('\n').count();
+    if old + new > INDEXED_LINES {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        writeln!(
+            out,
+            "--- {name}\n+++ {name}\n@@ -{} +{} @@",
+            diff_range(old),
+            diff_range(new)
+        )?;
+        for (sign, body) in [('-', before), ('+', after)] {
+            for line in body.split_inclusive('\n') {
+                write!(out, "{sign}{line}")?;
+            }
+            if !body.is_empty() && !body.ends_with('\n') {
+                writeln!(out, "\n\\ No newline at end of file")?;
+            }
+        }
+        out.flush()?;
+        return Ok(());
+    }
+    let diff = similar::TextDiff::from_lines(before, after);
+    write!(
+        io::stdout().lock(),
+        "{}",
+        diff.unified_diff().header(name, name)
+    )?;
+    Ok(())
+}
+
+fn diff_range(n: usize) -> String {
+    match n {
+        0 => "0,0".into(),
+        1 => "1".into(),
+        _ => format!("1,{n}"),
+    }
+}

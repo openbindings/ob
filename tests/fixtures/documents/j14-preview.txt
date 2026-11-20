@@ -1,0 +1,11 @@
+--- tasks.obi.json
++++ tasks.obi.json
+@@ -1,7 +1,7 @@
+ {
+   "openbindings": "0.2.0",
+   "name": "Task Manager",
+-  "version": "1.4.0",
++  "version": "1.5.0",
+   "description": "Create, list and complete tasks.",
+   "operations": {
+     "createTask": {

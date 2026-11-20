@@ -70,7 +70,7 @@ fn help_and_version_work_without_a_document() {
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()
-            .contains("only ob validate is implemented")
+            .contains(env!("CARGO_PKG_VERSION"))
     );
     let output = ob().args(["help", "primer"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -106,7 +106,7 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 1] = ["ob validate"];
+const IMPLEMENTED: [&str; 5] = ["ob init", "ob show", "ob validate", "ob fmt", "ob patch"];
 
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
@@ -114,15 +114,18 @@ fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
         serde_json::from_str(include_str!("fixtures/command-examples.json")).unwrap();
     let mut reached = BTreeSet::new();
     for example in examples.as_array().unwrap() {
-        if IMPLEMENTED.contains(&example["source_path"].as_str().unwrap()) {
-            continue;
-        }
         let args: Vec<_> = example["args"]
             .as_array()
             .unwrap()
             .iter()
             .map(|s| s.as_str().unwrap())
             .collect();
+        if IMPLEMENTED
+            .iter()
+            .any(|path| args.starts_with(&path.split_whitespace().skip(1).collect::<Vec<_>>()))
+        {
+            continue;
+        }
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
         let error = placeholder(&output);
@@ -205,7 +208,6 @@ fn argument_errors_are_distinct_and_do_not_echo_supplied_secrets() {
 #[test]
 fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
     for args in [
-        vec!["init", "-", "--description", "-"],
         vec![
             "source",
             "add",
@@ -236,7 +238,6 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
 #[test]
 fn placeholders_do_not_wait_for_stdin_or_launch_a_service() {
     for args in [
-        vec!["show", "-"],
         vec!["invoke", "absent.obi", "operation", "--input", "-"],
         vec!["context", "set", "absent.obi", "s", "-"],
         vec![
@@ -306,9 +307,6 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/interface", listener.local_addr().unwrap());
     for args in [
-        vec!["init", "existing", "--force"],
-        vec!["init", "new-document"],
-        vec!["show", "existing"],
         vec![
             "source",
             "add",

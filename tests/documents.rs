@@ -1,0 +1,988 @@
+//! The document commands at the CLI boundary. Golden text is from the draft's
+//! sessions. The two stale constants in the transcript are documented in REPORT.md.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Output, Stdio},
+};
+use tempfile::TempDir;
+
+const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
+const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
+const DRAFT: &str = include_str!("fixtures/validate/draft.obi.json");
+const PACKED: &str = include_str!("fixtures/documents/j19-packed.json");
+const MIN: &str = "{\"openbindings\":\"0.2.0\",\"operations\":{}}";
+const BUMP: &str = r#"[{"op":"test","path":"/version","value":"1.4.0"},{"op":"replace","path":"/version","value":"1.5.0"}]"#;
+struct Dir(TempDir);
+impl Dir {
+    fn new() -> Self {
+        let dir = Self(tempfile::tempdir().unwrap());
+        dir.put("tasks.obi.json", TASKS);
+        dir
+    }
+    fn put(&self, name: &str, data: impl AsRef<[u8]>) {
+        fs::write(self.0.path().join(name), data).unwrap();
+    }
+    fn get(&self, name: &str) -> String {
+        fs::read_to_string(self.0.path().join(name)).unwrap()
+    }
+    fn run(&self, args: &[&str], stdin: impl AsRef<[u8]>) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .current_dir(self.0.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_ref())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+}
+trait Check {
+    fn expect(self, code: i32, stdout: &str, stderr: &str);
+    fn code(&self, code: i32);
+    fn out(&self) -> &str;
+    fn err(&self) -> &str;
+}
+impl Check for Output {
+    fn expect(self, code: i32, stdout: &str, stderr: &str) {
+        self.code(code);
+        assert_eq!(self.out(), stdout);
+        assert_eq!(self.err(), stderr);
+    }
+    fn code(&self, code: i32) {
+        assert_eq!(self.status.code(), Some(code), "{self:?}");
+    }
+    fn out(&self) -> &str {
+        std::str::from_utf8(&self.stdout).unwrap()
+    }
+    fn err(&self) -> &str {
+        std::str::from_utf8(&self.stderr).unwrap()
+    }
+}
+
+#[test]
+fn j1_j2_show_the_published_copy_and_both_sample_overviews() {
+    let d = Dir::new();
+    d.put(
+        "partners.obi.json",
+        r#"{"openbindings":"0.2.0","name":"Partner Orders","version":"3.1.0","operations":{}}"#,
+    );
+    let r = d.run(&["show", "partners.obi.json"], "");
+    r.code(0);
+    assert_eq!(
+        r.out().lines().next(),
+        Some("Partner Orders, version 3.1.0, declares OpenBindings 0.2.0")
+    );
+    d.run(&["show", "tasks.obi.json"], "").expect(
+        0,
+        include_str!("fixtures/documents/j2-tasks.txt"),
+        "",
+    );
+    d.put("acme-tasks.obi.json", ACME);
+    d.run(&["show", "acme-tasks.obi.json"], "").expect(
+        0,
+        include_str!("fixtures/documents/j2-acme.txt"),
+        "",
+    );
+    d.run(&["show", "-", "-F", "json"], TASKS)
+        .expect(0, TASKS, "");
+}
+
+#[test]
+fn j5_show_reads_drafts_marks_bad_shapes_and_keeps_raw_bytes() {
+    let d = Dir::new();
+    d.put("draft.obi.json", DRAFT);
+    let (warning, out) = include_str!("fixtures/documents/j5-draft.txt")
+        .split_once('\n')
+        .unwrap();
+    d.run(&["show", "draft.obi.json"], "")
+        .expect(0, out, &format!("{warning}\n"));
+    d.run(&["show", "draft.obi.json", "-F", "json"], "")
+        .expect(0, DRAFT, &format!("{warning}\n"));
+    let other = r#"{"openbindings":"0.2.0","operations":{"one":{"aliases":[17]}},"sources":[]}"#;
+    let r = d.run(&["show", "-"], other);
+    r.code(0);
+    assert!(
+        r.out().contains("unreadable: <stdin>:1:")
+            && r.out().contains("(at /operations/one/aliases/0)")
+            && r.out().contains("(at /sources)")
+    );
+    assert_eq!(r.err().lines().count(), 1);
+}
+
+#[test]
+fn show_uses_sdk_reference_targets_and_both_operation_roles() {
+    let d = Dir::new();
+    let data = r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"$ref":"https://e.test/T"},"output":{"$ref":"#/schemas/T/$defs/s"}}},"sources":{"s":{"kind":"k","data":{"$ref":"#/schemas/T"}}},"bindings":{"b":{"operation":"a","source":"s"}},"dependencies":{"d":{"operation":"a"}},"schemas":{"T":{"$id":"https://e.test/T","$defs":{"s":true}}}}"##;
+    let result = d.run(&["show", "-"], data);
+    result.code(0);
+    assert!(result.out().contains("realized through b; consumed by d"));
+    assert!(result.out().contains("T   2 references"), "{result:?}");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn show_keeps_a_descriptions_paragraphs_and_escapes_other_controls() {
+    let d = Dir::new();
+    let data = r#"{"openbindings":"0.2.0","name":"N\u001b[31m","description":"One.\r\n\nTwo\u0007.","operations":{}}"#;
+    d.run(&["show", "-"], data).expect(
+        0,
+        "N\\u001b[31m, declares OpenBindings 0.2.0\nOne.\n\nTwo\\u0007.\n\nOperations\n  (none)\n",
+        "",
+    );
+    let data = r#"{"openbindings":"0.2.0","description":7,"operations":{}}"#;
+    let result = d.run(&["show", "-"], data);
+    result.code(0);
+    assert!(
+        result.out().contains("\nunreadable: <stdin>:1:"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn show_requires_a_readable_object_but_preserves_foreign_versions_even_with_duplicates() {
+    let d = Dir::new();
+    for input in [
+        b"[".as_slice(),
+        b"null",
+        b"[]",
+        b"\xff",
+        b"\xef\xbb\xbf{}",
+        br#"{"oops":"\ud800"}"#,
+        br#"{"f":5,"f":6}"#,
+    ] {
+        for format in ["text", "json"] {
+            let r = d.run(&["show", "-", "-F", format], input);
+            r.code(2);
+            assert!(r.stdout.is_empty());
+            assert!(r.err().contains("hint: ob validate -"));
+            assert!(r.err().contains("OBI-"));
+        }
+    }
+    for version in ["0.3.0", "0.2.0-rc.1"] {
+        let input = format!(" \n{{\"openbindings\":\"{version}\",\"a\":1,\"a\":2}} ");
+        d.run(&["show", "-", "-F", "json"], &input)
+            .expect(0, &input, "");
+        let r = d.run(&["show", "-"], &input);
+        r.code(3);
+        assert!(r.err().contains("ERR_UNSUPPORTED_VERSION"));
+        assert!(!r.err().contains("OBI-01"));
+        d.run(&["fmt", "-"], &input).code(3);
+    }
+}
+
+#[test]
+fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
+    let d = Dir::new();
+    let billing = "{\n  \"openbindings\": \"0.2.0\",\n  \"name\": \"Billing\",\n  \"version\": \"0.1.0\",\n  \"operations\": {}\n}\n";
+    d.run(
+        &[
+            "init",
+            "billing.obi.json",
+            "--name",
+            "Billing",
+            "--interface-version",
+            "0.1.0",
+        ],
+        "",
+    )
+    .expect(0, "", "wrote billing.obi.json\n");
+    assert_eq!(d.get("billing.obi.json"), billing);
+    d.run(&["validate", "billing.obi.json"], "").expect(
+        0,
+        "billing.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n",
+        "",
+    );
+    d.run(&["init", "billing.obi.json", "--name", "Billing"], "")
+        .expect(
+            3,
+            "",
+            "error: billing.obi.json already exists; give --force to replace it\n",
+        );
+    assert_eq!(d.get("billing.obi.json"), billing);
+    d.run(&["init", "billing.obi.json", "--force"], "")
+        .expect(0, "", "wrote billing.obi.json\n");
+    assert!(!d.get("billing.obi.json").contains("Billing"));
+    d.run(
+        &[
+            "init",
+            "tasks-new.obi.json",
+            "--name",
+            "Task Manager",
+            "--interface-version",
+            "1.4.0",
+        ],
+        "",
+    )
+    .expect(0, "", "wrote tasks-new.obi.json\n");
+    d.run(&["fmt", "--check", "tasks-new.obi.json"], "")
+        .expect(0, "", "");
+    let r = d.run(
+        &[
+            "init",
+            "-",
+            "--description",
+            "-",
+            "--interface-version",
+            "release candidate 1",
+        ],
+        "",
+    );
+    r.code(0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&r.stdout).unwrap(),
+        json!({"openbindings":"0.2.0","description":"-","version":"release candidate 1","operations":{}})
+    );
+    d.run(&["init", "empty", "--interface-version", ""], "")
+        .code(2);
+    assert!(!d.0.path().join("empty").exists());
+    d.run(&["init", "absent/a"], "").code(2);
+}
+
+#[test]
+fn j10_patch_applies_the_five_diff_operations() {
+    let d = Dir::new();
+    fs::create_dir(d.0.path().join("eu")).unwrap();
+    d.put("eu/tasks.obi.json", TASKS);
+    let patch = r#"[{"op":"replace","path":"/version","value":"1.5.0"},{"op":"add","path":"/operations/completeTask/input/properties/doneBy","value":{"type":"string"}},{"op":"replace","path":"/operations/completeTask/input/required","value":["id","doneBy"]},{"op":"add","path":"/operations/archiveTask","value":{}},{"op":"add","path":"/bindings/archiveTask.http","value":{"operation":"archiveTask","source":"httpApi"}}]"#;
+    d.put("changes.json", patch);
+    d.run(&["patch", "eu/tasks.obi.json", "changes.json"], "")
+        .expect(0, "", "applied 5 changes: 3 add, 2 replace\n");
+    d.run(&["validate", "eu/tasks.obi.json", "-q"], "")
+        .expect(0, "", "");
+    let result: Value = serde_json::from_str(&d.get("eu/tasks.obi.json")).unwrap();
+    assert_eq!(result["version"], "1.5.0");
+    assert_eq!(
+        result["bindings"]["archiveTask.http"]["operation"],
+        "archiveTask"
+    );
+}
+
+#[test]
+fn j14_patch_checks_its_precondition_and_warns_only_on_a_new_example_failure() {
+    let d = Dir::new();
+    d.run(&["patch", "tasks.obi.json", "-", "--dry-run"], BUMP)
+        .expect(0, include_str!("fixtures/documents/j14-preview.txt"), "");
+    assert_eq!(d.get("tasks.obi.json"), TASKS);
+    d.run(&["patch", "tasks.obi.json", "-"], BUMP).expect(
+        0,
+        "",
+        "applied 1 change: replace /version (1 test held)\n",
+    );
+    assert_eq!(d.get("tasks.obi.json"), TASKS.replacen("1.4.0", "1.5.0", 1));
+    d.run(&["patch","tasks.obi.json","-"],BUMP).expect(1,"","error: test failed at /version: the document has \"1.5.0\", the patch expects \"1.4.0\"; nothing was written\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","warning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\napplied 1 change: replace /operations/createTask/examples/basic/output\n");
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"add","path":"/x-ok","value":true}]"#,
+    )
+    .expect(0, "", "applied 1 change: add /x-ok\n");
+}
+
+#[test]
+fn j18_add_an_external_reference_without_fetching_it() {
+    let d = Dir::new();
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/schemas/Task/properties/dueDate","value":{"$ref":"https://schemas.example.com/common/date.json"}}]"#)
+        .expect(0,"","applied 1 change: add /schemas/Task/properties/dueDate\n");
+    let r = d.run(
+        &[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "listTasks",
+            "--output",
+            r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#,
+        ],
+        "",
+    );
+    r.code(4);
+    assert!(r.out().contains("resource-unavailable"));
+}
+
+#[test]
+fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
+    let d = Dir::new();
+    d.put("packed.obi.json", PACKED);
+    d.run(&["fmt", "--check", "tasks.obi.json", "packed.obi.json"], "")
+        .expect(1, "packed.obi.json\n", "");
+    let canonical = || {
+        let r = d.run(&["fmt", "--canonical", "packed.obi.json"], "");
+        r.code(0);
+        assert!(r.stderr.is_empty());
+        r.stdout
+    };
+    let original = canonical();
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&original)),
+        "76db7d55936b12dfce7e26c1ecd7c6fd860ba984424bcb2d758ccfd813d1496b"
+    );
+    d.run(&["fmt", "packed.obi.json"], "")
+        .expect(0, "", "formatted packed.obi.json\n");
+    assert_eq!(d.get("packed.obi.json"), TASKS);
+    d.run(&["fmt", "--check", "tasks.obi.json", "packed.obi.json"], "")
+        .expect(0, "", "");
+    assert_eq!(canonical(), original);
+    d.run(&["fmt","--canonical","--check","packed.obi.json"],"").expect(2,"","error: --canonical cannot be used with --check: it writes nothing and prints other bytes\n");
+    d.put(
+        "billing.obi.json",
+        "{\"openbindings\":\"0.2.0\",\"name\":\"Billing\",\"operations\":{}}\n",
+    );
+    d.run(
+        &[
+            "fmt",
+            "--check",
+            "--dry-run",
+            "tasks.obi.json",
+            "billing.obi.json",
+        ],
+        "",
+    )
+    .expect(1, include_str!("fixtures/documents/j19-preview.txt"), "");
+    d.run(&["fmt", "--check", "billing.obi.json", "taks.obi.json"], "")
+        .expect(
+            2,
+            "billing.obi.json\n",
+            "error: taks.obi.json does not exist\n",
+        );
+}
+
+#[test]
+fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
+    let d = Dir::new();
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json:122:3: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
+    assert_eq!(d.get("tasks.obi.json"), TASKS);
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"add","path":"/x-owner","value":"tasks-team"}]"#,
+    )
+    .expect(0, "", "applied 1 change: add /x-owner\n");
+    let r = d.run(&["show", "tasks.obi.json", "-F", "json"], "");
+    r.code(0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&r.stdout).unwrap()["x-owner"],
+        "tasks-team"
+    );
+}
+
+#[test]
+fn jcs_sorts_utf16_recursively_preserves_arrays_and_emits_utf8_without_lf() {
+    let d = Dir::new();
+    // U+1F600 sorts before U+E000 in UTF-16, unlike scalar/UTF-8 ordering.
+    // Backspace and form feed have short escapes; DEL and U+2028 stay literal.
+    let input = r#"{"x-z":{"\ue000":1,"😀":2,"A":3},"operations":{},"x-a":["\u0061","\/","\b\f\n\r\t\u000f\u007f\u2028","e\u0301","é"],"openbindings":"0.2.0"}"#;
+    let expected = "{\"openbindings\":\"0.2.0\",\"operations\":{},\"x-a\":[\"a\",\"/\",\"\\b\\f\\n\\r\\t\\u000f\u{7f}\u{2028}\",\"e\u{301}\",\"é\"],\"x-z\":{\"A\":3,\"😀\":2,\"\u{e000}\":1}}";
+    d.run(&["fmt", "--canonical", "-"], input)
+        .expect(0, expected, "");
+}
+
+#[test]
+fn jcs_renders_ecmascript_numbers_and_requires_exact_decimal_equality() {
+    let d = Dir::new();
+    // Includes RFC 8785 Appendix B's min/max finite values, the exponent
+    // thresholds, signed zero, wide integers and the ties-to-even example.
+    let input = "[-0.0,1.00,1e3,1e-6,1e-7,1e20,1e21,-1.2e21,5e-324,-5e-324,1.7976931348623157e308,9007199254740992,1000000000000000100,333333333.3333333,1424953923781206.2,0.10000]";
+    let expected = "[0,1,1000,0.000001,1e-7,100000000000000000000,1e+21,-1.2e+21,5e-324,-5e-324,1.7976931348623157e+308,9007199254740992,1000000000000000100,333333333.3333333,1424953923781206.2,0.1]";
+    let doc =
+        |numbers: &str| format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-n":{numbers}}}"#);
+    d.run(&["fmt", "--canonical", "-"], doc(input))
+        .expect(0, &doc(expected), "");
+    for bad in [
+        "1000000000000000128",
+        "9007199254740993",
+        "333333333.33333329",
+        "1e400",
+        "1e-400",
+        "-1e-400",
+        r#""\ufdd0""#,
+        r#"{"\udbff\udfff":0}"#,
+        r#""\udc00""#,
+        r#"{"a":1,"\u0061":2}"#,
+    ] {
+        let r = d.run(&["fmt", "--canonical", "-"], doc(bad));
+        r.code(3);
+        assert!(r.stdout.is_empty());
+        assert!(r.err().contains("RFC 8785"));
+    }
+}
+
+#[test]
+fn layout_orders_only_spec_fields_and_preserves_authored_tokens_and_extra_members() {
+    let d = Dir::new();
+    let input = r#"{"x-z":1e3,"schemas":{"Z":{"y":1,"a":2},"A":false},"operations":{"z":{"examples":{"e":{"output":false,"input":null,"description":"e"}},"output":true,"tags":[],"deprecated":false,"description":"d"},"a":{}},"\u006eame":"\u00e9","x-a":-0.00,"sources":{"q":{"description":"d","data":{"y":1.0,"a":1E+4},"kind":"k"}},"bindings":{"b":{"deprecated":false,"preference":1,"source":"q","operation":"z"}},"dependencies":{"dep":{"description":"d","kinds":["k"],"operation":"z"}},"openbindings":"0.2.0"}"#;
+    let r = d.run(&["fmt", "-"], input);
+    r.code(0);
+    let pretty = r.out();
+    for (before, after) in [
+        ("\"openbindings\"", "\"\\u006eame\""),
+        ("\"\\u006eame\"", "\"operations\""),
+        ("\"operations\"", "\"sources\""),
+        ("\"sources\"", "\"bindings\""),
+        ("\"bindings\"", "\"dependencies\""),
+        ("\"dependencies\"", "\"schemas\""),
+        ("\"schemas\"", "\"x-z\""),
+        ("\"x-z\"", "\"x-a\""),
+        ("\"description\": \"d\"", "\"deprecated\""),
+        ("\"tags\"", "\"output\": true"),
+        ("\"output\": true", "\"examples\""),
+        ("\"Z\"", "\"A\""),
+    ] {
+        assert!(
+            pretty.find(before).unwrap() < pretty.find(after).unwrap(),
+            "{pretty}"
+        );
+    }
+    for token in [
+        r#""\u006eame": "\u00e9""#,
+        r#"{ "y": 1.0, "a": 1E+4 }"#,
+        r#""x-a": -0.00"#,
+        r#""x-z": 1e3"#,
+        r#"{ "description": "e", "input": null, "output": false }"#,
+        "\"operation\": \"z\",\n      \"source\": \"q\",\n      \"preference\": 1,\n      \"deprecated\": false",
+        r#"{ "operation": "z", "kinds": ["k"], "description": "d" }"#,
+    ] {
+        assert!(pretty.contains(token), "{token:?}\n{pretty}");
+    }
+    assert!(pretty.ends_with("}\n"));
+    d.run(&["fmt", "-"], pretty).expect(0, pretty, "");
+}
+
+#[test]
+fn layout_uses_actual_line_width_including_the_member_and_trailing_comma() {
+    let d = Dir::new();
+    for (n, inline) in [(68, true), (69, false)] {
+        let s = "é".repeat(n);
+        let input = format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x":["{s}"],"x-z":0}}"#);
+        let r = d.run(&["fmt", "-"], input);
+        r.code(0);
+        assert_eq!(
+            r.out().contains(&format!("\"x\": [\"{s}\"]")),
+            inline,
+            "{}",
+            r.out()
+        );
+    }
+}
+
+#[test]
+fn formatting_processes_readable_documents_after_a_refusal_and_after_io_errors() {
+    let d = Dir::new();
+    d.put("foreign", r#"{"openbindings":"0.4.0","operations":{}}"#);
+    d.put("packed", MIN);
+    let r = d.run(&["fmt", "missing", "foreign", "packed"], "");
+    r.code(2);
+    assert!(r.err().contains("ERR_UNSUPPORTED_VERSION"));
+    assert!(r.err().contains("formatted packed"));
+    d.run(&["fmt", "--check", "packed"], "").expect(0, "", "");
+    d.put("packed", MIN);
+    let r = d.run(&["fmt", "foreign", "packed", "--check"], "");
+    r.code(3);
+    assert_eq!(r.out(), "packed\n");
+    assert_eq!(d.get("packed"), MIN);
+    let r = d.run(&["fmt", "--dry-run", "packed"], "");
+    r.code(0);
+    assert!(r.out().starts_with("--- packed\n+++ packed\n"));
+    assert_eq!(d.get("packed"), MIN);
+}
+
+#[test]
+fn rfc6902_sequences_all_six_operations_with_escaped_pointers_and_shifted_indexes() {
+    let d = Dir::new();
+    let input = r#"  { "openbindings" : "0.2.0", "operations":{}, "x-a": ["a","c"], "x-o": {"a/b": {"~key":1.00}, "":null}, "x-keep" : [1e300, "\u0061"] }  "#;
+    let patch = r#"[{"op":"add","path":"/x-a/1","value":"b"},{"op":"add","path":"/x-a/3","value":"d"},{"op":"add","path":"/x-a/-","value":"e"},{"op":"move","from":"/x-a/0","path":"/x-a/2"},{"op":"copy","from":"/x-o/a~1b","path":"/x-o/~01"},{"op":"test","path":"/x-o/~01/~0key","value":1e0},{"op":"replace","path":"/x-o/","value":false,"ignored":true},{"op":"remove","path":"/x-a/1"},{"op":"add","path":"/x-a/-","value":null}]"#;
+    d.put("p", patch);
+    let r = d.run(&["patch", "-", "p"], input);
+    r.code(0);
+    let json: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(json["x-a"], json!(["b", "a", "d", "e", null]));
+    assert_eq!(json["x-o"]["~1"]["~key"], json!(1.0));
+    assert_eq!(json["x-o"][""], false);
+    assert!(r.out().starts_with("  {"));
+    assert!(r.out().ends_with("}  "));
+    assert!(r.out().contains(r#""x-keep" : [1e300, "\u0061"]"#));
+    assert!(r.out().contains("1.00"));
+}
+
+#[test]
+fn object_and_array_replacement_and_copy_use_exact_values_and_whole_patch_rollback() {
+    let d = Dir::new();
+    let input = r#"{"openbindings":"0.2.0","operations":{},"x-o":{"a":null,"b":1e400},"x-a":[0],"x-secret":"keep-private"}"#;
+    for (op, code) in [
+        (r#"{"op":"test","path":"/x-o/b","value":11e399}"#, 1),
+        (
+            r#"{"op":"test","path":"/x-secret","value":"other-private"}"#,
+            1,
+        ),
+        (r#"{"op":"test","path":"/missing","value":null}"#, 1),
+        (r#"{"op":"remove","path":"/missing"}"#, 2),
+        (r#"{"op":"replace","path":"/missing","value":null}"#, 2),
+        (r#"{"op":"add","path":"/x-a/01","value":0}"#, 2),
+        (r#"{"op":"add","path":"/x-a/+1","value":0}"#, 2),
+        (r#"{"op":"add","path":"/x-a/2","value":0}"#, 2),
+        (
+            r#"{"op":"add","path":"/x-a/99999999999999999999999","value":0}"#,
+            2,
+        ),
+        (r#"{"op":"move","from":"/x-o","path":"/x-o/a"}"#, 2),
+        (r#"{"op":"copy","from":"/missing","path":"/x-a"}"#, 2),
+        (r#"{"op":"add","path":"/parent/field","value":0}"#, 2),
+        (r#"{"op":"add","path":"/x-secret/0","value":0}"#, 2),
+        (r#"{"op":"add","path":"/x-o/~2","value":0}"#, 2),
+        (r#"{"op":"add","path":"/x-o/a"}"#, 2),
+        (r#"{"op":"move","path":"/x-o/a"}"#, 2),
+        (r#"{"op":"other","path":""}"#, 2),
+    ] {
+        d.put("doc", input);
+        let p = format!(r#"[{{"op":"add","path":"/x-added","value":true}},{op}]"#);
+        let r = d.run(&["patch", "doc", "-"], p);
+        r.code(code);
+        assert!(r.stdout.is_empty());
+        assert!(!r.err().contains("keep-private") && !r.err().contains("other-private"));
+        assert_eq!(d.get("doc"), input);
+    }
+    let p = r#"[{"op":"test","path":"/x-o","value":{"b":10e399,"a":null}},{"op":"add","path":"/x-o","value":null}]"#;
+    d.put("p", p);
+    let r = d.run(&["patch", "-", "p"], input);
+    r.code(0);
+    assert!(r.out().contains(r#""x-o":null"#));
+}
+
+#[test]
+fn test_preconditions_and_net_no_change_keep_all_original_bytes() {
+    let d = Dir::new();
+    let input = r#"  { "operations":{}, "x-n":1.00, "openbindings":"0.2.0" } "#;
+    for p in [
+        r#"[]"#,
+        r#"[{"op":"test","path":"/x-n","value":1}]"#,
+        r#"[{"op":"replace","path":"/x-n","value":1e0}]"#,
+        r#"[{"op":"add","path":"/x-t","value":false},{"op":"remove","path":"/x-t"}]"#,
+        r#"[{"op":"move","from":"/x-n","path":"/x-n"}]"#,
+    ] {
+        d.put("p", p);
+        d.run(&["patch", "-", "p"], input)
+            .expect(0, input, "no change\n");
+        d.put("doc", input);
+        d.run(&["patch", "doc", "p", "--dry-run"], "")
+            .expect(0, "", "no change\n");
+        assert_eq!(d.get("doc"), input);
+    }
+}
+
+#[test]
+fn guard_is_per_rule_reports_alias_hints_and_allows_incremental_repair() {
+    let d = Dir::new();
+    let alias = r#"[{"op":"replace","path":"/bindings/listTasks.http/operation","value":"acme.tasks.listTasks"}]"#;
+    let r = d.run(&["patch", "tasks.obi.json", "-"], alias);
+    r.code(3);
+    assert!(r.err().contains("OBI-06"));
+    assert!(r.err().contains(
+        "hint: acme.tasks.listTasks is an alias of listTasks; bindings name operations by key"
+    ));
+    assert_eq!(d.get("tasks.obi.json"), TASKS);
+    let broken = TASKS.replacen(
+        "\"operation\": \"createTask\"",
+        "\"operation\": \"stale\"",
+        1,
+    );
+    d.put("doc", &broken);
+    let r = d.run(&["patch", "doc", "-"], alias);
+    r.code(0);
+    assert_eq!(
+        r.err()
+            .lines()
+            .filter(|l| l.starts_with("warning:"))
+            .count(),
+        1
+    );
+    assert!(
+        r.err()
+            .contains("hint: acme.tasks.listTasks is an alias of listTasks")
+    );
+    let r=d.run(&["patch","doc","-"],r#"[{"op":"replace","path":"/bindings/listTasks.http/operation","value":"listTasks"},{"op":"replace","path":"/bindings/createTask.http/operation","value":"createTask"}]"#);
+    r.code(0);
+    assert!(!r.err().contains("warning:"));
+    d.run(&["validate", "doc", "-q"], "").code(0);
+    d.run(
+        &["patch", "doc", "-"],
+        r#"[{"op":"remove","path":"/operations/createTask"}]"#,
+    )
+    .code(3);
+    d.run(
+        &["patch", "doc", "-"],
+        r#"[{"op":"replace","path":"/openbindings","value":"0.3.0"}]"#,
+    )
+    .code(3);
+}
+
+#[test]
+fn guard_checks_examples_against_an_edited_referenced_schema() {
+    let d = Dir::new();
+    let r = d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"add","path":"/schemas/Task/required/-","value":"newField"}]"#,
+    );
+    r.code(0);
+    assert!(r.err().contains(
+        "warning: example basic of createTask: the patch changed the schema for its output value"
+    ));
+    assert!(
+        r.err()
+            .contains("anyOf: the value satisfies none of the alternatives")
+    );
+}
+
+#[test]
+fn json_reports_retain_submitted_tests_exact_numbers_and_the_applied_flag() {
+    let d = Dir::new();
+    d.put("doc", MIN);
+    let patch = r#"[{"op":"test","path":"/operations","value":{}},{"op":"add","path":"/x-v","value":1.2300e+40}]"#;
+    d.put("p", patch);
+    let schema = include_str!("../docs/reports/v1/patch.schema.json");
+    // Give the standalone schema its own resource URI inside the validation OBI.
+    let mut schema: Value = serde_json::from_str(schema).unwrap();
+    schema["$id"] = json!("https://test.example/report");
+    d.put(
+        "report-contract",
+        json!({"openbindings":"0.2.0","operations":{"report":{"input":schema}}}).to_string(),
+    );
+    for dry in [true, false] {
+        let mut args = vec!["patch", "doc", "p", "-F", "json"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let r = d.run(&args, "");
+        r.code(0);
+        assert!(r.out().starts_with("{\n  \"formatVersion\": 1,"));
+        assert!(r.out().contains("1.2300e+40"));
+        let report: Value = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(
+            report,
+            json!({"formatVersion":1,"document":"doc","change":"changed","applied":!dry,"patch":serde_json::from_str::<Value>(patch).unwrap()})
+        );
+        d.put("report", &r.stdout);
+        d.run(
+            &[
+                "validate",
+                "report-contract",
+                "--operation",
+                "report",
+                "--input",
+                "@report",
+                "-q",
+            ],
+            "",
+        )
+        .code(0);
+        assert_eq!(d.get("doc").contains("1.2300e+40"), !dry);
+    }
+    let r = d.run(&["patch", "-", "p", "-F", "json", "--dry-run"], MIN);
+    r.code(0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&r.stdout).unwrap()["document"],
+        "<stdin>"
+    );
+}
+
+#[test]
+fn root_edits_are_sequential_and_only_the_final_state_is_judged() {
+    let d = Dir::new();
+    let p = r#"[{"op":"remove","path":""},{"op":"add","path":"","value":{"x-tmp":{}}},{"op":"add","path":"/x-tmp/v","value":{"openbindings":"0.2.0","operations":{}}},{"op":"move","from":"/x-tmp/v","path":""},{"op":"add","path":"/x-n","value":0}]"#;
+    d.put("p", p);
+    let r = d.run(&["patch", "-", "p"], MIN);
+    r.code(0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&r.stdout).unwrap(),
+        json!({"openbindings":"0.2.0","operations":{},"x-n":0})
+    );
+}
+
+#[test]
+fn invalid_options_and_unreadable_inputs_write_nothing() {
+    let d = Dir::new();
+    for args in [
+        vec!["fmt", "--canonical", "tasks.obi.json", "missing"],
+        vec!["fmt", "--canonical", "--dry-run", "tasks.obi.json"],
+        vec!["fmt", "-", "-"],
+        vec!["fmt", "-F", "text", "tasks.obi.json"],
+        vec!["patch", "-", "-"],
+        vec!["patch", "-", "p", "-F", "json"],
+        vec!["patch", "tasks.obi.json", "missing"],
+        vec!["init", "https://example.test/path"],
+        vec!["fmt", "http://example.test"],
+        vec!["patch", "https://example.test", "-"],
+        vec!["show", "missing"],
+        vec!["init", "."],
+        vec!["show", "https://private:credential@example.test/x"],
+    ] {
+        let r = d.run(&args, "");
+        if args == ["init", "."] {
+            r.code(3);
+        } else {
+            r.code(2);
+        }
+        assert!(r.stdout.is_empty());
+        assert!(!r.err().contains("credential@example"));
+    }
+    for p in [
+        "",
+        "{",
+        "42",
+        "{}",
+        r#"["invalid"]"#,
+        r#"[{"op":"add","op":"remove","path":"/x"}]"#,
+    ] {
+        d.run(&["patch", "tasks.obi.json", "-"], p).code(2);
+    }
+    assert_eq!(d.get("tasks.obi.json"), TASKS);
+}
+
+#[test]
+fn concurrent_creators_and_patch_preconditions_publish_once() {
+    let d = Dir::new();
+    fn race(d: &Dir, args: &[&str]) -> Vec<i32> {
+        let children: Vec<_> = (0..6)
+            .map(|_| {
+                Command::new(env!("CARGO_BIN_EXE_ob"))
+                    .args(args)
+                    .current_dir(d.0.path())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let mut codes: Vec<_> = children
+            .into_iter()
+            .map(|mut c| c.wait().unwrap().code().unwrap())
+            .collect();
+        codes.sort();
+        codes
+    }
+    assert_eq!(race(&d, &["init", "created"]), [0, 3, 3, 3, 3, 3]);
+    d.put("bump", BUMP);
+    assert_eq!(
+        race(&d, &["patch", "tasks.obi.json", "bump"]),
+        [0, 1, 1, 1, 1, 1]
+    );
+    assert_eq!(d.get("tasks.obi.json"), TASKS.replacen("1.4.0", "1.5.0", 1));
+    assert_eq!(fs::read_dir(d.0.path()).unwrap().count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn file_replacement_is_atomic_preserves_mode_and_skips_noop_rewrites() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = Dir::new();
+    let path = d.0.path().join("tasks.obi.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::hard_link(&path, d.0.path().join("old-inode")).unwrap();
+    let inode = || fs::metadata(&path).unwrap().ino();
+    let old = inode();
+    d.run(&["fmt", "tasks.obi.json"], "").code(0);
+    d.run(&["patch", "tasks.obi.json", "-"], "[]").code(0);
+    assert_eq!(inode(), old);
+    d.run(&["patch", "tasks.obi.json", "-"], BUMP).code(0);
+    assert_ne!(inode(), old);
+    assert_eq!(d.get("old-inode"), TASKS);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn commands_explain_their_actual_behavior_in_help() {
+    let d = Dir::new();
+    for command in ["init", "show", "fmt", "patch"] {
+        let long = d.run(&[command, "--help"], "");
+        long.code(0);
+        let short = d.run(&[command, "-h"], "");
+        assert!(!long.out().contains("COMMAND SURFACE ONLY"));
+        assert!(short.out().len() < long.out().len());
+        assert!(short.out().contains("Exit status:"));
+        assert!(long.out().contains(&format!("Usage: ob {command} ")));
+        assert_eq!(long.stdout, d.run(&["help", command], "").stdout);
+    }
+}
+
+#[test]
+fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission() {
+    let d = Dir::new();
+    let deep = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{}},"x-deep":{}0{}}}"#,
+        "[".repeat(8000),
+        "]".repeat(8000)
+    );
+    let r = d.run(&["fmt", "--canonical", "-"], &deep);
+    r.expect(0, &deep, "");
+    let r = d.run(&["fmt", "-"], deep);
+    r.code(2);
+    assert!(r.stdout.is_empty());
+    assert!(r.err().contains("byte limit"));
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_document_argument_is_a_usage_error() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let output = Command::new(env!("CARGO_BIN_EXE_ob"))
+        .arg("show")
+        .arg(OsString::from_vec(vec![0xff]))
+        .output()
+        .unwrap();
+    output.code(2);
+    assert!(!output.err().contains("panicked"));
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread,
+    };
+    let d = Dir::new();
+    fn server(status: u16, body: &str, extra: &str) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let join = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+            request
+        });
+        (url, join)
+    }
+    for (suffix, path, status, code) in [
+        ("", "/.well-known/openbindings", 200, 0),
+        ("/", "/.well-known/openbindings", 404, 1),
+        ("/file?version=2", "/file?version=2", 200, 0),
+        ("/file", "/file", 404, 2),
+        ("/file", "/file", 403, 2),
+    ] {
+        let (origin, request) = server(status, MIN, "");
+        let url = format!("{origin}{suffix}");
+        let r = d.run(&["show", &url, "-F", "json"], "");
+        r.code(code);
+        if code == 0 {
+            assert_eq!(r.out(), MIN);
+        }
+        if status == 403 {
+            assert!(r.err().contains("curl -sf -H"));
+        }
+        let req = request.join().unwrap();
+        assert!(req.starts_with(&format!("GET {path} HTTP")));
+        assert!(!req.to_lowercase().contains("authorization:"));
+    }
+    let foreign = r#" {"openbindings":"0.3.0","a":0,"a":1} "#;
+    let (target, t) = server(200, foreign, "");
+    let (start, s) = server(302, "", &format!("Location: {target}/next\r\n"));
+    d.run(&["show", &format!("{start}/file"), "-F", "json"], "")
+        .expect(0, foreign, "");
+    s.join().unwrap();
+    assert!(t.join().unwrap().starts_with("GET /next HTTP"));
+}
+
+#[test]
+fn patch_repairs_duplicate_member_drafts_and_rejects_ambiguous_pointers() {
+    let d = Dir::new();
+    let dup = r#"{"openbindings":"0.2.0","operations":{},"x-bad":{"n":1,"n":2},"x-a":0}"#;
+    d.put("doc", dup);
+    for p in [
+        r#"[{"op":"test","path":"/x-bad/n","value":1}]"#,
+        r#"[{"op":"replace","path":"/x-bad/n","value":0}]"#,
+        r#"[{"op":"add","path":"/x-bad/n","value":0}]"#,
+        r#"[{"op":"remove","path":"/x-bad/n"}]"#,
+    ] {
+        d.run(&["patch", "doc", "-"], p).code(2);
+        assert_eq!(d.get("doc"), dup);
+    }
+    d.run(
+        &["patch", "doc", "-"],
+        r#"[{"op":"remove","path":"/x-a"},{"op":"replace","path":"/x-bad","value":{}}]"#,
+    )
+    .code(0);
+    d.run(&["validate", "doc", "-q"], "").code(0);
+    d.run(
+        &["patch", "doc", "-"],
+        r#"[{"op":"add","path":"/x-bad","value":{"n":1,"n":2}}]"#,
+    )
+    .code(3);
+    d.run(
+        &["patch", "doc", "-"],
+        r#"[{"op":"add","path":"/x-bad","value":null,"ignored":1,"ignored":2}]"#,
+    )
+    .code(0);
+}
+
+#[test]
+fn malformed_fields_outside_the_overview_are_located_on_the_entry() {
+    let d = Dir::new();
+    let doc = r#"{"openbindings":"0.2.0","operations":{"bad":{"tags":false},"good":{}}}"#;
+    let r = d.run(&["show", "-"], doc);
+    r.code(0);
+    assert!(r.out().contains("(at /operations/bad/tags)"));
+    assert!(r.out().contains("neither realized nor consumed"));
+}
+
+#[test]
+fn dry_run_of_many_blank_lines_is_a_valid_bounded_memory_unified_diff() {
+    let d = Dir::new();
+    d.put("doc", format!("{}{MIN}", "\n".repeat(250_000)));
+    let r = d.run(&["fmt", "doc", "--check", "--dry-run"], "");
+    r.code(1);
+    assert!(
+        r.out()
+            .starts_with("--- doc\n+++ doc\n@@ -1,250001 +1,4 @@\n-\n")
+    );
+    assert!(r.out().contains("\n\\ No newline at end of file\n+{\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn init_creates_with_the_callers_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new();
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            r#"umask 027; exec "$1" init doc"#,
+            "sh",
+            env!("CARGO_BIN_EXE_ob"),
+        ])
+        .current_dir(d.0.path())
+        .output()
+        .unwrap();
+    output.code(0);
+    assert_eq!(
+        fs::metadata(d.0.path().join("doc"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o640
+    );
+}
