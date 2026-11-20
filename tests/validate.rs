@@ -1579,3 +1579,24 @@ fn writes_each_json_document_before_reading_the_next() {
         "the first report was retained while the next document waited for EOF"
     );
 }
+
+#[test]
+fn a_value_admission_limit_is_distinct_from_invalid_json() {
+    let dir = Dir::new();
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    dir.write("oversize", format!("\"{}\"", "x".repeat(limit)));
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "createTask",
+        "--input",
+        "@oversize",
+    ]);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr
+            .contains("exceeds the JSON admission limit (byte-limit)")
+    );
+    assert!(!run.stderr.contains("is not JSON"));
+}

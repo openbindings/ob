@@ -6,10 +6,10 @@ use crate::{
     obi,
 };
 use openbindings::{
-    ConformantDocument, Example, ExternalSchemas, JsonKind, JsonPrefixError, JsonRef, JsonValue,
-    NoVerdict, Operation, Pointer, PreparationFailure, PreparationFailureKind, PreparedSchema,
-    ResolutionFailureKind, Schema, UndefinedResult, ValueOutcome, ValueProblem,
-    ValueProblemDetails,
+    ConformantDocument, Example, ExternalSchemas, InputError, InputErrorKind, JsonKind,
+    JsonPrefixError, JsonRef, JsonValue, NoVerdict, Operation, Pointer, PreparationFailure,
+    PreparationFailureKind, PreparedSchema, ResolutionFailureKind, Schema, UndefinedResult,
+    ValueOutcome, ValueProblem, ValueProblemDetails,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 use std::io::Read;
@@ -30,8 +30,7 @@ pub(crate) fn read(argument: &str, option: &str) -> Result<Vec<JsonValue>, Strin
             .map_err(|error| format!("cannot read {path}: {}", obi::reason(&error)))?;
         (path.to_owned(), text)
     } else {
-        let value =
-            JsonValue::parse(argument).map_err(|error| format!("{option} is not JSON: {error}"))?;
+        let value = JsonValue::parse(argument).map_err(|error| admission(option, &error))?;
         return Ok(vec![value]);
     };
     let values = sequence(&text, &source)?;
@@ -52,12 +51,7 @@ fn sequence(text: &[u8], source: &str) -> Result<Vec<JsonValue>, String> {
         if start == text.len() {
             return Ok(values);
         }
-        let invalid = |error: &dyn std::fmt::Display| {
-            format!(
-                "value {} in {source} is not JSON: {error}",
-                values.len() + 1
-            )
-        };
+        let label = || format!("value {} in {source}", values.len() + 1);
         match JsonValue::parse_prefix(&text[start..]) {
             Ok((value, end)) => {
                 values.push(value);
@@ -72,12 +66,24 @@ fn sequence(text: &[u8], source: &str) -> Result<Vec<JsonValue>, String> {
             // The text has ended, so an incomplete value, such as a final
             // number, is admitted or refused whole.
             Err(JsonPrefixError::Incomplete) => {
-                let value = JsonValue::parse(&text[start..]).map_err(|e| invalid(&e))?;
+                let value =
+                    JsonValue::parse(&text[start..]).map_err(|e| admission(&label(), &e))?;
                 values.push(value);
                 return Ok(values);
             }
-            Err(error) => return Err(invalid(&error)),
+            Err(JsonPrefixError::Invalid(error)) => return Err(admission(&label(), &error)),
+            Err(error) => return Err(format!("{} is not JSON: {error}", label())),
         }
+    }
+}
+
+fn admission(label: &str, error: &InputError) -> String {
+    match error.kind() {
+        InputErrorKind::Limit => format!(
+            "{label} exceeds the JSON admission limit ({})",
+            error.code()
+        ),
+        _ => format!("{label} is not JSON: {error}"),
     }
 }
 
