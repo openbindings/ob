@@ -1857,3 +1857,43 @@ fn example_add_warns_about_an_example_that_fails_its_schema() {
     );
     assert!(w.read("tasks.obi.json").contains("\"bad\""));
 }
+
+// Round two (e2e-ci): an edit never replaces a file its owner made
+// read-only; the rename that publishes an edit would ignore the mode.
+#[cfg(unix)]
+#[test]
+fn an_edit_refuses_to_replace_a_read_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = Work::new();
+    let file = w.path().join("tasks.obi.json");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&file).is_ok() {
+        // A superuser may write any file; there is nothing to refuse.
+        return;
+    }
+    for args in [
+        vec!["operation", "add", "tasks.obi.json", "archiveTask", "--yes"],
+        vec!["schema", "rename", "tasks.obi.json", "Problem", "Error"],
+        vec!["merge", "tasks.obi.json", "acme.obi.json"],
+        vec![
+            "patch",
+            "tasks.obi.json",
+            r#"[{"op":"replace","path":"/version","value":"1.5.0"}]"#,
+        ],
+    ] {
+        w.write(
+            "acme.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{"acme.ping":{}}}"#,
+        );
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            "error: cannot write tasks.obi.json: it is read-only\n",
+            "{args:?}"
+        );
+        assert_eq!(w.read("tasks.obi.json"), SAMPLE, "{args:?}");
+    }
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o444);
+}
