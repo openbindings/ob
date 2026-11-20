@@ -56,29 +56,6 @@ async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Serv
     let limit = timeout.map_or(network::DEADLINE, |t| t.min(network::DEADLINE));
     network::document(&network::client()?, name, limit).await
 }
-/// ob fetch's sign-in hint (J1): the command that keeps the document with a
-/// tool that can sign in. A retry command would have to repeat the query or
-/// fragment that messages leave out, so a URL that has one gets the plain
-/// hint every other command gives (R1).
-fn fetch_gated(failure: Failure, out: Option<&str>) -> Error {
-    if let Reason::Gated {
-        status,
-        place,
-        asked,
-        redirected,
-    } = &failure.reason
-        && !asked.contains(['?', '#'])
-    {
-        let file = out.map(text::shell).unwrap_or("<file>".into());
-        let follow = if *redirected { "L" } else { "" };
-        let hint = format!(
-            "fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf{follow} -H \"Authorization: Bearer $TOKEN\" {} > {file}",
-            text::shell(&text::public_url(asked))
-        );
-        return obi::gated_with_hint(place, *status, hint).into();
-    }
-    Problem::from(failure).into()
-}
 /// The deadline passed while the document was being read.
 pub(super) fn timed_out() -> Error {
     Error::new(1, "ERR_CANCELLED", "the deadline for the call passed")
@@ -101,8 +78,19 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
 }
 pub(super) fn run(m: &ArgMatches) -> Result<u8> {
     let name = arg(m, "url");
-    let out = m.get_one::<String>("out").map(String::as_str);
+    // -o - is standard output, as - is for every document filter (R5).
+    let out = m
+        .get_one::<String>("out")
+        .map(String::as_str)
+        .filter(|path| *path != "-");
     let force = m.get_flag("force");
+    if !obi::is_url(name) {
+        return Err(Error::usage(format!(
+            "{} is not an http or https URL",
+            text::visible(name)
+        ))
+        .hint("ob fetch --help shows the syntax"));
+    }
     network::checked_url(name).map_err(Problem::from)?;
     if let Some(path) = out
         && !force
@@ -110,10 +98,25 @@ pub(super) fn run(m: &ArgMatches) -> Result<u8> {
     {
         return Err(exists(path));
     }
-    let served = runtime()?
-        .block_on(read(name, None))
-        .map_err(|failure| fetch_gated(failure, out))?;
+    // A sign-in refusal gets the hint every command gives (R1).
+    let served = runtime()?.block_on(async {
+        tokio::select! { biased;
+            signal = tokio::signal::ctrl_c() => {
+                signal?;
+                Err(cancelled(out))
+            }
+            served = read(name, None) => served.map_err(|f| Error::from(Problem::from(f))),
+        }
+    })?;
     save(served, name, out, force)
+}
+/// Ctrl-C while the document was being read: nothing was saved or printed.
+fn cancelled(out: Option<&str>) -> Error {
+    let consequence = match out {
+        Some(path) => format!("; {} was not written", text::visible(path)),
+        None => String::new(),
+    };
+    Error::new(130, "", format!("cancelled{consequence}"))
 }
 fn exists(path: &str) -> Error {
     Error::new(

@@ -158,7 +158,7 @@ fn j1_j30_discovery_direct_url_and_atomic_save() {
         "",
         "error: no OBI is published at https://www.example.com\n",
     );
-    fetch(&["https://partners.example.com","-o","partners.obi.json"]).exact(2,"","error: https://partners.example.com/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" https://partners.example.com/.well-known/openbindings > partners.obi.json\n");
+    fetch(&["https://partners.example.com","-o","partners.obi.json"]).exact(2,"","error: https://partners.example.com/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n");
     assert!(!d.path("partners.obi.json").exists());
 }
 #[test]
@@ -1384,7 +1384,7 @@ fn fetch_names_a_redirect_target_without_its_query() {
     let d = Dir::new();
     let gated = |asked: &str| {
         format!(
-            "error: {asked} (after a redirect to https://storage.example/private) asks for sign-in (403), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sfL -H \"Authorization: Bearer $TOKEN\" {asked} > copy.json\n"
+            "error: {asked} (after a redirect to https://storage.example/private) asks for sign-in (403), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
         )
     };
     d.run(
@@ -1663,6 +1663,39 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
         r.err,
         "hint: ob context remove <obi> <source> removes stale context, which no call uses\n"
     );
+}
+/// fetch takes a URL, -o - is standard output as - is everywhere (R5), and
+/// Ctrl-C while it waits says so and writes nothing.
+#[test]
+fn fetch_refuses_a_path_prints_for_dash_and_says_when_cancelled() {
+    let d = Dir::new();
+    d.run(&["fetch", "tasks.obi.json"], "").exact(
+        2,
+        "",
+        "error: tasks.obi.json is not an http or https URL\nhint: ob fetch --help shows the syntax\n",
+    );
+    fs::write(d.path("-"), "keep").unwrap();
+    d.run(&["fetch", "https://api.example.com", "-o", "-"], "")
+        .exact(0, TASKS, "");
+    assert_eq!(fs::read(d.path("-")).unwrap(), b"keep");
+    #[cfg(unix)]
+    for (extra, err) in [
+        (
+            &["-o", "copy.json"][..],
+            "error: cancelled; copy.json was not written\n",
+        ),
+        (&[][..], "error: cancelled\n"),
+    ] {
+        let mut args = vec!["fetch", "https://test.example/hang"];
+        args.extend(extra);
+        let child = d.command(&args).spawn().unwrap();
+        // Time for ob to start waiting on the server.
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+        Run::from_output(child.wait_with_output().unwrap()).exact(130, "", err);
+        assert!(!d.path("copy.json").exists());
+    }
 }
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {
