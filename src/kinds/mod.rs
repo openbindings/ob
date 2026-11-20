@@ -26,6 +26,7 @@
 //! `Rc` lets provider configuration and a native HTTP client live across
 //! checked calls on the CLI's current-thread runtime.
 
+mod invoke;
 mod openapi;
 mod provider;
 

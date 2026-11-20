@@ -912,6 +912,14 @@ fn add_keeps_a_concurrent_edit_made_during_confirmation() {
     assert_eq!(s.doc(), changed);
 }
 #[cfg(unix)]
+fn context_record(dir: &Path) -> PathBuf {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().unwrap() != ".lock")
+        .unwrap()
+}
+#[cfg(unix)]
 #[test]
 fn terminal_context_keeps_exact_scope_and_private_permissions() {
     use std::os::unix::fs::PermissionsExt;
@@ -919,7 +927,7 @@ fn terminal_context_keeps_exact_scope_and_private_permissions() {
     s.put("doc", EMPTY);
     terminal(&s, "context");
     let dir = s.path("config/contexts");
-    let record = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let record = context_record(&dir);
     assert_eq!(
         fs::metadata(dir).unwrap().permissions().mode() & 0o777,
         0o700
@@ -975,12 +983,7 @@ fn a_context_cleanup_failure_keeps_the_document() {
     s.put("doc", EMPTY);
     terminal(&s, "context");
     let before = s.text("doc");
-    let file = fs::read_dir(s.path("config/contexts"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let file = context_record(&s.path("config/contexts"));
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     let r = s.cmd(&["remove", "doc", "p"]).code(3);
     assert!(r.stdout.is_empty());

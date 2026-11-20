@@ -1546,6 +1546,8 @@ Options:
       --binding <key>         Use this binding; repeat for an ordered list
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
+      --yes                   Run a call that executes something without
+                              asking
       --frames                Print every frame the invocation returns
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing
@@ -1568,18 +1570,19 @@ Exit status:
        knows of is missing
   1    the call began but did not complete: the operation reported an
        error, an output value failed or got no verdict, an input value
-       did either after earlier values were sent, or the deadline passed
-       (any of these may have taken effect); or no OBI is published at
-       the URL given
+       from @FILE or - did either after the call opened, or the deadline
+       passed (any of these may have taken effect); or no OBI is
+       published at the origin given
   2    bad arguments (such as --frames with --preflight, or inline JSON
        as --context), an operation name or binding key that identifies
        nothing, a file that does not exist, or input ob cannot read
   3    refused, with no effect. ob refused before sending: the document
        does not conform (ERR_DOCUMENT_NON_CONFORMANT), its conformance is
        undetermined (ERR_DOCUMENT_UNDETERMINED), or it declares another
-       OpenBindings line (ERR_UNSUPPORTED_VERSION); a value contract
-       references a schema the document does not contain
-       (ERR_EXTERNAL_SCHEMA); an input value failed or got no verdict;
+       OpenBindings line (ERR_UNSUPPORTED_VERSION); an input or output
+       schema references a schema the document does not contain
+       (ERR_EXTERNAL_SCHEMA); an inline input value failed or got no
+       verdict; a call that executes was not confirmed;
        context the binding needs is missing and ob cannot ask for it; or
        the operation has no binding ob can invoke, or several and none was
        chosen. Or the binding answered CONTEXT_REQUIRED or ERR_REFUSED
@@ -1597,13 +1600,14 @@ Exit status:
 Usage: ob context <command> [options]
 
 Context is what a realization needs that the operation is not about: a
-credential, an approval, a configuration value (§3). A binding that lacks
-it asks with a CONTEXT_REQUIRED challenge: a message saying why, and a
-JSON Schema of the object to supply next time, as the context document
-published with the interfaces defines. The kind describes; ob acquires,
-at a terminal or from what you stored; the kind consumes. The object's
-members are whatever that schema described; ob defines none of them, and
-never writes context into a document.
+credential, an approval, a configuration value; the specification calls
+the values an operation is about caller-facing (§3), and the context
+document published with the interfaces defines the rest. A binding that
+lacks it asks with a CONTEXT_REQUIRED challenge: a message saying why,
+and a JSON Schema of the object to supply next time. The kind describes;
+ob acquires, at a terminal or from what you stored; the kind consumes.
+The object's members are whatever that schema described; ob defines
+none of them, and never writes context into a document.
 
 Commands:
   set       Store the context for a source
@@ -1634,7 +1638,7 @@ Options:
 
 Examples:
   # From a secret in the environment, at a terminal or in a script
-  printf '{"accessToken":"%s"}' "$TASKS_TOKEN" \
+  jq -n '{accessToken: env.TASKS_TOKEN}' \
       | ob context set tasks.obi.json httpApi -
 
   # From a file a CI job provides
@@ -1646,7 +1650,8 @@ Examples:
 Exit status:
   0    stored, or no change
   2    bad arguments, such as inline JSON as <value>, a file that does not
-       exist, or input that is not a JSON object
+       exist, or input that is not a JSON object; <obi> cannot be read, or
+       has no source <source>; nothing was stored
   See 'ob help exit-codes'.
 "####,
         ),

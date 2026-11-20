@@ -1,0 +1,471 @@
+//! Interactive OAuth authorization code grant for a registered public client.
+//! The challenge supplies server facts. Only the person chooses a client ID
+//! and authorizes launching the browser. Tokens and codes stay out of argv.
+use super::*;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::{Client, Response, Url};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
+
+fn refused(message: &str) -> Error {
+    Error::new(3, "ERR_REFUSED", message).hint("supply the token directly or give --context @FILE")
+}
+fn endpoint(value: Option<&str>) -> Result<Url> {
+    let url = value.and_then(|v| Url::parse(v).ok()).filter(|u| {
+        u.scheme() == "https"
+            && u.has_host()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.fragment().is_none()
+    });
+    url.ok_or_else(|| {
+        refused("the challenge needs an HTTPS OAuth endpoint without credentials or a fragment")
+    })
+}
+struct Server {
+    authorization: Url,
+    token: Url,
+    scope: String,
+}
+impl Server {
+    async fn resolve(annotation: &Value, client: &Client) -> Result<Self> {
+        let mut metadata = Value::Null;
+        if (annotation.get("authorizationUrl").is_none() || annotation.get("tokenUrl").is_none())
+            && let Some(url) = annotation.get("metadataUrl")
+        {
+            let url = endpoint(url.as_str())?;
+            writeln!(
+                io::stderr(),
+                "reading OAuth server metadata from {}",
+                url.origin().ascii_serialization()
+            )?;
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|_| refused("cannot read OAuth server metadata"))?;
+            metadata = response_json(response).await?;
+        }
+        let auth = annotation
+            .get("authorizationUrl")
+            .or(metadata.get("authorization_endpoint"))
+            .and_then(Value::as_str);
+        let token = annotation
+            .get("tokenUrl")
+            .or(metadata.get("token_endpoint"))
+            .and_then(Value::as_str);
+        let authorization = endpoint(auth)?;
+        if authorization.query_pairs().any(|(k, _)| {
+            matches!(
+                k.as_ref(),
+                "response_type"
+                    | "client_id"
+                    | "redirect_uri"
+                    | "state"
+                    | "code_challenge"
+                    | "code_challenge_method"
+                    | "scope"
+            )
+        }) {
+            return Err(refused(
+                "OAuth authorization endpoint contains conflicting parameters",
+            ));
+        }
+        let scope = annotation
+            .get("scopes")
+            .and_then(Value::as_object)
+            .map(|m| m.keys().cloned().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        Ok(Self {
+            authorization,
+            token: endpoint(token)?,
+            scope,
+        })
+    }
+}
+async fn response_json(mut response: Response) -> Result<Value> {
+    if !response.status().is_success() {
+        return Err(refused("the OAuth server refused the request"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| refused("cannot read the OAuth response"))?
+    {
+        if bytes.len() + chunk.len() > openbindings::JsonLimits::default().max_bytes {
+            return Err(refused("OAuth response exceeds the JSON size limit"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| refused("the OAuth response is not readable JSON"))
+}
+fn random() -> Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| refused("cannot generate a private OAuth verifier"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+struct Grant {
+    state: String,
+    verifier: String,
+    redirect: String,
+    client_id: String,
+}
+impl Grant {
+    fn authorization_url(&self, server: &Server) -> Url {
+        let mut url = server.authorization.clone();
+        let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()));
+        let mut pairs = url.query_pairs_mut();
+        pairs.extend_pairs([
+            ("response_type", "code"),
+            ("client_id", &self.client_id),
+            ("redirect_uri", &self.redirect),
+            ("state", &self.state),
+            ("code_challenge", &digest),
+            ("code_challenge_method", "S256"),
+        ]);
+        if !server.scope.is_empty() {
+            pairs.append_pair("scope", &server.scope);
+        }
+        drop(pairs);
+        url
+    }
+    async fn redeem(&self, code: &str, client: &Client, token: &Url) -> Result<String> {
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", &self.client_id),
+            ("redirect_uri", &self.redirect),
+            ("code_verifier", &self.verifier),
+        ];
+        let response = client
+            .post(token.clone())
+            .form(&form)
+            .send()
+            .await
+            .map_err(|_| refused("cannot exchange the OAuth authorization code"))?;
+        response_json(response)
+            .await?
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| refused("OAuth server returned no access token"))
+    }
+}
+pub(super) async fn acquire(annotation: &Value) -> Result<String> {
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .build()
+        .map_err(|_| refused("cannot start the OAuth client"))?;
+    let server = Server::resolve(annotation, &client).await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|_| refused("cannot open the loopback callback for browser sign-in"))?;
+    let address = listener.local_addr()?;
+    let redirect = format!("http://{address}/callback");
+    writeln!(
+        io::stderr(),
+        "Authorization server: {}\nToken server: {}\nLoopback redirect: {redirect}",
+        server.authorization.origin().ascii_serialization(),
+        server.token.origin().ascii_serialization()
+    )?;
+    let client_id = prompt::line(
+        "Public OAuth client ID registered with this service (Enter to cancel): ",
+        false,
+    )
+    .await?;
+    if client_id.is_empty() {
+        return Err(refused("browser sign-in was cancelled"));
+    }
+    let grant = Grant {
+        state: random()?,
+        verifier: random()?,
+        redirect,
+        client_id,
+    };
+    launch(address)?;
+    let code = callback(&listener, &grant, grant.authorization_url(&server)).await?;
+    grant.redeem(&code, &client, &server.token).await
+}
+fn launch(address: std::net::SocketAddr) -> Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("/usr/bin/open");
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut cmd = Command::new("rundll32.exe");
+        cmd.arg("url.dll,FileProtocolHandler");
+        cmd
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = Command::new("xdg-open");
+    let mut child = command
+        .arg(format!("http://{address}/start"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| refused("could not open the browser"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+enum Reply {
+    Ignore,
+    Denied,
+    Code(String),
+}
+fn read_callback(line: &str, grant: &Grant) -> Reply {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("GET") {
+        return Reply::Ignore;
+    }
+    let Some(target) = words.next().filter(|p| p.starts_with("/callback?")) else {
+        return Reply::Ignore;
+    };
+    if !matches!(words.next(), Some("HTTP/1.1" | "HTTP/1.0")) || words.next().is_some() {
+        return Reply::Ignore;
+    }
+    let Some(url) = Url::parse(&grant.redirect)
+        .ok()
+        .and_then(|base| base.join(target).ok())
+    else {
+        return Reply::Ignore;
+    };
+    let single = |key: &str| {
+        let mut values = url
+            .query_pairs()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned());
+        let first = values.next()?;
+        values.next().is_none().then_some(first)
+    };
+    if single("state").as_deref() != Some(grant.state.as_str()) {
+        return Reply::Ignore;
+    }
+    if single("error").is_some() {
+        return Reply::Denied;
+    }
+    single("code")
+        .filter(|s| !s.is_empty())
+        .map(Reply::Code)
+        .unwrap_or(Reply::Ignore)
+}
+// Only the public loopback URL goes to the OS browser launcher. The browser
+// receives OAuth state and authorization parameters in an HTTP redirect.
+async fn request_line(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    host: &str,
+) -> Option<String> {
+    let mut header = Vec::new();
+    let mut reader = BufReader::new(stream).take(16 * 1024);
+    loop {
+        let start = header.len();
+        let n = reader.read_until(b'\n', &mut header).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        if matches!(&header[start..], b"\n" | b"\r\n") {
+            break;
+        }
+    }
+    let mut lines = std::str::from_utf8(&header).ok()?.lines();
+    let line = lines.next()?;
+    let mut hosts = lines
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(k, _)| k.eq_ignore_ascii_case("host"));
+    let (_, actual) = hosts.next()?;
+    (actual.trim() == host && hosts.next().is_none()).then(|| line.to_owned())
+}
+fn browser_reply(line: &str, grant: &Grant, authorization: &mut Option<Url>) -> (Reply, String) {
+    let headers =
+        "Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n";
+    if matches!(line, "GET /start HTTP/1.1" | "GET /start HTTP/1.0")
+        && let Some(url) = authorization.take()
+    {
+        return (
+            Reply::Ignore,
+            format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\n{headers}Content-Length: 0\r\n\r\n"),
+        );
+    }
+    let outcome = if authorization.is_none() {
+        read_callback(line, grant)
+    } else {
+        Reply::Ignore
+    };
+    let status = if matches!(outcome, Reply::Ignore) {
+        "400 Bad Request"
+    } else {
+        "200 OK"
+    };
+    (
+        outcome,
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Type: text/plain\r\n\r\nReturn to ob in your terminal.\n"
+        ),
+    )
+}
+async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> Result<String> {
+    let host = listener.local_addr()?.to_string();
+    let mut authorization = Some(authorization);
+    let mut readers = tokio::task::JoinSet::new();
+    loop {
+        // Browsers can open idle speculative connections before their GET.
+        // Bound the number of header buffers without making any one peer block the rest.
+        let result = tokio::select! {
+            accepted = listener.accept(), if readers.len() < 16 => {
+                let (mut socket, _) = accepted?;
+                let host = host.clone();
+                readers.spawn(async move {
+                    let line = request_line(&mut socket, &host).await;
+                    (socket, line)
+                });
+                continue;
+            }
+            result = readers.join_next(), if !readers.is_empty() => result,
+        };
+        let Some(Ok((mut socket, line))) = result else {
+            continue;
+        };
+        let (outcome, reply) =
+            browser_reply(line.as_deref().unwrap_or(""), grant, &mut authorization);
+        let _ = socket.write_all(reply.as_bytes()).await;
+        match outcome {
+            Reply::Ignore => (),
+            Reply::Denied => return Err(refused("authorization was declined")),
+            Reply::Code(code) => return Ok(code),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example() -> Grant {
+        Grant {
+            state: "opaque-state".into(),
+            verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
+            redirect: "http://127.0.0.1:32101/callback".into(),
+            client_id: "registered public client".into(),
+        }
+    }
+    #[test]
+    fn public_authorization_uses_s256_and_keeps_the_verifier_private() {
+        let grant = example();
+        let server = Server {
+            authorization: Url::parse("https://example.com/authorize?tenant=demo").unwrap(),
+            token: Url::parse("https://example.com/token").unwrap(),
+            scope: "read write".into(),
+        };
+        let url = grant.authorization_url(&server);
+        assert!(!url.as_str().contains(&grant.verifier));
+        let pairs: std::collections::BTreeMap<_, _> = url.query_pairs().collect();
+        assert_eq!(pairs["tenant"], "demo");
+        assert_eq!(pairs["state"], grant.state);
+        assert_eq!(pairs["code_challenge_method"], "S256");
+        assert_eq!(
+            pairs["code_challenge"],
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        assert_eq!(pairs["redirect_uri"], grant.redirect);
+        assert_eq!(pairs["client_id"], grant.client_id);
+        assert_eq!(pairs["scope"], "read write");
+    }
+    #[test]
+    fn only_the_expected_callback_can_finish_authorization() {
+        let grant = example();
+        for query in [
+            "code=wrong",
+            "state=other&code=wrong",
+            "state=opaque-state&state=other&code=wrong",
+            "state=opaque-state&code=a&code=b",
+            "state=opaque-state&code=",
+        ] {
+            let line = format!("GET /callback?{query} HTTP/1.1");
+            assert!(matches!(read_callback(&line, &grant), Reply::Ignore));
+        }
+        assert!(matches!(
+            read_callback(
+                "GET /callback?state=opaque-state&error=access_denied HTTP/1.1",
+                &grant
+            ),
+            Reply::Denied
+        ));
+        assert!(
+            matches!(read_callback("GET /callback?code=a%2Bb&state=opaque-state HTTP/1.1",&grant), Reply::Code(code) if code == "a+b")
+        );
+        for url in [
+            "http://example.com/token",
+            "https://user:pass@example.com/token",
+            "https://example.com/token#fragment",
+        ] {
+            assert!(endpoint(Some(url)).is_err());
+        }
+    }
+    #[tokio::test]
+    async fn browser_handoff_and_callback_work_over_an_in_process_stream() {
+        let grant = example();
+        let mut authorization = Url::parse("https://example.com/login?state=opaque-state").ok();
+        let host = "127.0.0.1:32101";
+        for (path, authority, status) in [
+            ("/start", "wrong.example", "400"),
+            ("/callback?code=too-early&state=opaque-state", host, "400"),
+            ("/start", host, "302"),
+            ("/start", host, "400"),
+            (
+                "/callback?code=returned-code&state=opaque-state",
+                host,
+                "200",
+            ),
+        ] {
+            let (mut browser, mut listener) = tokio::io::duplex(256);
+            let request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+            browser.write_all(request.as_bytes()).await.unwrap();
+            let line = request_line(&mut listener, host).await;
+            let (outcome, response) =
+                browser_reply(line.as_deref().unwrap_or(""), &grant, &mut authorization);
+            assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+            assert_eq!(
+                response.contains("Location: https://example.com/login?state=opaque-state"),
+                status == "302"
+            );
+            assert!(!response.contains("returned-code"));
+            if status == "200" {
+                assert!(matches!(outcome, Reply::Code(code) if code == "returned-code"));
+            }
+        }
+    }
+    #[tokio::test]
+    #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+    async fn real_loopback_callback_returns_the_code_without_reflecting_it() {
+        let mut grant = example();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        grant.redirect = format!("http://{addr}/callback");
+        let authorization = Url::parse("https://example.com/authorize?state=opaque-state").unwrap();
+        let browser = async {
+            for (path, expected) in [
+                ("/start", "302"),
+                ("/callback?code=returned-code&state=opaque-state", "200"),
+            ] {
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await.unwrap();
+                assert!(response.starts_with(&format!("HTTP/1.1 {expected}")));
+                assert!(!response.contains("returned-code"));
+            }
+        };
+        let (result, ()) = tokio::join!(callback(&listener, &grant, authorization), browser);
+        assert!(matches!(result, Ok(code) if code == "returned-code"));
+    }
+}

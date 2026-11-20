@@ -49,7 +49,7 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        if args != ["operation"] && !args.contains(&"source") {
+        if args != ["operation"] && !args.contains(&"source") && !args.contains(&"invoke") {
             assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
         }
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
@@ -108,8 +108,14 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 30] = [
+const IMPLEMENTED: [&str; 36] = [
     "ob validate",
+    "ob invoke",
+    "ob fetch",
+    "ob context list",
+    "ob context show",
+    "ob context set",
+    "ob context remove",
     "ob source list",
     "ob source show",
     "ob source add",
@@ -257,12 +263,10 @@ fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
 
 #[test]
 fn placeholders_do_not_wait_for_stdin_or_launch_a_service() {
-    for args in [
-        vec!["invoke", "absent.obi", "operation", "--input", "-"],
-        vec!["context", "set", "absent.obi", "s", "-"],
-    ] {
+    {
+        let args = ["delegate", "add", "-", "--job", "invoke"];
         let mut child = ob()
-            .args(&args)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -316,12 +320,10 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/interface", listener.local_addr().unwrap());
-    for args in [
-        vec!["context", "set", "existing", "api", "@absent-context"],
-        vec!["fetch", &url, "--out", "new-fetch"],
-    ] {
+    {
+        let args = ["delegate", "add", &url, "--job", "invoke"];
         let output = ob()
-            .args(&args)
+            .args(args)
             .current_dir(&scratch.0)
             .env("HOME", &scratch.0)
             .env("XDG_CONFIG_HOME", &scratch.0)

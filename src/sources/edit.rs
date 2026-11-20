@@ -167,29 +167,19 @@ pub(super) fn finish(
 }
 fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bool> {
     let _lock = crate::storage::lock_snapshot(path, old.as_bytes())?;
-    let mut changes = Vec::new();
-    for key in &result.forgotten {
-        if let Some(source) = old.value().get("sources").and_then(|s| s.get(key))
-            && let Some(change) = context::Change::forget(path, key, source)?
-        {
-            changes.push(change);
-        }
-    }
-    let removed = !changes.is_empty();
-    for (key, ctx) in &result.stored {
-        if let Some(source) = plan.doc.value().get("sources").and_then(|s| s.get(key))
-            && let Some(change) = context::Change::store(path, key, source, ctx)?
-        {
-            changes.push(change);
-        }
-    }
-    context::commit(&changes, || {
-        if plan.changed() {
-            crate::storage::write(path, plan.doc.as_bytes(), true)?;
-        }
-        Ok(())
-    })?;
-    Ok(removed)
+    context::commit(
+        path,
+        old,
+        &plan.doc,
+        &result.forgotten,
+        &result.stored,
+        || {
+            if plan.changed() {
+                crate::storage::write(path, plan.doc.as_bytes(), true)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn guard(loaded: &Loaded, doc: &Document, io: &mut Output) -> Result<()> {

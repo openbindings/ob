@@ -59,6 +59,21 @@ impl From<io::Error> for Error {
         Self::usage(obi::reason(&e))
     }
 }
+impl From<crate::service::Error> for Error {
+    fn from(e: crate::service::Error) -> Self {
+        let status = match e.status {
+            3 => Status::Refused,
+            4 => Status::NoVerdict,
+            130 => Status::Cancelled,
+            _ => Status::Trouble,
+        };
+        Self {
+            status,
+            message: e.message,
+            hints: e.hints,
+        }
+    }
+}
 impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {

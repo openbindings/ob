@@ -1,0 +1,79 @@
+//! In-process HTTP responses, including single hops through discovery redirects.
+use openbindings_http_discovery::{Header, HttpResponse, RequestError, ResponseBody};
+use std::{
+    future::{Ready, ready},
+    io::{Cursor, Read},
+};
+
+pub(super) struct Body(Cursor<Vec<u8>>);
+impl ResponseBody for Body {
+    async fn read(&mut self, dst: &mut [u8]) -> Result<usize, RequestError> {
+        Ok(self.0.read(dst).unwrap())
+    }
+}
+pub(super) fn request(url: String) -> Ready<Result<HttpResponse<Body>, RequestError>> {
+    let mut headers = vec![];
+    let generated;
+    let (status, bytes): (u16, &[u8]) = match url.as_str() {
+        "https://api.example.com/.well-known/openbindings" => {
+            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
+        }
+        "https://contracts.example.com/acme/tasks-2.0.0.obi.json" => (
+            200,
+            include_bytes!("../fixtures/validate/acme-tasks.obi.json"),
+        ),
+        "https://partners.example.com/.well-known/openbindings" => (401, b""),
+        "https://test.example/" => (200, br#"{"openbindings":"0.2.0","operations":{}}"#),
+        "https://test.example/denied" => (403, b""),
+        "https://test.example/deep"
+        | "https://test.example/deep-foreign"
+        | "https://test.example/deep-bad"
+        | "https://test.example/deep-duplicate" => {
+            let suffix = match url.rsplit('/').next() {
+                Some("deep") => r#","openbin\u0064ings":"0.2.0"}"#,
+                Some("deep-foreign") => r#","openbindings":"0.3.0"}"#,
+                Some("deep-duplicate") => r#","openbindings":"0.2.0","openbin\u0064ings":"0.2.0"}"#,
+                _ => r#","openbindings":"0.2.0"} invalid"#,
+            };
+            generated = format!(
+                r#"{{"\ud800":{}0{}{suffix}"#,
+                "[".repeat(10001),
+                "]".repeat(10001)
+            );
+            (200, generated.as_bytes())
+        }
+        "https://test.example/next" => (
+            200,
+            b"{ \"openbindings\" : \"0.3.0\", \"x\": 1, \"x\":2 }\n",
+        ),
+        "https://test.example/draft" => (200, b"{\"openbindings\":\"0.2.0\",\"operations\":false}"),
+        "https://test.example/repeated" => (
+            200,
+            b"{\"openbindings\":\"0.2.0\",\"openbindings\":\"0.2.0\"}",
+        ),
+        "https://test.example/broken" => (200, b"this is not JSON"),
+        "https://test.example/unversioned" => (200, b"{\"openbindings\":\"x\"}"),
+        "https://test.example/bad-direct" => (500, b""),
+        "https://test.example/redirect" | "https://redirect.example/.well-known/openbindings" => {
+            headers.push(Header::new(
+                "Location",
+                "https://api.example.com/.well-known/openbindings",
+            ));
+            (302, b"")
+        }
+        "https://test.example/credentials" => {
+            headers.push(Header::new(
+                "Location",
+                "https://user:secret@example.com/path",
+            ));
+            (301, b"")
+        }
+        _ => (404, b""),
+    };
+    ready(Ok(HttpResponse {
+        final_url: Some(url),
+        status,
+        headers,
+        body: Body(Cursor::new(bytes.to_vec())),
+    }))
+}

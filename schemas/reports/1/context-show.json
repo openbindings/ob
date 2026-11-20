@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob context show, format version 1",
+  "type": "object",
+  "required": ["formatVersion", "document", "source", "context"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "document": { "type": "string" },
+    "source": { "type": "string" },
+    "context": {
+      "description": "With --reveal this is the stored object. Otherwise each member value is an object with masked equal to true.",
+      "type": "object"
+    }
+  }
+}
