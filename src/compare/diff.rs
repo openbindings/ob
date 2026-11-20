@@ -122,13 +122,18 @@ fn entries(changes: Vec<Change>) -> Vec<Change> {
             continue;
         }
         for (key, value) in members {
+            let (old, new) = if change.old.is_some() {
+                (Some(value), None)
+            } else {
+                (None, Some(value))
+            };
             listed.push(Change {
                 pointer: format!("{}/{}", change.pointer, escape(&key)),
                 change: change.change,
                 part: change.part,
                 key: Some(key),
-                old: change.old.is_some().then(|| value.clone()),
-                new: change.new.is_some().then_some(value),
+                old,
+                new,
             });
         }
     }
