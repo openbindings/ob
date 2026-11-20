@@ -248,7 +248,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         &format!(
             "{:w$}   SOURCE    MEMBERS\n{path}   httpApi   apiKey\n",
             "DOCUMENT",
-            w = path.chars().take(80).count()
+            w = path.chars().count()
         ),
         "",
     );
@@ -1553,6 +1553,116 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     );
     assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
     terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
+}
+/// The context reports are written by the report writer (STYLE S12): one
+/// member per line, a masked value or an array of scalars on one line, every
+/// name and token as spelled; the text table's columns hold whole cells.
+#[test]
+fn context_reports_use_the_report_layout() {
+    let d = Dir::new();
+    let long = "a-directory-name-long-enough-to-push-a-document-path-past-eighty-characters";
+    fs::create_dir(d.path(long)).unwrap();
+    let doc = format!("{long}/tasks.obi.json");
+    fs::write(d.path(&doc), TASKS).unwrap();
+    fs::write(
+        d.path("context.json"),
+        "{\"secr\\u0065t\": 900719925474099312345,\n \"scopes\": [\"a\",  \"b\"], \"nested\": {\"items\": [{\"x\": 1.50}], \"empty\": {}}}",
+    )
+    .unwrap();
+    d.run(&["context", "set", &doc, "httpApi", "@context.json"], "")
+        .exact(0, "", &format!("stored context for {doc} httpApi\n"));
+    d.run(&["context", "show", &doc, "httpApi", "--reveal", "-F", "json"], "")
+        .exact(
+            0,
+            &format!(
+                "{{\n  \"formatVersion\": 1,\n  \"document\": \"{}\",\n  \"source\": \"httpApi\",\n  \"context\": {{\n    \"secr\\u0065t\": 900719925474099312345,\n    \"scopes\": [\"a\", \"b\"],\n    \"nested\": {{\n      \"items\": [\n        {{\n          \"x\": 1.50\n        }}\n      ],\n      \"empty\": {{}}\n    }}\n  }}\n}}\n",
+                d.path(&doc).display()
+            ),
+            "",
+        );
+    d.run(&["context", "show", &doc, "httpApi"], "").exact(
+        0,
+        &format!("{doc} httpApi\n  nested   (masked)\n  scopes   (masked)\n  secret   (masked)\n"),
+        "",
+    );
+    let absolute = d.path(&doc);
+    let path = absolute.to_str().unwrap();
+    d.run(&["context", "list", "-F", "json"], "").exact(
+        0,
+        &format!(
+            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": \"{path}\",\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ]\n}}\n"
+        ),
+        "",
+    );
+    let r = d.run(&["context", "list"], "");
+    let rows: Vec<_> = r.out.lines().collect();
+    assert_eq!(rows[0].find("SOURCE"), rows[1].find("httpApi"), "{}", r.out);
+    assert!(path.len() > 80);
+}
+/// A record that no longer matches its source's entry is marked stale in
+/// the list, with the command that removes it; one for a URL is not checked.
+#[test]
+fn context_list_marks_a_record_its_source_no_longer_matches() {
+    let d = Dir::new();
+    d.store();
+    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    d.run(
+        &["context", "set", "other.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(0, "", "stored context for other.obi.json httpApi\n");
+    d.run(
+        &["context", "set", "https://api.example.com", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    fs::write(
+        d.path("tasks.obi.json"),
+        TASKS.replace(
+            "https://api.example.com/openapi.json",
+            "https://api.example.com/v2/openapi.json",
+        ),
+    )
+    .unwrap();
+    let tasks = d.path("tasks.obi.json");
+    let other = d.path("other.obi.json");
+    let (tasks, other) = (tasks.to_str().unwrap(), other.to_str().unwrap());
+    let w = tasks.chars().count().max("https://api.example.com".len());
+    d.run(&["context", "list"], "").exact(
+        0,
+        &format!(
+            "{:w$}   SOURCE    MEMBERS\n{:w$}   httpApi   apiKey\n{:w$}   httpApi   apiKey (stale)\n{:w$}   httpApi   apiKey\n",
+            "DOCUMENT", other, tasks, "https://api.example.com"
+        ),
+        &format!(
+            "hint: ob context remove {tasks} httpApi removes stale context, which no call uses\n"
+        ),
+    );
+    let json = d.run(&["context", "list", "-F", "json"], "");
+    let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
+    let stale: Vec<_> = report["contexts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.get("stale").cloned())
+        .collect();
+    assert_eq!(
+        stale,
+        [Some(false.into()), Some(true.into()), None],
+        "{}",
+        json.out
+    );
+    fs::remove_file(d.path("other.obi.json")).unwrap();
+    let r = d.run(&["context", "list"], "");
+    assert!(r.out.contains("apiKey (stale)\n/"), "{}", r.out);
+    assert_eq!(
+        r.err,
+        "hint: ob context remove <obi> <source> removes stale context, which no call uses\n"
+    );
 }
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {

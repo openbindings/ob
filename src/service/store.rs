@@ -53,6 +53,14 @@ impl Key {
             data: data.map(|v| v.text().into()),
         })
     }
+    /// Whether two keys name one entry: the same document and source, and
+    /// the same kind and data.
+    pub fn same_entry(&self, other: &Key) -> bool {
+        self.document == other.document
+            && self.source == other.source
+            && self.kind == other.kind
+            && same_data(self.data.as_deref(), other.data.as_deref())
+    }
     fn matches(&self, record: &Record) -> bool {
         self.document == record.document
             && self.source == record.source
@@ -360,10 +368,7 @@ impl Store {
 
     // Retain only the caller's projection while scanning. In particular, a
     // masked listing never collects every secret-bearing record in memory.
-    pub(super) fn list<T>(
-        &self,
-        mut project: impl FnMut(String, String, &Context) -> T,
-    ) -> Result<Vec<T>> {
+    pub(super) fn list<T>(&self, mut project: impl FnMut(Key, &Context) -> T) -> Result<Vec<T>> {
         let Some(_lock) = self.lock(false)? else {
             return Ok(vec![]);
         };
@@ -376,7 +381,13 @@ impl Store {
                 && let Some(r) = self.read(id)?
             {
                 let value = r.context()?;
-                entries.push(project(r.document, r.source, &value));
+                let key = Key {
+                    document: r.document,
+                    source: r.source,
+                    kind: r.kind,
+                    data: r.data,
+                };
+                entries.push(project(key, &value));
             }
         }
         Ok(entries)

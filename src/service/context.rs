@@ -1,7 +1,9 @@
 use super::store::{Key, Lookup, Store, Stored, document_name};
 use super::*;
+use crate::json::Json;
 use openbindings::{Evidence, JsonLimits, JsonRef, JsonValue};
 use openbindings_context::Context;
+use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
@@ -226,31 +228,43 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                 Lookup::Absent => return Err(missing()),
             };
             let reveal = m.get_flag("reveal");
+            let mut out = io::stdout().lock();
             if arg(m, "format") == "json" {
-                report_one(
-                    &mut io::stdout().lock(),
-                    &key.document,
-                    source,
-                    &value,
-                    reveal,
-                )
-                .map_err(Error::output)?;
+                let report = Json::Object(vec![
+                    ("formatVersion", Json::Number(1)),
+                    ("document", Json::string(key.document.as_str())),
+                    ("source", Json::string(source)),
+                    (
+                        "context",
+                        if reveal {
+                            laid_out(value.value().value().view(), 0)
+                        } else {
+                            masked(&value)
+                        },
+                    ),
+                ]);
+                crate::json::write(&mut out, &report).map_err(Error::output)?;
             } else {
-                let mut out = io::stdout().lock();
                 writeln!(out, "{} {}", text::visible(doc), text::visible(source))
                     .map_err(Error::output)?;
-                for (name, val) in members(&value) {
-                    writeln!(
-                        out,
-                        "  {}   {}",
-                        text::visible(&name),
-                        if reveal {
-                            text::compact(val.text())
-                        } else {
-                            "(masked)".into()
-                        }
-                    )
-                    .map_err(Error::output)?;
+                // Values start in one column (STYLE S9).
+                let rows: Vec<_> = members(&value)
+                    .into_iter()
+                    .map(|(name, val)| {
+                        [
+                            text::visible(&name).into_owned(),
+                            if reveal {
+                                text::visible(&text::compact(val.text())).into_owned()
+                            } else {
+                                "(masked)".into()
+                            },
+                        ]
+                    })
+                    .collect();
+                let widths = full_widths(&rows);
+                for row in rows {
+                    writeln!(out, "  {}", crate::output::row(&row, &widths))
+                        .map_err(Error::output)?;
                 }
             }
         }
@@ -289,93 +303,161 @@ pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     fields
 }
-fn masked(c: &Context) -> String {
-    let fields = c
-        .value()
-        .value()
-        .view()
-        .members()
-        .into_iter()
-        .flatten()
-        .map(|m| format!("{}: {{\"masked\": true}}", m.name.text()))
-        .collect::<Vec<_>>();
-    format!("{{{}}}", fields.join(", "))
-}
-fn report_fields(doc: &str, source: &str, context: &str, indent: &str) -> String {
-    format!(
-        "{indent}\"document\": {},\n{indent}\"source\": {},\n{indent}\"context\": {context}",
-        quoted(doc),
-        quoted(source)
-    )
-}
-fn report_one(
-    out: &mut impl Write,
-    doc: &str,
-    source: &str,
-    c: &Context,
-    reveal: bool,
-) -> io::Result<()> {
-    writeln!(
-        out,
-        "{{\n  \"formatVersion\": 1,\n{}\n}}",
-        report_fields(
-            doc,
-            source,
-            &if reveal {
-                text::compact(c.value().value().text())
-            } else {
-                masked(c)
-            },
-            "  "
-        )
-    )
-}
-fn list(store: &Store, json: bool) -> Result<u8> {
-    let mut out = io::stdout().lock();
-    if json {
-        let mut rows = store.list(|doc, source, c| (doc, source, masked(c)))?;
-        rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        let rows = rows
+/// The object with each value shown as {"masked": true}, every name as spelled.
+fn masked(c: &Context) -> Json {
+    Json::Members(
+        c.value()
+            .value()
+            .view()
+            .members()
             .into_iter()
-            .map(|(doc, source, masked)| {
-                format!(
-                    "    {{\n{}\n    }}",
-                    report_fields(&doc, &source, &masked, "      ")
+            .flatten()
+            .map(|m| {
+                (
+                    m.name.text().to_owned(),
+                    Json::Line(vec![("masked", Json::Bool(true))]),
                 )
             })
-            .collect::<Vec<_>>();
-        let content = if rows.is_empty() {
-            String::new()
-        } else {
-            format!("\n{}\n  ", rows.join(",\n"))
+            .collect(),
+    )
+}
+/// A stored value laid out as the report is (STYLE S12): one member per
+/// line, an array of scalars on one line, every token as spelled. Past a
+/// depth no context needs, the rest stays on one line.
+fn laid_out(value: JsonRef<'_>, depth: usize) -> Json {
+    if depth > 64 {
+        return Json::Indented(value.to_owned());
+    }
+    if let Some(members) = value.members() {
+        return Json::Members(
+            members
+                .map(|m| (m.name.text().to_owned(), laid_out(m.value, depth + 1)))
+                .collect(),
+        );
+    }
+    let Some(items) = value.elements() else {
+        return Json::Exact(value.to_owned());
+    };
+    let items: Vec<_> = items.collect();
+    let scalars = items
+        .iter()
+        .all(|item| item.members().is_none() && item.elements().is_none());
+    let tokens: Vec<_> = items.iter().map(|item| item.text()).collect();
+    match JsonValue::parse(format!("[{}]", tokens.join(", "))) {
+        Ok(line) if scalars => Json::Exact(line),
+        _ => Json::Array(
+            items
+                .into_iter()
+                .map(|item| laid_out(item, depth + 1))
+                .collect(),
+        ),
+    }
+}
+/// Column widths for a table whose cells are shown in full: a long path
+/// pushes its column out rather than its row (INVENTORY S8-2).
+fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
+    (0..N)
+        .map(|i| {
+            rows.iter()
+                .map(|row| row[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+/// Whether stored context no longer matches its source's entry: the
+/// document is gone, or no longer has the source, or the source has another
+/// kind or data, so no call uses it. ob fetches no URL to tell, and a
+/// document it cannot read tells nothing.
+fn stale(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> Option<bool> {
+    if obi::is_url(&record.document) {
+        return None;
+    }
+    let loaded = documents
+        .entry(record.document.clone())
+        .or_insert_with(|| obi::Reader::default().read(&record.document).ok());
+    let Some(loaded) = loaded else {
+        return match std::fs::symlink_metadata(&record.document) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(true),
+            _ => None,
         };
-        writeln!(
-            out,
-            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [{content}]\n}}"
-        )
-        .map_err(Error::output)?;
+    };
+    if loaded.validation.report().evidence.get("OBI-01") != Some(&Evidence::Met) {
+        return None;
+    }
+    let root = loaded.validation.document()?;
+    let entry = root
+        .value()
+        .get("sources")
+        .and_then(|s| s.get(&record.source));
+    let Some((entry, kind)) = entry.and_then(|e| Some((e, e.get("kind")?.as_str()?))) else {
+        return Some(true);
+    };
+    let current = Key::new(&record.document, &record.source, kind, entry.get("data")).ok()?;
+    Some(!current.same_entry(record))
+}
+fn list(store: &Store, json: bool) -> Result<u8> {
+    let mut documents = HashMap::new();
+    let mut rows = store.list(|record, c| {
+        let names: Vec<_> = members(c).into_iter().map(|(name, _)| name).collect();
+        (record, names, masked(c))
+    })?;
+    rows.sort_by(|a, b| (&a.0.document, &a.0.source).cmp(&(&b.0.document, &b.0.source)));
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|(record, names, masked)| {
+            let stale = stale(&record, &mut documents);
+            (record, names, masked, stale)
+        })
+        .collect();
+    let mut out = io::stdout().lock();
+    if json {
+        let entries = rows.iter().map(|(record, _, masked, stale)| {
+            let mut fields = vec![
+                ("document", Json::string(record.document.as_str())),
+                ("source", Json::string(record.source.as_str())),
+                ("context", masked.clone()),
+            ];
+            fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
+            Json::Object(fields)
+        });
+        crate::json::write_list(&mut out, "contexts", entries).map_err(Error::output)?;
     } else {
-        let mut rows = store.list(|doc, source, c| {
-            (
-                text::visible(&doc).into_owned(),
-                text::visible(&source).into_owned(),
-                members(c)
-                    .into_iter()
-                    .map(|(k, _)| text::visible(&k).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
-        })?;
-        rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        rows.insert(0, ("DOCUMENT".into(), "SOURCE".into(), "MEMBERS".into()));
-        let rows: Vec<_> = rows
-            .into_iter()
-            .map(|(doc, source, members)| [doc, source, members])
-            .collect();
-        let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
-        for row in rows {
+        let mut table = vec![["DOCUMENT".to_owned(), "SOURCE".into(), "MEMBERS".into()]];
+        for (record, names, _, stale) in &rows {
+            let mut members = names
+                .iter()
+                .map(|n| text::visible(n).into_owned())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if *stale == Some(true) {
+                members.push_str(" (stale)");
+            }
+            table.push([
+                text::visible(&record.document).into_owned(),
+                text::visible(&record.source).into_owned(),
+                members,
+            ]);
+        }
+        let widths = full_widths(&table);
+        for row in table {
             writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
         }
+    }
+    let stale: Vec<_> = rows.iter().filter(|r| r.3 == Some(true)).collect();
+    let hint = match stale.as_slice() {
+        [] => None,
+        [(record, ..)] => Some(format!(
+            "ob context remove {} {} removes stale context, which no call uses",
+            text::shell(&record.document),
+            text::shell(&record.source)
+        )),
+        _ => Some(
+            "ob context remove <obi> <source> removes stale context, which no call uses".into(),
+        ),
+    };
+    if let Some(hint) = hint {
+        crate::output::diagnostic(&mut io::stderr().lock(), "hint", hint)?;
     }
     Ok(0)
 }
