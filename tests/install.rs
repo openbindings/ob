@@ -1328,3 +1328,28 @@ fn a_command_asks_only_the_delegates_registered_for_its_job() {
     assert_eq!(asked(&["kind", "list"]), (true, true));
     assert_eq!(asked(&["source", "list", "doc.obi.json"]), (true, true));
 }
+
+#[test]
+fn a_delegates_own_text_cannot_reorder_a_table_row() {
+    let s = Install::new();
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc["name"] = "Bridge\u{202e}exe.\u{2066}x".into();
+    doc["version"] = "1\u{200f}".into();
+    let id = s.add(&doc.to_string(), "invoke");
+    let shown = "Bridge\\u202eexe.\\u2066x";
+    for (args, expected) in [
+        (vec!["delegate", "list"], format!("{shown} 1\\u200f")),
+        (
+            vec!["delegate", "show", &id],
+            format!("{id} ({shown} 1\\u200f)"),
+        ),
+        (
+            vec!["delegate", "resolve", "--job", "invoke", "--kind", "k"],
+            format!("{id} ({shown})"),
+        ),
+    ] {
+        let out = text(&s.call(&args, 0).stdout).to_owned();
+        assert!(out.contains(&expected), "{args:?}: {out}");
+        assert!(!out.contains(['\u{202e}', '\u{2066}', '\u{200f}']), "{out}");
+    }
+}

@@ -130,4 +130,18 @@ mod tests {
         assert_eq!(visible("/bindings/a\nb"), "/bindings/a\\u000ab");
         assert_eq!(visible("/plain/é"), "/plain/é");
     }
+
+    #[test]
+    fn bidirectional_formatting_characters_are_escaped() {
+        // Every Bidi_Control character, which could reorder a table row.
+        for c in [
+            '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+            '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            assert_eq!(
+                visible(&format!("a{c}b")),
+                format!("a\\u{:04x}b", u32::from(c))
+            );
+        }
+    }
 }
