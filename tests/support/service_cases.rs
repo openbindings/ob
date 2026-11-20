@@ -406,6 +406,11 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
 }
 #[cfg(unix)]
 fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
+    terminal_answering_after(d, 0.0, args, steps)
+}
+/// A person who takes `pause` seconds to answer each prompt.
+#[cfg(unix)]
+fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, &str)]) -> Run {
     let out = Command::new("python3")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/service_terminal.py"))
         .arg(std::env::current_exe().unwrap())
@@ -420,6 +425,7 @@ fn terminal(d: &Dir, args: &[&str], steps: &[(&str, &str)]) -> Run {
         )
         .env("OB_CONFIG_DIR", d.path("config"))
         .env("TMPDIR", d.0.path())
+        .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
         .output()
         .unwrap();
     Run::from_output(out)
@@ -519,7 +525,11 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
     d.run(&set, secret)
         .exact(0, "", "stored context for echo s\n");
     d.run(&["invoke", "echo", "echo", "--context", "-"], secret)
-        .exact(0, "[]\n", "");
+        .exact(
+            0,
+            "[]\n",
+            "warning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+        );
     d.run(&args, "").exact(0, "[]\n", "");
     #[cfg(unix)]
     {
@@ -781,11 +791,15 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         args.extend(extra);
         d.run(&args, "")
     };
+    // Nothing is sent under a deadline that has already passed.
     for duration in ["0", "-1ms"] {
-        let timed = run(&["--timeout", duration, "--frames"]);
-        assert_eq!(timed.code, 1);
-        assert!(timed.out.contains("ERR_CANCELLED"));
-        assert_eq!(run(&["--timeout", duration, "--preflight"]).code, 4);
+        for extra in ["--frames", "--preflight"] {
+            run(&["--timeout", duration, extra]).exact(
+                2,
+                "",
+                "error: --timeout takes a positive duration, such as 30s\n",
+            );
+        }
     }
     assert_eq!(run(&["--preflight", "--frames"]).code, 2);
     let closed = run(&["--frames", "--input", "@tasks.obi.json", "--input", "2"]);
@@ -795,8 +809,9 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
         "{\"kind\":\"input_closed\"}\n{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"complete\"}\n"
     );
     d.echo("echo", "fixture.echo", "");
+    // The call opened before the input proved unreadable: it may have taken effect.
     let invalid_stream = d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "[");
-    assert_eq!(invalid_stream.code, 2);
+    assert_eq!(invalid_stream.code, 1);
     assert!(
         invalid_stream
             .out
@@ -1254,4 +1269,295 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
     assert_eq!(one.code, 0, "{}", one.err);
     assert_eq!(one.out, LIST);
     assert!(!one.err.contains("never-echo-this-fixture"));
+}
+
+// The same document and the same source entry find their stored context
+// however the path, URL or the data's whitespace is spelled.
+#[test]
+fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
+    let d = Dir::new();
+    d.store();
+    let parent = d.0.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let dotted = format!("../{parent}/./tasks.obi.json");
+    let r = d.run(&["context", "show", &dotted, "httpApi"], "");
+    assert_eq!(r.code, 0, "same file through ..: {}", r.err);
+    // ob fmt-style whitespace inside the source's data changes no value.
+    let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
+    let reformatted = text.replace(
+        "{ \"origin\": \"https://api.example.com/openapi.json\" }",
+        "{\"origin\":\"https://api.example.com/openapi.json\"}",
+    );
+    assert_ne!(text, reformatted);
+    fs::write(d.path("tasks.obi.json"), reformatted).unwrap();
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
+#[test]
+fn stored_context_for_an_origin_matches_every_spelling_of_it() {
+    let d = Dir::new();
+    d.run(
+        &["context", "set", "https://api.example.com", "httpApi", "-"],
+        r#"{"apiKey":"fixture-key"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for https://api.example.com httpApi\n",
+    );
+    for url in [
+        "https://api.example.com/",
+        "HTTPS://API.Example.COM",
+        "https://api.example.com:443",
+    ] {
+        let r = d.run(&["invoke", url, "listTasks"], "");
+        assert_eq!(r.code, 0, "R1 reads {url} as the same origin: {}", r.err);
+    }
+}
+#[test]
+fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
+    let d = Dir::new();
+    d.store();
+    let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
+    fs::write(
+        d.path("tasks.obi.json"),
+        text.replace(
+            "https://api.example.com/openapi.json",
+            "https://api.example.com/v2/openapi.json",
+        ),
+    )
+    .unwrap();
+    let unused = "hint: the context stored for httpApi was acquired when httpApi had a different kind or data, so this call does not use it\n";
+    d.invoke(&["listTasks"]).exact(
+        3,
+        "",
+        &format!("error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; ob context set tasks.obi.json httpApi - stores it\n"),
+    );
+    let preflight = d.invoke(&["listTasks", "--preflight"]);
+    assert_eq!(preflight.code, 3);
+    assert_eq!(
+        preflight.err,
+        format!(
+            "listTasks.http needs context that is not stored for httpApi\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
+        )
+    );
+    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "").exact(
+        2,
+        "",
+        "error: the context stored for tasks.obi.json httpApi was acquired when httpApi had a different kind or data\nhint: ob context set tasks.obi.json httpApi - stores it again for the source as it is now\n",
+    );
+    d.store();
+    d.invoke(&["listTasks"]).exact(0, LIST, "");
+}
+#[test]
+fn fetch_names_a_redirect_target_without_its_query() {
+    let d = Dir::new();
+    let gated = |asked: &str| {
+        format!(
+            "error: {asked} (after a redirect to https://storage.example/private) asks for sign-in (403), which ob does not supply\nhint: fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sfL -H \"Authorization: Bearer $TOKEN\" {asked} > copy.json\n"
+        )
+    };
+    d.run(
+        &["fetch", "https://test.example/presigned", "-o", "copy.json"],
+        "",
+    )
+    .exact(2, "", &gated("https://test.example/presigned"));
+    d.run(&["fetch", "https://gated.example", "-o", "copy.json"], "")
+        .exact(
+            2,
+            "",
+            &gated("https://gated.example/.well-known/openbindings"),
+        );
+    d.run(&["fetch", "https://test.example/credentials"], "").exact(
+        2,
+        "",
+        "error: https://test.example/credentials redirects to a URL ob does not follow: one that is not http or https, or that carries credentials\n",
+    );
+    assert!(!d.path("copy.json").exists());
+}
+#[test]
+fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
+    let d = Dir::new();
+    // The binding's preflight predicts a challenge its live call never makes.
+    d.echo("advisory-challenge", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--input", "1"], "")
+        .exact(0, "1\n", "");
+    d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "2")
+        .exact(
+            0,
+            "{\"kind\":\"output\",\"value\":2}\n{\"kind\":\"complete\"}\n",
+            "",
+        );
+    let preflight = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+    assert_eq!(preflight.code, 3);
+    assert!(preflight.out.contains(CHALLENGE.trim_end()));
+}
+#[cfg(unix)]
+#[test]
+fn only_a_write_only_value_is_typed_without_echo() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+    );
+    r.exact(
+        0,
+        "\"eu-west\"\n",
+        "b needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\n",
+    );
+}
+#[test]
+fn a_streamed_value_that_fails_says_which_value_and_where() {
+    let d = Dir::new();
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"integer"},"output":{"type":"integer"}"#,
+    );
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
+        1,
+        "0\n1\n",
+        "error: input value 3 fails the input schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+    );
+    let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
+    assert_eq!(syntax.code, 1);
+    assert_eq!(
+        syntax.err,
+        "error: input value 3 from standard input is not JSON (expected a quoted object member name at byte 5); ob cancelled the call (ERR_CANCELLED)\n"
+    );
+    assert!(
+        syntax
+            .out
+            .ends_with("{\"kind\":\"error\",\"error\":{\"code\":\"ERR_CANCELLED\"}}\n")
+    );
+    fs::write(d.path("values"), "1\n[2,,3]").unwrap();
+    let file = echo(&["--input", "@values"], "");
+    assert_eq!(file.code, 1);
+    assert!(
+        file.err
+            .starts_with("error: input value 2 from values is not JSON (")
+    );
+    assert!(file.err.contains(" at byte 5); ob cancelled the call"));
+    d.echo(
+        "invalid-output",
+        "fixture.echo",
+        r#""output":{"type":"integer"}"#,
+    );
+    echo(&[], "").exact(
+        1,
+        "1\n",
+        "error: output value 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+    );
+}
+#[test]
+fn context_given_for_a_delegate_binding_is_named_as_unused() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.delegate", "");
+    fs::write(d.path("one-call"), r#"{"apiKey":"one-call-fixture"}"#).unwrap();
+    d.run(
+        &[
+            "invoke",
+            "echo",
+            "echo",
+            "--context",
+            "@one-call",
+            "--input",
+            "1",
+        ],
+        "",
+    )
+    .exact(
+        0,
+        "1\n",
+        "warning: --context is not sent to delegate d_91c2, which acquires its own context\n",
+    );
+}
+#[test]
+fn service_errors_say_where_the_problem_is_and_what_to_do() {
+    let d = Dir::new();
+    d.run(
+        &[
+            "fetch",
+            "https://api.example.com",
+            "-o",
+            "nodir/tasks.obi.json",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: cannot write nodir/tasks.obi.json: no such file\n",
+    );
+    let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
+    set("missing.json", "httpApi").exact(2, "", "error: cannot read missing.json: no such file\n");
+    set("tasks.obi.json", "htpApi").exact(
+        2,
+        "",
+        "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
+    );
+    set("tasks.obi.json", "billing").exact(
+        2,
+        "",
+        "error: no source named \"billing\" in tasks.obi.json\nhint: ob source add tasks.obi.json billing --context @FILE\n",
+    );
+    d.run(&["context", "show", "tasks.obi.json", "billing"], "")
+        .exact(
+            2,
+            "",
+            "error: no source named \"billing\" in tasks.obi.json\n",
+        );
+    d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
+        3,
+        "",
+        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\n",
+    );
+    fs::write(d.path("ci-context.json"), r#"{"other":"fixture"}"#).unwrap();
+    d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(
+        3,
+        "",
+        "error: listTasks.http needs different context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; correct the object in ci-context.json\n",
+    );
+    let preflight = d.invoke(&["listTasks", "--context", "@ci-context.json", "--preflight"]);
+    assert_eq!(preflight.code, 3);
+    assert_eq!(
+        preflight.err,
+        "listTasks.http needs different context for httpApi\nhint: the schema above describes the object to supply; correct the object in ci-context.json\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        d.store();
+        let store = d.path("config/contexts");
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+        let shown = store.to_str().unwrap();
+        d.invoke(&["listTasks"]).exact(
+            2,
+            "",
+            &format!("error: {shown} is open to other users; the context store must allow only its owner\nhint: chmod 700 {shown}\n"),
+        );
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        d.invoke(&["listTasks"]).exact(0, LIST, "");
+    }
+}
+#[cfg(unix)]
+#[test]
+fn the_deadline_stops_while_a_person_answers() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    let r = terminal_answering_after(
+        &d,
+        0.6,
+        &["invoke", "echo", "echo", "--timeout", "300ms"],
+        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    d.echo("wait", "fixture.echo", "");
+    let timed = d.run(&["invoke", "echo", "echo", "--timeout", "20ms"], "");
+    assert_eq!(timed.code, 1);
 }

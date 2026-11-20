@@ -22,6 +22,24 @@ use clap::ArgMatches;
 use openbindings::{Conformance, DocumentValidation, Evidence};
 use std::io::{self, Write};
 
+/// Context values live in ordinary memory while ob uses them, and a core
+/// dump would write them to disk. ob never needs one, so it turns core dumps
+/// off for itself.
+pub(crate) fn no_core_dumps() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let maximum = getrlimit(Resource::Core).maximum;
+        let _ = setrlimit(
+            Resource::Core,
+            Rlimit {
+                current: Some(0),
+                maximum,
+            },
+        );
+    }
+}
+
 pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
     if id == CommandId::Invoke {
         match crate::installed_kinds::registry() {
@@ -76,10 +94,6 @@ impl Error {
     }
     fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hints.push(hint.into());
-        self
-    }
-    fn detail(mut self, detail: impl Into<String>) -> Self {
-        self.details.push(detail.into());
         self
     }
     fn print(self, frames: bool) -> io::Result<u8> {
@@ -165,10 +179,25 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 fn load(name: &str) -> Result<Loaded> {
     let loaded = if fetch::is_url(name) {
-        fetch::load(name)?
+        runtime()?.block_on(fetch::load(name, None))?
     } else {
         obi::Reader::default().read(name)?
     };
+    admit(name, loaded)
+}
+/// Read a document within what remains of a deadline. A local file or
+/// standard input is read on a worker, so Ctrl-C and the deadline still end
+/// a read that blocks.
+async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result<Loaded> {
+    let loaded = if fetch::is_url(name) {
+        fetch::load(name, timeout).await?
+    } else {
+        let path = name.to_owned();
+        read_on_worker(move || Ok(obi::Reader::default().read(&path)?)).await?
+    };
+    admit(name, loaded)
+}
+fn admit(name: &str, loaded: Loaded) -> Result<Loaded> {
     if loaded.validation.document().is_none()
         && let Some(version) = declaration::from_document(&loaded.validation, &loaded.text)
         && openbindings::check_version(&version) == openbindings::VersionDecision::Unsupported
@@ -248,4 +277,14 @@ async fn read_on_worker<T: Send + 'static>(
     reader_job(read)?
         .await
         .map_err(|_| Error::usage("input reader stopped"))?
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn core_dumps_are_off() {
+        use rustix::process::{Resource, getrlimit};
+        super::no_core_dumps();
+        assert_eq!(getrlimit(Resource::Core).current, Some(0));
+    }
 }

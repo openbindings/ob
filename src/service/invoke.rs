@@ -8,10 +8,15 @@ use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
     CancellationToken, DefaultOperationInvoker, Invocation, InvocationError, InvocationSupport,
     OperationAddress, OperationRequest, OutputEvent,
+    operation::{Direction, ValidationEvidence, ValidationFailure},
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
-use std::{future::Future, time::Duration};
+use std::{
+    cell::Cell,
+    future::Future,
+    time::{Duration, Instant},
+};
 
 struct Options<'a> {
     doc: &'a str,
@@ -55,8 +60,8 @@ impl<'a> Options<'a> {
         cmd
     }
 }
-fn conformant(name: &str) -> Result<ConformantDocument> {
-    let loaded = load(name)?;
+async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocument> {
+    let loaded = load_within(name, deadline.remaining()).await?;
     if let Some(proof) = loaded.validation.conformant() {
         return Ok(proof);
     }
@@ -80,51 +85,119 @@ fn conformant(name: &str) -> Result<ConformantDocument> {
 }
 pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
     let opts = Options::new(m);
-    let proof = conformant(opts.doc)?;
-    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
-        code: "ERR_OPERATION_NOT_FOUND".into(),
-        ..p.into()
-    })?;
-    references::check(&op, opts.doc)?;
     let duration = m
         .get_one::<String>("timeout")
-        .map(|v| {
-            crate::syntax::duration_nanos(v)
-                .map(|n| Duration::from_nanos(n.max(0) as u64))
-                .map_err(Error::usage)
+        .map(|v| match crate::syntax::duration_nanos(v) {
+            Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
+            Ok(_) => Err(Error::usage(
+                "--timeout takes a positive duration, such as 30s",
+            )),
+            Err(e) => Err(Error::usage(e)),
         })
         .transpose()?;
-    if duration == Some(Duration::ZERO) {
-        return Err(deadline_error(opts.preflight));
-    }
     let control = CancellationToken::new();
+    // The deadline and Ctrl-C cover the whole call, reading the document included.
+    let deadline = Deadline::new(duration);
     runtime()?.block_on(async {
-        let timer = async {
-            match duration {
-                Some(d) => tokio::time::sleep(d).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! { biased;
             signal = tokio::signal::ctrl_c() => {
                 signal?;
                 control.cancel();
                 Err(Error::new(130, "ERR_CANCELLED", "cancelled"))
             }
-            _ = timer => {
+            _ = deadline.passed() => {
                 control.cancel();
                 Err(deadline_error(opts.preflight))
             }
-            result = execute(&opts, op, registry, &control) => result,
+            result = call(&opts, &deadline, registry, &control) => result,
         }
     })
 }
+async fn call(
+    opts: &Options<'_>,
+    deadline: &Deadline,
+    registry: &Registry,
+    control: &CancellationToken,
+) -> Result<u8> {
+    let proof = conformant(opts.doc, deadline)
+        .await
+        .map_err(|e| match e.code.as_str() {
+            "ERR_CANCELLED" => deadline_error(opts.preflight),
+            _ => e,
+        })?;
+    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
+        code: "ERR_OPERATION_NOT_FOUND".into(),
+        ..p.into()
+    })?;
+    references::check(&op, opts.doc)?;
+    execute(opts, op, registry, control, deadline).await
+}
 fn deadline_error(preflight: bool) -> Error {
-    Error::new(
-        if preflight { 4 } else { 1 },
-        "ERR_CANCELLED",
-        "the deadline for the call passed",
-    )
+    Error {
+        status: if preflight { 4 } else { 1 },
+        ..fetch::timed_out()
+    }
+}
+/// When the call must have finished, if --timeout gave one. The clock
+/// stops while ob waits for a person at the terminal: the deadline is for
+/// the call, not for typing an answer.
+struct Deadline {
+    end: Cell<Option<Instant>>,
+    holds: Cell<usize>,
+    held_since: Cell<Option<Instant>>,
+    changed: tokio::sync::Notify,
+}
+impl Deadline {
+    fn new(duration: Option<Duration>) -> Self {
+        Self {
+            end: Cell::new(duration.map(|d| Instant::now() + d)),
+            holds: Cell::new(0),
+            held_since: Cell::new(None),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+    /// What is left of the deadline, for a network read that takes one.
+    fn remaining(&self) -> Option<Duration> {
+        self.end
+            .get()
+            .map(|end| end.saturating_duration_since(Instant::now()))
+    }
+    async fn passed(&self) {
+        loop {
+            let changed = self.changed.notified();
+            match self.end.get() {
+                None => std::future::pending::<()>().await,
+                Some(_) if self.holds.get() > 0 => changed.await,
+                Some(end) => tokio::select! {
+                    _ = tokio::time::sleep_until(end.into()) => return,
+                    _ = changed => {}
+                },
+            }
+        }
+    }
+    /// Stop the clock until the guard is dropped.
+    fn hold(&self) -> Hold<'_> {
+        if self.holds.replace(self.holds.get() + 1) == 0 {
+            self.held_since.set(Some(Instant::now()));
+            self.changed.notify_waiters();
+        }
+        Hold(self)
+    }
+}
+struct Hold<'a>(&'a Deadline);
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let deadline = self.0;
+        deadline.holds.set(deadline.holds.get() - 1);
+        if deadline.holds.get() == 0
+            && let Some(since) = deadline.held_since.take()
+        {
+            deadline
+                .end
+                .set(deadline.end.get().map(|end| end + since.elapsed()));
+            deadline.changed.notify_waiters();
+        }
+    }
 }
 type Invoker<'a> = DefaultOperationInvoker<&'a Registry, DefaultEvaluator>;
 async fn execute(
@@ -132,6 +205,7 @@ async fn execute(
     op: Operation,
     registry: &Registry,
     control: &CancellationToken,
+    deadline: &Deadline,
 ) -> Result<u8> {
     let invoker = DefaultOperationInvoker::new(
         registry,
@@ -162,6 +236,8 @@ async fn execute(
         opts,
         binding,
         provider,
+        deadline,
+        other_entry: Default::default(),
     };
     if opts.bindings.len() > 1 {
         writeln!(
@@ -174,7 +250,13 @@ async fn execute(
         call.confirm(control).await?;
     }
     let mut context = call.context().await?;
-    if let Some(status) = call.preflight(&invoker, control, &mut context).await? {
+    // Preflight is advisory: the live call's challenge decides. Ask it first
+    // only for --preflight, or at a terminal before reading streamed input,
+    // so what it predicts is acquired before the stream is consumed.
+    let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
+    if (opts.preflight || streamed && prompt::interactive())
+        && let Some(status) = call.preflight(&invoker, control, &mut context).await?
+    {
         return Ok(status);
     }
     loop {
@@ -190,7 +272,7 @@ async fn execute(
         )
         .map_err(|e| Error::usage(e.to_string()))?;
         let outcome =
-            crate::install::answer::run(answer, drive(invocation, &mut inputs, opts.frames))
+            crate::install::answer::run(answer, drive(invocation, &mut inputs, opts.frames, &op))
                 .await?;
         match outcome {
             None => return Ok(0),
@@ -211,9 +293,19 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         if all.iter().any(|b| b.key() == name) {
             continue;
         }
-        let foreign = op.document().binding(name).is_some();
+        if let Some(other) = op.document().binding(name) {
+            return Error::new(
+                3,
+                code,
+                format!(
+                    "{} is a binding of {}, not of {key}",
+                    text::visible(name),
+                    text::visible(other.operation_key())
+                ),
+            );
+        }
         let mut err = Error::new(
-            if foreign { 3 } else { 2 },
+            2,
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
@@ -290,6 +382,9 @@ struct Call<'a> {
     opts: &'a Options<'a>,
     binding: Binding,
     provider: &'a Provider,
+    deadline: &'a Deadline,
+    /// The store holds context for this source, acquired for another entry.
+    other_entry: Cell<bool>,
 }
 impl Call<'_> {
     fn request(&self, context: Option<Context>) -> OperationRequest {
@@ -306,15 +401,39 @@ impl Call<'_> {
     }
     async fn context(&self) -> Result<Option<Context>> {
         if self.provider.origin() != "built-in" {
+            if self.opts.context.is_some() {
+                writeln!(
+                    io::stderr(),
+                    "warning: --context is not sent to delegate {}, which acquires its own context",
+                    text::visible(self.provider.origin())
+                )?;
+            }
             return Ok(None);
         }
         if let Some(arg) = self.opts.context {
+            let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
             return context::supplied(arg).await.map(Some);
         }
-        match self.key()? {
-            Some(k) => read_on_worker(move || store::Store::configured()?.get(&k)).await,
-            None => Ok(None),
+        let Some(k) = self.key()? else {
+            return Ok(None);
+        };
+        match read_on_worker(move || store::Store::configured()?.lookup(&k)).await? {
+            store::Lookup::Found(context) => Ok(Some(context)),
+            store::Lookup::OtherEntry => {
+                self.other_entry.set(true);
+                Ok(None)
+            }
+            store::Lookup::Absent => Ok(None),
         }
+    }
+    /// Why stored context was not used, when the store holds some for the source.
+    fn other_entry_hint(&self, provided: bool) -> Option<String> {
+        let source = text::visible(self.binding.source_key());
+        (!provided && self.other_entry.get()).then(|| {
+            format!(
+                "the context stored for {source} was acquired when {source} had a different kind or data, so this call does not use it"
+            )
+        })
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
         let source = self.binding.source();
@@ -350,7 +469,13 @@ impl Call<'_> {
                         .unwrap_or("this call executes under its kind")
                 )
             )?;
-            if !self.opts.yes && !prompt::confirm("Run this call? [y/N] ", false).await? {
+            let answer = if self.opts.yes {
+                true
+            } else {
+                let _asking = self.deadline.hold();
+                prompt::confirm("Run this call? [y/N] ", false).await?
+            };
+            if !answer {
                 return Err(Error::new(
                     3,
                     "ERR_REFUSED",
@@ -419,11 +544,15 @@ impl Call<'_> {
                 }
                 return Ok(Some(0));
             }
-            if let Some(ch) = challenge {
-                return Err(self.missing(&ch, context.is_some()));
-            }
             return Ok(None);
         }
+    }
+    /// The object --context gave this call, when it gave one.
+    fn one_call(&self) -> Option<String> {
+        self.opts.context.map(|arg| match arg.strip_prefix('@') {
+            Some(path) => format!("the object in {}", text::shell(path)),
+            None => "the object given on standard input".into(),
+        })
     }
     fn preflight_note(&self, provided: bool) -> Result<()> {
         let source = text::visible(self.binding.source_key());
@@ -437,11 +566,17 @@ impl Call<'_> {
             "{} {reason} for {source}",
             text::visible(self.binding.key())
         )?;
+        if let Some(hint) = self.other_entry_hint(provided) {
+            writeln!(io::stderr(), "hint: {hint}")?;
+        }
         let action = match self.provider.origin() {
             id if id != "built-in" => format!(
                 "configure context for delegate {} and source {source}",
                 text::visible(id)
             ),
+            _ if let Some(given) = self.one_call() => {
+                format!("the schema above describes the object to supply; correct {given}")
+            }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ => format!(
                 "supply it with ob context set {} {} - (an object the schema above describes), or for one call with --context @FILE",
@@ -474,14 +609,14 @@ impl Call<'_> {
             ),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
-                let supply = if self.opts.doc == "-" {
-                    "give --context @FILE for this call".into()
-                } else {
-                    format!(
+                let supply = match self.one_call() {
+                    Some(given) => format!("correct {given}"),
+                    None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+                    None => format!(
                         "ob context set {} {} - stores it",
                         text::shell(self.opts.doc),
                         text::shell(self.binding.source_key())
-                    )
+                    ),
                 };
                 (
                     if provided {
@@ -496,7 +631,11 @@ impl Call<'_> {
                 )
             }
         };
-        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason).hint(hint);
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason);
+        if self.provider.origin() == "built-in" {
+            err.hints.extend(self.other_entry_hint(provided));
+        }
+        err = err.hint(hint);
         err.data = Some(ch.value().value().clone());
         err
     }
@@ -504,6 +643,7 @@ impl Call<'_> {
         if !prompt::interactive() {
             return Err(self.missing(ch, provided));
         }
+        let _asking = self.deadline.hold();
         let reason = text::visible(
             ch.message()
                 .as_str()
@@ -568,29 +708,36 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,
     inputs: &mut [input::Input],
     frames: bool,
+    op: &Operation,
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    let mut sending = std::pin::pin!(input::feed(inputs, input));
-    let mut sent = false;
+    let sent = Cell::new(0);
+    let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
+    let mut done = false;
+    let mut outputs = 0;
     let mut out = io::stdout().lock();
     loop {
         tokio::task::yield_now().await;
         let event = tokio::select! {
             event = output.next() => event,
-            done = &mut sending, if !sent => {
-                done.map_err(|mut error| {
-                    // Invalid JSON read after opening cancels the live exchange.
+            fed = &mut sending, if !done => {
+                fed.map_err(|mut error| {
+                    // Input ob cannot read ends the live exchange, which may
+                    // already have taken effect.
                     control.cancel();
+                    error.status = 1;
                     error.code = "ERR_CANCELLED".into();
+                    error.message.push_str("; ob cancelled the call");
                     error
                 })?;
-                sent = true;
+                done = true;
                 continue;
             }
         };
         match event {
             Some(OutputEvent::Output(v)) => {
+                outputs += 1;
                 let value = one_line(v.text());
                 if frames {
                     writeln!(out, "{{\"kind\":\"output\",\"value\":{value}}}")
@@ -612,16 +759,16 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             }
             Some(OutputEvent::Error(e)) => {
                 if let Some(failure) = control.validation_failure() {
-                    let side = failure.direction().as_str();
-                    let problem = match e.code() {
-                        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
-                        _ => "gave no verdict against",
+                    // The SDK withholds a failing value: an input was accepted
+                    // but never delivered, an output never printed.
+                    let n = match failure.direction() {
+                        Direction::Input => {
+                            sent.get() - control.undelivered_inputs().unwrap_or(0).min(sent.get())
+                                + 1
+                        }
+                        Direction::Output => outputs + 1,
                     };
-                    return Err(Error::new(
-                        1,
-                        e.code(),
-                        format!("a streamed {side} value {problem} the {side} schema"),
-                    ));
+                    return Err(invalid_value(&e, &failure, n, op));
                 }
                 return Ok(Some(e));
             }
@@ -635,4 +782,30 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         }
         out.flush().map_err(Error::output)?;
     }
+}
+/// A value the SDK checked during the call, after the call opened.
+fn invalid_value(
+    e: &InvocationError,
+    failure: &ValidationFailure,
+    n: usize,
+    op: &Operation,
+) -> Error {
+    let side = failure.direction().as_str();
+    let problem = match e.code() {
+        "ERR_OPERATION_VALIDATION_FAILED" => "fails",
+        _ => "gets no verdict against",
+    };
+    let mut error = Error::new(
+        1,
+        e.code(),
+        format!(
+            "{side} value {n} {problem} the {side} schema of {}; the call may have taken effect",
+            text::visible(op.key())
+        ),
+    );
+    error.details = input::details(match failure.evidence() {
+        ValidationEvidence::Evaluation(outcome) => crate::values::judged(outcome, op.document()),
+        ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
+    });
+    error
 }

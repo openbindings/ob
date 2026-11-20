@@ -124,6 +124,7 @@ const REMOVED: &[(&str, &str)] = &[
 ];
 
 fn main() -> ExitCode {
+    service::no_core_dumps();
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,

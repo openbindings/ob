@@ -20,6 +20,23 @@ fn authority_and_resource(name: &str) -> (&str, &str) {
     rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()))
 }
 
+/// A bare origin, looked up at /.well-known/openbindings (R1).
+fn is_origin(name: &str) -> bool {
+    matches!(authority_and_resource(name).1, "" | "/")
+}
+
+/// One spelling for each document a URL reads: an origin as its serialization
+/// (lowercase scheme and host, no default port, no trailing slash), and any
+/// other URL as it is requested, without the fragment no request carries.
+pub(super) fn document_key(name: &str) -> Result<String> {
+    let mut url = parse_url(name)?;
+    if is_origin(name) {
+        return Ok(url.origin().ascii_serialization());
+    }
+    url.set_fragment(None);
+    Ok(url.into())
+}
+
 struct Body {
     response: reqwest::Response,
     chunk: std::io::Cursor<Vec<u8>>,
@@ -28,19 +45,38 @@ impl ResponseBody for Body {
     async fn read(&mut self, buf: &mut [u8]) -> std::result::Result<usize, RequestError> {
         use std::io::Read;
         loop {
-            let count = self.chunk.read(buf).map_err(|_| network())?;
+            let count = self.chunk.read(buf).map_err(|_| {
+                RequestError::new(http::ErrorKind::Other, "HTTP body buffer failed")
+            })?;
             if count > 0 {
                 return Ok(count);
             }
-            let Some(chunk) = self.response.chunk().await.map_err(|_| network())? else {
+            let Some(chunk) = self.response.chunk().await.map_err(transport)? else {
                 return Ok(0);
             };
             self.chunk = std::io::Cursor::new(chunk.to_vec());
         }
     }
 }
-fn network() -> RequestError {
-    RequestError::new(http::ErrorKind::Network, "HTTP request failed")
+fn transport(error: reqwest::Error) -> RequestError {
+    if error.is_timeout() {
+        RequestError::new(http::ErrorKind::Timeout, "the server stopped answering")
+    } else {
+        RequestError::new(http::ErrorKind::Network, "HTTP request failed")
+    }
+}
+/// A read that failed. A server that stops answering is named as such.
+fn unreadable(url: &str, error: &RequestError) -> Error {
+    if error.kind == http::ErrorKind::Timeout {
+        return silent(url);
+    }
+    Error::usage(format!("cannot read {url}: {error}"))
+}
+fn silent(url: &str) -> Error {
+    Error::usage(format!(
+        "{url} did not answer within {} seconds",
+        IDLE_TIMEOUT.as_secs()
+    ))
 }
 async fn request(
     client: &reqwest::Client,
@@ -52,7 +88,7 @@ async fn request(
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(|_| network())?;
+        .map_err(transport)?;
     if response.status().is_success()
         && response
             .headers()
@@ -126,29 +162,48 @@ async fn download<
 >(
     name: &str,
     out: Option<&str>,
+    timeout: Option<Duration>,
     mut get: impl FnMut(String) -> F,
 ) -> Result<Download> {
     let url = parse_url(name)?;
+    if timeout == Some(Duration::ZERO) {
+        return Err(timed_out());
+    }
+    let started = std::time::Instant::now();
     let options = http::ClientOptions {
         allow_http: true,
         max_document_bytes: JsonLimits::default().max_bytes,
-        ..Default::default()
+        timeout,
     };
-    if !matches!(authority_and_resource(name).1, "" | "/") {
+    if !is_origin(name) {
         return direct(url, out, get).await;
     }
     let endpoint = options
         .endpoint(name)
         .map_err(|_| Error::usage("invalid HTTP discovery origin"))?;
+    let (mut requests, mut last) = (0usize, endpoint.clone());
     let result = http::discover(
         name,
         &options,
         &http::CancellationToken::new(),
         &Clock(std::time::Instant::now()),
-        |r| get(r.url),
+        |r| {
+            requests += 1;
+            last.clone_from(&r.url);
+            get(r.url)
+        },
     )
     .await
     .map_err(|_| Error::usage("cannot start HTTP discovery"))?;
+    let hops = Hops {
+        asked: &endpoint,
+        last: result
+            .metadata
+            .as_ref()
+            .and_then(|m| m.final_url.clone())
+            .unwrap_or(last),
+        redirects: requests.saturating_sub(1),
+    };
     let validation = match result.outcome {
         DiscoveryOutcome::Found { document } => document.document().validate(),
         DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
@@ -158,17 +213,21 @@ async fn download<
             return Err(Error::new(1, "", format!("no OBI is published at {name}")));
         }
         DiscoveryOutcome::Gated | DiscoveryOutcome::HttpStatus => {
-            let meta = result.metadata.as_ref();
-            let url = meta
-                .and_then(|m| m.final_url.as_deref())
-                .unwrap_or(&endpoint);
-            return Err(http_error(url, meta.map_or(0, |m| m.status), out));
+            let status = result.metadata.as_ref().map_or(0, |m| m.status);
+            return Err(http_error(&hops, status, out));
         }
         DiscoveryOutcome::BodyLimit { .. } => return Err(too_large()),
-        DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
-            return Err(Error::usage(format!("cannot read {endpoint}: {error}")));
+        // The deadline, or a connection that stopped answering.
+        DiscoveryOutcome::Timeout => {
+            return Err(match timeout {
+                Some(limit) if started.elapsed() >= limit => timed_out(),
+                _ => silent(&hops.place()),
+            });
         }
-        _ => return Err(Error::usage(format!("cannot read {endpoint}"))),
+        DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
+            return Err(unreadable(&hops.place(), &error));
+        }
+        _ => return Err(Error::usage(format!("cannot read {}", hops.place()))),
     };
     Ok(Download {
         bytes: result
@@ -186,13 +245,18 @@ async fn direct<
     out: Option<&str>,
     mut get: impl FnMut(String) -> F,
 ) -> Result<Download> {
-    for _ in 0..=http::MAX_REDIRECTS {
-        let mut response = get(url.to_string()).await.map_err(|e| {
-            Error::usage(format!(
-                "cannot read {}: {e}",
-                text::public_url(url.as_str())
-            ))
-        })?;
+    let asked = url.to_string();
+    let mut hops = Hops {
+        asked: &asked,
+        last: asked.clone(),
+        redirects: 0,
+    };
+    loop {
+        // A fragment never travels in a request.
+        url.set_fragment(None);
+        let mut response = get(url.to_string())
+            .await
+            .map_err(|e| unreadable(&hops.place(), &e))?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let next = response
                 .headers
@@ -200,15 +264,37 @@ async fn direct<
                 .find(|h| h.name.eq_ignore_ascii_case("location"))
                 .and_then(|h| std::str::from_utf8(&h.value).ok())
                 .and_then(|s| url.join(s).ok())
-                .ok_or_else(|| Error::usage("invalid HTTP redirect"))?;
+                .ok_or_else(|| {
+                    Error::usage(format!(
+                        "{} answered with an invalid redirect",
+                        hops.place()
+                    ))
+                })?;
             if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(Error::usage("refused an insecure HTTP redirect"));
+                return Err(Error::usage(format!(
+                    "{} redirects from https to http, which ob does not follow",
+                    hops.place()
+                )));
             }
-            url = parse_url(next.as_str())?;
+            if hops.redirects == http::MAX_REDIRECTS {
+                return Err(Error::usage(format!(
+                    "{} redirects again; ob follows at most {} redirects",
+                    hops.place(),
+                    http::MAX_REDIRECTS
+                )));
+            }
+            url = parse_url(next.as_str()).map_err(|_| {
+                Error::usage(format!(
+                    "{} redirects to a URL ob does not follow: one that is not http or https, or that carries credentials",
+                    hops.place()
+                ))
+            })?;
+            hops.redirects += 1;
+            hops.last = url.to_string();
             continue;
         }
         if !(200..300).contains(&response.status) {
-            return Err(http_error(url.as_str(), response.status, out));
+            return Err(http_error(&hops, response.status, out));
         }
         let mut bytes = Vec::new();
         let mut buf = [0; 8192];
@@ -217,7 +303,7 @@ async fn direct<
                 .body
                 .read(&mut buf)
                 .await
-                .map_err(|e| Error::usage(format!("cannot read HTTP response body: {e}")))?;
+                .map_err(|e| unreadable(&hops.place(), &e))?;
             if n == 0 {
                 break;
             }
@@ -233,48 +319,87 @@ async fn direct<
             endpoint: None,
         });
     }
-    Err(Error::usage("too many HTTP redirects"))
+}
+/// The URL ob asked for and, after redirects, the URL that answered. Either
+/// can carry a credential in its query, such as a ticket or a presigned
+/// signature a server chose for its redirect target, so both are shown
+/// without their query or fragment.
+struct Hops<'a> {
+    asked: &'a str,
+    last: String,
+    redirects: usize,
+}
+impl Hops<'_> {
+    fn place(&self) -> String {
+        let asked = text::public_url(self.asked);
+        let last = text::public_url(&self.last);
+        match self.redirects {
+            0 => asked.into_owned(),
+            1 => format!("{asked} (after a redirect to {last})"),
+            n => format!("{asked} (after {n} redirects, at {last})"),
+        }
+    }
 }
 fn too_large() -> Error {
     Error::usage("response exceeds the document size limit")
 }
-fn http_error(url: &str, status: u16, out: Option<&str>) -> Error {
-    let shown = text::public_url(url);
+fn http_error(hops: &Hops<'_>, status: u16, out: Option<&str>) -> Error {
+    let place = hops.place();
     if matches!(status, 401 | 403) {
-        if url.contains(['?', '#']) {
-            return obi::gated(&shown, status).into();
+        // A retry command would have to repeat the query or fragment that
+        // place leaves out, so a URL that has one gets no command.
+        if hops.asked.contains(['?', '#']) {
+            return obi::gated(&place, status).into();
         }
         let file = out.map(text::shell).unwrap_or("<file>".into());
+        let follow = if hops.redirects > 0 { "L" } else { "" };
         let hint = format!(
-            "fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {} > {file}",
-            text::shell(&shown)
+            "fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf{follow} -H \"Authorization: Bearer $TOKEN\" {} > {file}",
+            text::shell(&text::public_url(hops.asked))
         );
-        return obi::gated_with_hint(&shown, status, hint).into();
+        return obi::gated_with_hint(&place, status, hint).into();
     }
-    Error::usage(format!("{shown} answered HTTP {status}"))
+    Error::usage(format!("{place} answered HTTP {status}"))
 }
-fn native(name: &str, out: Option<&str>) -> Result<Download> {
+/// How long ob waits to connect, and then for each read, before it gives up
+/// on a server that stopped answering. A call's deadline can end it sooner.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A client that follows no redirect itself, sends no referrer, and stops
+/// waiting on a stalled connection.
+pub(super) fn client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(IDLE_TIMEOUT)
+        .build()
+}
+async fn retrieve(name: &str, out: Option<&str>, timeout: Option<Duration>) -> Result<Download> {
     #[cfg(test)]
     if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
-        return runtime()?.block_on(download(name, out, fixture::request));
+        return download(name, out, timeout, fixture::request).await;
     }
-    runtime()?.block_on(async {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .build()
-            .map_err(|_| Error::usage("cannot start HTTP client"))?;
-        download(name, out, |url| request(&client, url)).await
-    })
+    let client = client().map_err(|_| Error::usage("cannot start HTTP client"))?;
+    download(name, out, timeout, |url| request(&client, url)).await
 }
-pub(super) fn load(name: &str) -> Result<Loaded> {
-    let d = native(name, None)?;
+fn native(name: &str, out: Option<&str>) -> Result<Download> {
+    runtime()?.block_on(retrieve(name, out, None))
+}
+/// Read a document by URL within what remains of a deadline, if one is set.
+pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded> {
+    let d = retrieve(name, None, timeout).await?;
     let validation = d.validation.map_err(|r| unsupported(name, r.declared()))?;
     Ok(Loaded {
         name: text::public_url(name).into_owned(),
         text: d.bytes,
         validation,
     })
+}
+/// The deadline passed while the document was being read.
+pub(super) fn timed_out() -> Error {
+    Error::new(1, "ERR_CANCELLED", "the deadline for the call passed")
 }
 
 pub(super) fn unsupported(name: &str, version: &str) -> Error {

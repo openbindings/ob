@@ -232,6 +232,28 @@ impl Side {
     }
 }
 
+/// The SDK's verdict on a value it checked during a call. The value itself
+/// is not at hand, so a problem names it only as "the value".
+pub(crate) fn judged(outcome: &ValueOutcome, document: &ConformantDocument) -> Outcome {
+    match outcome {
+        ValueOutcome::Satisfies => Outcome::Satisfies,
+        ValueOutcome::Fails { problems, .. } => Outcome::Fails(
+            problems
+                .iter()
+                .map(|p| Problem {
+                    pointer: p.instance.clone(),
+                    place: None,
+                    code: p.code.clone(),
+                    message: described(p, "the value".to_owned())
+                        .unwrap_or_else(|| p.message.clone()),
+                })
+                .collect(),
+        ),
+        ValueOutcome::Undefined { detail } => undefined(detail.clone()),
+        ValueOutcome::NoVerdict { detail } => no_verdict(detail, document),
+    }
+}
+
 /// How many example values of a conformant document fail their schemas.
 pub(crate) fn failing_examples(document: &ConformantDocument) -> usize {
     let mut failing = 0;
@@ -274,6 +296,11 @@ fn explanation(problem: &ValueProblem, at: JsonRef<'_>) -> Option<String> {
         JsonKind::Array => "the array".to_owned(),
         _ => "the object".to_owned(),
     };
+    described(problem, it)
+}
+
+/// The problem in plain words about `it`, the value or a name for it.
+fn described(problem: &ValueProblem, it: String) -> Option<String> {
     use ValueProblemDetails as D;
     Some(match (problem.code.as_str(), &problem.details) {
         ("type", Some(D::Type { expected })) => format!("{it} is not {}", types(expected)),
@@ -366,7 +393,7 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
 
 /// A schema the evaluator could not prepare gives each value no verdict, under
 /// the no-verdict reason closest to the preparation failure's kind.
-fn unprepared(failure: &PreparationFailure) -> Outcome {
+pub(crate) fn unprepared(failure: &PreparationFailure) -> Outcome {
     use PreparationFailureKind as K;
     let (reason, code) = match &failure.kind {
         K::UnsupportedCapability { capability } => ("unsupported-capability", capability.clone()),

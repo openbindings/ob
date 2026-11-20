@@ -1,8 +1,9 @@
 use super::*;
 use crate::values::{Outcome, Side};
-use openbindings::{JsonLimits, JsonValue, Operation};
+use openbindings::{InputError, InputErrorKind, JsonLimits, JsonValue, Operation};
 use openbindings_invocation::InvocationInput;
 use std::{
+    cell::Cell,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
@@ -55,42 +56,52 @@ pub(super) fn prepare(args: &[String], operation: &Operation) -> Result<Vec<Inpu
 }
 fn check(schema: &Side, value: &JsonValue, n: usize, operation: &Operation) -> Result<()> {
     let op = text::visible(operation.key());
-    match schema.check(value, operation.document()) {
-        Outcome::Satisfies | Outcome::NoSchema => Ok(()),
-        Outcome::Fails(problems) => {
-            let mut err = Error::new(
-                3,
-                "ERR_OPERATION_VALIDATION_FAILED",
-                format!("input {n} fails the input schema of {op}; nothing was sent"),
-            );
-            for p in problems {
-                err.details.push(format!(
+    let outcome = schema.check(value, operation.document());
+    let (code, problem) = match outcome {
+        Outcome::Satisfies | Outcome::NoSchema => return Ok(()),
+        Outcome::Fails(_) => ("ERR_OPERATION_VALIDATION_FAILED", "fails"),
+        _ => ("ERR_SCHEMA_UNRESOLVED", "gives no verdict against"),
+    };
+    let mut err = Error::new(
+        3,
+        code,
+        format!("input {n} {problem} the input schema of {op}; nothing was sent"),
+    );
+    err.details = details(outcome);
+    Err(err)
+}
+/// The lines under a value's error: each problem at its place in the value,
+/// or why no verdict was given.
+pub(super) fn details(outcome: Outcome) -> Vec<String> {
+    match outcome {
+        Outcome::Fails(problems) => problems
+            .iter()
+            .map(|p| {
+                format!(
                     "at {}: {}: {}",
                     text::at(&p.pointer),
                     text::visible(&p.code),
                     text::visible(&p.message)
-                ));
-            }
-            Err(err)
-        }
+                )
+            })
+            .collect(),
         Outcome::Undefined { code, message } | Outcome::NoVerdict { code, message, .. } => {
-            Err(Error::new(
-                3,
-                "ERR_SCHEMA_UNRESOLVED",
-                format!(
-                    "input {n} gives no verdict against the input schema of {op}; nothing was sent"
-                ),
-            )
-            .detail(format!(
+            vec![format!(
                 "{}: {}",
                 text::visible(&code),
                 text::visible(&message)
-            )))
+            )]
         }
+        Outcome::Satisfies | Outcome::NoSchema => vec![],
     }
 }
 
-pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Result<()> {
+/// Write every input value, in order, counting each one the call accepted.
+pub(super) async fn feed(
+    inputs: &mut [Input],
+    mut sink: InvocationInput,
+    sent: &Cell<usize>,
+) -> Result<()> {
     for input in inputs {
         if sink.is_closed() {
             break;
@@ -100,8 +111,9 @@ pub(super) async fn feed(inputs: &mut [Input], mut sink: InvocationInput) -> Res
                 if sink.send(value.clone()).await.is_err() {
                     break;
                 }
+                sent.set(sent.get() + 1);
             }
-            Input::Stream(stream) => stream.send(&mut sink).await?,
+            Input::Stream(stream) => stream.send(&mut sink, sent).await?,
         }
     }
     sink.close();
@@ -117,12 +129,19 @@ enum Source {
 pub(super) struct Stream {
     source: Source,
     cache: Option<File>,
+    /// Standard input, or the file's path, for messages.
+    label: String,
 }
 impl Stream {
     fn new(source: Source) -> Self {
+        let label = match &source {
+            Source::Open(Some(path)) => text::visible(&path.to_string_lossy()).into_owned(),
+            _ => "standard input".into(),
+        };
         Self {
             source,
             cache: None,
+            label,
         }
     }
     async fn next(&mut self) -> Result<Vec<u8>> {
@@ -130,7 +149,12 @@ impl Stream {
             self.source = Source::Reader(start_reader(path.take())?);
         }
         let chunk = match &mut self.source {
-            Source::Reader(rx) => rx.recv().await.transpose()?.unwrap_or_default(),
+            Source::Reader(rx) => rx
+                .recv()
+                .await
+                .transpose()
+                .map_err(|e| Error::usage(format!("cannot read {}: {}", self.label, e.message)))?
+                .unwrap_or_default(),
             Source::Terminal => prompt::terminal_chunk().await?,
             Source::End => return Ok(vec![]),
             Source::Open(_) => unreachable!("started stream reader"),
@@ -144,7 +168,7 @@ impl Stream {
     // Only an interactive attempt can be retried. Retain the bytes it has
     // actually read in a private, unnamed file. On a guaranteed no-effect
     // challenge, replay that prefix then resume the same file or live stdin.
-    async fn send(&mut self, sink: &mut InvocationInput) -> Result<()> {
+    async fn send(&mut self, sink: &mut InvocationInput, sent: &Cell<usize>) -> Result<()> {
         let mut cached = if let Some(file) = &mut self.cache {
             let end = file.metadata()?.len();
             file.seek(SeekFrom::Start(0))?;
@@ -153,6 +177,8 @@ impl Stream {
             0
         };
         let mut frame = Frame::default();
+        // Where the stream is, and where the value being read began, in bytes.
+        let (mut offset, mut start) = (0, 0);
         loop {
             let bytes = if cached > 0 {
                 let mut chunk = vec![0; cached.min(8192) as usize];
@@ -179,19 +205,54 @@ impl Stream {
                 break;
             }
             for b in bytes {
-                if frame.push(b)? {
-                    let value = frame.finish()?;
+                if frame.bytes.is_empty() {
+                    start = offset;
+                }
+                let complete = frame.push(b).map_err(|problem| {
+                    self.invalid(sent, &format!("{problem}, at byte {offset}"))
+                })?;
+                offset += 1;
+                if complete {
+                    let value = frame.finish().map_err(|e| self.not_json(sent, start, &e))?;
                     frame.separator = !space(b);
                     if sink.send(value).await.is_err() {
                         return Ok(());
                     }
+                    sent.set(sent.get() + 1);
                 }
             }
         }
         if !frame.bytes.is_empty() {
-            let _ = sink.send(frame.finish()?).await;
+            let value = frame.finish().map_err(|e| self.not_json(sent, start, &e))?;
+            if sink.send(value).await.is_ok() {
+                sent.set(sent.get() + 1);
+            }
         }
         Ok(())
+    }
+    /// The value being read, by its place among every value written to the call.
+    fn invalid(&self, sent: &Cell<usize>, problem: &str) -> Error {
+        Error::usage(format!(
+            "input value {} from {} {problem}",
+            sent.get() + 1,
+            self.label
+        ))
+    }
+    /// The SDK's reason, with its byte counted from the start of the stream
+    /// rather than of the value.
+    fn not_json(&self, sent: &Cell<usize>, start: usize, e: &InputError) -> Error {
+        if e.kind() == InputErrorKind::Limit {
+            return self.invalid(
+                sent,
+                &format!("exceeds the JSON admission limit ({})", e.code()),
+            );
+        }
+        let reason = e.to_string();
+        let reason = match reason.strip_suffix(&format!(" at byte {}", e.byte_offset())) {
+            Some(what) => format!("{what} at byte {}", start + e.byte_offset()),
+            None => reason,
+        };
+        self.invalid(sent, &format!("is not JSON ({reason})"))
     }
 }
 fn start_reader(path: Option<PathBuf>) -> Result<mpsc::Receiver<Result<Vec<u8>>>> {
@@ -236,24 +297,21 @@ struct Frame {
     separator: bool,
 }
 impl Frame {
-    fn push(&mut self, b: u8) -> Result<bool> {
+    /// Whether the value is complete, or why the byte cannot continue it.
+    fn push(&mut self, b: u8) -> std::result::Result<bool, &'static str> {
         if self.bytes.is_empty() {
             if space(b) {
                 self.separator = false;
                 return Ok(false);
             }
             if self.separator {
-                return Err(Error::usage(
-                    "streamed input values need whitespace between them",
-                ));
+                return Err("needs whitespace before it");
             }
         } else if !self.string && self.depth == 0 && space(b) {
             return Ok(true);
         }
         if self.bytes.len() >= JsonLimits::default().max_bytes {
-            return Err(Error::usage(
-                "streamed input exceeds the JSON value size limit",
-            ));
+            return Err("exceeds the JSON value size limit");
         }
         self.bytes.push(b);
         if self.string {
@@ -278,8 +336,7 @@ impl Frame {
         }
         Ok(self.depth == 0 && matches!(self.bytes.as_slice(), b"true" | b"false" | b"null"))
     }
-    fn finish(&mut self) -> Result<JsonValue> {
+    fn finish(&mut self) -> std::result::Result<JsonValue, InputError> {
         JsonValue::parse_owned_with_limits(std::mem::take(&mut self.bytes), JsonLimits::default())
-            .map_err(|e| Error::usage(format!("streamed input is not JSON: {e}")))
     }
 }
