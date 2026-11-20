@@ -7,7 +7,8 @@ use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult
 use serde_json::{Value, json};
 use std::future::{Ready, ready};
 
-pub(crate) struct Roles(&'static str);
+/// A kind and the provider that registers it.
+pub(crate) struct Roles(&'static str, &'static str);
 pub(super) fn providers() -> Vec<Provider> {
     [
         ("example.openapi@1", "built-in", true),
@@ -17,14 +18,21 @@ pub(super) fn providers() -> Vec<Provider> {
         ("delegate@1", "d_test", true),
         ("exec@1", "built-in", true),
         ("empty@1", "built-in", false),
+        // Checked and pulled built in, invoked through a delegate.
+        ("split@1", "built-in", true),
+        ("split@1", "d_split", false),
     ]
     .map(|(kind, origin, pulls)| {
-        let roles = std::rc::Rc::new(Roles(kind));
+        let roles = std::rc::Rc::new(Roles(kind, origin));
         let mut provider = Provider::new(kind, origin, roles.clone()).with_checker(roles.clone());
         if pulls {
             provider = provider.with_puller(roles.clone(), 0);
         }
-        if kind.starts_with("example.") {
+        if kind.starts_with("example.")
+            || roles
+                .supports()
+                .contains(&openbindings_invocation::INVOKE_BINDING)
+        {
             provider = provider.with_invoker(roles, 0);
         }
         provider
@@ -39,6 +47,13 @@ fn challenge() -> ContextChallenge {
 }
 impl Roles {
     fn supports(&self) -> Vec<&'static str> {
+        if self.0 == "split@1" {
+            return if self.1 == "built-in" {
+                vec![CHECK_SOURCE, PULL_SOURCE]
+            } else {
+                vec![openbindings_invocation::INVOKE_BINDING]
+            };
+        }
         let mut ops = Vec::new();
         if self.0 != "example.mcp@1" {
             ops.push(CHECK_SOURCE);

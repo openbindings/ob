@@ -1746,3 +1746,43 @@ fn a_dry_run_says_what_stored_context_the_edit_would_remove() {
     let r = s.cmd(&dry).code(0);
     assert!(!r.stderr.contains("would be removed"), "{}", r.stderr);
 }
+
+#[test]
+fn show_lays_out_data_too_long_for_one_line() {
+    let s = Session::new();
+    let long = "x".repeat(70);
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"artifact":{"title":long,"n":[1,2]}}}}}).to_string(),
+    );
+    assert_eq!(
+        s.cmd(&["show", "doc", "s"]).code(0).stdout,
+        format!(
+            "s\n\nKind       test@1\nData       {{\n             \"artifact\": {{\n               \"n\": [1, 2],\n               \"title\": \"{long}\"\n             }}\n           }}\nBindings   -\n"
+        )
+    );
+}
+
+#[test]
+fn source_list_names_each_operation_by_the_provider_ob_uses_for_it() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"split@1"}}})
+            .to_string(),
+    );
+    assert_eq!(
+        s.cmd(&["list", "doc"]).code(0).stdout,
+        "KEY   KIND      DESCRIPTION   BINDINGS   SUPPORTED FOR\ns     split@1   -             0          check, pull, invoke\n"
+    );
+    let j = s.cmd(&["list", "doc", "-F", "json"]).code(0).json();
+    let mut expected = serde_json::Map::new();
+    for (op, provider) in [
+        (openbindings_kind_description::CHECK_SOURCE, "built-in"),
+        (openbindings_source_pull::PULL_SOURCE, "built-in"),
+        (openbindings_invocation::INVOKE_BINDING, "d_split"),
+    ] {
+        expected.insert(op.into(), json!({ "provider": provider }));
+    }
+    assert_eq!(j["sources"][0]["supports"], Value::Object(expected));
+}

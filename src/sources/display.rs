@@ -40,16 +40,39 @@ fn malformed(v: JsonRef<'_>) -> bool {
         .is_none_or(str::is_empty)
         || v.get("description").is_some_and(|x| x.as_str().is_none())
 }
-fn support(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<(Json, String)> {
-    let d = listed(provider, rt)?;
+/// What this ob supports for a kind, each operation from the provider ob
+/// would use for it: check and pull from the one it pulls the kind with (or,
+/// where nothing pulls it, invokes it with), invoke from the one it invokes
+/// it with, as ob kind list and ob kind describe attribute them.
+fn support(
+    registry: &Registry,
+    kind: &str,
+    rt: &tokio::runtime::Runtime,
+) -> Result<(Json, String)> {
+    let main = registry.get(kind);
+    let invoker = registry.for_invoke(kind);
+    let main_listing = main.map(|p| listed(p, rt)).transpose()?;
+    // One listing per provider: the same provider is asked once.
+    let invoke_listing = match invoker {
+        Some(p) if main.is_some_and(|m| std::ptr::eq(m, p)) => None,
+        Some(p) => Some(listed(p, rt)?),
+        None => None,
+    };
     let mut fields = Vec::new();
     let mut words = Vec::new();
-    for (op, word) in [
-        (CHECK_SOURCE, "check"),
-        (PULL_SOURCE, "pull"),
-        (INVOKE_BINDING, "invoke"),
+    for (op, word, provider, listing) in [
+        (CHECK_SOURCE, "check", main, main_listing.as_ref()),
+        (PULL_SOURCE, "pull", main, main_listing.as_ref()),
+        (
+            INVOKE_BINDING,
+            "invoke",
+            invoker,
+            invoke_listing.as_ref().or(main_listing.as_ref()),
+        ),
     ] {
-        if d.supports().any(|s| s.eq_str(op)) {
+        if let (Some(provider), Some(listing)) = (provider, listing)
+            && listing.supports().any(|s| s.eq_str(op))
+        {
             fields.push((
                 op,
                 Json::Line(vec![("provider", Json::string(provider.origin()))]),
@@ -112,12 +135,7 @@ pub(super) fn list(
         let desc = v.get("description").and_then(JsonRef::as_str);
         let count = counts.get(key).copied().unwrap_or(0);
         if !cache.contains_key(kind) {
-            let supports = registry
-                .get(kind)
-                .map(|p| support(p, &rt))
-                .transpose()?
-                .unwrap_or((Json::Object(vec![]), String::new()));
-            cache.insert(kind, supports);
+            cache.insert(kind, support(registry, kind, &rt)?);
         }
         let (supports, words) = &cache[kind];
         if json_mode {
@@ -163,6 +181,31 @@ fn table(io: &mut Output, rows: &[[String; 5]]) -> Result<()> {
         writeln!(io.out(), "{}", crate::output::row(row, &widths))?;
     }
     Ok(())
+}
+/// The value column of a show view.
+const VALUE: usize = 11;
+/// Source data for the show view, every token as stored: on one line when
+/// it fits in 80 columns, as J3 shows it, and otherwise laid out as ob fmt
+/// lays it out, each continuation line under the value column (STYLE S9).
+fn shown(data: JsonRef<'_>, key: &str) -> Result<String> {
+    let line = text::compact(data.text());
+    if VALUE + line.chars().count() <= 80 {
+        return Ok(text::visible(&line).into_owned());
+    }
+    let path = ["sources", key, "data"];
+    let laid = crate::documents::fragment_in(data, &path, VALUE, false, "  ", "\n")?;
+    // The fragment indents its lines for the data's depth in a document.
+    let depth = "  ".repeat(path.len());
+    let mut lines = laid.split('\n');
+    let mut shown = text::visible(lines.next().unwrap_or_default()).into_owned();
+    for line in lines {
+        shown.push('\n');
+        shown.push_str(&" ".repeat(VALUE));
+        shown.push_str(&text::visible(
+            line.strip_prefix(depth.as_str()).unwrap_or(line),
+        ));
+    }
+    Ok(shown)
 }
 pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<Status> {
     let key = one(m, "key");
@@ -215,7 +258,7 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         )
     )?;
     if let Some(data) = source.get("data") {
-        writeln!(io.out(), "Data       {}", text::compact(data.text()))?;
+        writeln!(io.out(), "Data       {}", shown(data, key)?)?;
     }
     let bindings = names(doc, "bindings", "source", key)
         .into_iter()
