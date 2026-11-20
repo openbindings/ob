@@ -227,6 +227,7 @@ impl Merge<'_> {
             doc: checked.clone(),
             name: self.ours.name.clone(),
             argument: self.ours.argument.clone(),
+            placeholder: self.ours.placeholder,
         };
         edits
             .retained_with_bindings
@@ -260,7 +261,7 @@ impl Merge<'_> {
         let check = format!("checked as {}", profile::role_name(role));
         let op = text::visible(key);
         let alias = text::visible(published);
-        let reasons = details(&row, "");
+        let reasons = details(&row);
         if row.verdict == Verdict::Incompatible {
             let aliases = kept.aliases().is_some();
             let pointer = format!(
@@ -280,7 +281,7 @@ impl Merge<'_> {
                 )));
             }
             let invocation = if path == "-" {
-                format!("put {patch} in <patch-file> and run ob patch - <patch-file>")
+                format!("put {patch} in <patch-file> and run ob patch <obi> <patch-file>")
             } else {
                 format!(
                     "printf '%s\\n' {} | ob patch {} -",
@@ -703,11 +704,17 @@ impl Merge<'_> {
         );
     }
 }
-fn details(row: &Row, note: &str) -> String {
-    let issues = row
-        .issues
-        .iter()
-        .map(|i| format!("\n  {}{note}", text::visible(&i.text)));
+/// A comparison's issues as detail lines, each with the side it was checked
+/// as when there are two, as compat shows them, then its hints.
+fn details(row: &Row) -> String {
+    let issues = row.issues.iter().map(|i| {
+        let role = i
+            .role
+            .filter(|_| row.roles.len() > 1)
+            .map(|r| format!(" (checked as {})", profile::role_name(r)))
+            .unwrap_or_default();
+        format!("\n  {}{role}", text::visible(&i.text))
+    });
     let hints = row.hints.iter().collect::<BTreeSet<_>>();
     issues
         .chain(hints.into_iter().map(|h| format!("\nhint: {h}")))

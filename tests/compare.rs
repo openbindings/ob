@@ -1817,3 +1817,32 @@ fn merge_summary_counts_each_kind_of_change() {
         "added 2 operations: a, b; added 2 schemas: A, B; skipped operation c as already compatible\n"
     );
 }
+
+/// A command suggested for a document read from standard input names its
+/// placeholder, never `-`, whose bytes cannot be read twice (STYLE S6).
+#[test]
+fn hints_for_standard_input_name_the_placeholder() {
+    let f = Files::new();
+    let external = doc(json!({"c":{"input":{"$ref":"https://example.com/s.json"}}}));
+    f.json("obj", doc(json!({"c":{"input":{"type":"object"}}})));
+    let out = f.stdin(&["compat", "obj", "-"], &external.to_string(), 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob schema bundle <shared-contract> embeds it\n"
+    );
+    f.json("pi", doc(json!({"p":{"input":{"type":"integer"}}})));
+    let ours = doc(json!({"x":{"input":{"type":"string"}}})).to_string();
+    let out = f.stdin(
+        &["merge", "-", "pi", "--operation", "p", "--onto", "x"],
+        &ours,
+        3,
+    );
+    assert!(
+        stderr(&out).ends_with(" in <patch-file> and run ob patch <obi> <patch-file>\n"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains(
+        "\n  input: <stdin> does not allow the type \"integer\", which pi allows (checked as realized)\n"
+    ));
+}

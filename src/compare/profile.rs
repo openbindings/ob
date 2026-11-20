@@ -11,6 +11,8 @@ pub(super) struct Side {
     pub context: ComparisonContext,
     pub name: String,
     pub argument: String,
+    /// The argument's placeholder in a copyable command (STYLE S6).
+    pub placeholder: &'static str,
 }
 impl Side {
     pub fn load(reader: &mut obi::Reader, arg: &str, edit: bool, operand: Operand) -> Result<Self> {
@@ -22,6 +24,7 @@ impl Side {
             context,
             name: loaded.name,
             argument: arg.into(),
+            placeholder: operand.placeholder,
         })
     }
 }
@@ -338,7 +341,7 @@ fn external(
     } else {
         format!(
             "ob schema bundle {} embeds it",
-            text::document_argument(&side.argument)
+            validate::operand(&side.argument, side.placeholder)
         )
     };
     Some((cause, hint))
