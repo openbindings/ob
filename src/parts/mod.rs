@@ -171,6 +171,15 @@ fn strings<'a>(v: JsonRef<'a>, key: &str) -> impl Iterator<Item = &'a str> {
 fn array<'a>(items: impl IntoIterator<Item = &'a str>) -> Json {
     Json::Array(items.into_iter().map(Json::string).collect())
 }
+/// The document operand of a command a hint gives: `-` is `<obi>`, since the
+/// document on standard input is not there to read again (spine, R7).
+fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
+    if argument == "-" {
+        "<obi>".into()
+    } else {
+        text::document_argument(argument)
+    }
+}
 fn path(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
 }

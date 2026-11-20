@@ -49,13 +49,9 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     }
     let mut change = add_entry(parts, &["operations"], &key, object(&fields)?, "operation")?;
     if !change.patch.is_empty() {
-        let doc = if parts.argument == "-" {
-            "<obi>".into()
-        } else {
-            text::document_argument(parts.argument)
-        };
         change.summary.push_str(&format!(
-            "\nhint: ob binding add {doc} <binding-key> --operation {} --source <source-key>",
+            "\nhint: ob binding add {} <binding-key> --operation {} --source <source-key>",
+            hint_document(parts.argument),
             text::shell(&key)
         ));
     }

@@ -1270,3 +1270,31 @@ fn json_report_refusal_on_standard_input_is_an_error_line() {
         assert!(!err.contains("intended syntax"), "{err}");
     }
 }
+
+// A refused remove says what to do next: --cascade for the relations, the
+// editor or ob patch for references, which --cascade leaves.
+#[test]
+fn remove_refusals_give_the_next_step_and_the_summary_groups_by_part() {
+    let w = Work::new();
+    let d = r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"}},"b":{"input":{"$ref":"#/operations/a/input"}}},"sources":{"s":{"kind":"k@1"}},"bindings":{"a.s":{"operation":"a","source":"s"}},"dependencies":{"d1":{"operation":"a"},"d2":{"operation":"a"}}}"##;
+    w.write("r.obi.json", d);
+    let out = w.run(&["operation", "remove", "r.obi.json", "a", "--dry-run"]);
+    status(&out, 3);
+    assert_eq!(
+        stderr(&out),
+        "error: cannot remove operation a; it is still referenced\n  /bindings/a.s\n  /dependencies/d1\n  /dependencies/d2\n  r.obi.json:1:92: reference at /operations/b/input/$ref\nhint: to remove the binding and dependencies with it: ob operation remove r.obi.json a --cascade --dry-run\nhint: --cascade leaves references; change them first, in your editor or with ob patch\n"
+    );
+    let out = w.input(&["operation", "remove", "-", "createTask"], SAMPLE);
+    status(&out, 3);
+    assert!(stderr(&out).ends_with(
+        "hint: to remove the bindings with it: ob operation remove <obi> createTask --cascade\n"
+    ));
+    let out = w.run(&["operation", "remove", "r.obi.json", "b"]);
+    status(&out, 0);
+    let out = w.run(&["operation", "remove", "r.obi.json", "a", "--cascade"]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "removed operation a; cascaded 1 binding: a.s; 2 dependencies: d1, d2\n"
+    );
+}
