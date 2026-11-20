@@ -12,7 +12,7 @@ mod sources;
 pub(crate) use add_parts::schema_value_argument;
 pub(crate) use help::{ROOT_HELP, summary};
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, Command, ValueHint};
 
 const VALIDATE_NOTICE: &str =
     "PREVIEW: A URL is read only as an origin,\nlooked up at /.well-known/openbindings.";
@@ -83,13 +83,36 @@ pub(crate) fn root() -> Command {
                 .override_help(text.trim_end())
         }));
     commands.push(help);
-    Command::new("ob")
-        .disable_help_subcommand(true)
-        .version(env!("CARGO_PKG_VERSION"))
-        .about("Work with OpenBindings interface documents")
-        .override_usage("ob <command> [options]")
-        .override_help(ROOT_HELP)
-        .subcommands(commands)
+    value_hints(
+        Command::new("ob")
+            .disable_help_subcommand(true)
+            .version(env!("CARGO_PKG_VERSION"))
+            .about("Work with OpenBindings interface documents")
+            .override_usage("ob <command> [options]")
+            .override_help(ROOT_HELP)
+            .subcommands(commands),
+    )
+}
+
+/// What a shell offers for each value, so completion never offers a file
+/// name where a name, a kind, a number or a JSON value belongs: files for
+/// the arguments that take a document or a path to write, URLs for
+/// fetch's <url>, and nothing else. Fixed choices are offered either way.
+fn value_hints(command: Command) -> Command {
+    command
+        .mut_args(|arg| {
+            if !arg.get_action().takes_values() {
+                return arg;
+            }
+            let hint = match arg.get_id().as_str() {
+                "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
+                | "patch" | "out" => ValueHint::FilePath,
+                "url" => ValueHint::Url,
+                _ => ValueHint::Other,
+            };
+            arg.value_hint(hint)
+        })
+        .mut_subcommands(value_hints)
 }
 
 /// A command whose `--help` is its drafted page, printed as written. Clap

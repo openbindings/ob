@@ -726,6 +726,13 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
         let output = s.call(&["completion", shell], 0);
         let script = text(&output.stdout);
         assert!(output.stderr.is_empty());
+        if shell == "zsh" {
+            // Every value has a hint: no generic completion falls back to files.
+            assert!(
+                !script.contains("_default"),
+                "zsh completes files for a value"
+            );
+        }
         assert!(!script.contains("createTask.http"));
         for topic in ["obi", "documents", "exit-codes", "output"] {
             assert!(script.contains(topic), "{shell}: {topic}");
@@ -792,6 +799,15 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
             calls.push_str("COMP_WORDS=(ob delegate add --job in); COMP_CWORD=4; _ob ob in --job; [[ \"${COMPREPLY[*]}\" == invoke ]] || exit 1\n");
             calls.push_str("COMP_WORDS=(ob help ex); COMP_CWORD=2; _ob ob ex help; [[ \"${COMPREPLY[*]}\" == exit-codes ]] || exit 1\n");
             calls.push_str("COMP_WORDS=(ob completion p); COMP_CWORD=2; _ob ob p completion; [[ \"${COMPREPLY[*]}\" == powershell ]] || exit 1\n");
+            // A value that is no path offers no file names; a document's does.
+            for (words, word, previous) in [
+                ("ob delegate add --preference ''", "''", "--preference"),
+                ("ob source add x.json k --kind ''", "''", "--kind"),
+                ("ob validate x.json --input ''", "''", "--input"),
+            ] {
+                calls.push_str(&format!("COMP_WORDS=({words}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); _ob ob {word} {previous}; [[ -z \"${{COMPREPLY[*]}}\" ]] || {{ echo '{previous} offers files'; exit 1; }}\n"));
+            }
+            calls.push_str("COMP_WORDS=(ob delegate set d_1 --obi ob.ba); COMP_CWORD=5; _ob ob ob.ba --obi; [[ \"${COMPREPLY[*]}\" == ob.bash ]] || exit 1\n");
             s.file("check.bash", calls);
             let run = Command::new("bash")
                 .current_dir(&s.0)
