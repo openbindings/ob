@@ -176,7 +176,10 @@ async fn property(name: &str, spec: JsonRef<'_>, required: bool) -> Result<Optio
     {
         let annotation = serde_json::from_str(ann.text())
             .map_err(|_| Error::usage("cannot read the OAuth annotation"))?;
-        return Ok(Some(quoted(&oauth::acquire(&annotation).await?)));
+        if let Some(token) = oauth::acquire(&annotation).await? {
+            return Ok(Some(quoted(&token)));
+        }
+        // The browser did not finish: the token can still be typed.
     }
     let desc = spec
         .get("description")

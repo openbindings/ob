@@ -157,7 +157,11 @@ impl Grant {
             .ok_or_else(|| refused("OAuth server returned no access token"))
     }
 }
-pub(super) async fn acquire(annotation: &Value) -> Result<String> {
+/// How long ob waits for the browser before it asks for the token instead.
+const BROWSER_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The access token, or `None` when the browser did not finish in time.
+pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
     let client = fetch::client().map_err(|_| refused("cannot start the OAuth client"))?;
     let server = Server::resolve(annotation, &client).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -185,11 +189,38 @@ pub(super) async fn acquire(annotation: &Value) -> Result<String> {
         redirect,
         client_id,
     };
-    launch(address)?;
-    let code = callback(&listener, &grant, grant.authorization_url(&server)).await?;
-    grant.redeem(&code, &client, &server.token).await
+    // Over SSH, or where no browser opens, the person opens the address.
+    let start = format!("http://{address}/start");
+    launch(&start);
+    writeln!(
+        io::stderr(),
+        "opening {start} in your browser; if none opens, open that address yourself\nwaiting up to {} minutes for sign-in to finish (Ctrl-C cancels)",
+        BROWSER_WAIT.as_secs() / 60
+    )?;
+    let authorization = grant.authorization_url(&server);
+    let Some(code) = wait(&listener, &grant, authorization, BROWSER_WAIT).await? else {
+        writeln!(
+            io::stderr(),
+            "sign-in did not finish within {} minutes",
+            BROWSER_WAIT.as_secs() / 60
+        )?;
+        return Ok(None);
+    };
+    grant.redeem(&code, &client, &server.token).await.map(Some)
 }
-fn launch(address: std::net::SocketAddr) -> Result<()> {
+async fn wait(
+    listener: &TcpListener,
+    grant: &Grant,
+    authorization: Url,
+    limit: std::time::Duration,
+) -> Result<Option<String>> {
+    match tokio::time::timeout(limit, callback(listener, grant, authorization)).await {
+        Ok(code) => code.map(Some),
+        Err(_) => Ok(None),
+    }
+}
+/// Ask the system to open the loopback address; whether it did is not known.
+fn launch(url: &str) {
     use std::process::{Command, Stdio};
     #[cfg(target_os = "macos")]
     let mut command = Command::new("/usr/bin/open");
@@ -201,17 +232,17 @@ fn launch(address: std::net::SocketAddr) -> Result<()> {
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let mut command = Command::new("xdg-open");
-    let mut child = command
-        .arg(format!("http://{address}/start"))
+    if let Ok(mut child) = command
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| refused("could not open the browser"))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 enum Reply {
     Ignore,
@@ -438,6 +469,15 @@ mod tests {
                 assert!(matches!(outcome, Reply::Code(code) if code == "returned-code"));
             }
         }
+    }
+    #[tokio::test]
+    #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+    async fn waiting_for_the_browser_ends_when_its_limit_passes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let authorization = Url::parse("https://example.com/authorize").unwrap();
+        let limit = std::time::Duration::from_millis(50);
+        let result = wait(&listener, &example(), authorization, limit).await;
+        assert!(matches!(result, Ok(None)));
     }
     #[tokio::test]
     #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
