@@ -150,9 +150,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    bad arguments, a file that does not exist, input ob cannot read, or
-       a network failure
+  1    no OBI is published at the origin given
+  2    bad arguments, a file or URL that does not exist, input ob cannot
+       read, or a network failure
   3    refused: the document declares a version outside the 0.2 line
        (without -F json)
   See 'ob help exit-codes'.
@@ -429,7 +429,7 @@ JSON Pointers into the document (RFC 6901), such as
 /bindings/createTask.http/preference; a / inside a key is written ~1.
 
 Options:
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
   -F, --format <format>    Output format: text, or json for a report
                            holding the patch that would apply (with
                            --dry-run) or that was applied [default: text]
@@ -483,7 +483,7 @@ at most 80 columns, and otherwise has its members one to a line.
 Options:
       --check              Change nothing; exit 1 if any file would change
       --canonical          Print the RFC 8785 form of one document
-      --dry-run            Show the change without writing it
+      --dry-run            Write nothing; print the change
   -h, --help               Print help (see a summary with '-h')
 
 Examples:

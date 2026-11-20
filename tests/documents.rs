@@ -958,6 +958,21 @@ fn commands_explain_their_actual_behavior_in_help() {
         assert!(short.out().contains("Exit status:"));
         assert!(long.out().contains(&format!("Usage: ob {command} ")));
         assert_eq!(long.stdout, d.run(&["help", command], "").stdout);
+        assert!(!long.out().contains("PREVIEW"));
+        // The drafted text (rv-docs m5): show's statuses distinguish an
+        // origin that publishes nothing from a URL that does not exist.
+        for page in [long.out(), short.out()] {
+            match command {
+                "show" => assert!(
+                    page.contains("no OBI is published at the origin given\n")
+                        && page.contains("a file or URL that does not exist")
+                ),
+                "fmt" | "patch" => {
+                    assert!(page.contains("--dry-run            Write nothing; print the change"))
+                }
+                _ => {}
+            }
+        }
     }
 }
 
