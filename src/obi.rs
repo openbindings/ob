@@ -278,7 +278,11 @@ fn start(options: ClientOptions) -> Result<(tokio::runtime::Runtime, Client), St
         .enable_all()
         .build()
         .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
-    let client = Client::new(reqwest::Client::builder(), options)
+    let stall = crate::resource_http::STALL;
+    let builder = reqwest::Client::builder()
+        .connect_timeout(stall)
+        .read_timeout(stall);
+    let client = Client::new(builder, options)
         .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
     Ok((runtime, client))
 }

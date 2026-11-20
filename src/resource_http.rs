@@ -15,10 +15,20 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use openbindings::JsonLimits;
+use std::time::Duration;
 use tokio::runtime::Runtime;
+
+/// How long a document or schema read may wait for any progress: a
+/// connection, a response, or the next part of its body. A stalled server
+/// fails the read (exit 2) instead of holding the command forever.
+pub(crate) const STALL: Duration = Duration::from_secs(30);
 
 fn safe_url(uri: &str) -> std::borrow::Cow<'_, str> {
     text::visible(uri.split(['?', '#']).next().unwrap_or(uri))
+}
+
+fn timed_out(uri: &str) -> Error {
+    Error::usage(format!("{} timed out", safe_url(uri)))
 }
 
 pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>> {
@@ -63,9 +73,9 @@ impl Http {
         }
         let (runtime, client) = self.0.as_ref().expect("initialized HTTP client");
         runtime.block_on(fetch(url, purpose, async |target| {
-            client
-                .get(target)
+            tokio::time::timeout(STALL, client.get(target))
                 .await
+                .map_err(|_| timed_out(uri))?
                 .map_err(|e| Error::usage(format!("cannot fetch {}: {e}", safe_url(uri))))
         }))
     }
@@ -142,7 +152,10 @@ async fn body<B: Body<Data = Bytes> + Unpin>(
     }
     let limit = JsonLimits::default().max_bytes;
     let mut bytes = Vec::new();
-    while let Some(frame) = res.body_mut().frame().await {
+    while let Some(frame) = tokio::time::timeout(STALL, res.body_mut().frame())
+        .await
+        .map_err(|_| timed_out(uri))?
+    {
         let frame =
             frame.map_err(|_| Error::usage(format!("cannot read the response from {shown}")))?;
         if let Some(chunk) = frame.data_ref() {
@@ -242,10 +255,7 @@ mod tests {
     fn a_body_past_the_sdk_default_size_stops_before_json_admission() {
         let bytes = Bytes::from(vec![b' '; JsonLimits::default().max_bytes + 1]);
         let response = Response::new(Full::new(bytes));
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let error = runtime
+        let error = runtime()
             .block_on(body(response, "https://test/schema", Purpose::Schema))
             .unwrap_err();
         let Error::Command(status_code, message) = error else {

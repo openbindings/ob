@@ -1011,6 +1011,40 @@ fn credential_bearing_urls_are_refused_before_io() {
     }
 }
 
+/// A server that accepts and never answers fails the read (exit 2) once it
+/// has made no progress for 30 seconds, read as a document URL or an origin.
+#[test]
+#[ignore = "requires a loopback listener and waits 30s; run with cargo test --test compare -- --ignored"]
+fn a_stalled_server_times_out() {
+    use std::{net::TcpListener, thread, time::Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let held: Vec<_> = listener.incoming().take(2).collect();
+        thread::sleep(std::time::Duration::from_secs(120));
+        drop(held);
+    });
+    let f = Files::sample();
+    let start = Instant::now();
+    let children: Vec<_> = [format!("{origin}/doc.json"), origin.clone()]
+        .into_iter()
+        .map(|url| {
+            let child = f
+                .cmd(&["diff", &url, "tasks.obi.json"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (url, child)
+        })
+        .collect();
+    for (url, child) in children {
+        let out = checked(child.wait_with_output().unwrap(), 2, &[&url]);
+        assert!(stderr(&out).contains("timed out"), "{}", stderr(&out));
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(90));
+}
+
 #[test]
 #[ignore = "requires a loopback listener; run with cargo test --test compare -- --ignored"]
 fn http_origin_discovery_and_direct_document_urls() {
