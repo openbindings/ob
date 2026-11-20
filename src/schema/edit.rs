@@ -14,6 +14,8 @@ pub(super) struct Change {
     pub fields: Vec<(&'static str, Json)>,
     pub summary: String,
     pub renamed: Option<(String, String)>,
+    /// Each schema the edit embeds, by key, and the URI it was fetched for.
+    pub fetched: Vec<(String, String)>,
 }
 
 impl Change {
@@ -24,6 +26,7 @@ impl Change {
             fields: Vec::new(),
             summary: "no change".into(),
             renamed: None,
+            fetched: Vec::new(),
         }
     }
 }

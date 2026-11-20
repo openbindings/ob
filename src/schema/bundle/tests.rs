@@ -646,3 +646,43 @@ fn an_endless_reference_chain_stops_at_the_fetch_bound() {
         ]
     );
 }
+
+/// Review rv-schema m6. A finding inside an embedded copy has no line in any
+/// file on disk: it names the URI the schema was fetched from, at a pointer
+/// from that schema's root.
+#[test]
+fn a_refusal_inside_a_fetched_schema_names_where_it_came_from() {
+    let src = r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/collide.json"}}},
+        "schemas":{"Local":{"$id":"https://test/local"}}}"#;
+    let before = load(src);
+    let change = plan(
+        before.validation.document().unwrap(),
+        "tasks.obi.json",
+        &[],
+        |uri| at(uri, r#"{"$defs":{"Local":{"$id":"https://test/local"}}}"#),
+    )
+    .unwrap();
+    let error = guard::check(&before, &change).unwrap_err();
+    assert_eq!(error.status.code(), 3);
+    let fetched: Vec<_> = error
+        .lines
+        .iter()
+        .filter(|line| line.contains("/$defs/Local/$id"))
+        .collect();
+    assert!(!fetched.is_empty(), "{:?}", error.lines);
+    for line in fetched {
+        assert!(
+            line.starts_with("  in the schema fetched from https://test/collide.json: OBI-13: ")
+                && line.ends_with(" (at /$defs/Local/$id)"),
+            "{line}"
+        );
+    }
+    assert!(
+        !error
+            .lines
+            .iter()
+            .any(|line| line.contains("/schemas/collide")),
+        "{:?}",
+        error.lines
+    );
+}

@@ -97,16 +97,19 @@ pub(super) fn plan(
         if base == uri {
             embed(&mut change, &key, schema)?;
             summaries.push(format!("{} as schemas/{key}", text::visible(&uri)));
+            change.fetched.push((key.clone(), uri.clone()));
             added.push(key);
         } else {
             // The schema's base is the URI that served it. Embed it there, and
             // make the requested URI an alias that evaluates exactly as it does.
             embed(&mut change, &key, alias(&uri, &base)?)?;
+            change.fetched.push((key.clone(), uri.clone()));
             added.push(key.clone());
             inventory = Inventory::read(&change.doc)?;
             let copy = if inventory.has_external(&base) {
                 let copy = unique_key(&change.doc, &base);
                 embed(&mut change, &copy, schema)?;
+                change.fetched.push((copy.clone(), base.clone()));
                 added.push(copy.clone());
                 format!("as schemas/{copy}")
             } else {
