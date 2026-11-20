@@ -444,7 +444,7 @@ impl Call<'_> {
         }
         if let Some(arg) = self.opts.context {
             let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
-            return context::supplied(arg).await.map(Some);
+            return context::supplied(arg, "--context").await.map(Some);
         }
         let Some(k) = self.key()? else {
             return Ok(None);

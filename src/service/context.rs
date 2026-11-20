@@ -5,16 +5,35 @@ use openbindings_context::Context;
 use std::io::{IsTerminal, Read};
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
-    let value = JsonValue::parse(bytes)
-        .map_err(|_| Error::usage("context is not a readable JSON object"))?;
-    Context::try_from(value).map_err(|e| Error::usage(e.to_string()))
+    object(bytes, "context")
 }
-pub(crate) async fn supplied(arg: &str) -> Result<Context> {
+/// A context object read from `label` (`<value>`, `--context`): one JSON
+/// object. A problem is described without any of the bytes, which can hold
+/// a secret.
+fn object(bytes: &[u8], label: &str) -> Result<Context> {
+    let value = JsonValue::parse(bytes).map_err(|e| {
+        Error::usage(if e.kind() == openbindings::InputErrorKind::Limit {
+            format!("{label} exceeds the JSON admission limit ({})", e.code())
+        } else {
+            format!("{label} is not JSON: {e}")
+        })
+    })?;
+    Context::try_from(value).map_err(|e| {
+        Error::usage(match e {
+            openbindings_context::ContextShapeError::ExpectedObject => {
+                format!("{label} is not a JSON object")
+            }
+            _ => format!("{label} repeats a member name in one object"),
+        })
+    })
+}
+/// The context object `arg` gives, `-` or `@FILE`, named `label` in messages.
+pub(crate) async fn supplied(arg: &str, label: &'static str) -> Result<Context> {
     let _echo = prompt::hidden(arg == "-" && io::stdin().is_terminal())?;
     let arg = arg.to_owned();
-    read_on_worker(move || read_context(&arg)).await
+    read_on_worker(move || read_context(&arg, label)).await
 }
-fn read_context(arg: &str) -> Result<Context> {
+fn read_context(arg: &str, label: &str) -> Result<Context> {
     let mut data = Vec::new();
     let limit = JsonLimits::default().max_bytes as u64 + 1;
     if arg == "-" {
@@ -23,13 +42,21 @@ fn read_context(arg: &str) -> Result<Context> {
         let path = arg
             .strip_prefix('@')
             .filter(|p| !p.is_empty())
-            .ok_or_else(|| Error::usage("context takes @FILE or -"))?;
+            .ok_or_else(|| Error::usage(format!("{label} takes @FILE or -")))?;
+        let shown = text::visible(path);
         std::fs::File::open(path)
-            .map_err(|e| Error::usage(format!("cannot read context file: {}", obi::reason(&e))))?
+            .map_err(|e| {
+                Error::usage(if e.kind() == io::ErrorKind::NotFound {
+                    format!("{label} file {shown} does not exist")
+                } else {
+                    format!("cannot read {shown}: {}", obi::reason(&e))
+                })
+            })?
             .take(limit)
-            .read_to_end(&mut data)?;
+            .read_to_end(&mut data)
+            .map_err(|e| Error::usage(format!("cannot read {shown}: {}", obi::reason(&e))))?;
     }
-    parse(&data)
+    object(&data, label)
 }
 /// The entry stored context belongs to. Setting context for a source the
 /// document does not have yet points to ob source add, which takes it for
@@ -120,7 +147,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
-                    value = supplied(arg(m,"value")) => value,
+                    value = supplied(arg(m,"value"), "<value>") => value,
                 }
             })?;
             stored_message(store.set(&key, &value)?, doc, source)?;

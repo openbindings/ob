@@ -1565,6 +1565,36 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     );
     echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
 }
+/// A context object that cannot be read is named by the argument that gave
+/// it, in the words every value argument uses (STYLE S4), and never quoted.
+#[test]
+fn an_unreadable_context_object_names_its_argument() {
+    let d = Dir::new();
+    let set = |value: &str, stdin: &str| {
+        d.run(
+            &["context", "set", "tasks.obi.json", "httpApi", value],
+            stdin,
+        )
+    };
+    set("@nope.json", "").exact(2, "", "error: <value> file nope.json does not exist\n");
+    set("-", r#"{"apiKey":"private-fixture","#).exact(
+        2,
+        "",
+        "error: <value> is not JSON: expected a quoted object member name at byte 28\n",
+    );
+    set("-", "12").exact(2, "", "error: <value> is not a JSON object\n");
+    set("-", r#"{"private":1,"private":2}"#).exact(
+        2,
+        "",
+        "error: <value> repeats a member name in one object\n",
+    );
+    d.invoke(&["listTasks", "--context", "@nope.json"]).exact(
+        2,
+        "",
+        "using binding listTasks.http\nerror: --context file nope.json does not exist\n",
+    );
+    assert!(!d.path("config/contexts").exists());
+}
 /// A name that identifies no operation and is close to none: the names
 /// there are what can be called, so the error lists them.
 #[test]
