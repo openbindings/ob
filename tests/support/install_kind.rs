@@ -229,6 +229,32 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // What the built-in OpenAPI kind answers when nothing answered it.
+                "down" => {
+                    return Err(InvocationError::new(
+                        "example.openapi.http",
+                        Some(
+                            JsonValue::string(
+                                "The HTTP request did not return a complete usable response.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
+                // A delegate that answered, unusably, with a message.
+                "status" => {
+                    return Err(InvocationError::new(
+                        "example.openapi.status",
+                        Some(
+                            JsonValue::string(
+                                "The API returned HTTP status 500, which the operation does not declare.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
                 // A delegate that accepts the call and never answers.
                 "hang" => {
                     std::future::pending::<()>().await;

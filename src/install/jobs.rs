@@ -56,7 +56,7 @@ pub(super) fn report() -> Json {
                     ),
                     (
                         "acceptedInterfaces",
-                        Json::Array(vec![Json::Exact(
+                        Json::Array(vec![Json::Indented(
                             openbindings::JsonValue::parse(contract).expect("embedded contract"),
                         )]),
                     ),

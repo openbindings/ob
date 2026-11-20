@@ -48,10 +48,62 @@ pub(crate) enum Unasked {
     Executes(&'static str, String),
     /// No answer within the deadline.
     Late,
-    /// The delegate, or the kind carrying the call, answered this code.
-    Failed(String),
+    /// The built-in kind carrying the call got no complete response: the
+    /// delegate could not be reached.
+    Unreached(Failure),
+    /// The call failed with this code, from the kind carrying it or from
+    /// the delegate.
+    Failed(Failure),
     /// The answer is not a list of kinds with unique names.
     Invalid,
+}
+/// A failed listKinds call: its code and, when it gave one, its message.
+pub(crate) struct Failure {
+    code: String,
+    message: Option<String>,
+}
+/// The built-in OpenAPI kind's code for a request that returned no complete
+/// response, such as a refused connection. Only built-in kinds carry a
+/// descriptor query, so this is the one code that says nothing answered.
+const NO_RESPONSE: &str = "example.openapi.http";
+impl Failure {
+    fn new(error: &InvocationError) -> Self {
+        Self {
+            code: error.code().to_owned(),
+            message: error
+                .data()
+                .and_then(|data| data.view().as_str().map(str::to_owned)),
+        }
+    }
+}
+/// The relayed text keeps the kind's words after a colon, before its code
+/// (S4), controls escaped.
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::text::visible;
+        if let Some(message) = &self.message {
+            write!(f, ": {}", visible(message))?;
+        }
+        write!(f, " ({})", visible(&self.code))
+    }
+}
+impl Unasked {
+    fn failed(error: &InvocationError) -> Self {
+        let failure = Failure::new(error);
+        if failure.code == NO_RESPONSE {
+            Self::Unreached(failure)
+        } else {
+            Self::Failed(failure)
+        }
+    }
+    /// The warning about registration `id`: it could not be reached, or it
+    /// could not be asked, and why.
+    pub(crate) fn warning(&self, id: &str) -> String {
+        match self {
+            Self::Unreached(failure) => format!("delegate {id} could not be reached{failure}"),
+            cause => format!("delegate {id} could not be asked: {cause}"),
+        }
+    }
 }
 impl std::fmt::Display for Unasked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,7 +125,8 @@ impl std::fmt::Display for Unasked {
                 visible(kind)
             ),
             Self::Late => write!(f, "it did not answer within {} seconds", DEADLINE.as_secs()),
-            Self::Failed(code) => write!(f, "it answered with an error ({})", visible(code)),
+            Self::Unreached(failure) => write!(f, "it could not be reached{failure}"),
+            Self::Failed(failure) => write!(f, "its {LIST_KINDS} call failed{failure}"),
             Self::Invalid => f.write_str("its answer is not a list of kinds with unique names"),
         }
     }
@@ -190,7 +243,7 @@ impl Delegate {
             Ok(Err(KindError::Provider(e)))
                 if e.code() != InvocationError::frame_protocol().code() =>
             {
-                return Err(Unasked::Failed(e.code().to_owned()));
+                return Err(Unasked::failed(&e));
             }
             Ok(Err(_)) => return Err(Unasked::Invalid),
         };

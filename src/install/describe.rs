@@ -14,6 +14,10 @@ const HOMEPAGE: &str = "https://openbindings.com";
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const MAINTAINER: &str = "the OpenBindings maintainers";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Built-in kinds that are previews: their design may still change (the
+/// owner's ruling of 2026-11-20 for example.openapi@1). ob says so wherever
+/// it describes them.
+const PREVIEWS: [&str; 1] = ["example.openapi@1"];
 const INTERFACES: [(&str, &str); 7] = [
     (
         "Operation Invoker",
@@ -63,15 +67,25 @@ pub(super) async fn describe(registry: &kinds::Registry, json: bool) -> Result<A
         .filter_map(|(k, name)| keys.iter().any(|s| s == k).then_some(name))
         .collect::<Vec<_>>()
         .join(", ");
-        rows.push(vec![p.kind().to_owned(), labels, "built in".into()]);
-        reports.push(Json::Object(vec![
+        let preview = PREVIEWS.contains(&p.kind());
+        let provider = if preview {
+            "built in (preview)"
+        } else {
+            "built in"
+        };
+        rows.push(vec![p.kind().to_owned(), labels, provider.into()]);
+        let mut report = vec![
             ("kind", Json::string(p.kind())),
             (
                 "supports",
                 Json::Array(keys.into_iter().map(Json::string).collect()),
             ),
             ("provider", Json::string("built-in")),
-        ]));
+        ];
+        if preview {
+            report.push(("preview", Json::Bool(true)));
+        }
+        reports.push(Json::Object(report));
     }
     let revision = &APPLIED_SPEC_REVISION[..7];
     if json {

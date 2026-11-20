@@ -99,6 +99,10 @@
           },
           "provider": {
             "const": "built-in"
+          },
+          "preview": {
+            "description": "Present, and true, when ob's built-in support for the kind is a preview whose design may still change.",
+            "const": true
           }
         },
         "required": [
