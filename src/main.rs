@@ -1,5 +1,6 @@
 mod command_id;
 mod commands;
+mod compare;
 mod exit;
 mod findings;
 mod json;
@@ -125,7 +126,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Clap handles non-UTF-8 arguments as usage errors. Inspect help and
+    // removed commands without panicking before clap receives the originals.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
     if let Some((path, hint)) = removed_command(&args) {
         writeln!(
             io::stderr(),
@@ -200,6 +206,9 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if matches!(id, CommandId::Diff | CommandId::Compat | CommandId::Merge) {
+        return compare::run(id, leaf);
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -251,5 +260,10 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
-    Some(format!("{}\n\n{text}", commands::notice(&path)))
+    let notice = commands::notice(&path);
+    Some(if notice.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{notice}\n\n{text}")
+    })
 }

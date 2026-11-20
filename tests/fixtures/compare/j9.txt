@@ -1,0 +1,10 @@
+tasks.obi.json (Task Manager 1.4.0): 4 operations, profile OB-2020-12
+
+PUBLISHED NAME       OPERATION            IDENTIFIED BY   CHECKED AS   VERDICT
+completeTask         completeTask         key             realized     incompatible
+  input: tasks-next.obi.json requires "doneBy"; tasks.obi.json does not
+createTask           createTask           key             realized     compatible
+listTasks            listTasks            key             realized     compatible
+notifications.send   notifications.send   key             consumed     compatible
+
+verdict: incompatible (3 compatible, 1 incompatible)

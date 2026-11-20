@@ -1,0 +1,10 @@
+--- tasks.obi.json
++++ tasks.obi.json
+@@ -35,6 +35,7 @@
+     },
+     "completeTask": {
+       "description": "Mark a task done.",
++      "aliases": ["acme.tasks.deleteTask"],
+       "input": {
+         "type": "object",
+         "properties": { "id": { "type": "string" } },

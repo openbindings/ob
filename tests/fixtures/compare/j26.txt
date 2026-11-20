@@ -1,0 +1,10 @@
+tasks.obi.json (Task Manager 1.4.0): dependency assigneeNotifier, profile OB-2020-12
+consumes notifications.send; kinds example.grpc@1
+
+PUBLISHED NAME       OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
+notifications.send   send        alias           realized     compatible
+  bindings   send.grpc   grpcApi   example.grpc@1      meets the kinds
+             send.http   httpApi   example.openapi@1   does not meet the kinds
+
+verdict: compatible (1 compatible)
+answer: send serves assigneeNotifier, through send.grpc

@@ -1,0 +1,330 @@
+use super::*;
+use crate::json::Json;
+use openbindings::{JsonRef, JsonValue};
+use std::collections::HashMap;
+
+const MAPS: [&str; 5] = [
+    "operations",
+    "sources",
+    "bindings",
+    "dependencies",
+    "schemas",
+];
+type Pair<'a> = (Option<JsonRef<'a>>, Option<JsonRef<'a>>);
+
+pub(super) fn run(args: &ArgMatches) -> Result<Status> {
+    let (before, after) = (arg(args, "before"), arg(args, "after"));
+    let mut reader = obi::Reader::default();
+    let left = read(&mut reader, before)?;
+    let left_doc = readable(&left, before)?;
+    let right = read(&mut reader, after)?;
+    let right_doc = readable(&right, after)?;
+    let changes = differences(left_doc, right_doc)?;
+    let differs = changes.iter().any(|c| c.change != "reordered");
+    if args.get_flag("patch") {
+        report::write(patch(&changes))?;
+    } else {
+        let unreadable = draft_shapes(&left, &right, &changes);
+        if arg(args, "format") == "json" {
+            let mut fields = vec![
+                ("formatVersion", Json::Number(1)),
+                ("before", Json::string(&left.name)),
+                ("after", Json::string(&right.name)),
+                (
+                    "changes",
+                    Json::Array(changes.iter().map(Change::json).collect()),
+                ),
+            ];
+            if !unreadable.is_empty() {
+                fields.push((
+                    "unreadable",
+                    Json::Array(unreadable.iter().map(Shape::json).collect()),
+                ));
+            }
+            report::write(Json::Object(fields))?;
+        } else {
+            show(&changes)?;
+            let mut out = io::stdout().lock();
+            for shape in unreadable {
+                writeln!(
+                    out,
+                    "  unreadable in {}:{}:{} (at {})",
+                    text::visible(&shape.doc.name),
+                    shape.at.line,
+                    text::column(&shape.doc.text, shape.at),
+                    text::visible(&shape.pointer)
+                )?;
+            }
+        }
+    }
+    Ok(if args.get_flag("exit-code") && differs {
+        Status::No
+    } else {
+        Status::Done
+    })
+}
+
+struct Shape<'a> {
+    side: &'static str,
+    doc: &'a obi::Loaded,
+    pointer: String,
+    at: &'a openbindings::SourceLocation,
+}
+impl Shape<'_> {
+    fn json(&self) -> Json {
+        Json::Object(vec![
+            ("side", Json::string(self.side)),
+            ("unreadable", Json::Bool(true)),
+            (
+                "location",
+                report::location(&self.pointer, self.at, &self.doc.text),
+            ),
+        ])
+    }
+}
+/// Even an ill-shaped part has an exact JSON value. Keep its value in the
+/// patch, and locate the SDK's type finding wherever the diff displays it.
+fn draft_shapes<'a>(
+    left: &'a obi::Loaded,
+    right: &'a obi::Loaded,
+    changes: &[Change],
+) -> Vec<Shape<'a>> {
+    if [left, right]
+        .iter()
+        .all(|doc| doc.validation.report().conclusion == Conformance::Conformant)
+    {
+        return vec![];
+    }
+    let paths: BTreeSet<_> = changes.iter().map(|c| c.pointer.as_str()).collect();
+    let mut shapes = Vec::new();
+    for (side, doc) in [("before", left), ("after", right)] {
+        for finding in &doc.validation.report().findings {
+            if finding.rule != "OBI-02" || finding.keyword != Some("type") {
+                continue;
+            }
+            let Some(at) = &finding.location else {
+                continue;
+            };
+            let Some(pointer) = at.pointer.as_ref().and_then(|p| p.as_str()) else {
+                continue;
+            };
+            let prefix = format!("{pointer}/");
+            let below = paths
+                .range(prefix.as_str()..)
+                .next()
+                .is_some_and(|p| p.starts_with(&prefix));
+            let above = std::iter::successors(Some(pointer), |p| {
+                p.rsplit_once('/').map(|(ancestor, _)| ancestor)
+            })
+            .any(|p| paths.contains(p));
+            if above || below {
+                shapes.push(Shape {
+                    side,
+                    doc,
+                    pointer: pointer.into(),
+                    at,
+                });
+            }
+        }
+    }
+    shapes
+}
+
+pub(super) struct Change {
+    pub pointer: String,
+    change: &'static str,
+    part: &'static str,
+    key: Option<String>,
+    old: Option<JsonValue>,
+    new: Option<JsonValue>,
+}
+impl Change {
+    fn json(&self) -> Json {
+        let mut object = vec![
+            ("pointer", Json::string(&self.pointer)),
+            ("change", Json::string(self.change)),
+            ("part", Json::string(self.part)),
+        ];
+        if let Some(key) = &self.key {
+            object.push(("key", Json::string(key)));
+        }
+        if let Some(old) = &self.old {
+            object.push(("oldValue", Json::Exact(old.clone())));
+        }
+        if let Some(new) = &self.new {
+            object.push(("newValue", Json::Exact(new.clone())));
+        }
+        Json::Object(object)
+    }
+    fn patch(&self) -> Json {
+        let op = match self.change {
+            "added" => "add",
+            "removed" => "remove",
+            _ => "replace",
+        };
+        let mut object = vec![
+            ("op", Json::string(op)),
+            ("path", Json::string(&self.pointer)),
+        ];
+        if let Some(new) = &self.new {
+            object.push(("value", Json::Exact(new.clone())));
+        }
+        Json::Object(object)
+    }
+}
+pub(super) fn patch(changes: &[Change]) -> Json {
+    Json::Array(changes.iter().map(Change::patch).collect())
+}
+
+fn names(value: JsonRef<'_>) -> impl Iterator<Item = (&str, JsonRef<'_>)> {
+    value
+        .members()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m.name.as_str()?, m.value)))
+}
+fn pairs<'a>(left: JsonRef<'a>, right: JsonRef<'a>) -> Vec<(&'a str, Pair<'a>)> {
+    let mut remaining: HashMap<_, _> = names(right).collect();
+    let mut pairs: Vec<_> = names(left)
+        .map(|(k, v)| (k, (Some(v), remaining.remove(k))))
+        .collect();
+    pairs.extend(
+        names(right)
+            .filter(|(k, _)| remaining.contains_key(k))
+            .map(|(k, v)| (k, (None, Some(v)))),
+    );
+    pairs
+}
+fn reorder(left: JsonRef<'_>, right: JsonRef<'_>, at: &[&str]) -> bool {
+    let field = match at {
+        ["operations", _, field @ ("aliases" | "tags")] | ["dependencies", _, field @ "kinds"] => {
+            *field
+        }
+        _ => return false,
+    };
+    fn strings(value: JsonRef<'_>, unique: bool) -> Option<Vec<&str>> {
+        let mut out: Vec<_> = value
+            .elements()?
+            .map(|v| v.as_str())
+            .collect::<Option<_>>()?;
+        out.sort_unstable();
+        if unique {
+            out.dedup();
+        }
+        Some(out)
+    }
+    strings(left, field == "tags").is_some_and(|old| Some(old) == strings(right, field == "tags"))
+}
+pub(super) fn differences(before: &Document, after: &Document) -> Result<Vec<Change>> {
+    enum Visit<'a> {
+        Key(&'a str, Pair<'a>),
+        Leave,
+    }
+    let mut root = pairs(before.value().view(), after.value().view());
+    root.sort_by_key(|(name, _)| MAPS.iter().position(|k| k == name).map_or(0, |i| i + 1));
+    let mut stack: Vec<_> = root
+        .into_iter()
+        .rev()
+        .map(|(k, v)| Visit::Key(k, v))
+        .collect();
+    let mut path = Vec::new();
+    let mut retained = 0usize;
+    let mut changes = Vec::new();
+    while let Some(visit) = stack.pop() {
+        let Visit::Key(key, (old, new)) = visit else {
+            path.pop();
+            continue;
+        };
+        path.push(key);
+        stack.push(Visit::Leave);
+        let change = match (old, new) {
+            (Some(l), Some(r)) if l.text() == r.text() => continue,
+            (Some(l), Some(r)) if l.members().is_some() && r.members().is_some() => {
+                stack.extend(pairs(l, r).into_iter().rev().map(|(k, v)| Visit::Key(k, v)));
+                continue;
+            }
+            (Some(l), Some(r)) if l.to_owned().semantic_eq(&r.to_owned()) == Some(true) => continue,
+            (Some(l), Some(r)) if reorder(l, r, &path) => "reordered",
+            (Some(_), Some(_)) => "changed",
+            (Some(_), None) => "removed",
+            _ => "added",
+        };
+        let part = MAPS
+            .iter()
+            .find(|m| **m == path[0])
+            .map_or("document", |m| match *m {
+                "operations" => "operation",
+                "sources" => "source",
+                "bindings" => "binding",
+                "dependencies" => "dependency",
+                _ => "schema",
+            });
+        let pointer: String = path.iter().map(|s| format!("/{}", escape(s))).collect();
+        let key = (part != "document").then(|| path.get(1).copied()).flatten();
+        retained = retained.saturating_add(
+            pointer.len() + key.map_or(0, str::len) + std::mem::size_of::<Change>(),
+        );
+        if retained > 64 * 1024 * 1024 {
+            return Err(trouble("the differences exceed the report memory limit"));
+        }
+        changes.push(Change {
+            pointer,
+            change,
+            part,
+            key: key.map(str::to_owned),
+            old: old.map(JsonRef::to_owned),
+            new: new.map(JsonRef::to_owned),
+        });
+    }
+    Ok(changes)
+}
+/// Remove layout without decoding or respelling any JSON token.
+pub(super) fn compact(text: &str) -> String {
+    let (mut quoted, mut escape) = (false, false);
+    text.chars()
+        .filter(|&ch| {
+            let keep = quoted || !ch.is_ascii_whitespace();
+            if escape {
+                escape = false;
+            } else if quoted && ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                quoted = !quoted;
+            }
+            keep
+        })
+        .collect()
+}
+fn show(changes: &[Change]) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    let width = changes
+        .iter()
+        .map(|c| text::visible(&c.pointer).chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut last = None;
+    for change in changes {
+        let group = (change.part, change.key.as_deref());
+        if last != Some(group) {
+            write!(out, "{}", group.0)?;
+            if let Some(key) = group.1 {
+                write!(out, " {}", text::visible(key))?;
+            }
+            writeln!(out)?;
+            last = Some(group);
+        }
+        let pointer = text::visible(&change.pointer);
+        write!(out, "  {:<10}", change.change)?;
+        if let (Some(old), Some(new)) = (&change.old, &change.new) {
+            writeln!(
+                out,
+                "{pointer:<width$}   {} -> {}",
+                text::visible(&compact(old.text())),
+                text::visible(&compact(new.text()))
+            )?;
+        } else {
+            writeln!(out, "{pointer}")?;
+        }
+    }
+    Ok(())
+}

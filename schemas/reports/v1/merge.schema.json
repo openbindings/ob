@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob merge report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "document": {
+      "type": "string"
+    },
+    "change": {
+      "enum": [
+        "changed",
+        "no-change"
+      ]
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "patch": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "enum": [
+              "add",
+              "remove",
+              "replace"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "op",
+          "path"
+        ],
+        "if": {
+          "properties": {
+            "op": {
+              "const": "remove"
+            }
+          }
+        },
+        "then": {
+          "not": {
+            "required": [
+              "value"
+            ]
+          }
+        },
+        "else": {
+          "required": [
+            "value"
+          ]
+        }
+      }
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/location"
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "bindingsSkipped": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/location"
+      }
+    },
+    "replaced": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/location"
+      }
+    },
+    "aliasesAdded": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/location"
+      }
+    }
+  },
+  "required": [
+    "formatVersion",
+    "document",
+    "change",
+    "applied",
+    "patch",
+    "added",
+    "skipped",
+    "bindingsSkipped",
+    "replaced",
+    "aliasesAdded"
+  ],
+  "$defs": {
+    "location": {
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "pointer",
+        "line",
+        "column",
+        "offset"
+      ]
+    }
+  }
+}

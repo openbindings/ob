@@ -1,0 +1,50 @@
+{
+  "formatVersion": 1,
+  "document": "tasks.obi.json",
+  "sharedContract": "acme-tasks.obi.json",
+  "profile": "OB-2020-12",
+  "verdict": "incompatible",
+  "operations": [
+    {
+      "publishedName": "acme.tasks.createTask",
+      "operation": "createTask",
+      "identifiedBy": "alias",
+      "checkedAs": ["realized"],
+      "verdict": "compatible",
+      "issues": []
+    },
+    {
+      "publishedName": "acme.tasks.deleteTask",
+      "verdict": "incompatible",
+      "issues": [
+        {
+          "issue": "missing",
+          "detail": "no operation of tasks.obi.json carries acme.tasks.deleteTask"
+        }
+      ],
+      "remedies": [
+        {
+          "command": "ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --no-bindings",
+          "argv": ["ob", "merge", "tasks.obi.json", "acme-tasks.obi.json", "--operation", "acme.tasks.deleteTask", "--no-bindings"]
+        },
+        {
+          "command": "ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --onto <operation>",
+          "argv": ["ob", "merge", "tasks.obi.json", "acme-tasks.obi.json", "--operation", "acme.tasks.deleteTask", "--onto", "<operation>"]
+        }
+      ]
+    },
+    {
+      "publishedName": "acme.tasks.listTasks",
+      "operation": "listTasks",
+      "identifiedBy": "alias",
+      "checkedAs": ["realized"],
+      "verdict": "incompatible",
+      "issues": [
+        {
+          "issue": "output_incompatible",
+          "detail": "anyOf: candidate variant 1 has no compatible target variant"
+        }
+      ]
+    }
+  ]
+}
