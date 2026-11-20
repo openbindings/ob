@@ -64,16 +64,12 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
 fn read_patch(patch_path: &str) -> Result<JsonValue> {
     let bytes = if patch_path == "-" {
         obi::admitted(io::stdin().lock())
+            .map_err(|e| Error::usage(format!("cannot read patch <stdin>: {}", obi::reason(&e))))
     } else {
-        File::open(patch_path).and_then(obi::admitted)
-    }
-    .map_err(|e| {
-        Error::usage(format!(
-            "cannot read patch {}: {}",
-            obi::name(patch_path),
-            obi::reason(&e)
-        ))
-    })?;
+        File::open(patch_path)
+            .and_then(obi::admitted)
+            .map_err(|e| storage::unreadable(patch_path, &e))
+    }?;
     JsonValue::parse_owned_with_limits(bytes, openbindings::JsonLimits::default())
         .map_err(|e| Error::usage(format!("cannot read patch {}: {e}", obi::name(patch_path))))
 }

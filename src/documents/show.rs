@@ -9,7 +9,7 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let source = if obi::is_url(path) {
         crate::document_url::read(path)?
     } else {
-        obi::Reader::default().versioned(path)?
+        storage::versioned(path)?
     };
     let raw = arg(m, "format") == "json";
     if raw && source.validation.is_err() {

@@ -838,6 +838,41 @@ fn patch_failures_name_the_problem_in_plain_words() {
     );
 }
 
+/// One form for a missing file, J19's, in every document command; a missing
+/// directory is named as the directory; argument errors use R7's error: and
+/// hint: lines (rv-docs m6).
+#[test]
+fn missing_files_and_directories_are_named_alike() {
+    let d = Dir::new();
+    d.put("p", "[]");
+    for args in [
+        &["fmt", "nope.json"][..],
+        &["fmt", "--check", "nope.json"],
+        &["show", "nope.json"],
+        &["patch", "nope.json", "p"],
+        &["patch", "nope.json", "p", "--dry-run"],
+        &["patch", "tasks.obi.json", "nope.json"],
+    ] {
+        d.run(args, "")
+            .expect(2, "", "error: nope.json does not exist\n");
+    }
+    d.run(&["init", "nodir/a.json"], "").expect(
+        2,
+        "",
+        "error: cannot write nodir/a.json: the directory nodir does not exist\n",
+    );
+    d.run(&["init", "tasks.obi.json/a.json"], "").expect(
+        2,
+        "",
+        "error: cannot write tasks.obi.json/a.json: tasks.obi.json is not a directory\n",
+    );
+    d.run(&["patch", "-", "p", "-F", "json"], MIN).expect(
+        2,
+        "",
+        "error: -F json needs --dry-run when <obi> is -: standard output carries the document\nhint: ob patch --help shows the syntax\n",
+    );
+}
+
 #[test]
 fn root_edits_are_sequential_and_only_the_final_state_is_judged() {
     let d = Dir::new();

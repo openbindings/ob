@@ -29,13 +29,32 @@ fn lock_current(path: &str) -> io::Result<Handle> {
 
 pub(crate) fn read(path: &str, writing: bool) -> Result<(obi::Loaded, Option<Handle>)> {
     if path == "-" || !writing {
-        return Ok((obi::Reader::default().read(path)?, None));
+        return Ok((versioned(path)?.loaded(path)?, None));
     }
-    let failure = |e: io::Error| Error::usage(format!("cannot read {path}: {}", obi::reason(&e)));
+    let failure = |e: io::Error| unreadable(path, &e);
     let lock = lock_current(path).map_err(failure)?;
     let bytes = obi::admitted(lock.as_file()).map_err(failure)?;
     let loaded = obi::Versioned::from_bytes(bytes).loaded(path)?;
     Ok((loaded, Some(lock)))
+}
+
+/// A document argument that is a path or `-`, read without fetching.
+pub(crate) fn versioned(path: &str) -> Result<obi::Versioned> {
+    if path == "-" {
+        return Ok(obi::Reader::default().versioned(path)?);
+    }
+    let bytes = fs::File::open(path)
+        .and_then(obi::admitted)
+        .map_err(|e| unreadable(path, &e))?;
+    Ok(obi::Versioned::from_bytes(bytes))
+}
+
+/// A file argument ob could not read; a missing one is named as J19 names it.
+pub(crate) fn unreadable(path: &str, e: &io::Error) -> Error {
+    if e.kind() == io::ErrorKind::NotFound {
+        return Error::usage(format!("{path} does not exist"));
+    }
+    Error::usage(format!("cannot read {path}: {}", obi::reason(e)))
 }
 
 pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
@@ -113,7 +132,23 @@ pub(crate) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
         // Like File::create, leave a new document subject to the caller's umask.
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    let mut temp = builder.tempfile_in(parent).map_err(failure)?;
+    let mut temp = builder.tempfile_in(parent).map_err(|e| {
+        // The temporary file goes in the document's directory: name it.
+        let shown = Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .display();
+        match e.kind() {
+            io::ErrorKind::NotFound => Error::usage(format!(
+                "cannot write {path}: the directory {shown} does not exist"
+            )),
+            io::ErrorKind::NotADirectory => {
+                Error::usage(format!("cannot write {path}: {shown} is not a directory"))
+            }
+            _ => failure(e),
+        }
+    })?;
     temp.write_all(bytes).map_err(failure)?;
     if replace && let Ok(meta) = fs::metadata(dest) {
         temp.as_file()
