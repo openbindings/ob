@@ -1,5 +1,5 @@
 use super::*;
-use crate::json::quoted;
+use crate::json::{self, Json};
 use std::fs::File;
 
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
@@ -34,14 +34,14 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         storage::write(path, doc.as_bytes(), true)?;
     }
     if json {
-        let change = if changed { "changed" } else { "no-change" };
-        writeln!(
-            io::stdout().lock(),
-            "{{\n  \"formatVersion\": 1,\n  \"document\": {},\n  \"change\": \"{change}\",\n  \"applied\": {},\n  \"patch\": {}\n}}",
-            quoted(&before.name),
-            !dry,
-            patch.text()
-        )?;
+        let report = json::edit_report(
+            &before.name,
+            changed,
+            !dry && changed,
+            Json::Exact(patch.clone()),
+            [],
+        );
+        json::write(&mut io::stdout().lock(), &report)?;
     } else if dry && changed {
         storage::diff(
             &before.name,
@@ -50,9 +50,9 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         )?;
     }
     if !changed {
-        writeln!(io::stderr().lock(), "no change")?;
+        crate::output::summary(&mut io::stderr().lock(), "no change")?;
     } else if !dry {
-        writeln!(io::stderr().lock(), "{}", changes.summary())?;
+        crate::output::summary(&mut io::stderr().lock(), changes.summary())?;
     }
     Ok(Status::Done)
 }

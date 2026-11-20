@@ -1,0 +1,140 @@
+{
+  "kind": "example.openapi@1",
+  "description": "An OpenAPI 3.1 document and the HTTP API it describes. Each operation in the document becomes an operation; its request body and parameters become the input, its success response the output; the binding's data points at the path item and method. An embedded document is the source: nothing is re-fetched for it. Specification: https://openbindings.com/kinds/openapi-3.1",
+  "supports": [
+    "openbindings.kind-descriptor.checkSource",
+    "openbindings.source-puller.pullSource",
+    "openbindings.binding-invoker.invokeBinding"
+  ],
+  "check": {
+    "description": "fetches the OpenAPI document when asked to embed it, or confirms it is served at origin; sends no other request",
+    "executes": false
+  },
+  "pull": {
+    "description": "reads the embedded document, or fetches the one at origin; sends no other request",
+    "executes": false
+  },
+  "invoke": {
+    "description": "sends the HTTP request the binding's path item and method describe to the API",
+    "executes": false
+  },
+  "sourceData": {
+    "oneOf": [
+      {
+        "title": "Reference the document at a URL",
+        "description": "Read from the URL on every pull and invoke. The document is never embedded.",
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "format": "uri",
+            "title": "Where the OpenAPI document is served",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$"
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "title": "Embed the document fetched from a URL",
+        "description": "check fetches the document once and returns the embedded form. The URL is not kept.",
+        "type": "object",
+        "properties": {
+          "fetch": {
+            "type": "string",
+            "format": "uri",
+            "title": "Where to fetch the OpenAPI document",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$"
+          }
+        },
+        "required": [
+          "fetch"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "title": "Embed a document you have",
+        "description": "The document is the source. Nothing is fetched.",
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "object",
+            "title": "The OpenAPI document",
+            "required": [
+              "openapi",
+              "info"
+            ],
+            "properties": {
+              "openapi": {
+                "type": "string",
+                "pattern": "^3\\.1\\.(0|[1-9][0-9]*)$"
+              },
+              "info": {
+                "type": "object",
+                "required": [
+                  "title",
+                  "version"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                }
+              },
+              "paths": {
+                "type": "object"
+              },
+              "webhooks": {
+                "type": "object"
+              },
+              "components": {
+                "type": "object"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "paths"
+                ]
+              },
+              {
+                "required": [
+                  "webhooks"
+                ]
+              },
+              {
+                "required": [
+                  "components"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "artifact"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "bindingData": {
+    "type": "object",
+    "properties": {
+      "target": {
+        "type": "string",
+        "title": "The operation in the document",
+        "description": "A JSON Pointer to the path item and method",
+        "pattern": "^#/paths/(~1([^/~]|~[01])*)/(get|put|post|delete|options|head|patch|trace)$"
+      }
+    },
+    "required": [
+      "target"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,48 @@
+//! Shared text output for the CLI. Callers choose stdout or stderr and
+//! supply the content specific to the command.
+use std::{
+    fmt,
+    io::{self, Write},
+};
+
+pub(crate) fn summary(out: &mut impl Write, message: impl fmt::Display) -> io::Result<()> {
+    writeln!(out, "{message}")
+}
+
+pub(crate) fn diagnostic(
+    out: &mut impl Write,
+    label: &str,
+    message: impl fmt::Display,
+) -> io::Result<()> {
+    writeln!(out, "{label}: {message}")
+}
+
+/// Only padding is bounded. A long key or value still appears in full.
+pub(crate) fn measure(widths: &mut Vec<usize>, cells: &[String]) {
+    if widths.len() < cells.len() {
+        widths.resize(cells.len(), 0);
+    }
+    for (width, cell) in widths.iter_mut().zip(cells) {
+        *width = (*width).max(cell.chars().take(80).count());
+    }
+}
+
+pub(crate) fn widths<'a>(rows: impl IntoIterator<Item = &'a [String]>) -> Vec<usize> {
+    let mut result = Vec::new();
+    for row in rows {
+        measure(&mut result, row);
+    }
+    result
+}
+
+pub(crate) fn row(cells: &[String], widths: &[usize]) -> String {
+    let mut line = String::new();
+    for (i, cell) in cells.iter().enumerate() {
+        line.push_str(cell);
+        if i + 1 < cells.len() {
+            let padding = widths[i].saturating_sub(cell.chars().count()) + 3;
+            line.extend(std::iter::repeat_n(' ', padding));
+        }
+    }
+    line
+}

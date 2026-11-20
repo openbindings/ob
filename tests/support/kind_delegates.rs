@@ -1,0 +1,221 @@
+use super::*;
+use crate::kinds::Provider;
+use openbindings_context::ContextChallenge;
+use openbindings_invocation::{BindingInvoker, BindingRequest, InvocationError, ProviderIo};
+use openbindings_kind_description::{KindDescriptor, KindSummary};
+use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
+use serde_json::json;
+use std::{
+    future::{Ready, ready},
+    rc::Rc,
+};
+
+struct Bridge {
+    kind: &'static str,
+    offline: bool,
+    pull: bool,
+}
+impl Bridge {
+    fn data(&self) -> serde_json::Value {
+        let mut r = json!({"kind":self.kind,"description":"Bridge example.","supports":[INVOKE_BINDING],
+        "invoke":{"description":"contacts the bridge","executes":false},"bindingData":{"type":"string"},"x-revision":23});
+        if self.pull {
+            r["supports"] = json!([PULL_SOURCE, INVOKE_BINDING]);
+            r["pull"] = json!({"description":"reads the bridge","executes":true});
+        }
+        r
+    }
+}
+impl KindDescriptor for Bridge {
+    type Error = io::Error;
+    type List<'a> = Ready<io::Result<Vec<KindSummary>>>;
+    type Describe<'a> = Ready<io::Result<KindDescription>>;
+    fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+        ready(if self.offline {
+            Err(io::Error::other("test unavailable"))
+        } else {
+            let raw = json!({"kind":self.kind,"supports":self.data()["supports"]});
+            Ok(vec![
+                KindSummary::from_json(JsonValue::parse(raw.to_string()).unwrap()).unwrap(),
+            ])
+        })
+    }
+    fn handle_describe_kind(
+        &self,
+        _: DescribeKindRequest,
+        _: CancellationToken,
+    ) -> Self::Describe<'_> {
+        ready(if self.offline {
+            Err(io::Error::other("test unavailable"))
+        } else {
+            let mut fields: std::collections::BTreeMap<String, JsonValue> =
+                serde_json::from_str(&self.data().to_string()).unwrap();
+            fields.insert(
+                "x-scale".into(),
+                JsonValue::parse("1.230000000000000000001e-170").unwrap(),
+            );
+            Ok(KindDescription::from_json(JsonValue::from_serializable(&fields).unwrap()).unwrap())
+        })
+    }
+}
+impl BindingInvoker for Bridge {
+    type Invoke<'a> = Ready<Result<(), InvocationError>>;
+    type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
+    fn handle_invoke(
+        &self,
+        _: BindingRequest,
+        _: ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        panic!("description must never invoke")
+    }
+    fn handle_preflight(&self, _: BindingRequest, _: CancellationToken) -> Self::Preflight<'_> {
+        panic!("description must never preflight")
+    }
+}
+impl SourcePuller for Bridge {
+    type Error = io::Error;
+    type Pull<'a> = Ready<Result<PullResult, PullFailure<io::Error>>>;
+    fn handle_pull_source(&self, _: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
+        panic!("description must never pull")
+    }
+}
+fn add(
+    reg: &mut Registry,
+    kind: &'static str,
+    origin: &str,
+    invoke: i64,
+    pull: Option<i64>,
+    offline: bool,
+) {
+    let bridge = Rc::new(Bridge {
+        kind,
+        offline,
+        pull: pull.is_some(),
+    });
+    let mut p = Provider::new(kind, origin, bridge.clone()).with_invoker(bridge.clone(), invoke);
+    if let Some(pref) = pull {
+        p = p.with_puller(bridge, pref);
+    }
+    reg.register(p);
+}
+const HEADER: &str = "KIND                SUPPORTS               PROVIDER\n";
+const BUILTIN: &str = "example.openapi@1   check, pull, invoke    built in\n";
+const MCP: &str = "example.mcp@1       invoke                 delegate d_91c2\n";
+const GRPC: &str = "example.grpc@1      invoke                 delegate d_4e07\n";
+
+#[tokio::test]
+async fn j26_j27_and_j28_list_advertised_providers() {
+    let mut reg = kinds::registry();
+    add(&mut reg, "example.mcp@1", "d_91c2", 0, None, false);
+    for filter in [None, Some(INVOKE_BINDING)] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            list(&reg, filter, false, &mut out, &mut err).await.unwrap(),
+            Status::Done
+        );
+        assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}").as_bytes());
+        assert!(err.is_empty());
+    }
+    add(&mut reg, "example.grpc@1", "d_4e07", 0, None, false);
+    let mut out = Vec::new();
+    list(&reg, Some(INVOKE_BINDING), false, &mut out, &mut Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}{GRPC}").as_bytes());
+    out.clear();
+    list(&reg, Some(CHECK_SOURCE), false, &mut out, &mut Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(out, format!("{HEADER}{BUILTIN}").as_bytes());
+}
+
+#[tokio::test]
+async fn unasked_delegate_is_named_filtered_results_still_succeed_and_unknown_support_has_no_verdict()
+ {
+    let mut reg = kinds::registry();
+    add(&mut reg, "example.offline", "d_down", 3, None, true);
+    reg.unavailable("d_other".into());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(
+        list(&reg, None, true, &mut out, &mut err).await.unwrap(),
+        Status::Done
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v["unasked"],
+        json!([{"delegate":"d_other","reason":"delegate-unavailable"},{"delegate":"d_down","reason":"delegate-unavailable"}])
+    );
+    assert_eq!(
+        String::from_utf8(err.clone()).unwrap(),
+        "warning: could not ask delegate d_other\nwarning: could not ask delegate d_down\n"
+    );
+    out.clear();
+    err.clear();
+    assert_eq!(
+        describe(&reg, "unknown", false, &mut out, &mut err)
+            .await
+            .unwrap(),
+        Status::NoVerdict
+    );
+    assert!(out.is_empty());
+    let mut reg = Registry::default();
+    add(&mut reg, "invoke-only", "d_one", 0, None, false);
+    assert_eq!(
+        list(&reg, Some(PULL_SOURCE), true, &mut out, &mut Vec::new())
+            .await
+            .unwrap(),
+        Status::Done
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()["kinds"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_equal_rank() {
+    let mut reg = kinds::registry();
+    let k = "example.openapi@1";
+    add(&mut reg, k, "d_invoke", 100, None, false);
+    add(&mut reg, k, "d_first", 3, Some(0), false);
+    assert_eq!(reg.get(k).unwrap().origin(), "built-in");
+    assert_eq!(reg.for_invoke(k).unwrap().origin(), "d_invoke");
+    add(&mut reg, k, "d_pull", 0, Some(2), false);
+    add(&mut reg, k, "d_later", 0, Some(2), false);
+    assert_eq!(reg.get(k).unwrap().origin(), "d_pull");
+    let mut out = Vec::new();
+    describe(&reg, k, true, &mut out, &mut Vec::new())
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["provider"], "d_pull");
+    assert_eq!(v["pull"]["executes"], true);
+    assert_eq!(v["x-revision"], 23);
+    assert!(
+        std::str::from_utf8(&out)
+            .unwrap()
+            .contains("1.230000000000000000001e-170")
+    );
+    add(&mut reg, k, "d_failed", 0, Some(9), true);
+    out.clear();
+    let mut err = Vec::new();
+    assert_eq!(
+        describe(&reg, k, true, &mut out, &mut err).await.unwrap(),
+        Status::NoVerdict
+    );
+    assert!(out.is_empty());
+    assert!(String::from_utf8(err).unwrap().contains("d_failed"));
+    reg.unavailable("d_failed".into());
+    assert_eq!(
+        describe(&reg, k, true, &mut out, &mut Vec::new())
+            .await
+            .unwrap(),
+        Status::Done
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()["provider"],
+        "d_pull"
+    );
+}

@@ -39,7 +39,7 @@ fn one(path: &str, m: &ArgMatches) -> Result<Status> {
     } else if !dry && !check && (changed || path == "-") {
         storage::write(path, after.as_bytes(), true)?;
         if path != "-" {
-            writeln!(io::stderr().lock(), "formatted {path}")?;
+            crate::output::summary(&mut io::stderr().lock(), format_args!("formatted {path}"))?;
         }
     }
     Ok(if check && changed {

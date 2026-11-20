@@ -1,111 +1,88 @@
-//! Seat-local boundary. Production kind implementations are supplied by the
-//! kinds seat at integration. No runtime switch can enable the test provider.
-use openbindings_invocation as inv;
-use openbindings_kind_description as kd;
-use openbindings_source_pull as pull;
-use std::future::Ready;
+//! Kind providers for `ob source`, `ob binding`, and `ob invoke`.
+//!
+//! Build a registry with [registry]. [Registry::iter] lists one row per
+//! provider and exact kind, in registration order. [Registry::get] selects
+//! the descriptor and source checker of the winning pull provider, or the
+//! winning invoke provider if nobody pulls. [Registry::for_invoke] selects
+//! the invoke job independently. Higher preference wins within a job, then
+//! built in at a tie, then registration order. Built-in preference is zero.
+//!
+//! [Provider::origin] returns `"built-in"` or the delegate's registration ID.
+//! The role accessors return the SDK roles themselves. Import
+//! `KindDescriptorExt` and `SourceCheckerExt` for `descriptor().describe_kind`
+//! and `.check_source`, `SourcePullerExt` for `puller()?.pull_source`, and
+//! `BindingInvokerExt` for `invoker()?.invoke`. All take SDK requests,
+//! context, cancellation and results. Read support claims and the relevant
+//! execution disclosure before calling. The caller owns permission, context
+//! collection, edits and output validation.
+//!
+//! Installation code can append a delegate's advertised providers with
+//! [Registry::register], or record a failed advertisement with
+//! [Registry::unavailable]. Pass an SDK descriptor to [Provider::new], then
+//! attach just the roles implemented for that kind with [Provider::with_checker],
+//! [Provider::with_puller] and [Provider::with_invoker]. The two jobs carry
+//! their effective preferences. Hooks use `io::Error` for operational failures
+//! and the SDK types for rejections, cancellation and context challenges.
+//! `Rc` lets provider configuration and a native HTTP client live across
+//! checked calls on the CLI's current-thread runtime.
 
-#[cfg(test)]
-#[path = "../../tests/support/fake_kind.rs"]
-mod fake;
+mod openapi;
+mod provider;
 
-#[cfg(test)]
-type Descriptor = fake::FakeKind;
-#[cfg(not(test))]
-type Descriptor = Unavailable;
+pub use provider::Provider;
 
-pub(crate) struct Registry(Vec<Provider>);
-pub(crate) struct Provider {
-    kind: &'static str,
-    descriptor: Descriptor,
+#[derive(Default)]
+pub struct Registry {
+    providers: Vec<Provider>,
+    unasked: Vec<String>,
 }
-pub(crate) enum Unavailable {}
 
-pub(crate) fn registry() -> Registry {
-    #[cfg(test)]
-    {
-        Registry(fake::providers())
-    }
-    #[cfg(not(test))]
-    {
-        Registry(Vec::new())
-    }
+pub fn registry() -> Registry {
+    let mut registry = Registry::default();
+    registry.register(openapi::provider());
+    registry
 }
 
 impl Registry {
-    pub(crate) fn get(&self, kind: &str) -> Option<&Provider> {
-        self.iter().find(|p| p.kind() == kind)
+    pub fn register(&mut self, provider: Provider) {
+        self.providers.push(provider);
     }
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Provider> {
-        self.0.iter()
-    }
-}
 
-impl Provider {
-    pub(crate) fn kind(&self) -> &str {
-        self.kind
+    pub fn unavailable(&mut self, delegate: String) {
+        if !self.unasked.contains(&delegate) {
+            self.unasked.push(delegate);
+        }
     }
-    #[allow(dead_code)] // Used by the other seats at the same boundary.
-    pub(crate) fn origin(&self) -> &str {
-        "built-in"
-    }
-    pub(crate) fn descriptor(&self) -> &impl kd::KindDescriptor {
-        &self.descriptor
-    }
-    #[allow(dead_code)]
-    pub(crate) fn puller(&self) -> Option<&impl pull::SourcePuller> {
-        None::<&Unavailable>
-    }
-    #[allow(dead_code)]
-    pub(crate) fn invoker(&self) -> Option<&impl inv::BindingInvoker> {
-        None::<&Unavailable>
-    }
-}
 
-// These methods have no possible receiver. Naming a concrete type lets the
-// boundary expose the SDK's GAT-based roles without introducing new traits.
-impl kd::KindDescriptor for Unavailable {
-    type Error = std::convert::Infallible;
-    type List<'a> = Ready<Result<Vec<kd::KindSummary>, Self::Error>>;
-    type Describe<'a> = Ready<Result<kd::KindDescription, Self::Error>>;
-    fn handle_list_kinds(&self, _: kd::CancellationToken) -> Self::List<'_> {
-        match *self {}
+    pub fn unasked(&self) -> &[String] {
+        &self.unasked
     }
-    fn handle_describe_kind(
-        &self,
-        _: kd::DescribeKindRequest,
-        _: kd::CancellationToken,
-    ) -> Self::Describe<'_> {
-        match *self {}
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Provider> {
+        self.providers.iter()
     }
-}
-impl pull::SourcePuller for Unavailable {
-    type Error = std::convert::Infallible;
-    type Pull<'a> = Ready<Result<pull::PullResult, pull::PullFailure<Self::Error>>>;
-    fn handle_pull_source(
-        &self,
-        _: pull::PullRequest,
-        _: pull::CancellationToken,
-    ) -> Self::Pull<'_> {
-        match *self {}
+
+    pub fn get(&self, kind: &str) -> Option<&Provider> {
+        self.select(kind, Provider::pull_preference)
+            .or_else(|| self.for_invoke(kind))
+            .or_else(|| self.iter().find(|p| p.kind() == kind && self.answered(p)))
     }
-}
-impl inv::BindingInvoker for Unavailable {
-    type Invoke<'a> = Ready<Result<(), inv::InvocationError>>;
-    type Preflight<'a> = Ready<Result<Option<inv::ContextChallenge>, inv::InvocationError>>;
-    fn handle_invoke(
-        &self,
-        _: inv::BindingRequest,
-        _: inv::ProviderIo,
-        _: inv::CancellationToken,
-    ) -> Self::Invoke<'_> {
-        match *self {}
+
+    pub fn for_invoke(&self, kind: &str) -> Option<&Provider> {
+        self.select(kind, Provider::invoke_preference)
     }
-    fn handle_preflight(
-        &self,
-        _: inv::BindingRequest,
-        _: inv::CancellationToken,
-    ) -> Self::Preflight<'_> {
-        match *self {}
+
+    fn select(&self, kind: &str, preference: fn(&Provider) -> Option<i64>) -> Option<&Provider> {
+        self.providers
+            .iter()
+            .rev()
+            .filter(|p| p.kind() == kind && self.answered(p))
+            .filter_map(|p| Some(((preference(p)?, p.origin() == "built-in"), p)))
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, p)| p)
+    }
+
+    fn answered(&self, p: &Provider) -> bool {
+        !self.unasked.iter().any(|id| id == p.origin())
     }
 }

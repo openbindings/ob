@@ -350,23 +350,9 @@ fn table(out: &mut impl Write, rows: &[Vec<String>]) -> io::Result<()> {
     if rows.is_empty() {
         return writeln!(out, "  (none)");
     }
-    let mut widths = [0; 4];
+    let widths = crate::output::widths(rows.iter().map(Vec::as_slice));
     for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            // A long key still prints in full. Do not pad every other row
-            // by an unbounded amount because one identifier is very long.
-            *width = (*width).max(cell.chars().take(80).count());
-        }
-    }
-    for row in rows {
-        write!(out, "  ")?;
-        for (i, cell) in row.iter().enumerate() {
-            if i + 1 == row.len() {
-                writeln!(out, "{cell}")?;
-            } else {
-                write!(out, "{cell:<w$}   ", w = widths[i])?;
-            }
-        }
+        writeln!(out, "  {}", crate::output::row(row, &widths))?;
     }
     Ok(())
 }

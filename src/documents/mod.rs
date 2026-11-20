@@ -27,7 +27,7 @@ fn finish(result: Result<Status>) -> io::Result<Status> {
     match result {
         Ok(status) => Ok(status),
         Err(Error::Command(status, message)) => {
-            writeln!(io::stderr().lock(), "error: {message}")?;
+            crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
             Ok(status)
         }
         Err(Error::Output(error)) => Err(error),
@@ -110,7 +110,7 @@ fn init(m: &ArgMatches) -> Result<Status> {
     let bytes = layout::format(&doc)?;
     storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
     if path != "-" {
-        writeln!(io::stderr().lock(), "wrote {path}")?;
+        crate::output::summary(&mut io::stderr().lock(), format_args!("wrote {path}"))?;
     }
     Ok(Status::Done)
 }

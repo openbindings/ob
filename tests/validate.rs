@@ -792,7 +792,11 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     assert!(
         kinds
             .iter()
-            .all(|row| row["outcome"] == "no-verdict" && row["reason"] == "kind-unsupported")
+            .all(|row| if row["kind"] == "example.openapi@1" {
+                row["outcome"] == "satisfies" && row["provider"] == "built-in"
+            } else {
+                row["outcome"] == "no-verdict" && row["reason"] == "kind-unsupported"
+            })
     );
     let refused = dir.run(&["validate", "draft.obi.json", "--kinds", "-F", "json"]);
     assert_eq!(refused.code, 3);
@@ -804,6 +808,40 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     let undetermined = dir.run(&["validate", "too-deep", "--kinds"]);
     assert_eq!(undetermined.code, 4);
     assert!(undetermined.stderr.contains("ERR_DOCUMENT_UNDETERMINED"));
+}
+
+#[test]
+fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
+    let dir = Dir::new();
+    let mut contract: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    contract["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, b| b["source"] == "httpApi");
+    contract["sources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mcpServer");
+    dir.write("builtin", serde_json::to_string_pretty(&contract).unwrap());
+    assert_eq!(dir.run(&["validate", "builtin", "--kinds"]).code, 0);
+    contract["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap()["data"] = serde_json::json!({});
+    dir.write("builtin", serde_json::to_string_pretty(&contract).unwrap());
+    let result = dir.run(&["validate", "builtin", "--kinds", "-F", "json"]);
+    assert_eq!(result.code, 1, "{}", result.stderr);
+    let report = result.json();
+    let failures = report["documents"][0]["kinds"].as_array().unwrap();
+    let bad = failures.iter().find(|v| v["outcome"] == "fails").unwrap();
+    let loc = &bad["problems"][0]["location"];
+    assert_eq!(
+        loc["pointer"],
+        format!("/bindings/{}/data", bad["key"].as_str().unwrap())
+    );
+    assert!(loc["line"].as_u64().unwrap() > 1);
 }
 
 // ---- Reading documents and values
@@ -1082,7 +1120,7 @@ fn help_prints_the_drafted_page() {
         .strip_suffix(PAGE)
         .expect("the drafted page, as written");
     assert!(
-        notice.starts_with("PREVIEW: This build has no kind providers.")
+        notice.starts_with("PREVIEW: A URL is read only as an origin,")
             && notice.ends_with(".\n\n")
     );
     assert_eq!(dir.run(&["help", "validate"]).stdout, help);

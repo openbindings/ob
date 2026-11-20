@@ -664,7 +664,7 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
     };
     let mut err = io::stderr().lock();
     for w in &e.warnings {
-        writeln!(err, "warning: {w}")?;
+        crate::output::diagnostic(&mut err, "warning", w)?;
     }
     if !dry {
         if path == "-" {
@@ -683,7 +683,7 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
         crate::storage::diff(&text::visible(&merge.ours.name), before, after)?;
     }
     if !dry || !changed {
-        writeln!(err, "{}", summary(e, changed))?;
+        crate::output::summary(&mut err, summary(e, changed))?;
     }
     if dry && changed && !e.bindings_skipped.is_empty() {
         writeln!(
@@ -693,7 +693,7 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
         )?;
     }
     for hint in &e.hints {
-        writeln!(err, "hint: {hint}")?;
+        crate::output::diagnostic(&mut err, "hint", hint)?;
     }
     Ok(Status::Done)
 }
@@ -759,25 +759,23 @@ fn edit_report(
     applied: bool,
 ) -> Result<Json> {
     let changes = diff::differences(merge.ours.doc.document(), result)?;
-    Ok(Json::Object(vec![
-        ("formatVersion", Json::Number(1)),
-        ("document", Json::string(&merge.ours.name)),
-        (
-            "change",
-            Json::string(if changed { "changed" } else { "no-change" }),
-        ),
-        ("applied", Json::Bool(applied)),
-        ("patch", diff::patch(&changes)),
-        ("added", locations(result, &e.added)?),
-        (
-            "skipped",
-            report::strings(e.skipped.iter().map(String::as_str)),
-        ),
-        (
-            "bindingsSkipped",
-            locations(merge.from.doc.document(), &e.bindings_skipped)?,
-        ),
-        ("replaced", locations(result, &e.replaced)?),
-        ("aliasesAdded", locations(result, &e.aliases)?),
-    ]))
+    Ok(crate::json::edit_report(
+        &merge.ours.name,
+        changed,
+        applied,
+        diff::patch(&changes),
+        [
+            ("added", locations(result, &e.added)?),
+            (
+                "skipped",
+                report::strings(e.skipped.iter().map(String::as_str)),
+            ),
+            (
+                "bindingsSkipped",
+                locations(merge.from.doc.document(), &e.bindings_skipped)?,
+            ),
+            ("replaced", locations(result, &e.replaced)?),
+            ("aliasesAdded", locations(result, &e.aliases)?),
+        ],
+    ))
 }

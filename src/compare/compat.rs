@@ -405,10 +405,10 @@ fn show_operations(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     let rows: Vec<_> = std::iter::once(header)
         .chain(entries.iter().map(Entry::columns))
         .collect();
-    let widths = report::widths(&rows);
-    writeln!(out, "\n{}", report::row(&rows[0], &widths))?;
+    let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
+    writeln!(out, "\n{}", crate::output::row(&rows[0], &widths))?;
     for (entry, cells) in entries.iter().zip(&rows[1..]) {
-        writeln!(out, "{}", report::row(cells, &widths))?;
+        writeln!(out, "{}", crate::output::row(cells, &widths))?;
         for issue in &entry.row.issues {
             if !issue.text.is_empty() {
                 let role = issue
@@ -445,9 +445,9 @@ fn show_bindings(out: &mut impl Write, bindings: &[BindingRow]) -> io::Result<()
             ]
         })
         .collect();
-    let widths = report::widths(&rows);
+    let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
     for row in rows {
-        writeln!(out, "  {}", report::row(&row, &widths))?;
+        writeln!(out, "  {}", crate::output::row(&row, &widths))?;
     }
     Ok(())
 }

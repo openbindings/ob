@@ -111,7 +111,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
         Ok(()) => Ok(0),
         Err(error) => {
             if error.code != 0 {
-                writeln!(io::stderr(), "error: {}", error.message)?;
+                crate::output::diagnostic(&mut io::stderr(), "error", error.message)?;
             }
             Ok(error.code)
         }
@@ -163,28 +163,8 @@ fn path(parent: &str, key: &str) -> String {
 fn location(bytes: &[u8], v: JsonRef<'_>) -> Json {
     crate::validate::location(&Place::new(bytes, &v.location()))
 }
-fn measure(widths: &mut Vec<usize>, row: &[String]) {
-    if widths.len() < row.len() {
-        widths.resize(row.len(), 0);
-    }
-    for (width, cell) in widths.iter_mut().zip(row) {
-        // One long value should not add megabytes of padding to every row.
-        *width = (*width).max(cell.chars().take(120).count());
-    }
-}
-fn table_line(row: &[String], widths: &[usize]) -> String {
-    let mut line = String::new();
-    for (i, cell) in row.iter().enumerate() {
-        line.push_str(cell);
-        if i + 1 < row.len() {
-            line.extend(std::iter::repeat_n(
-                ' ',
-                widths[i].saturating_sub(cell.chars().count()) + 3,
-            ));
-        }
-    }
-    line
-}
+use crate::output::{measure, row as table_line};
+
 fn table(rows: &[Vec<String>]) -> String {
     let mut widths = Vec::new();
     for row in rows {

@@ -31,5 +31,10 @@ same-file = "1.0.6"
 similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
+openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
+dynamic-openapi-client = { path = "../in20/openapi-client/rust/client" }
+ob-openapi-native = { path = "src/kinds/native" }
+serde = "1.0.229"
+
 [dev-dependencies]
 sha2 = "0.10.9"

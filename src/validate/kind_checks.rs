@@ -1,0 +1,219 @@
+use super::*;
+use crate::kinds::Registry;
+use openbindings::{JsonRef, PreparedSchema, ValueOutcome};
+use openbindings_json_schema_evaluator::DefaultValidator;
+use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
+use std::collections::HashMap;
+
+type Schema = Result<Option<PreparedSchema<DefaultValidator>>, &'static str>;
+struct Schemas {
+    origin: Option<String>,
+    source: Schema,
+    binding: Schema,
+}
+
+impl Schemas {
+    fn unavailable(origin: Option<&str>, reason: &'static str) -> Self {
+        Self {
+            origin: origin.map(str::to_owned),
+            source: Err(reason),
+            binding: Err(reason),
+        }
+    }
+
+    fn load(kind: &str, registry: &Registry, runtime: &tokio::runtime::Runtime) -> Self {
+        let Some(provider) = registry.get(kind) else {
+            let reason = if registry.unasked().is_empty() {
+                "kind-unsupported"
+            } else {
+                "delegate-unavailable"
+            };
+            return Self::unavailable(None, reason);
+        };
+        let Ok(request) = DescribeKindRequest::new(kind) else {
+            return Self::unavailable(Some(provider.origin()), "kind-unsupported");
+        };
+        let Ok(desc) = runtime.block_on(
+            provider
+                .descriptor()
+                .describe_kind(request, CancellationToken::new()),
+        ) else {
+            return Self::unavailable(Some(provider.origin()), "delegate-unavailable");
+        };
+        let prepare = |s: Option<openbindings::JsonValue>| {
+            s.map(crate::kind_data::prepare)
+                .transpose()
+                .map_err(|_| "schema-unavailable")
+        };
+        Self {
+            origin: Some(provider.origin().to_owned()),
+            source: prepare(desc.source_data()),
+            binding: prepare(desc.binding_data()),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Checks {
+    failed: usize,
+    unchecked: usize,
+    pub(super) rows: Vec<Json>,
+}
+
+impl Checks {
+    pub(super) fn run(
+        doc: &ConformantDocument,
+        loaded: &Loaded,
+        output: &Output,
+    ) -> io::Result<Self> {
+        let registry = crate::kinds::registry();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let sources = doc.sources().unwrap_or_default();
+        let bindings = doc.bindings().unwrap_or_default();
+        let entries = sources
+            .iter()
+            .map(|s| ("source", s.key(), s.kind().to_owned(), s.value()))
+            .chain(
+                bindings
+                    .iter()
+                    .map(|b| ("binding", b.key(), b.source().kind().to_owned(), b.value())),
+            );
+        let mut cache = HashMap::new();
+        let mut checks = Self::default();
+        for (part, key, kind, entry) in entries {
+            let schemas = cache
+                .entry(kind.clone())
+                .or_insert_with(|| Schemas::load(&kind, &registry, &runtime));
+            let schema = if part == "source" {
+                &schemas.source
+            } else {
+                &schemas.binding
+            };
+            let value = entry.get("data");
+            let mut issues = Vec::new();
+            let mut reason = None;
+            match (schema, value) {
+                (Err(why), _) => reason = Some(*why),
+                (Ok(None), None) => {}
+                (Ok(None), Some(data)) => {
+                    issues.push((data, format!("{part} entries of this kind carry no data")))
+                }
+                (Ok(Some(_)), None) => issues.push((entry, format!("{part} data is missing"))),
+                (Ok(Some(valid)), Some(data)) => match valid.explain(&data.to_owned()) {
+                    ValueOutcome::Satisfies => {}
+                    ValueOutcome::Fails { problems, .. } => {
+                        if problems.is_empty() {
+                            issues.push((data, "value fails its kind's schema".to_owned()));
+                        }
+                        for p in problems {
+                            issues.push((
+                                data.at_pointer(&p.instance).unwrap_or(data),
+                                crate::kind_data::detail(&p),
+                            ));
+                        }
+                    }
+                    _ => reason = Some("schema-undetermined"),
+                },
+            }
+            let mut fields = vec![
+                ("part", Json::string(part)),
+                ("key", Json::string(key)),
+                ("kind", Json::string(&kind)),
+            ];
+            if let Some(id) = &schemas.origin {
+                fields.push(("provider", Json::string(id)));
+            }
+            let outcome = if let Some(reason) = reason {
+                checks.unchecked += 1;
+                let message = match reason {
+                    "kind-unsupported" => format!("no provider describes {kind}"),
+                    "delegate-unavailable" => {
+                        format!("a descriptor for {kind} could not be reached")
+                    }
+                    _ => format!("the descriptor schema for {kind} could not decide"),
+                };
+                output.line(&format!(
+                    "{}: {part} {key}: no-verdict ({reason}): {message}",
+                    loaded.name
+                ))?;
+                fields.push(("reason", Json::string(reason)));
+                fields.push(("message", Json::string(message)));
+                "no-verdict"
+            } else if issues.is_empty() {
+                "satisfies"
+            } else {
+                checks.failed += 1;
+                fields.push((
+                    "problems",
+                    report_problems(loaded, output, part, &kind, issues)?,
+                ));
+                "fails"
+            };
+            fields.push(("outcome", Json::string(outcome)));
+            if output.report.is_some() {
+                checks.rows.push(Json::Object(fields));
+            }
+        }
+        Ok(checks)
+    }
+
+    pub(super) fn status(&self) -> Status {
+        if self.failed > 0 {
+            Status::No
+        } else if self.unchecked > 0 {
+            Status::NoVerdict
+        } else {
+            Status::Done
+        }
+    }
+
+    pub(super) fn summary(&self, sources: usize, bindings: usize) -> String {
+        let subjects = format!(
+            "{sources} source{} and {bindings} binding{}",
+            if sources == 1 { "" } else { "s" },
+            if bindings == 1 { "" } else { "s" }
+        );
+        let failures = match self.failed {
+            0 => None,
+            1 => Some(format!("1 of {subjects} fails its kind's schema")),
+            n => Some(format!("{n} of {subjects} fail their kinds' schemas")),
+        };
+        match (failures, self.unchecked) {
+            (Some(failed), 0) => failed,
+            (Some(failed), n) => format!("{failed}; {n} without a verdict"),
+            (None, 0) if sources + bindings == 0 => "no kind data to check".into(),
+            (None, 0) => format!("{subjects} satisfy their kinds' schemas"),
+            (None, n) => format!(
+                "{n} kind check{} without a verdict",
+                if n == 1 { "" } else { "s" }
+            ),
+        }
+    }
+}
+
+fn report_problems(
+    loaded: &Loaded,
+    output: &Output,
+    part: &str,
+    kind: &str,
+    issues: Vec<(JsonRef<'_>, String)>,
+) -> io::Result<Json> {
+    let mut rows = Vec::new();
+    for (node, message) in issues {
+        let at = Place::new(&loaded.text, &node.location());
+        let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+        output.line(&format!(
+            "{}:{}:{}: {kind}: {part} data: {message} (at {pointer})",
+            loaded.name, at.line, at.column
+        ))?;
+        if output.report.is_some() {
+            rows.push(Json::Object(vec![
+                ("location", location(&at)),
+                ("message", Json::string(message)),
+            ]));
+        }
+    }
+    Ok(Json::Array(rows))
+}

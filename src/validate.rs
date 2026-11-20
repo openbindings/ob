@@ -1,5 +1,6 @@
 //! `ob validate` (help/documents.md): each document against the rules, values
 //! against an operation's schemas, or a document's examples.
+mod kind_checks;
 use crate::{
     exit::Status,
     findings::{self, Place, Shown},
@@ -74,11 +75,11 @@ impl Output {
         if self.quiet {
             return Ok(());
         }
-        writeln!(io::stderr(), "{label}: {text}")
+        crate::output::diagnostic(&mut io::stderr(), label, text)
     }
 
     fn error(&self, text: &str) -> io::Result<()> {
-        writeln!(io::stderr(), "error: {}", text::visible(text))
+        crate::output::diagnostic(&mut io::stderr(), "error", text::visible(text))
     }
 
     /// A document not checked: its error and hints, and its report entry.
@@ -165,42 +166,13 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
             );
         }
     };
-    let sources = document.sources().unwrap_or_default();
-    let bindings = document.bindings().unwrap_or_default();
-    let entries = sources
-        .iter()
-        .map(|s| ("source", s.key(), s.kind().to_owned()))
-        .chain(
-            bindings
-                .iter()
-                .map(|b| ("binding", b.key(), b.source().kind().to_owned())),
-        );
-    // No provider is configured in this installation. Each entry is unchecked.
-    let mut kinds = Vec::new();
-    for (part, key, kind) in entries {
-        let message = format!("no provider describes {kind}");
-        output.line(&format!(
-            "{}: {part} {key}: no-verdict (kind-unsupported): {message}",
-            loaded.name
-        ))?;
-        if output.report.is_some() {
-            kinds.push(Json::Object(vec![
-                ("part", Json::string(part)),
-                ("key", Json::string(key)),
-                ("kind", Json::string(kind)),
-                ("outcome", Json::string("no-verdict")),
-                ("reason", Json::string("kind-unsupported")),
-                ("message", Json::string(message)),
-            ]));
-        }
-    }
-    let count = sources.len() + bindings.len();
+    let checks = kind_checks::Checks::run(&document, loaded, output)?;
+    let summary = checks.summary(
+        document.sources().map_or(0, |s| s.len()),
+        document.bindings().map_or(0, |s| s.len()),
+    );
+    let status = checks.status();
     let report = loaded.validation.report();
-    let summary = if count == 0 {
-        "no kind data to check".to_owned()
-    } else {
-        format!("{count} kind checks without a verdict")
-    };
     output.line(&format!(
         "{}: conformant; {summary} (OpenBindings {}, {})",
         loaded.name,
@@ -210,14 +182,10 @@ fn check_kind_data(argument: &str, loaded: &Loaded, output: &mut Output) -> io::
     let failing = warn_about_examples(argument, &document, output)?;
     output.entry(|| {
         let mut entry = document_entry(argument, loaded, &[], failing);
-        entry.push(("kinds", Json::Array(kinds)));
+        entry.push(("kinds", Json::Array(checks.rows)));
         Json::Object(entry)
     })?;
-    Ok(if count == 0 {
-        Status::Done
-    } else {
-        Status::NoVerdict
-    })
+    Ok(status)
 }
 
 fn warn_about_examples(

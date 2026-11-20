@@ -89,15 +89,7 @@ fn session(w: &Work, wanted: &str) {
             .collect();
         let out = w.run(&args);
         status(&out, c["status"].as_i64().unwrap() as i32);
-        let mut expected_err = c["stderr"].as_str().unwrap().to_owned();
-        // A production build of this seat has an empty registry. The test-only
-        // descriptor runs the same J16 command with no warning (binding_cases.rs).
-        if wanted == "J16" && command.starts_with("binding add ") {
-            expected_err.insert_str(
-                0,
-                "warning: no descriptor for example.openapi@1; binding data is unchecked\n",
-            );
-        }
+        let expected_err = c["stderr"].as_str().unwrap();
         assert_eq!(stderr(&out), expected_err, "{command}");
         if command.contains(" | jq ") {
             let r = report(&out);
@@ -785,7 +777,7 @@ fn published_schemas_accept_the_actual_reports_and_reject_missing_members() {
                 "--operation",
                 "createTask",
                 "--source",
-                "httpApi",
+                "mcpServer",
                 "--data",
                 "null",
                 "--dry-run",
@@ -851,7 +843,7 @@ fn binding_add_lays_out_data_as_ob_does_and_reports_the_value_on_one_line() {
         "--operation",
         "createTask",
         "--source",
-        "httpApi",
+        "mcpServer",
         "--data",
         &data,
         "--idempotent",
@@ -862,7 +854,7 @@ fn binding_add_lays_out_data_as_ob_does_and_reports_the_value_on_one_line() {
     status(&out, 0);
     // The document's indentation stays out of the report: one line, tokens exact.
     let value = format!(
-        r#"      "value": {{ "operation": "createTask", "source": "httpApi", "data": {{ "target": "z", "adapt": {{ "input": "{long}", "list": [1, 2.50, {{ "a": [] }}] }} }}, "idempotent": true }}"#
+        r#"      "value": {{ "operation": "createTask", "source": "mcpServer", "data": {{ "target": "z", "adapt": {{ "input": "{long}", "list": [1, 2.50, {{ "a": [] }}] }} }}, "idempotent": true }}"#
     );
     assert!(
         stdout(&out).contains(&format!("{value}\n")),
@@ -874,7 +866,7 @@ fn binding_add_lays_out_data_as_ob_does_and_reports_the_value_on_one_line() {
     let written = format!(
         r#"    "k": {{
       "operation": "createTask",
-      "source": "httpApi",
+      "source": "mcpServer",
       "data": {{
         "target": "z",
         "adapt": {{
@@ -921,12 +913,12 @@ fn binding_add_without_a_descriptor_needs_data_and_prompts_for_nothing() {
         "--operation",
         "createTask",
         "--source",
-        "httpApi",
+        "mcpServer",
     ]);
     status(&out, 2);
     assert_eq!(
         stderr(&out),
-        "error: no descriptor for example.openapi@1 gives its binding-data schema to prompt \
+        "error: no descriptor for example.mcp@1 gives its binding-data schema to prompt \
          from; give --data to record the data unchecked, or write the binding in your editor \
          and run ob validate\n"
     );

@@ -1,11 +1,8 @@
 use super::*;
-use crate::{json::quoted, kinds};
+use crate::json::quoted;
 use clap::parser::ValueSource;
 use edit::{ByteEdits, Change};
-use openbindings::{
-    ExternalSchema, ExternalSchemas, JsonLimits, JsonValue, ValueOutcome, ValueProblemDetails,
-};
-use openbindings_json_schema_evaluator::DefaultEvaluator;
+use openbindings::{JsonLimits, JsonValue, ValueOutcome};
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
 use std::io::{BufRead, IsTerminal, Read};
 
@@ -207,7 +204,10 @@ fn binding_data(
     arg: Option<&str>,
     warnings: &mut impl Write,
 ) -> Result<Option<JsonValue>> {
-    let registry = kinds::registry();
+    #[cfg(test)]
+    let registry = fake::registry();
+    #[cfg(not(test))]
+    let registry = crate::kinds::registry();
     let Some(provider) = registry.get(kind) else {
         // With no descriptor there is no schema to prompt from (help, ob
         // binding add): only --data can supply the data, recorded unchecked.
@@ -259,17 +259,7 @@ fn binding_data(
 }
 
 fn validate_data(kind: &str, schema: JsonValue, data: &JsonValue) -> Result<()> {
-    // A descriptor schema is an independent JSON Schema resource. In particular
-    // its fragment references resolve within itself, not within the user's OBI.
-    const BASE: &str = "urn:openbindings:binding-data";
-    let resources = ExternalSchemas::new([ExternalSchema {
-        uri: BASE.into(),
-        document: schema,
-    }])
-    .map_err(|_| Error::refused("cannot admit the kind's binding-data schema"))?;
-    let validator = resources
-        .prepare(BASE, &DefaultEvaluator::new())
-        .map_err(|_| Error::refused("cannot prepare the kind's binding-data schema"))?;
+    let validator = crate::kind_data::prepare(schema).map_err(Error::refused)?;
     match validator.explain(data) {
         ValueOutcome::Satisfies => Ok(()),
         ValueOutcome::Fails { problems, .. } => {
@@ -278,12 +268,7 @@ fn validate_data(kind: &str, schema: JsonValue, data: &JsonValue) -> Result<()> 
                 text::visible(kind)
             );
             for p in problems {
-                let detail = match &p.details {
-                    Some(ValueProblemDetails::Required { member }) => {
-                        format!("required property {} is missing", quoted(member))
-                    }
-                    _ => p.message,
-                };
+                let detail = crate::kind_data::detail(&p);
                 message.push_str(&format!("\n  at {}: {detail}", text::at(&p.instance)));
             }
             Err(Error::usage(message))
@@ -423,6 +408,10 @@ fn prompt_value(
     v.map(Some)
         .map_err(|_| Error::usage("the answer is not a valid value; supply JSON with --data"))
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/fake_kind.rs"]
+mod fake;
 
 #[cfg(test)]
 #[path = "../../tests/support/binding_cases.rs"]

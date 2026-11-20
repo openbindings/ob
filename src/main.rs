@@ -7,8 +7,12 @@ mod error;
 mod exit;
 mod findings;
 mod json;
-mod kinds;
+use openbindings_cli::kinds;
+#[path = "kinds/commands.rs"]
+mod kind_commands;
+mod kind_data;
 mod obi;
+mod output;
 mod parts;
 mod storage;
 mod syntax;
@@ -242,6 +246,9 @@ fn run() -> io::Result<u8> {
     }
     if matches!(id, CommandId::Diff | CommandId::Compat | CommandId::Merge) {
         return compare::run(id, leaf);
+    }
+    if matches!(id, CommandId::KindList | CommandId::KindDescribe) {
+        return kind_commands::run(id, leaf);
     }
     if parts::handles(id) {
         return parts::run(id, leaf);

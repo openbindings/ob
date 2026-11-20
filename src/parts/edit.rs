@@ -202,18 +202,14 @@ pub(super) fn finish_to(
         crate::storage::replace(parts.argument, &parts.loaded.text, new)?;
     }
     if arg(m, "format") == "json" {
-        let mut f = vec![
-            ("formatVersion", Json::Number(1)),
-            ("document", Json::string(&parts.loaded.name)),
-            (
-                "change",
-                Json::string(if changed { "changed" } else { "no-change" }),
-            ),
-            ("applied", Json::Bool(!dry)),
-            ("patch", Json::Array(change.patch)),
-        ];
-        f.extend(change.fields);
-        json::write(out, &Json::Object(f))?;
+        let report = json::edit_report(
+            &parts.loaded.name,
+            changed,
+            !dry && changed,
+            Json::Array(change.patch),
+            change.fields,
+        );
+        json::write(out, &report)?;
     } else if dry && changed {
         let old = std::str::from_utf8(&parts.loaded.text)
             .map_err(|_| Error::usage("document is not UTF-8"))?;
@@ -224,7 +220,7 @@ pub(super) fn finish_to(
         out.write_all(new)?;
     }
     if !dry || !changed {
-        writeln!(err, "{}", change.summary)?;
+        crate::output::summary(err, change.summary)?;
     }
     Ok(())
 }

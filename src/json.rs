@@ -162,6 +162,28 @@ impl Documents {
     }
 }
 
+/// Common R5 edit report fields, in the order specified in the draft.
+pub(crate) fn edit_report(
+    document: &str,
+    changed: bool,
+    applied: bool,
+    patch: Json,
+    extra: impl IntoIterator<Item = (&'static str, Json)>,
+) -> Json {
+    let mut fields = vec![
+        ("formatVersion", Json::Number(1)),
+        ("document", Json::string(document)),
+        (
+            "change",
+            Json::string(if changed { "changed" } else { "no-change" }),
+        ),
+        ("applied", Json::Bool(applied)),
+        ("patch", patch),
+    ];
+    fields.extend(extra);
+    Json::Object(fields)
+}
+
 /// Write a report followed by a newline.
 pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
     let mut text = String::new();

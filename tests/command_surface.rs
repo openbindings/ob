@@ -108,8 +108,10 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 17] = [
+const IMPLEMENTED: [&str; 19] = [
     "ob validate",
+    "ob kind list",
+    "ob kind describe",
     "ob diff",
     "ob compat",
     "ob merge",
