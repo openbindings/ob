@@ -25,6 +25,8 @@ pub(super) struct ProposalEdit {
     pub affected: Vec<Affected>,
     pub breaking: bool,
     pub contested: BTreeSet<String>,
+    /// What the proposal carries, for an entry the kind gives no message.
+    pub carries: String,
 }
 pub(super) struct Affected {
     pub operation: String,
@@ -73,14 +75,28 @@ impl ProposalEdit {
             affected: vec![],
             breaking: entry.change() == Some(Change::Breaking),
             contested: BTreeSet::new(),
+            carries: String::new(),
         };
         match entry.proposal()? {
-            Proposal::Schema(s) => p.writes.push((format!("/{label}"), Some(s.schema()))),
-            Proposal::Source(s) => p.writes.push((format!("/{label}/data"), s.data())),
+            Proposal::Schema(s) => {
+                p.writes.push((format!("/{label}"), Some(s.schema())));
+                p.carries = "proposes a new schema".into();
+            }
+            Proposal::Source(s) => {
+                let data = s.data();
+                p.carries = if data.is_some() {
+                    "proposes new source data"
+                } else {
+                    "proposes removing the source data"
+                }
+                .into();
+                p.writes.push((format!("/{label}/data"), data));
+            }
             Proposal::Binding(b) => {
                 let operation = doc.value().at(&format!("/{label}/operation"))?.as_str()?;
                 let removes: Vec<_> = b.remove().into_iter().flatten().map(word).collect();
                 let mut slots = Vec::new();
+                let mut carries = Vec::new();
                 for (field, value) in [
                     ("data", b.data()),
                     ("input", b.input()),
@@ -90,13 +106,24 @@ impl ProposalEdit {
                         continue;
                     }
                     let path = if field == "data" {
+                        carries.push(if value.is_some() {
+                            "new binding data".to_owned()
+                        } else {
+                            "removing the binding data".to_owned()
+                        });
                         format!("/{label}/data")
                     } else {
                         slots.push(field.to_string());
+                        carries.push(if value.is_some() {
+                            format!("a new {field} for {operation}")
+                        } else {
+                            format!("removing {operation}'s {field}")
+                        });
                         format!("/operations/{}/{field}", segment(operation))
                     };
                     p.writes.push((path, value));
                 }
+                p.carries = format!("proposes {}", carries.join(" and "));
                 p.uses = b.uses().into_iter().flatten().map(word).collect();
                 if !slots.is_empty() {
                     p.affected.push(Affected {
@@ -540,6 +567,7 @@ mod tests {
             }],
             breaking: true,
             contested: BTreeSet::new(),
+            carries: String::new(),
         };
         let mut budget = size_of::<String>() + 1;
         let reach = Reach(HashMap::new());

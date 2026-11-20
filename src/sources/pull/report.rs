@@ -10,6 +10,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         .unwrap_or(0);
     let mut sources = Vec::new();
     let mut hint_keys = Vec::new();
+    let mut prune_keys = Vec::new();
     for row in rows {
         if json_mode {
             let mut fields = vec![
@@ -61,6 +62,9 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
             if check && (!p.proposals.is_empty() || p.report.added().len() > 0) {
                 hint_keys.push(text::shell(&row.key));
             }
+            if check && p.report.is_complete() && unmatched(p) {
+                prune_keys.push(text::shell(&row.key));
+            }
         }
     }
     if rows.is_empty() && !json_mode {
@@ -73,6 +77,14 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
             "hint: ob source pull {} {} applies the additions; --apply applies the proposals",
             text::shell(one(m, "obi")),
             hint_keys.join(" ")
+        )?;
+    }
+    if !prune_keys.is_empty() {
+        writeln!(
+            io.err(),
+            "hint: ob source pull {} {} --prune removes the unmatched bindings",
+            text::shell(one(m, "obi")),
+            prune_keys.join(" ")
         )?;
     }
     Ok(Json::Array(sources))
@@ -182,12 +194,9 @@ fn render_one(
             completeness(p)
         )?;
     } else {
-        let desc = p
-            .description
-            .as_deref()
-            .map(|v| format!("{}, ", text::visible(v)))
-            .unwrap_or_default();
-        writeln!(out, "pulled {key} ({desc}{})", completeness(p))?;
+        // The stored description can predate what this pull read, so the
+        // header names only the source and how it was read.
+        writeln!(out, "pulled {key} ({})", completeness(p))?;
     }
     for label in &p.applied {
         line(out, if dry { "would apply" } else { "applied" }, label)?;
@@ -223,23 +232,46 @@ fn render_one(
         };
         line(out, label, &value)?;
     }
-    if !check && counts != [0, 0, 0] && !p.proposals.is_empty() {
-        let left = p.proposals.len() - p.applied.len();
+    if check {
+        return Ok(());
+    }
+    let left = p.proposals.len() - p.applied.len();
+    let left_text = format!(
+        "{} left as {}",
+        edit::count(left, "proposal"),
+        if left == 1 { "it is" } else { "they are" }
+    );
+    let hint = if counts != [0, 0, 0] && !p.proposals.is_empty() {
         writeln!(
             out,
-            "{} {}; {} left as they are",
+            "{} {}; {left_text}",
             if dry { "would apply" } else { "applied" },
             counts_text(counts).join(" and "),
-            edit::count(left, "proposal")
         )?;
-        if left > 0 {
-            writeln!(
-                out,
-                "hint: --apply applies every proposal, --apply=<entry> the named ones"
-            )?;
-        }
+        left > 0
+    } else if left > 0 && many(m, "apply").is_empty() {
+        writeln!(out, "nothing to add; {left_text}")?;
+        true
+    } else {
+        false
+    };
+    if hint {
+        writeln!(
+            out,
+            "hint: --apply applies every proposal, --apply=<entry> the named ones"
+        )?;
+    }
+    if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
+        writeln!(out, "hint: --prune removes unmatched bindings")?;
     }
     Ok(())
+}
+/// Whether a binding is unmatched and left in place.
+fn unmatched(p: &Pulled) -> bool {
+    p.report.existing().into_iter().flatten().any(|e| {
+        let (map, key) = proposal::target(&e);
+        e.status() == ExistingStatus::Unmatched && map == "bindings" && !p.pruned.contains(&key)
+    })
 }
 fn counts_text(counts: [usize; 3]) -> Vec<String> {
     counts
@@ -262,13 +294,22 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool)
         return line(out, if dry { "would prune" } else { "pruned" }, &key);
     }
     if e.status() == ExistingStatus::Current {
-        return line(out, "current", &key);
+        // A binding is named by its key, as the draft's sessions show; a
+        // schema or source entry by its label, so it reads as what it is.
+        return line(
+            out,
+            "current",
+            if map == "bindings" { &key } else { &label },
+        );
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = label.clone();
     if let Some(message) = e.message() {
         detail.push_str(": ");
         detail.push_str(&word(message));
+    } else if let Some(proposal) = proposal {
+        detail.push_str(": ");
+        detail.push_str(&proposal.carries);
     }
     if let Some(class) = e.change() {
         detail.push_str(&format!("  (proposal, {}", class.as_str()));
@@ -294,7 +335,9 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool)
 }
 fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()> {
     let dry = flag(m, "dry-run");
+    let mut conflicts = false;
     for loss in p.report.omitted().into_iter().flatten() {
+        conflicts |= loss.status() == OmittedStatus::Conflict;
         let item = loss
             .item()
             .map(|v| format!(" {}", word(v)))
@@ -311,6 +354,14 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
             text::visible(&item),
             text::visible(&word(loss.message())),
             text::visible(&rule)
+        )?;
+    }
+    if conflicts {
+        writeln!(
+            io.err(),
+            "hint: ob binding add {} <binding> --operation <operation> --source {} binds a conflicting item by hand",
+            text::shell(one(m, "obi")),
+            text::shell(&row.key)
         )?;
     }
     for a in p.report.added() {

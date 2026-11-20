@@ -324,11 +324,11 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
 fn j16_partial_apply_all_and_repull() {
     let s = Session::new();
     let file = "tasks.obi.json";
-    s.put(
-        file,
-        &SAMPLE.replace("Task Manager API 1.4.0", "Task Manager API 1.5.0"),
-    );
-    let header = "pulled httpApi (Task Manager API 1.5.0, read in full)\n";
+    s.put(file, SAMPLE);
+    // J16's transcript prints "Task Manager API 1.5.0", which no pull result
+    // carries: for a live origin, the stored description (1.4.0) is stale, so
+    // the header names only how the source was read.
+    let header = "pulled httpApi (read in full)\n";
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
@@ -1527,5 +1527,34 @@ fn output_reaches_a_terminal_in_the_order_written() {
     assert!(
         merged.starts_with("warning: draft.obi.json is non-conformant"),
         "{merged}"
+    );
+}
+
+#[test]
+fn report_lines_name_entries_and_say_what_is_left() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"schema":"S","status":"current"},
+        {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["schemas"] = json!({"S":true});
+    s.put("doc", &d.to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s"]).code(0).stderr,
+        "pulled s (read in full)\n  stale       bindings/b: proposes new binding data  (proposal, non-breaking)\n  current     schemas/S\nnothing to add; 1 proposal left as it is\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+    );
+    let report = json!({"added":[],"exhaustive":true,
+        "existing":[{"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"}],
+        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"type":"string"},"reasonCode":"c","message":"different contract"}]});
+    s.put_result(report, json!({}));
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s"]).code(0).stderr,
+        "pulled s (read in full)\n  unmatched   bindings/b: target removed (gone)\nhint: --prune removes unmatched bindings\nwarning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\n"
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert_eq!(
+        r.stderr,
+        "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
 }

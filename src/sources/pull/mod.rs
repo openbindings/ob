@@ -27,7 +27,6 @@ struct Row {
 struct Pulled {
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
-    description: Option<String>,
     additions: Additions,
     proposals: Vec<ProposalEdit>,
     applied: Vec<String>,
@@ -84,7 +83,7 @@ pub(super) fn run(
         };
         match observe(registry, kind, key, &proof, explicit.as_ref(), m, &rt) {
             Ok(observed) => {
-                let mut pulled = stage(key, source, observed, m, &mut remaining)?;
+                let mut pulled = stage(key, observed, m, &mut remaining)?;
                 if flag(m, "check") {
                     status = status.and(verdict(&pulled.report));
                 } else {
@@ -170,7 +169,6 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
 }
 fn stage(
     key: &str,
-    source: JsonRef<'_>,
     observed: (PullResult, ConformantDocument, Option<Context>),
     m: &ArgMatches,
     remaining: &mut usize,
@@ -201,10 +199,6 @@ fn stage(
         additions,
         proposals,
         stored,
-        description: source
-            .get("description")
-            .and_then(JsonRef::as_str)
-            .map(str::to_owned),
         applied: vec![],
         dropped: vec![],
         pruned: vec![],
