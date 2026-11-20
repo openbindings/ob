@@ -545,7 +545,11 @@ fn object_and_array_replacement_and_copy_use_exact_values_and_whole_patch_rollba
         let r = d.run(&["patch", "doc", "-"], p);
         r.code(code);
         assert!(r.stdout.is_empty());
-        assert!(!r.err().contains("keep-private") && !r.err().contains("other-private"));
+        // Only a failed test repeats values: both of them (rv-docs m2).
+        assert_eq!(
+            r.err().contains("keep-private"),
+            op.contains("other-private")
+        );
         assert_eq!(d.get("doc"), input);
     }
     let p = r#"[{"op":"test","path":"/x-o","value":{"b":10e399,"a":null}},{"op":"add","path":"/x-o","value":null}]"#;
@@ -553,6 +557,49 @@ fn object_and_array_replacement_and_copy_use_exact_values_and_whole_patch_rollba
     let r = d.run(&["patch", "-", "p"], input);
     r.code(0);
     assert!(r.out().contains(r#""x-o":null"#));
+}
+
+/// A failed test shows what the document has and what the patch expects, at
+/// every path, each spelled as written, on one line, escaped and shortened
+/// (rv-docs m2; J14 shows the form at /version).
+#[test]
+fn a_failed_test_shows_both_values_escaped_and_shortened() {
+    let d = Dir::new();
+    let long = "x".repeat(100);
+    let input = format!(
+        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-o\":{{\n  \"a\": [1, 2]\n}},\"x-s\":\"a\u{202e}b\",\"x-l\":\"{long}\",\"x-m\":\"{long}y\"}}"
+    );
+    let cut = format!("\"{}…", "x".repeat(38));
+    for (path, value, detail) in [
+        (
+            "/x-o",
+            r#"{"a":[1]}"#,
+            r#"the document has {"a":[1,2]}, the patch expects {"a":[1]}"#.to_owned(),
+        ),
+        (
+            "/x-s",
+            r#""ab""#,
+            "the document has \"a\\u202eb\", the patch expects \"ab\"".to_owned(),
+        ),
+        (
+            "/x-l",
+            "1.50",
+            format!("the document has {cut}, the patch expects 1.50"),
+        ),
+        (
+            "/x-m",
+            &format!("\"{long}z\""),
+            "the values differ after their first 39 characters".to_owned(),
+        ),
+    ] {
+        let p = format!(r#"[{{"op":"test","path":"{path}","value":{value}}}]"#);
+        d.put("p", p);
+        d.run(&["patch", "-", "p"], &input).expect(
+            1,
+            "",
+            &format!("error: test failed at {path}: {detail}; nothing was written\n"),
+        );
+    }
 }
 
 #[test]

@@ -187,18 +187,23 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
             }
         }
     }
-    // The interface-version label is public metadata (J14). A test of
-    // opaque data needs no disclosure of its actual or expected value.
-    let detail = match (path, actual) {
-        ("/version", Some(v)) if let (Some(a), Some(b)) = (v.as_str(), expected.as_str()) => {
-            format!(
-                "the document has {}, the patch expects {}",
-                quoted(a),
-                quoted(b)
-            )
+    // Both values are the author's own: a document holds no secrets (R10),
+    // and the patch supplied the other. Show each as spelled, as J14 does.
+    let detail = match actual {
+        Some(v) => {
+            const SHOWN: usize = 40;
+            let has = text::excerpt(v.text(), SHOWN);
+            let expects = text::excerpt(expected.text(), SHOWN);
+            if has == expects {
+                format!(
+                    "the values differ after their first {} characters",
+                    SHOWN - 1
+                )
+            } else {
+                format!("the document has {has}, the patch expects {expects}")
+            }
         }
-        (_, None) => "the path does not exist".to_owned(),
-        _ => "the values differ".to_owned(),
+        None => "the path does not exist".to_owned(),
     };
     Err(Error::Command(
         Status::No,
