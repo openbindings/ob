@@ -269,8 +269,52 @@ fn conformant(
     reader: &mut Reader,
     argument: &str,
     what: &str,
+    name: Option<&str>,
 ) -> Result<ConformantDocument, Problem> {
     let loaded = reader.read(argument)?;
+    require_conformant(&loaded, argument, what).map_err(|mut problem| {
+        if let Some(name) = name
+            && let Some(keys) = ambiguous_keys(&loaded, name)
+        {
+            problem.message.push_str(&format!(
+                "; {} identifies {}",
+                quoted(name),
+                keys.join(", ")
+            ));
+        }
+        problem
+    })
+}
+
+fn ambiguous_keys(loaded: &Loaded, name: &str) -> Option<Vec<String>> {
+    if loaded.validation.report().evidence.get("OBI-05") != Some(&Evidence::Violated) {
+        return None;
+    }
+    let entries = loaded
+        .validation
+        .document()?
+        .value()
+        .get("operations")?
+        .members()?;
+    let mut keys: Vec<_> = entries
+        .filter_map(|entry| {
+            let key = entry.name.as_str()?;
+            let aliases = entry.value.get("aliases").and_then(|v| v.elements());
+            (key == name
+                || aliases.is_some_and(|mut aliases| aliases.any(|a| a.as_str() == Some(name))))
+            .then(|| quoted(key))
+        })
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    (keys.len() > 1).then_some(keys)
+}
+
+fn require_conformant(
+    loaded: &Loaded,
+    argument: &str,
+    what: &str,
+) -> Result<ConformantDocument, Problem> {
     if let Some(document) = loaded.validation.conformant() {
         return Ok(document);
     }
@@ -417,7 +461,12 @@ fn check_values(
         sides.push((side, values));
     }
     let entry = vec![("document", Json::string(argument))];
-    let document = match conformant(reader, argument, "values cannot be checked against it") {
+    let document = match conformant(
+        reader,
+        argument,
+        "values cannot be checked against it",
+        Some(name),
+    ) {
         Ok(document) => document,
         Err(problem) => return output.problem(entry, &problem),
     };
@@ -481,7 +530,12 @@ fn check_examples(
     output: &mut Output,
 ) -> io::Result<Status> {
     let entry = vec![("document", Json::string(argument))];
-    let document = match conformant(reader, argument, "its examples cannot be checked") {
+    let document = match conformant(
+        reader,
+        argument,
+        "its examples cannot be checked",
+        name.map(String::as_str),
+    ) {
         Ok(document) => document,
         Err(problem) => return output.problem(entry, &problem),
     };

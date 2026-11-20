@@ -1394,3 +1394,26 @@ fn description_only_examples_are_present_without_values() {
         );
     }
 }
+
+#[test]
+fn ambiguous_operation_refusal_names_the_matching_keys() {
+    let dir = Dir::new();
+    dir.write("ambiguous", r#"{"openbindings":"0.2.0","operations":{"alpha":{"aliases":["beta"]},"beta":{},"gamma":{}}}"#);
+    for args in [
+        vec![
+            "validate",
+            "ambiguous",
+            "--operation",
+            "beta",
+            "--input",
+            "null",
+        ],
+        vec!["validate", "ambiguous", "--examples", "--operation", "beta"],
+    ] {
+        let run = dir.run(&args);
+        assert_eq!(run.code, 3, "{run:?}");
+        assert!(run.stderr.contains(r#""beta" identifies "alpha", "beta""#));
+        assert!(run.stderr.contains("ERR_DOCUMENT_NON_CONFORMANT"));
+        assert!(!run.stderr.contains("gamma"));
+    }
+}
