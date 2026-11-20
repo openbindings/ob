@@ -140,7 +140,9 @@ fn run() -> io::Result<u8> {
         return Ok(2);
     }
     let mut command = commands::root();
-    if let Some(text) = short_help(&command, &words) {
+    if words.first().is_none_or(|word| word != "validate")
+        && let Some(text) = short_help(&command, &words)
+    {
         write!(io::stdout(), "{text}")?;
         return Ok(0);
     }
@@ -228,7 +230,7 @@ fn removed_command(args: &[std::borrow::Cow<'_, str>]) -> Option<(&'static str, 
 /// paragraph, commands, options, examples, exit status); `--help` and
 /// `ob help <command>` print the whole page.
 fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Option<String> {
-    let mut words = args.iter();
+    let mut words = args.iter().take_while(|word| *word != "--");
     let mut path = String::from("ob");
     let mut current = root;
     let mut seen = false;
@@ -236,9 +238,6 @@ fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Optio
         if word == "-h" {
             seen = true;
             break;
-        }
-        if word == "--" {
-            return None;
         }
         match current.find_subcommand(word.as_ref()) {
             Some(sub) if !word.starts_with('-') => {

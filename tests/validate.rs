@@ -1215,3 +1215,19 @@ fn a_non_unicode_os_argument_is_a_usage_error() {
     assert!(p.stdout.is_empty());
     assert!(!String::from_utf8_lossy(&p.stderr).contains("panicked"));
 }
+
+#[test]
+fn validate_short_help_respects_argument_roles() {
+    let dir = Dir::new();
+    dir.write("-h", "invalid");
+    let literal = dir.run(&["validate", "tasks.obi.json", "--", "-h"]);
+    assert_eq!(literal.code, 1);
+    assert!(literal.stdout.contains("-h:1:1: OBI-01:"));
+    for option in ["--input", "--output", "--operation", "-F"] {
+        let missing = dir.run(&["validate", "tasks.obi.json", option, "-h"]);
+        assert_eq!(missing.code, 2, "{option}: {missing:?}");
+        assert!(missing.stdout.is_empty());
+        assert!(missing.stderr.contains("a value is required"));
+    }
+    assert_eq!(dir.run(&["validate", "tasks.obi.json", "-h"]).code, 0);
+}
