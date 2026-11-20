@@ -540,6 +540,25 @@ fn bad_arguments_and_refusals_leave_no_partial_enrollment() {
         args.extend(flags);
         assert!(s.call(&args, 2).stdout.is_empty());
     }
+    // No registration exists yet: the message names the option instead.
+    assert_eq!(
+        text(
+            &s.call(
+                &[
+                    "delegate",
+                    "add",
+                    "bridge",
+                    "--job",
+                    "invoke",
+                    "--preference",
+                    "pull=1"
+                ],
+                2
+            )
+            .stderr
+        ),
+        "error: --preference is for job pull, which --job does not request\n"
+    );
     s.call(&["delegate", "add", "missing", "--job", "pull"], 2);
     s.call(
         &[

@@ -177,6 +177,16 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
         jobs: job_set(args, "job")?,
         preferences: preferences(args)?,
     };
+    // No registration exists yet, so name the option that left the job out.
+    if let Some(j) = settings
+        .preferences
+        .keys()
+        .find(|j| !settings.jobs.contains(*j))
+    {
+        return Err(trouble(format!(
+            "--preference is for job {j}, which --job does not request"
+        )));
+    }
     settings.validate()?;
     let given = super::arg(args, "delegate-obi")?;
     let document = read::document(given)?;
