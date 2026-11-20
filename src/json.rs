@@ -20,6 +20,9 @@ pub(crate) enum Json {
     Object(Vec<(&'static str, Json)>),
     /// An object written on one line.
     Line(Vec<(&'static str, Json)>),
+    /// An object laid out as `Object` is, whose member names are tokens
+    /// copied exactly from a document or a patch, quotes included.
+    Named(Vec<(String, Json)>),
 }
 
 impl Json {
@@ -66,6 +69,26 @@ impl Json {
                     '}',
                     members.iter().map(|(name, value)| (Some(*name), value)),
                 );
+            }
+            Self::Named(members) => {
+                if members.is_empty() {
+                    text.push_str("{}");
+                    return;
+                }
+                text.push('{');
+                for (index, (name, value)) in members.iter().enumerate() {
+                    text.push('\n');
+                    indent(text, depth + 1);
+                    text.push_str(name);
+                    text.push_str(": ");
+                    value.render(text, depth + 1);
+                    if index + 1 < members.len() {
+                        text.push(',');
+                    }
+                }
+                text.push('\n');
+                indent(text, depth);
+                text.push('}');
             }
             Self::Line(members) if members.is_empty() => text.push_str("{}"),
             Self::Line(members) => {

@@ -4,7 +4,7 @@ use std::fs::File;
 
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let path = arg(m, "obi");
-    local(path)?;
+    local(CommandId::Patch, path)?;
     let patch_path = arg(m, "patch");
     let patch = read_patch(patch_path)?;
     let dry = m.get_flag("dry-run");
@@ -32,13 +32,8 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         storage::write(path, doc.as_bytes(), true)?;
     }
     if json {
-        let report = json::edit_report(
-            &before.name,
-            changed,
-            !dry && changed,
-            Json::Exact(patch.clone()),
-            [],
-        );
+        let report =
+            json::edit_report(&before.name, changed, !dry && changed, laid_out(&patch), []);
         json::write(&mut io::stdout().lock(), &report)?;
     } else if dry && changed {
         storage::diff(
@@ -55,15 +50,56 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     Ok(Status::Done)
 }
 
-fn read_patch(patch_path: &str) -> Result<JsonValue> {
-    let bytes = if patch_path == "-" {
-        obi::admitted(io::stdin().lock())
-            .map_err(|e| Error::usage(format!("cannot read patch <stdin>: {}", obi::reason(&e))))
+/// The patch for the report, laid out as every edit report lays out its
+/// patch (STYLE S12, inventory S12-3): an array of operation objects, a
+/// member to a line, each value laid out as ob fmt lays it out. Every
+/// member and token stays as the patch spells it.
+fn laid_out(patch: &JsonValue) -> Json {
+    let Some(items) = patch.view().elements() else {
+        return Json::Exact(patch.clone());
+    };
+    Json::Array(
+        items
+            .map(|item| match item.members() {
+                Some(members) => Json::Named(
+                    members
+                        .map(|m| {
+                            // The value starts after `      "<name>": `.
+                            let column = 8 + m.name.text().chars().count();
+                            (
+                                m.name.text().to_owned(),
+                                report_value(m.value, column, false),
+                            )
+                        })
+                        .collect(),
+                ),
+                None => Json::Exact(item.to_owned()),
+            })
+            .collect(),
+    )
+}
+
+/// The patch argument: a file, `@FILE`, `-` for standard input, or the patch
+/// inline, as every other value argument takes JSON (spine, R5). A JSON Patch
+/// is an array, so an argument that starts with `[` is the patch itself.
+fn read_patch(argument: &str) -> Result<JsonValue> {
+    let (bytes, shown) = if argument == "-" {
+        let bytes = obi::admitted(io::stdin().lock()).map_err(|e| {
+            Error::usage(format!(
+                "cannot read the patch from standard input: {}",
+                obi::reason(&e)
+            ))
+        })?;
+        (bytes, "<stdin>".to_owned())
+    } else if argument.trim_start().starts_with('[') {
+        (argument.as_bytes().to_vec(), "<patch>".to_owned())
     } else {
-        File::open(patch_path)
+        let file = argument.strip_prefix('@').unwrap_or(argument);
+        let bytes = File::open(file)
             .and_then(obi::admitted)
-            .map_err(|e| storage::unreadable(patch_path, &e))
-    }?;
+            .map_err(|e| storage::unreadable(&text::visible(file), &e))?;
+        (bytes, text::visible(file).into_owned())
+    };
     JsonValue::parse_owned_with_limits(bytes, openbindings::JsonLimits::default())
-        .map_err(|e| Error::usage(format!("cannot read patch {}: {e}", obi::name(patch_path))))
+        .map_err(|e| Error::usage(format!("{shown} is not JSON: {e}")))
 }

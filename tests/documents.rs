@@ -265,10 +265,10 @@ fn init_reports_the_patch_that_wrote_the_document() {
         json!({"formatVersion": 1, "document": "new.obi.json", "change": "changed", "applied": true,
             "patch": [{"op": "add", "path": "", "value": {"openbindings": "0.2.0", "name": "N", "operations": {}}}]})
     );
-    assert!(
-        r.out()
-            .contains(r#"{"openbindings":"0.2.0","name":"N","operations":{}}"#)
-    );
+    // The patch is laid out as every edit report lays out its patch (S12-2).
+    assert!(r.out().contains(
+        "  \"patch\": [\n    {\n      \"op\": \"add\",\n      \"path\": \"\",\n      \"value\": {\n        \"openbindings\": \"0.2.0\",\n        \"name\": \"N\",\n        \"operations\": {}\n      }\n    }\n  ]\n"
+    ));
     let mut schema: Value =
         serde_json::from_str(include_str!("../docs/reports/v1/init.schema.json")).unwrap();
     schema["$id"] = json!("https://test.example/init-report");
@@ -576,7 +576,10 @@ fn layout_orders_only_spec_fields_and_preserves_authored_tokens_and_extra_member
         assert!(pretty.contains(token), "{token:?}\n{pretty}");
     }
     assert!(pretty.ends_with("}\n"));
-    d.run(&["fmt", "-"], pretty).expect(0, pretty, "");
+    // A filter says what it did, as every edit does with - (STYLE S7).
+    assert_eq!(r.err(), "formatted <stdin>\n");
+    d.run(&["fmt", "-"], pretty)
+        .expect(0, pretty, "no change\n");
 }
 
 #[test]
@@ -1337,5 +1340,114 @@ fn a_patch_that_empties_a_map_or_array_closes_it_up() {
     assert_eq!(
         d.get("doc.json"),
         "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {},\n    \"x-a\": {},\n    \"x-l\": []\n}\n"
+    );
+}
+
+// Round two (R5, STYLE S7, S10): fmt says "no change" as every other edit
+// does, one per document when it was given several; a dry run that changes
+// nothing says so too; --check stays a predicate.
+#[test]
+fn fmt_says_no_change_as_every_edit_does() {
+    let d = Dir::new();
+    d.put("packed.obi.json", PACKED);
+    d.run(&["fmt", "tasks.obi.json"], "")
+        .expect(0, "", "no change\n");
+    d.run(&["fmt", "tasks.obi.json", "--dry-run"], "")
+        .expect(0, "", "no change\n");
+    d.run(&["fmt", "tasks.obi.json", "--check"], "")
+        .expect(0, "", "");
+    d.run(&["fmt", "tasks.obi.json", "packed.obi.json"], "")
+        .expect(
+            0,
+            "",
+            "tasks.obi.json: no change\nformatted packed.obi.json\n",
+        );
+}
+
+// Round two: --canonical writes nothing, but a URL is still not a file; the
+// hint gives the pipeline that canonicalizes the published document, never
+// echoing a query that may hold a secret.
+#[test]
+fn fmt_canonical_given_a_url_hints_the_pipeline_that_reads_it() {
+    let d = Dir::new();
+    d.run(&["fmt", "--canonical", "https://api.example.com/tasks.obi.json"], "").expect(
+        2,
+        "",
+        "error: ob fmt --canonical reads a path or -, not a URL\nhint: ob show https://api.example.com/tasks.obi.json -F json | ob fmt --canonical -\n",
+    );
+    let r = d.run(
+        &[
+            "fmt",
+            "--canonical",
+            "https://api.example.com/t.json?sig=abc",
+        ],
+        "",
+    );
+    r.code(2);
+    assert!(
+        r.err()
+            .ends_with("hint: ob show <url> -F json | ob fmt --canonical -\n")
+    );
+    assert!(!r.err().contains("sig=abc"));
+    d.run(&["init", "https://api.example.com/new.json"], "").expect(
+        2,
+        "",
+        "error: the document to write must be a path or -\nhint: ob init --help shows the syntax\n",
+    );
+}
+
+// Round two (spine R5): the patch argument takes a file, @FILE, - or the
+// patch inline, as every other value argument takes JSON.
+#[test]
+fn the_patch_argument_takes_a_file_at_file_stdin_or_inline_json() {
+    let d = Dir::new();
+    d.put("bump.json", BUMP);
+    for (patch, stdin) in [
+        ("bump.json", ""),
+        ("@bump.json", ""),
+        ("-", BUMP),
+        (BUMP, ""),
+    ] {
+        d.put("tasks.obi.json", TASKS);
+        d.run(&["patch", "tasks.obi.json", patch], stdin).expect(
+            0,
+            "",
+            "applied 1 change: replace /version (1 test held)\n",
+        );
+        assert!(d.get("tasks.obi.json").contains("\"version\": \"1.5.0\""));
+    }
+    d.run(&["patch", "tasks.obi.json", "@nope.json"], "")
+        .expect(2, "", "error: nope.json does not exist\n");
+    d.run(&["patch", "tasks.obi.json", "[{\"op\":"], "").expect(
+        2,
+        "",
+        "error: <patch> is not JSON: expected a JSON value at byte 7\n",
+    );
+}
+
+// Round two (inventory S12-3, recommendation adopted): the report lays the
+// patch out as every edit report does, each operation a member to a line,
+// its value as ob fmt lays a value out; every token stays as spelled.
+#[test]
+fn patch_reports_lay_the_patch_out_as_other_edit_reports_do() {
+    let d = Dir::new();
+    let r = d.run(
+        &["patch", "tasks.obi.json", BUMP, "-F", "json", "--dry-run"],
+        "",
+    );
+    r.code(0);
+    assert!(r.out().contains(
+        "  \"patch\": [\n    {\n      \"op\": \"test\",\n      \"path\": \"/version\",\n      \"value\": \"1.4.0\"\n    },\n    {\n      \"op\": \"replace\","
+    ), "{}", r.out());
+    let exact = r#"[{"op":"add","path":"/x-n","value":{"a":1.0E+2,"b":[1,2]}}]"#;
+    let r = d.run(
+        &["patch", "tasks.obi.json", exact, "-F", "json", "--dry-run"],
+        "",
+    );
+    assert!(
+        r.out()
+            .contains("\"value\": { \"a\": 1.0E+2, \"b\": [1, 2] }"),
+        "{}",
+        r.out()
     );
 }
