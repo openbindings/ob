@@ -8,10 +8,12 @@ mod layout;
 pub(crate) use layout::{entry_layout, fragment, next_root_field};
 mod patch;
 mod show;
+mod write;
 use crate::{
     error::{Error, Result},
     storage,
 };
+pub(crate) use write::write;
 
 use crate::{
     command_id::CommandId,

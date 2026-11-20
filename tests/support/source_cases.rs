@@ -41,8 +41,9 @@ fn fixture_cli() {
     assert!(sources::handles(id));
     let mut output = sources::Output::default();
     let status = sources::execute(id, m, &kinds::registry(), &mut output);
-    std::io::stderr().write_all(&output.err).unwrap();
-    std::io::stdout().write_all(&output.out).unwrap();
+    output
+        .emit(&mut std::io::stdout().lock(), &mut std::io::stderr().lock())
+        .unwrap();
     std::process::exit(status.code() as i32)
 }
 
@@ -134,6 +135,41 @@ impl Session {
         let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"report":report,"additions":additions}}}},"bindings":{"b":{"source":"s","operation":"op"}}});
         self.put("doc", &doc.to_string());
     }
+    /// Standard output and standard error in the one order a terminal shows.
+    fn merged(&self, args: &[&str]) -> String {
+        let argv: Vec<_> = ["ob", "source"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let file = fs::File::create(self.path("merged")).unwrap();
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "source_cases::fixture_cli",
+                "--nocapture",
+                "--quiet",
+            ])
+            .env(
+                "OB_SOURCE_FIXTURE_ARGS",
+                serde_json::to_string(&argv).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .current_dir(self.dir.path())
+            .stdin(Stdio::null())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let raw = self.text("merged");
+        raw.strip_prefix("\nrunning 1 test\n")
+            .unwrap_or(&raw)
+            .into()
+    }
+}
+/// The bytes ob fmt writes for a document.
+fn formatted(text: &str) -> String {
+    let doc = openbindings::Document::parse(text).unwrap();
+    crate::documents::fragment(doc.value().view(), &[], 0, false).unwrap() + "\n"
 }
 #[test]
 fn j3_show_and_exact_source() {
@@ -288,11 +324,11 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
 fn j16_partial_apply_all_and_repull() {
     let s = Session::new();
     let file = "tasks.obi.json";
-    s.put(
-        file,
-        &SAMPLE.replace("Task Manager API 1.4.0", "Task Manager API 1.5.0"),
-    );
-    let header = "pulled httpApi (Task Manager API 1.5.0, read in full)\n";
+    s.put(file, SAMPLE);
+    // J16's transcript prints "Task Manager API 1.5.0", which no pull result
+    // carries: for a live origin, the stored description (1.4.0) is stale, so
+    // the header names only how the source was read.
+    let header = "pulled httpApi (read in full)\n";
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
@@ -1109,4 +1145,416 @@ fn document_urls_and_discovery_use_distinct_statuses() {
             assert_eq!(r.json()["sources"], json!([]));
         }
     }
+}
+
+// Review findings M1 to M4 and m1 to m7 (rv-sources/REPORT.md).
+
+#[test]
+fn pulled_entries_and_proposals_keep_the_document_layout() {
+    let s = Session::new();
+    let additions = json!({
+        "operations":{"new":{"input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}},
+        "schemas":{"S":{"type":"array","items":{"type":"string"}}},
+        "bindings":{"new.s":{"operation":"new","source":"s","data":{"target":"x"}}}});
+    let report = json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"target":"moved","n":1},"input":{"type":"string"}}}]});
+    s.put_result(report, additions);
+    let raw = s.text("doc");
+    s.put("doc", &formatted(&raw));
+    s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    let text = s.text("doc");
+    assert_eq!(text, formatted(&text));
+    let d = s.doc();
+    assert_eq!(d["operations"]["op"]["input"], json!({"type":"string"}));
+    assert_eq!(d["bindings"]["b"]["data"], json!({"target":"moved","n":1}));
+    assert_eq!(d["schemas"]["S"]["items"], json!({"type":"string"}));
+    // A document in another layout keeps its bytes; what is written follows
+    // its indentation, and a new map takes its place in ob's field order.
+    let source = d["sources"]["s"].to_string();
+    let custom = format!(
+        "{{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {{\n        \"op\": {{}}\n    }},\n    \"sources\": {{\n        \"s\": {source}\n    }},\n    \"dependencies\": {{}},\n    \"bindings\": {{\"b\":{{\"source\":\"s\",\"operation\":\"op\"}}}}\n}}\n"
+    );
+    s.put("doc", &custom);
+    s.cmd(&["pull", "doc", "s"]).code(0);
+    let text = s.text("doc");
+    assert!(
+        text.starts_with("{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"op\": {},\n        \"new\": {\n            \"input\": {\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("\n        \"s\": {source}\n    }},\n    \"dependencies\": {{}},\n    \"bindings\": {{\"b\":{{\"source\":\"s\",\"operation\":\"op\"}},\"new.s\":")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n    \"schemas\": {\n        \"S\": { \"items\": { \"type\": \"string\" }, \"type\": \"array\" }\n    }\n}\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_added_source_and_an_emptied_map_follow_the_document_layout() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"b":[1,2],"a":{}}"#,
+    ])
+    .code(0);
+    assert_eq!(
+        s.text("doc"),
+        "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {},\n  \"sources\": {\n    \"s\": { \"kind\": \"test@1\", \"data\": { \"b\": [1, 2], \"a\": {} } }\n  }\n}\n"
+    );
+    let mut d = s.doc();
+    d["operations"]["op"] = json!({});
+    d["bindings"] = json!({"one":{"operation":"op","source":"s"}});
+    s.put("doc", &formatted(&d.to_string()));
+    s.cmd(&["remove", "doc", "s", "--cascade"]).code(0);
+    let text = s.text("doc");
+    assert_eq!(text, formatted(&text));
+    assert!(
+        text.contains("\n  \"sources\": {},\n  \"bindings\": {}\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"non-breaking","proposal":{"input":{"type":"object","properties":{"a":{"type":"string","title":"kind's"},"b":true},"description":"kind's"}}},
+        {"schema":"S","status":"stale","change":"dangerous","proposal":{"schema":{"type":"object","properties":{}}}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["operations"]["op"]["input"] = json!({"type":"object","description":"mine","x-note":"kept","properties":{"a":{"type":"string","title":"A"},"b":{"type":"string","examples":["x"]}},"required":["a"],"const":null});
+    d["schemas"] = json!({"S":{"type":"object","title":"S title","properties":{"gone":{"type":"string","description":"lost"}},"enum":[{"title":"data, not an annotation"}]}});
+    s.put("doc", &d.to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    let j = r.json();
+    assert_eq!(
+        j["sources"][0]["droppedAnnotations"],
+        json!([
+            {"entry":"bindings/b","pointer":"/operations/op/input/properties/b","keyword":"examples"},
+            {"entry":"schemas/S","pointer":"/schemas/S/properties/gone","keyword":"description"}])
+    );
+    assert!(r.stderr.contains("warning: the proposal for bindings/b has no place for the examples written at /operations/op/input/properties/b, so it was not kept\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept\n"));
+    let d = s.doc();
+    assert_eq!(
+        d["operations"]["op"]["input"],
+        json!({"type":"object","properties":{"a":{"type":"string","title":"A"},"b":true},"description":"mine","x-note":"kept"})
+    );
+    assert_eq!(
+        d["schemas"]["S"],
+        json!({"type":"object","properties":{},"title":"S title"})
+    );
+    // Applied once, the annotations are part of the document; pulling again
+    // finds nothing more to keep.
+    let j = s
+        .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["droppedAnnotations"], json!([]));
+    assert_eq!(j["change"], "no-change");
+}
+
+#[test]
+fn a_proposal_against_what_another_source_stands_behind_is_contested() {
+    let s = Session::new();
+    let result = |existing: Value, additions: Value, added: Value| json!({"kind":"test@1","data":{"result":{"additions":additions,"report":{"added":added,"exhaustive":true,"existing":existing}}}});
+    let stale = json!([
+        {"schema":"Item","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}},
+        {"binding":"ba","status":"stale","change":"non-breaking","proposal":{"output":{"type":"string"}}}]);
+    let current = json!([{"schema":"Item","status":"current"},{"binding":"bz","status":"current"}]);
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"$ref":"#/schemas/Item"}}},
+        "schemas":{"Item":{"type":"integer"}},
+        "sources":{"a":result(stale.clone(),json!({}),json!([])),"z":result(current,json!({}),json!([])),"x":{"kind":"unsupported"}},
+        "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"},"bx":{"source":"x","operation":"op"}},
+        "dependencies":{"d":{"operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    let before = s.text("doc");
+    let r = s
+        .cmd(&["pull", "doc", "a", "z", "--apply", "-F", "json"])
+        .code(0);
+    let j = r.json();
+    assert_eq!(j["change"], "no-change");
+    assert_eq!(
+        j["sources"][0]["contested"],
+        json!([{"entry":"schemas/Item","sources":["a","z"]},{"entry":"bindings/ba","sources":["a","z"]}])
+    );
+    assert_eq!(
+        j["sources"][0]["affected"][0],
+        json!({"entry":"schemas/Item","operation":"op","bindings":["bx","bz"],"dependencies":["d"]})
+    );
+    assert!(r.stderr.contains(
+        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item\n"
+    ));
+    assert_eq!(s.text("doc"), before);
+    // Pulled alone, a's proposals apply, with a warning for each operation they change.
+    let r = s.cmd(&["pull", "doc", "a", "--apply"]).code(0);
+    assert!(r.stderr.contains("warning: the proposal for schemas/Item changed op's input, which bx, bz also realize and d consumes; check that it still does\n"), "{}", r.stderr);
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
+    // A source that adds an entry in the run stands behind it too. z is
+    // pulled first and adds Item, which a then finds and would change.
+    let z = result(
+        json!([{"binding":"bz","status":"current"}]),
+        json!({"operations":{"opz":{"input":{"$ref":"#/schemas/Item"}}},"schemas":{"Item":{"type":"integer"}},"bindings":{"bz2":{"operation":"opz","source":"z"}}}),
+        json!([{"binding":"bz2","operation":"opz"}]),
+    );
+    let a = result(
+        json!([stale[0].clone(), {"binding":"ba","status":"current"}]),
+        json!({}),
+        json!([]),
+    );
+    let text = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"op":{{}}}},"sources":{{"z":{z},"a":{a}}},"bindings":{{"ba":{{"source":"a","operation":"op"}},"bz":{{"source":"z","operation":"op"}}}}}}"#
+    );
+    s.put("doc", &text);
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        j["sources"][1]["contested"],
+        json!([{"entry":"schemas/Item","sources":["a","z"]}])
+    );
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    // Sources that propose the same schema agree, even while each binding of
+    // theirs is current: each report accounts for the schema itself.
+    let same = |binding: &str| {
+        result(
+            json!([stale[0].clone(), {"binding":binding,"status":"current"}]),
+            json!({}),
+            json!([]),
+        )
+    };
+    let agreeing = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"$ref":"#/schemas/Item"}}},
+        "schemas":{"Item":{"type":"integer"}},
+        "sources":{"a":same("ba"),"z":same("bz")},
+        "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"}}});
+    s.put("doc", &agreeing.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["contested"], json!([]));
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
+    // A current binding whose source does not account for the schema was
+    // judged through the reference, so it stands behind the schema's shape.
+    let mut unaccounted = agreeing;
+    unaccounted["sources"]["z"] = result(
+        json!([{"binding":"bz","status":"current"}]),
+        json!({}),
+        json!([]),
+    );
+    s.put("doc", &unaccounted.to_string());
+    let j = s
+        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        j["sources"][0]["contested"],
+        json!([{"entry":"schemas/Item","sources":["a","z"]}])
+    );
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+}
+
+#[test]
+fn a_kinds_operational_failure_says_why() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"fail":"the description server refused the request"}}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s"]).code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not read source s: the description server refused the request\nhint: ob kind describe test@1 shows what the kind reads\n"
+    );
+    let j = s
+        .cmd(&["pull", "doc", "--check", "-F", "json"])
+        .code(4)
+        .json();
+    assert_eq!(
+        j["sources"][0]["message"],
+        "test@1 could not read source s: the description server refused the request"
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "n",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{"fail":"no route\u001b[2J"}"#,
+        ])
+        .code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not check the source: no route\\u001b[2J\nhint: ob kind describe test@1 shows what the kind reads\n"
+    );
+}
+
+#[test]
+fn add_refuses_a_taken_key_before_the_check() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"a":1}"#,
+        "--description",
+        "A",
+    ])
+    .code(0);
+    let saved = s.text("doc");
+    // A check that ran would fail (exit 2); the refusal comes first.
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{"fail":"sent"}"#,
+        ])
+        .code(3);
+    assert_eq!(
+        r.stderr,
+        "error: source \"s\" already exists\nhint: give --replace to replace it\n"
+    );
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"a":1}"#,
+        "--description",
+        "B",
+    ])
+    .code(3);
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{ "a": 1 }"#,
+        ])
+        .code(0);
+    assert_eq!(r.stderr, "no change\n");
+    assert_eq!(s.text("doc"), saved);
+    // Nothing executes, and nothing is disclosed, for a refused entry.
+    s.cmd(&[
+        "add", "doc", "x", "--kind", "exec@1", "--data", "null", "--yes",
+    ])
+    .code(0);
+    let r = s
+        .cmd(&["add", "doc", "x", "--kind", "exec@1", "--data", "{}"])
+        .code(3);
+    assert!(
+        !r.stderr.contains("Read the test description."),
+        "{}",
+        r.stderr
+    );
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"fail":"sent"}"#,
+        "--replace",
+    ])
+    .code(2);
+}
+
+#[test]
+fn source_data_that_fails_the_schema_names_each_problem() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            r#"{"fetch":7}"#,
+        ])
+        .code(2);
+    assert_eq!(
+        r.stderr.lines().next(),
+        Some("error: example.openapi@1: source data does not satisfy the kind's schema")
+    );
+    assert!(r.stderr.contains("\n  at /"), "{}", r.stderr);
+    assert!(
+        r.stderr
+            .ends_with("hint: ob kind describe example.openapi@1 shows the source-data schema\n")
+    );
+}
+
+#[test]
+fn output_reaches_a_terminal_in_the_order_written() {
+    let s = Session::new();
+    s.put("tasks.obi.json", SAMPLE);
+    let merged = s.merged(&["pull", "tasks.obi.json", "--check"]);
+    assert_eq!(
+        merged,
+        format!(
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nhint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
+        )
+    );
+    s.put("draft.obi.json", DRAFT);
+    let merged = s.merged(&["list", "draft.obi.json"]);
+    assert!(
+        merged.starts_with("warning: draft.obi.json is non-conformant"),
+        "{merged}"
+    );
+}
+
+#[test]
+fn report_lines_name_entries_and_say_what_is_left() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"schema":"S","status":"current"},
+        {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["schemas"] = json!({"S":true});
+    s.put("doc", &d.to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s"]).code(0).stderr,
+        "pulled s (read in full)\n  stale       bindings/b: proposes new binding data  (proposal, non-breaking)\n  current     schemas/S\nnothing to add; 1 proposal left as it is\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+    );
+    let report = json!({"added":[],"exhaustive":true,
+        "existing":[{"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"}],
+        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"type":"string"},"reasonCode":"c","message":"different contract"}]});
+    s.put_result(report, json!({}));
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s"]).code(0).stderr,
+        "pulled s (read in full)\n  unmatched   bindings/b: target removed (gone)\nhint: --prune removes unmatched bindings\nwarning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\n"
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert_eq!(
+        r.stderr,
+        "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+    );
 }

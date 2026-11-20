@@ -82,10 +82,54 @@ impl From<crate::error::Error> for Error {
         }
     }
 }
+/// What a command prints, kept in the order it was written, so a terminal
+/// shows standard output and standard error interleaved as if each line had
+/// been written directly. Standard output is withheld when the command fails.
 #[derive(Default)]
-pub(crate) struct Output {
-    pub(crate) out: Vec<u8>,
-    pub(crate) err: Vec<u8>,
+pub(crate) struct Output(Vec<(Fd, Vec<u8>)>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fd {
+    Out,
+    Err,
+}
+pub(crate) struct Stream<'a>(&'a mut Output, Fd);
+impl Write for Stream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match (self.0).0.last_mut() {
+            Some((fd, chunk)) if *fd == self.1 => chunk.extend_from_slice(bytes),
+            _ => (self.0).0.push((self.1, bytes.to_vec())),
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Output {
+    pub(crate) fn out(&mut self) -> Stream<'_> {
+        Stream(self, Fd::Out)
+    }
+    pub(crate) fn err(&mut self) -> Stream<'_> {
+        Stream(self, Fd::Err)
+    }
+    fn discard_out(&mut self) {
+        self.0.retain(|(fd, _)| *fd == Fd::Err);
+    }
+    fn append(&mut self, other: Output) {
+        for (fd, bytes) in other.0 {
+            // Stream writes coalesce runs of one descriptor.
+            let _ = Stream(self, fd).write_all(&bytes);
+        }
+    }
+    /// Write everything in order, flushing at each change of descriptor.
+    pub(crate) fn emit(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
+        for (fd, bytes) in self.0 {
+            let target: &mut dyn Write = if fd == Fd::Out { &mut *out } else { &mut *err };
+            target.write_all(&bytes)?;
+            target.flush()?;
+        }
+        Ok(())
+    }
 }
 pub(crate) fn handles(id: CommandId) -> bool {
     use CommandId::*;
@@ -117,8 +161,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
         Registry::default()
     };
     let status = execute(id, m, &registry, &mut output);
-    io::stderr().write_all(&output.err)?;
-    io::stdout().write_all(&output.out)?;
+    output.emit(&mut io::stdout().lock(), &mut io::stderr().lock())?;
     Ok(status.code())
 }
 
@@ -131,10 +174,10 @@ pub(crate) fn execute(
     match dispatch(id, m, registry, io) {
         Ok(s) => s,
         Err(e) => {
-            io.out.clear();
-            let _ = crate::output::diagnostic(&mut io.err, "error", e.message);
+            io.discard_out();
+            let _ = crate::output::diagnostic(&mut io.err(), "error", e.message);
             for h in e.hints {
-                let _ = crate::output::diagnostic(&mut io.err, "hint", h);
+                let _ = crate::output::diagnostic(&mut io.err(), "hint", h);
             }
             e.status
         }
@@ -166,7 +209,7 @@ fn dispatch(id: CommandId, m: &ArgMatches, registry: &Registry, io: &mut Output)
         }
         if display {
             readable(&loaded, arg)?;
-            writeln!(io.err, "warning: {reason}; {hint}")?;
+            writeln!(io.err(), "warning: {reason}; {hint}")?;
         }
     }
     let doc = readable(&loaded, arg)?;
@@ -282,6 +325,20 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
             .map(|s| Json::string(s.as_ref()))
             .collect(),
     )
+}
+/// A kind's operational failure, with the kind's own reason. Kinds keep
+/// that reason fixed and free of credentials; ob shows it as text.
+fn failed(message: String, reason: &impl std::fmt::Display, kind: &str) -> Error {
+    let reason = reason.to_string();
+    let message = if reason.trim().is_empty() {
+        message
+    } else {
+        format!("{message}: {}", text::visible(&reason))
+    };
+    Error::usage(message).hint(format!(
+        "ob kind describe {} shows what the kind reads",
+        text::shell(kind)
+    ))
 }
 fn unsupported(kind: &str, role: &str) -> Error {
     Error::refuse(format!(

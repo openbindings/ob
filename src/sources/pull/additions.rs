@@ -148,7 +148,7 @@ fn part(pointer: &str) -> Option<String> {
     let mut parts = pointer.strip_prefix('/')?.split('/');
     Some(format!("{}/{}", parts.next()?, parts.next()?))
 }
-fn references(doc: &Document) -> Result<Vec<(String, String)>> {
+pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
     let ReferenceReport::Complete { references } = doc.references() else {
         return Err(Error::refuse(
             "could not determine all schema references needed by the selection",

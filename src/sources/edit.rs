@@ -1,6 +1,6 @@
 use super::*;
 use crate::values::{Outcome, Side};
-use openbindings::{ConformantDocument, Edit, Example};
+use openbindings::{ConformantDocument, Example};
 use std::collections::HashSet;
 
 pub(super) type Fields = Vec<(&'static str, Json)>;
@@ -19,7 +19,8 @@ impl Plan {
     pub fn changed(&self) -> bool {
         !self.patch.is_empty()
     }
-    /// One SDK batch, with RFC 6902 operations addressed against its input.
+    /// One batch, with RFC 6902 operations addressed against its input. The
+    /// written values follow the document's layout (documents::write).
     pub fn batch(&mut self, changes: Vec<Change>) -> Result<()> {
         let mut edits = Vec::new();
         let mut patch = Vec::new();
@@ -36,13 +37,13 @@ impl Plan {
                         Json::string(if previous.is_some() { "replace" } else { "add" }),
                     ));
                     fields.push(("path", Json::string(&path)));
-                    edits.push(Edit::set_at(&path, v.clone()));
-                    fields.push(("value", Json::Exact(v)));
+                    fields.push(("value", Json::Exact(v.clone())));
+                    edits.push((path, Some(v)));
                 }
                 None if previous.is_some() => {
                     fields.push(("op", Json::string("remove")));
                     fields.push(("path", Json::string(&path)));
-                    edits.push(Edit::remove_at(path.as_str()));
+                    edits.push((path, None));
                 }
                 None => continue,
             }
@@ -51,10 +52,7 @@ impl Plan {
         if edits.is_empty() {
             return Ok(());
         }
-        self.doc = self
-            .doc
-            .edit(&edits)
-            .map_err(|e| Error::refuse(format!("cannot apply source edits: {e}")))?;
+        self.doc = crate::documents::write(&self.doc, &edits)?;
         self.patch.extend(patch);
         Ok(())
     }
@@ -128,7 +126,7 @@ pub(super) fn finish(
     }
     if !dry {
         if path == "-" {
-            io.out.extend_from_slice(plan.doc.as_bytes());
+            io.out().write_all(plan.doc.as_bytes())?;
         } else if changed || !result.stored.is_empty() {
             let old = loaded
                 .validation
@@ -143,7 +141,7 @@ pub(super) fn finish(
             }
         }
         if !result.summary.is_empty() {
-            crate::output::summary(&mut io.err, result.summary)?;
+            crate::output::summary(&mut io.err(), result.summary)?;
         }
     }
     if one(m, "format") == "json" {
@@ -154,14 +152,14 @@ pub(super) fn finish(
             Json::Array(plan.patch),
             result.fields,
         );
-        json::write(&mut io.out, &report)?;
+        json::write(&mut io.out(), &report)?;
     } else if dry && changed {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let new = std::str::from_utf8(plan.doc.as_bytes())
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let name = text::visible(obi::name(path));
-        crate::storage::diff_to(&mut io.out, &name, old, new)?;
+        crate::storage::diff_to(&mut io.out(), &name, old, new)?;
     }
     Ok(())
 }
@@ -228,9 +226,9 @@ fn guard(loaded: &Loaded, doc: &Document, io: &mut Output) -> Result<()> {
         .iter()
         .filter(|f| !known.contains(&finding_key(f.finding)))
     {
-        writeln!(io.err, "warning: {}", f.line(&edited.name))?;
+        writeln!(io.err(), "warning: {}", f.line(&edited.name))?;
         if let Some(h) = &f.hint {
-            crate::output::diagnostic(&mut io.err, "hint", &h.message)?;
+            crate::output::diagnostic(&mut io.err(), "hint", &h.message)?;
         }
     }
     if let (Some(a), Some(b)) = (
@@ -282,7 +280,7 @@ fn example_warnings(
                 {
                     for p in problems {
                         writeln!(
-                            io.err,
+                            io.err(),
                             "warning: {} example {} {name}: {}",
                             text::visible(op.key()),
                             text::visible(example.key()),

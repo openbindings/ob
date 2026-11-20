@@ -162,13 +162,30 @@ fn fill(schema: JsonRef<'_>, label: &str, private: bool, depth: usize) -> Result
     let input = line(&format!("{label} (JSON):"), private)?;
     JsonValue::parse(input).map_err(|_| Error::usage("the answer must be one JSON value"))
 }
-pub(super) fn validate(schema: &JsonValue, value: &JsonValue) -> Result<()> {
+/// Source data, given or answered, against the kind's source-data schema,
+/// with each problem as ob binding add reports one for binding data.
+pub(super) fn validate(kind: &str, schema: &JsonValue, value: &JsonValue) -> Result<()> {
     let prepared = crate::kind_data::prepare(schema.clone()).map_err(Error::refuse)?;
-    match prepared.evaluate(value) {
+    match prepared.explain(value) {
         ValueOutcome::Satisfies => Ok(()),
-        ValueOutcome::Fails { .. } => Err(Error::usage(
-            "--data does not satisfy the kind's source-data schema",
-        )),
+        ValueOutcome::Fails { problems, .. } => {
+            let mut message = format!(
+                "{}: source data does not satisfy the kind's schema",
+                text::visible(kind)
+            );
+            for p in problems {
+                let detail = crate::kind_data::detail(&p);
+                message.push_str(&format!(
+                    "\n  at {}: {}",
+                    text::at(&p.instance),
+                    text::visible(&detail)
+                ));
+            }
+            Err(Error::usage(message).hint(format!(
+                "ob kind describe {} shows the source-data schema",
+                text::shell(kind)
+            )))
+        }
         _ => Err(Error::refuse(
             "could not determine whether the data satisfies the kind's schema",
         )),

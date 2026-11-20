@@ -1,0 +1,419 @@
+//! Source commands with the built-in example.openapi@1 kind, reading OpenAPI
+//! descriptions from a loopback server. The review's checks, as tests.
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+};
+
+const V1: &str = include_str!("fixtures/sources/v1.json");
+const V2: &str = include_str!("fixtures/sources/v2.json");
+const BASE: &str = r#"{"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{}}"#;
+
+type Files = Arc<Mutex<HashMap<String, String>>>;
+
+struct Server {
+    origin: String,
+    files: Files,
+    hits: Arc<Mutex<Vec<String>>>,
+}
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let files: Files = Arc::new(Mutex::new(HashMap::from([
+            ("/v1.json".to_owned(), V1.to_owned()),
+            ("/v2.json".to_owned(), V2.to_owned()),
+            ("/openapi.json".to_owned(), V1.to_owned()),
+        ])));
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let (served, seen) = (files.clone(), hits.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let target = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                seen.lock().unwrap().push(target.clone());
+                let path = target.split('?').next().unwrap_or_default();
+                let _ = match served.lock().unwrap().get(path) {
+                    Some(body) => write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => write!(
+                        stream,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                };
+            }
+        });
+        Self {
+            origin,
+            files,
+            hits,
+        }
+    }
+    fn serve(&self, path: &str, body: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), body.to_owned());
+    }
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.origin)
+    }
+    fn hits(&self) -> Vec<String> {
+        self.hits.lock().unwrap().clone()
+    }
+}
+
+struct Session(tempfile::TempDir);
+struct Reply {
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+impl Session {
+    fn new() -> Self {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/source-tests");
+        fs::create_dir_all(&dir).unwrap();
+        Self(tempfile::tempdir_in(dir).unwrap())
+    }
+    fn path(&self, file: &str) -> PathBuf {
+        self.0.path().join(file)
+    }
+    fn put(&self, file: &str, text: &str) {
+        fs::write(self.path(file), text).unwrap();
+    }
+    fn put_json(&self, file: &str, value: &Value) {
+        self.put(file, &format!("{value:#}\n"));
+    }
+    fn text(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).unwrap()
+    }
+    fn json(&self, file: &str) -> Value {
+        serde_json::from_str(&self.text(file)).unwrap()
+    }
+    fn ob(&self, args: &[&str]) -> Reply {
+        self.ob_in(args, "")
+    }
+    fn ob_in(&self, args: &[&str], input: &str) -> Reply {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .current_dir(self.0.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        Reply {
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::from_utf8(out.stderr).unwrap(),
+            code: out.status.code().unwrap_or(-1),
+        }
+    }
+}
+impl Reply {
+    fn code(self, n: i32) -> Self {
+        assert_eq!(
+            self.code, n,
+            "stdout={}\nstderr={}",
+            self.stdout, self.stderr
+        );
+        self
+    }
+}
+
+/// A formatted document with httpApi added from the server's origin, pulled.
+fn pulled(s: &Session, server: &Server, file: &str) {
+    s.put(file, BASE);
+    s.ob(&["fmt", file]).code(0);
+    let data = json!({"origin": server.url("/openapi.json")}).to_string();
+    s.ob(&[
+        "source",
+        "add",
+        file,
+        "httpApi",
+        "--kind",
+        "example.openapi@1",
+        "--data",
+        &data,
+    ])
+    .code(0);
+    s.ob(&["fmt", "--check", file]).code(0);
+    s.ob(&["source", "pull", file, "httpApi"]).code(0);
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn added_and_pulled_entries_keep_the_document_layout() {
+    let (s, server) = (Session::new(), Server::start());
+    pulled(&s, &server, "layout.json");
+    let r = s.ob(&["fmt", "--check", "layout.json"]);
+    assert_eq!(r.code, 0, "{}", s.text("layout.json"));
+    // An embedded description keeps its tokens exactly, laid out as ob fmt
+    // lays out the data it belongs to.
+    s.put("two.json", BASE);
+    s.ob(&["fmt", "two.json"]).code(0);
+    let artifact = format!("{{\"artifact\":{V1}}}");
+    s.ob_in(
+        &[
+            "source",
+            "add",
+            "two.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "-",
+        ],
+        &artifact,
+    )
+    .code(0);
+    s.ob(&["source", "pull", "two.json"]).code(0);
+    let r = s.ob(&["fmt", "--check", "two.json"]);
+    assert_eq!(r.code, 0, "{}", s.text("two.json"));
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn applying_a_schema_proposal_keeps_the_authors_annotations() {
+    let (s, server) = (Session::new(), Server::start());
+    pulled(&s, &server, "annot.json");
+    let mut doc = s.json("annot.json");
+    doc["schemas"]["NewTask"]["description"] = json!("author note");
+    doc["schemas"]["NewTask"]["properties"]["title"]["examples"] = json!(["Plan"]);
+    s.put_json("annot.json", &doc);
+    server.serve("/openapi.json", V2);
+    let r = s
+        .ob(&[
+            "source",
+            "pull",
+            "annot.json",
+            "httpApi",
+            "--apply=schemas/NewTask",
+        ])
+        .code(0);
+    let schema = &s.json("annot.json")["schemas"]["NewTask"];
+    assert_eq!(schema["description"], "author note", "{}", r.stderr);
+    assert_eq!(schema["properties"]["title"]["examples"], json!(["Plan"]));
+    assert!(schema["properties"].get("dueDate").is_some());
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn a_source_that_cannot_be_read_says_why() {
+    let (s, server) = (Session::new(), Server::start());
+    pulled(&s, &server, "missing.json");
+    let mut doc = s.json("missing.json");
+    doc["sources"]["httpApi"]["data"]["origin"] = json!(server.url("/missing.json"));
+    s.put_json("missing.json", &doc);
+    let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
+    let (_, reason) = r
+        .stderr
+        .split_once("could not read source httpApi: ")
+        .unwrap_or_else(|| panic!("{}", r.stderr));
+    assert!(!reason.trim().is_empty());
+    assert!(
+        r.stderr
+            .contains("hint: ob kind describe example.openapi@1"),
+        "{}",
+        r.stderr
+    );
+    let data = json!({"origin": server.url("/missing.json")}).to_string();
+    let r = s
+        .ob(&[
+            "source",
+            "add",
+            "missing.json",
+            "other",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            &data,
+        ])
+        .code(2);
+    assert!(
+        r.stderr.contains("could not check the source: "),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr
+            .contains("hint: ob kind describe example.openapi@1")
+    );
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn add_refuses_a_taken_key_before_the_check_sends_anything() {
+    let (s, server) = (Session::new(), Server::start());
+    pulled(&s, &server, "taken.json");
+    let before = s.text("taken.json");
+    let data = json!({"fetch": server.url("/v2.json?probe=4")}).to_string();
+    let r = s
+        .ob(&[
+            "source",
+            "add",
+            "taken.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            &data,
+        ])
+        .code(3);
+    assert!(!server.hits().iter().any(|h| h.contains("probe=4")));
+    assert_eq!(
+        r.stderr,
+        "error: source \"httpApi\" already exists\nhint: give --replace to replace it\n"
+    );
+    assert_eq!(s.text("taken.json"), before);
+    // The same entry as given is no change, and nothing is sent either.
+    let stored = s.json("taken.json")["sources"]["httpApi"]["data"].to_string();
+    let hits = server.hits().len();
+    let r = s
+        .ob(&[
+            "source",
+            "add",
+            "taken.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            &stored,
+        ])
+        .code(0);
+    assert_eq!(r.stderr, "no change\n");
+    assert_eq!(server.hits().len(), hits);
+    assert_eq!(s.text("taken.json"), before);
+}
+
+#[test]
+fn data_that_fails_the_kinds_schema_names_the_problem() {
+    let s = Session::new();
+    s.put("doc.json", BASE);
+    let r = s
+        .ob(&[
+            "source",
+            "add",
+            "doc.json",
+            "x",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            r#"{"url":"http://x"}"#,
+        ])
+        .code(2);
+    let mut lines = r.stderr.lines();
+    assert_eq!(
+        lines.next(),
+        Some("error: example.openapi@1: source data does not satisfy the kind's schema")
+    );
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("  at /")),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr
+            .ends_with("hint: ob kind describe example.openapi@1 shows the source-data schema\n"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn pulling_two_sources_that_share_a_schema_converges() {
+    let (s, server) = (Session::new(), Server::start());
+    s.put("two.json", BASE);
+    let artifact = format!("{{\"artifact\":{V1}}}");
+    s.ob_in(
+        &[
+            "source",
+            "add",
+            "two.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "-",
+        ],
+        &artifact,
+    )
+    .code(0);
+    let data = json!({"fetch": server.url("/v2.json")}).to_string();
+    s.ob(&[
+        "source",
+        "add",
+        "two.json",
+        "adminApi",
+        "--kind",
+        "example.openapi@1",
+        "--data",
+        &data,
+    ])
+    .code(0);
+    let first = s.ob(&["source", "pull", "two.json", "--apply"]).code(0);
+    // adminApi's NewTask differs from the one httpApi added in the same run.
+    assert!(
+        first
+            .stderr
+            .contains("warning: schemas/NewTask is contested by adminApi, httpApi"),
+        "{}",
+        first.stderr
+    );
+    let snapshot = s.text("two.json");
+    for _ in 0..2 {
+        let r = s.ob(&["source", "pull", "two.json", "--apply"]).code(0);
+        assert_eq!(s.text("two.json"), snapshot, "{}", r.stderr);
+    }
+    // The report describes the document as written: NewTask is httpApi's.
+    let r = s
+        .ob(&[
+            "source",
+            "pull",
+            "two.json",
+            "--apply",
+            "--dry-run",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    let report: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(report["change"], "no-change");
+    let admin = &report["sources"][1];
+    assert_eq!(
+        admin["contested"],
+        json!([{"entry":"schemas/NewTask","sources":["adminApi","httpApi"]}])
+    );
+    assert_eq!(
+        admin["affected"],
+        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[]}])
+    );
+}

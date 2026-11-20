@@ -10,6 +10,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         .unwrap_or(0);
     let mut sources = Vec::new();
     let mut hint_keys = Vec::new();
+    let mut prune_keys = Vec::new();
     for row in rows {
         if json_mode {
             let mut fields = vec![
@@ -29,7 +30,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         }
         if let Some((reason, e)) = &row.skipped {
             if !json_mode {
-                let output = if check { &mut io.out } else { &mut io.err };
+                let mut output = if check { io.out() } else { io.err() };
                 writeln!(
                     output,
                     "{:<width$}   {}   skipped: {}",
@@ -40,7 +41,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
                 )?;
             } else {
                 writeln!(
-                    io.err,
+                    io.err(),
                     "warning: {} skipped: {}",
                     text::visible(&row.key),
                     e.message
@@ -48,31 +49,42 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
             }
             for hint in &e.hints {
                 if *reason == "context-required" {
-                    writeln!(io.err, "hint: {hint}")?;
+                    writeln!(io.err(), "hint: {hint}")?;
                 }
             }
         }
         if let Some(p) = &row.pulled {
             if !json_mode {
-                let output = if check { &mut io.out } else { &mut io.err };
-                render_one(output, row, p, m, width)?;
+                let mut output = if check { io.out() } else { io.err() };
+                render_one(&mut output, row, p, m, width)?;
             }
             warnings(io, row, p, m)?;
             if check && (!p.proposals.is_empty() || p.report.added().len() > 0) {
                 hint_keys.push(text::shell(&row.key));
             }
+            if check && p.report.is_complete() && unmatched(p) {
+                prune_keys.push(text::shell(&row.key));
+            }
         }
     }
     if rows.is_empty() && !json_mode {
-        let out = if check { &mut io.out } else { &mut io.err };
+        let mut out = if check { io.out() } else { io.err() };
         writeln!(out, "no sources to pull")?;
     }
     if check && !hint_keys.is_empty() {
         writeln!(
-            io.err,
+            io.err(),
             "hint: ob source pull {} {} applies the additions; --apply applies the proposals",
             text::shell(one(m, "obi")),
             hint_keys.join(" ")
+        )?;
+    }
+    if !prune_keys.is_empty() {
+        writeln!(
+            io.err(),
+            "hint: ob source pull {} {} --prune removes the unmatched bindings",
+            text::shell(one(m, "obi")),
+            prune_keys.join(" ")
         )?;
     }
     Ok(Json::Array(sources))
@@ -81,7 +93,7 @@ fn details(p: &Pulled) -> edit::Fields {
     let mut affected = Vec::new();
     let mut contested = Vec::new();
     for item in &p.proposals {
-        if let Some(a) = &item.affected {
+        for a in &item.affected {
             affected.push(Json::Object(vec![
                 ("entry", Json::string(&item.label)),
                 ("operation", Json::string(&a.operation)),
@@ -108,6 +120,17 @@ fn details(p: &Pulled) -> edit::Fields {
             ])
         })
         .collect();
+    let dropped = p
+        .dropped
+        .iter()
+        .map(|d| {
+            Json::Object(vec![
+                ("entry", Json::string(&d.entry)),
+                ("pointer", Json::string(&d.pointer)),
+                ("keyword", Json::string(&d.keyword)),
+            ])
+        })
+        .collect();
     vec![
         ("report", Json::Exact(p.report.value().value().clone())),
         ("appliedProposals", strings(&p.applied)),
@@ -115,6 +138,7 @@ fn details(p: &Pulled) -> edit::Fields {
         ("withheld", Json::Array(withheld)),
         ("affected", Json::Array(affected)),
         ("contested", Json::Array(contested)),
+        ("droppedAnnotations", Json::Array(dropped)),
     ]
 }
 fn completeness(p: &Pulled) -> String {
@@ -124,7 +148,7 @@ fn completeness(p: &Pulled) -> String {
     )
 }
 fn render_one(
-    out: &mut Vec<u8>,
+    out: &mut impl Write,
     row: &Row,
     p: &Pulled,
     m: &ArgMatches,
@@ -170,12 +194,9 @@ fn render_one(
             completeness(p)
         )?;
     } else {
-        let desc = p
-            .description
-            .as_deref()
-            .map(|v| format!("{}, ", text::visible(v)))
-            .unwrap_or_default();
-        writeln!(out, "pulled {key} ({desc}{})", completeness(p))?;
+        // The stored description can predate what this pull read, so the
+        // header names only the source and how it was read.
+        writeln!(out, "pulled {key} ({})", completeness(p))?;
     }
     for label in &p.applied {
         line(out, if dry { "would apply" } else { "applied" }, label)?;
@@ -211,23 +232,46 @@ fn render_one(
         };
         line(out, label, &value)?;
     }
-    if !check && counts != [0, 0, 0] && !p.proposals.is_empty() {
-        let left = p.proposals.len() - p.applied.len();
+    if check {
+        return Ok(());
+    }
+    let left = p.proposals.len() - p.applied.len();
+    let left_text = format!(
+        "{} left as {}",
+        edit::count(left, "proposal"),
+        if left == 1 { "it is" } else { "they are" }
+    );
+    let hint = if counts != [0, 0, 0] && !p.proposals.is_empty() {
         writeln!(
             out,
-            "{} {}; {} left as they are",
+            "{} {}; {left_text}",
             if dry { "would apply" } else { "applied" },
             counts_text(counts).join(" and "),
-            edit::count(left, "proposal")
         )?;
-        if left > 0 {
-            writeln!(
-                out,
-                "hint: --apply applies every proposal, --apply=<entry> the named ones"
-            )?;
-        }
+        left > 0
+    } else if left > 0 && many(m, "apply").is_empty() {
+        writeln!(out, "nothing to add; {left_text}")?;
+        true
+    } else {
+        false
+    };
+    if hint {
+        writeln!(
+            out,
+            "hint: --apply applies every proposal, --apply=<entry> the named ones"
+        )?;
+    }
+    if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
+        writeln!(out, "hint: --prune removes unmatched bindings")?;
     }
     Ok(())
+}
+/// Whether a binding is unmatched and left in place.
+fn unmatched(p: &Pulled) -> bool {
+    p.report.existing().into_iter().flatten().any(|e| {
+        let (map, key) = proposal::target(&e);
+        e.status() == ExistingStatus::Unmatched && map == "bindings" && !p.pruned.contains(&key)
+    })
 }
 fn counts_text(counts: [usize; 3]) -> Vec<String> {
     counts
@@ -237,10 +281,10 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
         .map(|(n, word)| edit::count(n, word))
         .collect()
 }
-fn line(out: &mut Vec<u8>, status: &str, detail: &str) -> Result<()> {
+fn line(out: &mut impl Write, status: &str, detail: &str) -> Result<()> {
     Ok(writeln!(out, "  {status:<12}{}", text::visible(detail))?)
 }
-fn existing_line(out: &mut Vec<u8>, p: &Pulled, e: &ExistingEntry, dry: bool) -> Result<()> {
+fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool) -> Result<()> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
     if p.applied.contains(&label) {
@@ -250,20 +294,28 @@ fn existing_line(out: &mut Vec<u8>, p: &Pulled, e: &ExistingEntry, dry: bool) ->
         return line(out, if dry { "would prune" } else { "pruned" }, &key);
     }
     if e.status() == ExistingStatus::Current {
-        return line(out, "current", &key);
+        // A binding is named by its key, as the draft's sessions show; a
+        // schema or source entry by its label, so it reads as what it is.
+        return line(
+            out,
+            "current",
+            if map == "bindings" { &key } else { &label },
+        );
     }
+    let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = label.clone();
     if let Some(message) = e.message() {
         detail.push_str(": ");
         detail.push_str(&word(message));
+    } else if let Some(proposal) = proposal {
+        detail.push_str(": ");
+        detail.push_str(&proposal.carries);
     }
     if let Some(class) = e.change() {
         detail.push_str(&format!("  (proposal, {}", class.as_str()));
-        if let Some(a) = p
-            .proposals
-            .iter()
-            .find(|p| p.label == label)
-            .and_then(|p| p.affected.as_ref())
+        for a in proposal
+            .into_iter()
+            .flat_map(|p| &p.affected)
             .filter(|a| a.shared())
         {
             detail.push_str("; ");
@@ -282,7 +334,10 @@ fn existing_line(out: &mut Vec<u8>, p: &Pulled, e: &ExistingEntry, dry: bool) ->
     line(out, e.status().as_str(), &detail)
 }
 fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()> {
+    let dry = flag(m, "dry-run");
+    let mut conflicts = false;
     for loss in p.report.omitted().into_iter().flatten() {
+        conflicts |= loss.status() == OmittedStatus::Conflict;
         let item = loss
             .item()
             .map(|v| format!(" {}", word(v)))
@@ -292,7 +347,7 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
             .map(|r| format!(" ({})", word(r)))
             .unwrap_or_default();
         writeln!(
-            io.err,
+            io.err(),
             "warning: {}: {}{}: {}{}",
             text::visible(&row.key),
             loss.status().as_str(),
@@ -301,10 +356,18 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
             text::visible(&rule)
         )?;
     }
+    if conflicts {
+        writeln!(
+            io.err(),
+            "hint: ob binding add {} <binding> --operation <operation> --source {} binds a conflicting item by hand",
+            text::shell(one(m, "obi")),
+            text::shell(&row.key)
+        )?;
+    }
     for a in p.report.added() {
         for loss in a.lossy().into_iter().flatten() {
             writeln!(
-                io.err,
+                io.err(),
                 "warning: {}: {}: {} ({})",
                 text::visible(&row.key),
                 text::visible(&word(a.binding())),
@@ -316,7 +379,7 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
     for item in &p.proposals {
         if !item.contested.is_empty() {
             writeln!(
-                io.err,
+                io.err(),
                 "warning: {} is contested by {}; pull one source with --apply={}",
                 item.label,
                 item.contested
@@ -327,38 +390,52 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
                 item.label
             )?;
         }
-        if let Some(a) = &item.affected
-            && a.shared()
-        {
-            if p.applied.contains(&item.label) {
-                let verb = if flag(m, "dry-run") {
-                    "would change"
-                } else {
-                    "changed"
-                };
+        let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
+        if p.applied.contains(&item.label) {
+            let verb = if dry { "would change" } else { "changed" };
+            for a in &shared {
                 let mut effects = Vec::new();
+                let agree = |list: &[String], one: &str, many: &str| match list.len() {
+                    1 => format!("{} {one}", list[0]),
+                    _ => format!("{} {many}", list.join(", ")),
+                };
                 if !a.bindings.is_empty() {
-                    effects.push(format!("{} also realizes", a.bindings.join(", ")));
+                    effects.push(agree(&a.bindings, "also realizes", "also realize"));
                 }
                 if !a.dependencies.is_empty() {
-                    effects.push(format!("{} consumes", a.dependencies.join(", ")));
+                    effects.push(agree(&a.dependencies, "consumes", "consume"));
                 }
                 writeln!(
-                    io.err,
+                    io.err(),
                     "warning: the proposal for {} {verb} {}'s {}, which {}; check that it still does",
                     item.label,
                     a.operation,
                     a.slots.join(" and "),
                     effects.join(" and ")
                 )?;
-            } else if item.breaking && many(m, "apply").contains(&"") {
-                writeln!(
-                    io.err,
-                    "hint: --apply={} applies this breaking change to {}",
-                    item.label, a.operation
-                )?;
             }
+        } else if !shared.is_empty() && item.breaking && many(m, "apply").contains(&"") {
+            writeln!(
+                io.err(),
+                "hint: --apply={} applies this breaking change to {}",
+                item.label,
+                shared
+                    .iter()
+                    .map(|a| a.operation.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
         }
+    }
+    for d in &p.dropped {
+        writeln!(
+            io.err(),
+            "warning: the proposal for {} has no place for the {} written at {}, so it {} kept",
+            d.entry,
+            text::visible(&d.keyword),
+            text::visible(&d.pointer),
+            if dry { "would not be" } else { "was not" }
+        )?;
     }
     Ok(())
 }

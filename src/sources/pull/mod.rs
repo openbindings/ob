@@ -11,7 +11,7 @@ mod additions;
 mod proposal;
 mod report;
 use additions::Additions;
-use proposal::ProposalEdit;
+use proposal::{Dropped, ProposalEdit, Reach};
 
 fn word(s: JsonStringRef<'_>) -> String {
     s.as_str()
@@ -27,10 +27,10 @@ struct Row {
 struct Pulled {
     report: PullReport,
     selective_snapshot: Option<ConformantDocument>,
-    description: Option<String>,
     additions: Additions,
     proposals: Vec<ProposalEdit>,
     applied: Vec<String>,
+    dropped: Vec<Dropped>,
     pruned: Vec<String>,
     stored: Option<Context>,
 }
@@ -63,10 +63,11 @@ pub(super) fn run(
     let mut rows = Vec::new();
     let mut plan = Plan::new(doc);
     let mut status = Status::Done;
-    let mut proof = loaded
+    let original = loaded
         .validation
         .conformant()
         .ok_or_else(|| Error::refuse("source pull requires a conformant document"))?;
+    let mut proof = original.clone();
     let rt = runtime()?;
     for key in keys {
         let source = entry(doc, m, key)?;
@@ -82,7 +83,7 @@ pub(super) fn run(
         };
         match observe(registry, kind, key, &proof, explicit.as_ref(), m, &rt) {
             Ok(observed) => {
-                let mut pulled = stage(key, source, observed, m, &mut remaining)?;
+                let mut pulled = stage(key, observed, m, &mut remaining)?;
                 if flag(m, "check") {
                     status = status.and(verdict(&pulled.report));
                 } else {
@@ -104,16 +105,27 @@ pub(super) fn run(
         rows.push(row);
     }
     // A later source may have added another realizer of an earlier proposal's operation.
-    for p in rows
-        .iter_mut()
-        .filter_map(|row| row.pulled.as_mut())
-        .flat_map(|pull| &mut pull.proposals)
-    {
-        p.find_affected(&plan.doc, &mut remaining)?;
+    let schemas = rows
+        .iter()
+        .filter_map(|row| row.pulled.as_ref())
+        .flat_map(|pull| &pull.proposals)
+        .any(|p| p.label.starts_with("schemas/"));
+    let reach = if schemas {
+        Reach::of(&plan.doc)?
+    } else {
+        Reach::default()
+    };
+    for row in &mut rows {
+        let Some(pull) = row.pulled.as_mut() else {
+            continue;
+        };
+        for p in &mut pull.proposals {
+            p.find_affected(&plan.doc, &reach, &row.key, &mut remaining)?;
+        }
     }
-    proposal::contests(&mut rows, &mut remaining)?;
+    proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     let mut result = Finish::new(vec![], String::new());
-    apply(&mut rows, &mut plan, m, &mut result)?;
+    apply(&mut rows, &mut plan, &original, m, &mut result)?;
     // Buffer text until validation and publication succeed.
     let mut rendered = Output::default();
     let fields = report::render(&rows, m, &mut rendered)?;
@@ -121,7 +133,7 @@ pub(super) fn run(
     if flag(m, "check") {
         if one(m, "format") == "json" {
             json::write(
-                &mut io.out,
+                &mut io.out(),
                 &Json::Object(vec![
                     ("formatVersion", Json::Number(1)),
                     ("document", Json::string(one(m, "obi"))),
@@ -135,8 +147,7 @@ pub(super) fn run(
         result.fields.push(("sources", fields));
         edit::finish(loaded, m, plan, result, io)?;
     }
-    io.out.extend(rendered.out);
-    io.err.extend(rendered.err);
+    io.append(rendered);
     Ok(status)
 }
 fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>> {
@@ -158,7 +169,6 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
 }
 fn stage(
     key: &str,
-    source: JsonRef<'_>,
     observed: (PullResult, ConformantDocument, Option<Context>),
     m: &ArgMatches,
     remaining: &mut usize,
@@ -189,11 +199,8 @@ fn stage(
         additions,
         proposals,
         stored,
-        description: source
-            .get("description")
-            .and_then(JsonRef::as_str)
-            .map(str::to_owned),
         applied: vec![],
+        dropped: vec![],
         pruned: vec![],
     })
 }
@@ -224,7 +231,7 @@ fn orphan_hints(
     };
     for op in orphans {
         writeln!(
-            output.err,
+            output.err(),
             "hint: {op} {verb} no bindings left; ob operation remove {} {op} removes it",
             text::shell(one(m, "obi"))
         )?;
@@ -318,6 +325,13 @@ fn observe(
                     )),
                 ));
             }
+            Err(PullError::Provider(PullFailure::Operational(e))) => {
+                return Err(unreadable(failed(
+                    format!("{} could not read source {key}", text::visible(kind)),
+                    &e,
+                    kind,
+                )));
+            }
             Err(_) => {
                 return Err(unreadable(Error::usage(format!(
                     "{} could not read source {key}",
@@ -365,7 +379,13 @@ fn verdict(report: &PullReport) -> Status {
             })
         })
 }
-fn apply(rows: &mut [Row], plan: &mut Plan, m: &ArgMatches, result: &mut Finish) -> Result<()> {
+fn apply(
+    rows: &mut [Row],
+    plan: &mut Plan,
+    original: &ConformantDocument,
+    m: &ArgMatches,
+    result: &mut Finish,
+) -> Result<()> {
     let flags = many(m, "apply");
     let offered: HashSet<_> = rows
         .iter()
@@ -401,7 +421,9 @@ fn apply(rows: &mut [Row], plan: &mut Plan, m: &ArgMatches, result: &mut Finish)
             {
                 result.forgotten.push(row.key.clone());
             }
-            plan.batch(proposal.writes.clone())?;
+            let (writes, dropped) = proposal.carry(original)?;
+            plan.batch(writes)?;
+            p.dropped.extend(dropped);
             p.applied.push(proposal.label.clone());
         }
         if flag(m, "prune") {
