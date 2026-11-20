@@ -193,6 +193,23 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             .summary
             .push_str(&format!("; added alias {}", text::visible(old)));
     }
+    // A binding key is a name, not a reference, so one that spells the old
+    // key keeps it; say so, since a search for the old name still finds it.
+    let stale: Vec<_> = parts
+        .related("bindings", old)
+        .iter()
+        .copied()
+        .filter(|k| k.contains(old))
+        .collect();
+    if !stale.is_empty() {
+        change.summary.push_str(&format!(
+            "\nhint: binding keys are names, so {} still {} {}; change {} in your editor or with ob patch",
+            words(stale.iter().copied(), "-"),
+            if stale.len() == 1 { "says" } else { "say" },
+            text::visible(old),
+            if stale.len() == 1 { "it" } else { "them" },
+        ));
+    }
     Ok(change)
 }
 fn update_relations(

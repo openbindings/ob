@@ -1043,7 +1043,7 @@ fn lists_and_show_count_relations_that_name_an_operation_by_an_alias() {
     let out = w.run(&["operation", "rename", "d.obi.json", "send", "post"]);
     status(&out, 0);
     assert_eq!(
-        stderr(&out).lines().last(),
+        stderr(&out).lines().next(),
         Some("renamed operation send to post")
     );
     assert_eq!(
@@ -1577,4 +1577,35 @@ fn every_name_argument_and_schema_reference_suggests_a_close_name() {
         }
     }
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
+}
+
+// A rename leaves binding keys as they are, being names; it says which of
+// the operation's binding keys still spell the old key.
+#[test]
+fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
+    let w = Work::new();
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "tasks.obi.json",
+        "completeTask",
+        "finishTask",
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "renamed operation completeTask to finishTask; updated 1 binding\nhint: binding keys are names, so completeTask.http still says completeTask; change it in your editor or with ob patch\n"
+    );
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "tasks.obi.json",
+        "notifications.send",
+        "notify",
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "renamed operation notifications.send to notify; updated 1 dependency\n"
+    );
 }
