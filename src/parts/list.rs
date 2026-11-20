@@ -7,7 +7,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
     let (map, headers): (_, &[&str]) = match id {
         CommandId::OperationList => (
             "operations",
-            &["KEY", "ALIASES", "CONTRACTS", "BINDINGS", "DEPENDENCIES"],
+            &["KEY", "ALIASES", "SCHEMAS", "BINDINGS", "DEPENDENCIES"],
         ),
         CommandId::BindingList => (
             "bindings",
