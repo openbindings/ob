@@ -221,7 +221,7 @@ fn j11_check_drift() {
     assert_eq!(
         r.stdout,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\n"
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\n"
         )
     );
     assert_eq!(
@@ -332,7 +332,7 @@ fn j16_partial_apply_all_and_repull() {
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
-            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  added       deleteTask, deleteTask.httpApi\napplied 1 operation and 1 binding; 2 proposals left as they are\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\napplied 1 operation and 1 binding; 2 proposals left as they are\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
         )
     );
     assert_eq!(
@@ -1173,7 +1173,7 @@ fn document_urls_and_discovery_use_distinct_statuses() {
 fn pulled_entries_and_proposals_keep_the_document_layout() {
     let s = Session::new();
     let additions = json!({
-        "operations":{"new":{"input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}},
+        "operations":{"new":{"input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},"output":{"$ref":"#/schemas/S"}}},
         "schemas":{"S":{"type":"array","items":{"type":"string"}}},
         "bindings":{"new.s":{"operation":"new","source":"s","data":{"target":"x"}}}});
     let report = json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"target":"moved","n":1},"input":{"type":"string"}}}]});
@@ -1539,7 +1539,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     assert_eq!(
         merged,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nhint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nhint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
         )
     );
     s.put("draft.obi.json", DRAFT);
@@ -1570,12 +1570,13 @@ fn report_lines_name_entries_and_say_what_is_left() {
     s.put_result(report, json!({}));
     assert_eq!(
         s.cmd(&["pull", "doc", "s"]).code(0).stderr,
-        "pulled s (read in full)\n  unmatched   bindings/b: target removed (gone)\nhint: --prune removes unmatched bindings\nwarning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\n"
+        // Warnings, each with the hint that explains it, then next steps (STYLE S2).
+        "pulled s (read in full)\n  unmatched   bindings/b: target removed (gone)\nwarning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation op --source s binds it by hand\nhint: --prune removes unmatched bindings\n"
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation op --source s binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
 }
 
@@ -1785,4 +1786,132 @@ fn source_list_names_each_operation_by_the_provider_ob_uses_for_it() {
         expected.insert(op.into(), json!({ "provider": provider }));
     }
     assert_eq!(j["sources"][0]["supports"], Value::Object(expected));
+}
+
+fn proposal_only_doc() -> Value {
+    let additions = json!({"operations":{"new":{"output":{"$ref":"#/schemas/Public"}}},"schemas":{"Public":{"type":"string"},"Only":{"type":"integer"}},"bindings":{"b":{"operation":"new","source":"s"}}});
+    let report = json!({"added":[{"binding":"b","operation":"new"}],"exhaustive":true,"existing":[{"binding":"existing","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":"#/schemas/Only"}}}]});
+    json!({"openbindings":"0.2.0","operations":{"old":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}},"bindings":{"existing":{"source":"s","operation":"old"}}})
+}
+
+#[test]
+fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
+    let s = Session::new();
+    let doc = proposal_only_doc().to_string();
+    s.put("doc", &doc);
+    // e2e-newcomer: a pull added a schema nothing referenced. Every addition
+    // it writes is named, schemas too.
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "pulled s (read in full)\n  stale       bindings/existing: proposes a new output for old  (proposal, non-breaking)\n  added       operations/new, bindings/b\n  added       schemas/Public\napplied 1 operation, 1 schema and 1 binding; 1 proposal left as it is\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+    );
+    let schemas: Vec<_> = s.doc()["schemas"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(schemas, ["Public"]);
+    s.put("doc", &doc);
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/existing"])
+        .code(0);
+    assert!(
+        r.stderr.contains("  applied     bindings/existing\n")
+            && r.stderr
+                .contains("  added       schemas/Only, schemas/Public\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        s.doc()["operations"]["old"]["output"],
+        json!({"$ref":"#/schemas/Only"})
+    );
+}
+
+#[test]
+fn add_and_apply_take_the_labels_the_report_shows() {
+    let s = Session::new();
+    let doc = selective_doc().to_string();
+    s.put("doc", &doc);
+    s.cmd(&["pull", "doc", "s", "--add", "bindings/b"]).code(0);
+    assert_eq!(
+        s.doc()["bindings"],
+        json!({"b":{"operation":"new","source":"s"}})
+    );
+    s.put("doc", &doc);
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--add", "bx"]).code(2).stderr,
+        "error: no added binding named \"bx\"\nhint: did you mean b?\n"
+    );
+    s.put("doc", &proposal_only_doc().to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply=bindings/existin"])
+            .code(2)
+            .stderr,
+        "error: no proposal named \"bindings/existin\"\nhint: did you mean bindings/existing?\n"
+    );
+}
+
+#[test]
+fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}},
+            {"binding":"gone","status":"unmatched","message":"target removed","reasonCode":"g"}]}),
+        json!({}),
+    );
+    let mut d = s.doc();
+    d["bindings"]["gone"] = json!({"source":"s","operation":"op"});
+    s.put("doc", &d.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
+    // e2e-provider: nothing was pulled into the document, and the hints
+    // name the command to run, not this one again (STYLE S6).
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  stale       bindings/b: proposes new binding data  (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nnothing to add; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes unmatched bindings\n"
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--prune", "--dry-run"]).code(0);
+    assert!(
+        r.stderr.contains("  would prune bindings/gone\n"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn warnings_come_before_the_next_steps() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"breaking","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"output":{"type":"string"}}},
+        {"binding":"d","status":"unmatched","message":"gone","reasonCode":"g"}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":true},"op2":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"op"},"c":{"source":"s","operation":"op"},"x":{"source":"z","operation":"op"},"d":{"source":"s","operation":"op2"}}});
+    s.put("doc", &doc.to_string());
+    // STYLE S2-1: the warning, then the hints, the --prune hint last.
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
+        "pulled s (read in full)\n  applied     bindings/c\n  stale       bindings/b: proposes a new input for op  (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: --apply=bindings/b applies this breaking change to op\nhint: --prune removes unmatched bindings\n"
+    );
+}
+
+#[test]
+fn pull_reports_lay_out_the_role_report() {
+    let s = Session::new();
+    s.put("doc", &proposal_only_doc().to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1);
+    // STYLE S12-3: the role's report, every token kept, laid out as the
+    // report's own members are.
+    assert!(
+        r.stdout.contains("      \"report\": {\n        \"added\": [\n          {\n            \"binding\": \"b\",\n            \"operation\": \"new\"\n          }\n        ],\n        \"exhaustive\": true,"),
+        "{}",
+        r.stdout
+    );
 }

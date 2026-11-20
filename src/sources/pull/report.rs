@@ -1,6 +1,33 @@
 use super::*;
 
-pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Json> {
+/// What a pull prints after its report lines, in STYLE S2's order: each
+/// warning, with the hint that explains it right after it, then the
+/// next-step hints.
+#[derive(Default)]
+pub(super) struct Notes {
+    warnings: Vec<String>,
+    hints: Vec<String>,
+}
+impl Notes {
+    fn warn(&mut self, text: String) {
+        self.warnings.push(format!("warning: {text}"));
+    }
+    /// A hint that explains the warning before it.
+    fn explain(&mut self, text: String) {
+        self.warnings.push(format!("hint: {text}"));
+    }
+    pub fn hint(&mut self, text: String) {
+        self.hints.push(format!("hint: {text}"));
+    }
+    pub fn write(self, io: &mut Output) -> Result<()> {
+        for line in self.warnings.iter().chain(&self.hints) {
+            writeln!(io.err(), "{line}")?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<(Json, Notes)> {
     let check = flag(m, "check");
     let json_mode = one(m, "format") == "json";
     let width = rows
@@ -8,6 +35,7 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         .map(|r| r.key.chars().take(100).count())
         .max()
         .unwrap_or(0);
+    let mut notes = Notes::default();
     let mut sources = Vec::new();
     let mut hint_keys = Vec::new();
     let mut prune_keys = Vec::new();
@@ -40,16 +68,15 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
                     width = width
                 )?;
             } else {
-                writeln!(
-                    io.err(),
-                    "warning: {} skipped: {}",
+                notes.warn(format!(
+                    "{} skipped: {}",
                     text::visible(&row.key),
                     e.message
-                )?;
+                ));
             }
             for hint in &e.hints {
                 if *reason == "context-required" {
-                    writeln!(io.err(), "hint: {hint}")?;
+                    notes.hint(hint.clone());
                 }
             }
         }
@@ -58,7 +85,8 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
                 let mut output = if check { io.out() } else { io.err() };
                 render_one(&mut output, row, p, m, width)?;
             }
-            warnings(io, row, p, m)?;
+            warnings(&mut notes, row, p, m);
+            next_steps(&mut notes, row, p, m);
             if check && (!p.proposals.is_empty() || p.report.added().len() > 0) {
                 hint_keys.push(text::shell(&row.key));
             }
@@ -72,22 +100,20 @@ pub(super) fn render(rows: &[Row], m: &ArgMatches, io: &mut Output) -> Result<Js
         writeln!(out, "no sources to pull")?;
     }
     if check && !hint_keys.is_empty() {
-        writeln!(
-            io.err(),
-            "hint: ob source pull {} {} applies the additions; --apply applies the proposals",
-            text::shell(one(m, "obi")),
+        notes.hint(format!(
+            "ob source pull {} {} applies the additions; --apply applies the proposals",
+            hint_document(one(m, "obi")),
             hint_keys.join(" ")
-        )?;
+        ));
     }
     if !prune_keys.is_empty() {
-        writeln!(
-            io.err(),
-            "hint: ob source pull {} {} --prune removes the unmatched bindings",
-            text::shell(one(m, "obi")),
+        notes.hint(format!(
+            "ob source pull {} {} --prune removes the unmatched bindings",
+            hint_document(one(m, "obi")),
             prune_keys.join(" ")
-        )?;
+        ));
     }
-    Ok(Json::Array(sources))
+    Ok((Json::Array(sources), notes))
 }
 fn details(p: &Pulled) -> edit::Fields {
     let mut affected = Vec::new();
@@ -112,6 +138,7 @@ fn details(p: &Pulled) -> edit::Fields {
         .additions
         .withheld
         .iter()
+        .chain(p.after.iter().flat_map(|a| &a.additions.withheld))
         .map(|(b, op)| {
             Json::Object(vec![
                 ("binding", Json::string(b)),
@@ -131,21 +158,44 @@ fn details(p: &Pulled) -> edit::Fields {
             ])
         })
         .collect();
-    vec![
-        ("report", Json::Exact(p.report.value().value().clone())),
+    // The role's report, every token as returned, laid out as the report
+    // lays out its own members (STYLE S12).
+    let mut fields = vec![
+        ("report", Json::Laid(p.report.value().value().clone())),
         ("appliedProposals", strings(&p.applied)),
         ("pruned", strings(&p.pruned)),
         ("withheld", Json::Array(withheld)),
         ("affected", Json::Array(affected)),
         ("contested", Json::Array(contested)),
         ("droppedAnnotations", Json::Array(dropped)),
-    ]
+    ];
+    if let Some(after) = &p.after {
+        fields.push((
+            "reportAfterApply",
+            Json::Laid(after.report.value().value().clone()),
+        ));
+    }
+    fields
 }
 fn completeness(p: &Pulled) -> String {
     p.report.limitation().map_or_else(
         || "read in full".into(),
         |l| format!("read in part: {}", text::visible(&word(l.message()))),
     )
+}
+/// The additions of the pull and of a pull run again after applying, each
+/// set with its report rows.
+fn added(p: &Pulled) -> impl Iterator<Item = (&PullReport, &Additions)> {
+    std::iter::once((&p.report, &p.additions))
+        .chain(p.after.iter().map(|a| (&a.report, &a.additions)))
+}
+fn counts(p: &Pulled) -> [usize; 3] {
+    added(p).fold([0; 3], |mut sum, (_, additions)| {
+        for (total, n) in sum.iter_mut().zip(additions.counts()) {
+            *total += n;
+        }
+        sum
+    })
 }
 fn render_one(
     out: &mut impl Write,
@@ -158,7 +208,7 @@ fn render_one(
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
-    let counts = p.additions.counts();
+    let counts = counts(p);
     let current = existing
         .iter()
         .filter(|e| e.status() == ExistingStatus::Current && proposal::target(e).0 == "bindings")
@@ -168,7 +218,8 @@ fn render_one(
         .all(|e| e.status() == ExistingStatus::Current)
         && p.additions.withheld.is_empty()
         && many(m, "add").is_empty()
-        && p.report.exhaustive();
+        && p.report.exhaustive()
+        && p.after.is_none();
     let reused = p.report.added().any(|a| a.reused());
     if !check && !dry && simple && !reused {
         if counts == [0, 0, 0] {
@@ -186,7 +237,9 @@ fn render_one(
         }
         return Ok(());
     }
-    if check {
+    if check || dry {
+        // Nothing was written: the source and how it was read, as --check
+        // heads it, never "pulled".
         writeln!(
             out,
             "{key:<width$}   {}   {}",
@@ -215,22 +268,33 @@ fn render_one(
             existing_line(out, p, entry, dry)?;
         }
     }
-    for a in p.report.added() {
-        let b = word(a.binding());
-        let op = word(a.operation());
-        let value = if a.reused() {
-            format!("{b} (reused {op})")
-        } else {
-            format!("{op}, {b}")
-        };
-        let label = if p.additions.withheld.iter().any(|(k, _)| k == &b) {
-            "withheld"
-        } else if check || dry || !p.additions.chosen.contains(&format!("bindings/{b}")) {
-            "would add"
-        } else {
-            "added"
-        };
-        line(out, label, &value)?;
+    for (report, additions) in added(p) {
+        for a in report.added() {
+            let b = word(a.binding());
+            let op = word(a.operation());
+            let value = if a.reused() {
+                format!("bindings/{b} (reused operations/{op})")
+            } else {
+                format!("operations/{op}, bindings/{b}")
+            };
+            let label = if additions.withheld.iter().any(|(k, _)| k == &b) {
+                "withheld"
+            } else if check || dry || !additions.chosen.contains(&format!("bindings/{b}")) {
+                "would add"
+            } else {
+                "added"
+            };
+            line(out, label, &value)?;
+        }
+    }
+    // Every schema the pull writes is named, so nothing is applied unsaid.
+    let schemas: Vec<_> = added(p).flat_map(|(_, a)| a.schemas()).collect();
+    if !check && !schemas.is_empty() {
+        line(
+            out,
+            if dry { "would add" } else { "added" },
+            &schemas.join(", "),
+        )?;
     }
     if check {
         return Ok(());
@@ -241,30 +305,102 @@ fn render_one(
         edit::count(left, "proposal"),
         if left == 1 { "it is" } else { "they are" }
     );
-    let hint = if counts != [0, 0, 0] && !p.proposals.is_empty() {
+    if counts != [0, 0, 0] && !p.proposals.is_empty() {
         writeln!(
             out,
-            "{} {}; {left_text}",
+            "{} {}{}",
             if dry { "would apply" } else { "applied" },
-            counts_text(counts).join(" and "),
+            series(&counts_text(counts)),
+            if left > 0 {
+                format!("; {left_text}")
+            } else {
+                String::new()
+            }
         )?;
-        left > 0
     } else if left > 0 && many(m, "apply").is_empty() {
         writeln!(out, "nothing to add; {left_text}")?;
-        true
-    } else {
-        false
-    };
-    if hint {
-        writeln!(
-            out,
-            "hint: --apply applies every proposal, --apply=<entry> the named ones"
-        )?;
-    }
-    if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
-        writeln!(out, "hint: --prune removes unmatched bindings")?;
     }
     Ok(())
+}
+/// A next step's command. After the command just typed, the option alone,
+/// since that command is the one to run again (J16); after a run that wrote
+/// nothing on purpose (--check, --dry-run), the whole command (STYLE S6).
+fn again(m: &ArgMatches, key: &str, option: &str) -> String {
+    if flag(m, "check") || flag(m, "dry-run") {
+        format!(
+            "ob source pull {} {} {option}",
+            hint_document(one(m, "obi")),
+            text::shell(key)
+        )
+    } else {
+        option.to_owned()
+    }
+}
+/// The next steps a pull of one source leaves: a breaking proposal --apply
+/// left, the proposals left, the unmatched bindings left, and, after a
+/// --check that found nothing, what the check compared.
+fn next_steps(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
+    let check = flag(m, "check");
+    let applying = many(m, "apply");
+    for item in &p.proposals {
+        let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
+        if !p.applied.contains(&item.label)
+            && !shared.is_empty()
+            && item.breaking
+            && applying.contains(&"")
+        {
+            notes.hint(format!(
+                "{} applies this breaking change to {}",
+                again(m, &row.key, &format!("--apply={}", item.label)),
+                shared
+                    .iter()
+                    .map(|a| a.operation.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    if check {
+        if super::verdict(&p.report) == Status::Done
+            && let Some(form) = &p.form
+        {
+            checked_as_held(notes, row, form, m);
+        }
+        return;
+    }
+    let left = p.proposals.len() - p.applied.len();
+    if left > 0 && (counts(p) != [0, 0, 0] || applying.is_empty()) {
+        notes.hint(format!(
+            "{} applies every proposal, --apply=<entry> the named ones",
+            again(m, &row.key, "--apply")
+        ));
+    }
+    if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
+        notes.hint(format!(
+            "{} removes unmatched bindings",
+            again(m, &row.key, "--prune")
+        ));
+    }
+}
+/// What a --check that found nothing compared: the source as the document
+/// holds it, in the form its kind's schema names, in the kind's words. ob
+/// cannot tell whether that form is read afresh; the kind's words say so.
+/// A newer description is checked by adding it first, without writing.
+fn checked_as_held(notes: &mut Notes, row: &Row, form: &Form, m: &ArgMatches) {
+    let mut words = text::visible(&form.title).into_owned();
+    if let Some(description) = &form.description {
+        words.push_str(&format!(" ({})", text::visible(description)));
+    }
+    notes.hint(format!(
+        "{} holds its data in its kind's form: {words}",
+        text::visible(&row.key)
+    ));
+    let key = text::shell(&row.key);
+    notes.hint(format!(
+        "to check it against another description, without writing:\n    ob source add - {key} --kind {} --data <data> --replace < {} | ob source pull - {key} --check",
+        text::shell(&row.kind),
+        hint_document(one(m, "obi"))
+    ));
 }
 /// Whether a binding is unmatched and left in place.
 fn unmatched(p: &Pulled) -> bool {
@@ -272,6 +408,14 @@ fn unmatched(p: &Pulled) -> bool {
         let (map, key) = proposal::target(&e);
         e.status() == ExistingStatus::Unmatched && map == "bindings" && !p.pruned.contains(&key)
     })
+}
+/// Items joined as a sentence lists them: `a`, `a and b`, `a, b and c`.
+fn series(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
 }
 fn counts_text(counts: [usize; 3]) -> Vec<String> {
     counts
@@ -284,6 +428,7 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
 fn line(out: &mut impl Write, status: &str, detail: &str) -> Result<()> {
     Ok(writeln!(out, "  {status:<12}{}", text::visible(detail))?)
 }
+/// Each entry is named by its label, `<map>/<key>`, the name --apply takes.
 fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool) -> Result<()> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
@@ -291,16 +436,10 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool)
         return Ok(());
     }
     if p.pruned.contains(&key) && map == "bindings" {
-        return line(out, if dry { "would prune" } else { "pruned" }, &key);
+        return line(out, if dry { "would prune" } else { "pruned" }, &label);
     }
     if e.status() == ExistingStatus::Current {
-        // A binding is named by its key, as the draft's sessions show; a
-        // schema or source entry by its label, so it reads as what it is.
-        return line(
-            out,
-            "current",
-            if map == "bindings" { &key } else { &label },
-        );
+        return line(out, "current", &label);
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = label.clone();
@@ -333,54 +472,65 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, dry: bool)
     }
     line(out, e.status().as_str(), &detail)
 }
-fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()> {
+/// The report an omission is read from: the pull run again after applying,
+/// when there was one, so a conflict that applying resolved is not repeated.
+fn latest(p: &Pulled) -> &PullReport {
+    p.after.as_ref().map_or(&p.report, |a| &a.report)
+}
+fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
     let dry = flag(m, "dry-run");
-    let mut conflicts = false;
-    for loss in p.report.omitted().into_iter().flatten() {
-        conflicts |= loss.status() == OmittedStatus::Conflict;
-        let item = loss
-            .item()
-            .map(|v| format!(" {}", word(v)))
-            .unwrap_or_default();
+    let key = text::visible(&row.key);
+    for loss in latest(p).omitted().into_iter().flatten() {
+        let item = loss.item().map(word);
         let rule = loss
             .rule()
             .map(|r| format!(" ({})", word(r)))
             .unwrap_or_default();
-        writeln!(
-            io.err(),
-            "warning: {}: {}{}: {}{}",
-            text::visible(&row.key),
-            loss.status().as_str(),
-            text::visible(&item),
+        let mut what = loss.status().as_str().to_owned();
+        if let Some(item) = &item {
+            what.push(' ');
+            what.push_str(item);
+        }
+        if loss.status() == OmittedStatus::Conflict {
+            // Name what the document holds that the item conflicts with.
+            if let Some(existing) = loss.existing().map(word)
+                && Some(&existing) != item.as_ref()
+            {
+                what.push_str(" with ");
+                what.push_str(&existing);
+            }
+            let through: Vec<_> = loss.through().into_iter().flatten().map(word).collect();
+            if !through.is_empty() {
+                what.push_str(" through ");
+                what.push_str(&through.join(", "));
+            }
+        }
+        notes.warn(format!(
+            "{key}: {}: {}{}",
+            text::visible(&what),
             text::visible(&word(loss.message())),
             text::visible(&rule)
-        )?;
+        ));
+        if loss.status() == OmittedStatus::Conflict {
+            conflict_remedy(notes, row, p, &loss, m);
+        }
     }
-    if conflicts {
-        writeln!(
-            io.err(),
-            "hint: ob binding add {} <binding> --operation <operation> --source {} binds a conflicting item by hand",
-            text::shell(one(m, "obi")),
-            text::shell(&row.key)
-        )?;
-    }
-    for a in p.report.added() {
-        for loss in a.lossy().into_iter().flatten() {
-            writeln!(
-                io.err(),
-                "warning: {}: {}: {} ({})",
-                text::visible(&row.key),
-                text::visible(&word(a.binding())),
-                text::visible(&word(loss.message())),
-                text::visible(&word(loss.reason_code()))
-            )?;
+    for (report, _) in added(p) {
+        for a in report.added() {
+            for loss in a.lossy().into_iter().flatten() {
+                notes.warn(format!(
+                    "{key}: bindings/{}: {} ({})",
+                    text::visible(&word(a.binding())),
+                    text::visible(&word(loss.message())),
+                    text::visible(&word(loss.reason_code()))
+                ));
+            }
         }
     }
     for item in &p.proposals {
         if !item.contested.is_empty() {
-            writeln!(
-                io.err(),
-                "warning: {} is contested by {}; pull one source with --apply={}",
+            notes.warn(format!(
+                "{} is contested by {}; pull one source with --apply={}",
                 item.label,
                 item.contested
                     .iter()
@@ -388,54 +538,84 @@ fn warnings(io: &mut Output, row: &Row, p: &Pulled, m: &ArgMatches) -> Result<()
                     .collect::<Vec<_>>()
                     .join(", "),
                 item.label
-            )?;
+            ));
         }
-        let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
-        if p.applied.contains(&item.label) {
-            let verb = if dry { "would change" } else { "changed" };
-            for a in &shared {
-                let mut effects = Vec::new();
-                let agree = |list: &[String], one: &str, many: &str| match list.len() {
-                    1 => format!("{} {one}", list[0]),
-                    _ => format!("{} {many}", list.join(", ")),
-                };
-                if !a.bindings.is_empty() {
-                    effects.push(agree(&a.bindings, "also realizes", "also realize"));
-                }
-                if !a.dependencies.is_empty() {
-                    effects.push(agree(&a.dependencies, "consumes", "consume"));
-                }
-                writeln!(
-                    io.err(),
-                    "warning: the proposal for {} {verb} {}'s {}, which {}; check that it still does",
-                    item.label,
-                    a.operation,
-                    a.slots.join(" and "),
-                    effects.join(" and ")
-                )?;
+        if !p.applied.contains(&item.label) {
+            continue;
+        }
+        let verb = if dry { "would change" } else { "changed" };
+        for a in item.affected.iter().filter(|a| a.shared()) {
+            let mut effects = Vec::new();
+            let agree = |list: &[String], one: &str, many: &str| match list.len() {
+                1 => format!("{} {one}", list[0]),
+                _ => format!("{} {many}", list.join(", ")),
+            };
+            if !a.bindings.is_empty() {
+                effects.push(agree(&a.bindings, "also realizes", "also realize"));
             }
-        } else if !shared.is_empty() && item.breaking && many(m, "apply").contains(&"") {
-            writeln!(
-                io.err(),
-                "hint: --apply={} applies this breaking change to {}",
+            if !a.dependencies.is_empty() {
+                effects.push(agree(&a.dependencies, "consumes", "consume"));
+            }
+            notes.warn(format!(
+                "the proposal for {} {verb} {}'s {}, which {}; check that it still does",
                 item.label,
-                shared
-                    .iter()
-                    .map(|a| a.operation.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )?;
+                a.operation,
+                a.slots.join(" and "),
+                effects.join(" and ")
+            ));
         }
     }
     for d in &p.dropped {
-        writeln!(
-            io.err(),
-            "warning: the proposal for {} has no place for the {} written at {}, so it {} kept",
+        notes.warn(format!(
+            "the proposal for {} has no place for the {} written at {}, so it {} kept",
             d.entry,
             text::visible(&d.keyword),
             text::visible(&d.pointer),
             if dry { "would not be" } else { "was not" }
-        )?;
+        ));
     }
-    Ok(())
+}
+/// The remedy for a conflict. When a proposal of the same pull writes what
+/// the item conflicts with, applying it lets the pull add the item, in the
+/// same run. An operation already under the item's name is bound by hand
+/// (draft, ob source pull). A schema with no proposal is the author's to
+/// change; the report's offered member shows the source's.
+fn conflict_remedy(
+    notes: &mut Notes,
+    row: &Row,
+    p: &Pulled,
+    loss: &openbindings_source_pull::OmittedEntry,
+    m: &ArgMatches,
+) {
+    let item = loss.item().map(word).unwrap_or_else(|| "it".into());
+    let proposal = p.proposals.iter().find(|q| super::resolves(loss, q));
+    if let Some(proposal) = proposal {
+        if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
+            notes.explain(format!(
+                "{} applies the proposal {} needs, then adds it",
+                again(m, &row.key, &format!("--apply={}", proposal.label)),
+                text::visible(&item)
+            ));
+        }
+        return;
+    }
+    let existing = loss.existing().map(word).unwrap_or_default();
+    if let Some(operation) = existing.strip_prefix("operations/").map(|rest| {
+        rest.strip_suffix("/input")
+            .or_else(|| rest.strip_suffix("/output"))
+            .unwrap_or(rest)
+    }) {
+        notes.explain(format!(
+            "ob binding add {} <binding> --operation {} --source {} binds it by hand",
+            hint_document(one(m, "obi")),
+            text::shell(operation),
+            text::shell(&row.key)
+        ));
+    } else {
+        notes.explain(format!(
+            "ob source pull {} {} --check -F json shows the schema the source offers, as offered",
+            hint_document(one(m, "obi")),
+            text::shell(&row.key)
+        ));
+    }
 }

@@ -257,7 +257,14 @@ fn tasks(r: &PullRequest) -> Value {
         if r.interface().operation(op).is_some() {
             row["reused"] = json!(true);
         } else {
-            additions["operations"][*op] = json!({});
+            // An embedded description's operations refer to its schemas, so
+            // a pull keeps them (Source Puller, Using the result).
+            additions["operations"][*op] = match (*op, embedded) {
+                ("createTask", true) => json!({"output":{"$ref":"#/schemas/Task"}}),
+                ("listTasks", true) => json!({"output":{"$ref":"#/schemas/Problem"}}),
+                ("auditTasks", true) => json!({"output":{"$ref":"#/schemas/Audit"}}),
+                _ => json!({}),
+            };
         }
         additions["bindings"][&key] = json!({"operation":op,"source":source,"data":{"target":op}});
         added.push(row);
