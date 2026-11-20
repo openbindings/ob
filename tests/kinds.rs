@@ -417,7 +417,13 @@ async fn j11_stale_slots_moved_target_and_unmatched_are_proposals_against_the_or
     current["bindings"]["createTask.httpApi"]["idempotent"] = json!(false);
     current["bindings"]["gone"] = json!({"source":"httpApi","operation":"listTasks","data":{"target":"#/paths/~1noLongerThere/post"}});
     let (result, after) = pull(&current, "httpApi").await;
-    assert_eq!(row(&result, "binding", "gone")["status"], "unmatched");
+    let gone = row(&result, "binding", "gone");
+    assert_eq!(gone["status"], "unmatched");
+    // The kind cannot tell whether the source ever offered the target.
+    assert_eq!(
+        gone["message"],
+        "The source offers no operation at this binding's target."
+    );
     let created = row(&result, "binding", "createTask.httpApi");
     assert_eq!(created["status"], "stale");
     assert_eq!(created["change"], "non-breaking");
