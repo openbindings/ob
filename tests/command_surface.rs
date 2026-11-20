@@ -106,7 +106,14 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 1] = ["ob validate"];
+const IMPLEMENTED: [&str; 6] = [
+    "ob validate",
+    "ob schema list",
+    "ob schema show",
+    "ob schema rename",
+    "ob schema remove",
+    "ob schema bundle",
+];
 
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {
@@ -322,7 +329,6 @@ fn placeholders_leave_files_unchanged_and_do_not_contact_a_supplied_url() {
         vec!["source", "pull", "existing", "--force"],
         vec!["context", "set", "existing", "api", "@absent-context"],
         vec!["fetch", &url, "--out", "new-fetch"],
-        vec!["schema", "bundle", "existing", &url],
     ] {
         let output = ob()
             .args(&args)

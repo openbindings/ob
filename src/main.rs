@@ -4,6 +4,7 @@ mod exit;
 mod findings;
 mod json;
 mod obi;
+mod schema;
 mod syntax;
 mod text;
 mod validate;
@@ -188,7 +189,9 @@ fn run() -> io::Result<u8> {
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand, or a help topic: print its page.
         definition.print_long_help()?;
-        writeln!(io::stdout())?;
+        if path != "ob schema" {
+            writeln!(io::stdout())?;
+        }
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
@@ -200,6 +203,9 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if let Some(command) = schema::Command::from_id(id) {
+        return schema::run(command, leaf);
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -251,5 +257,8 @@ fn short_help(root: &clap::Command, args: &[String]) -> Option<String> {
     } else {
         commands::summary(&path)?
     };
+    if path == "ob schema" || path.starts_with("ob schema ") {
+        return Some(text.to_owned());
+    }
     Some(format!("{}\n\n{text}", commands::notice(&path)))
 }

@@ -1001,7 +1001,7 @@ Exit status:
 Usage: ob schema <command> [options]
 
 The schemas map holds named JSON Schemas, which operations and other
-schemas reference, as in {"$ref": "#/schemas/Task"} (§5.2). Every schema
+schemas reference, as in {"$ref": "#/schemas/Task"} (§5.5). Every schema
 the document contains is read as JSON Schema 2020-12, and its references
 resolve as §7 defines. An external schema is one a reference in the
 document identifies, once resolved (against the enclosing $id, inside a
@@ -1040,8 +1040,9 @@ Examples:
 
 Exit status:
   0    listed
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, or <obi> cannot be read or fetched
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL
+       that is not found included)
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -1066,9 +1067,9 @@ Examples:
 
 Exit status:
   0    shown
-  1    no OBI is published at the URL given
-  2    the arguments are wrong, <obi> cannot be read or fetched, or no
-       schema has the key <key>
+  1    no OBI is published at the origin given
+  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
+       that is not found included), or no schema has the key <key>
   3    refused: the document declares a version outside the 0.2 line
   See 'ob help exit-codes'.
 "####,
@@ -1125,7 +1126,7 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Refused in the sample: three output contracts reference Problem
+  # Refused in the sample: three output schemas reference Problem
   ob schema remove tasks.obi.json Problem
   ob schema remove draft.obi.json Unused --dry-run -F json
 

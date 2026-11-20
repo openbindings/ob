@@ -6,6 +6,8 @@ use std::io::{self, Write};
 
 #[derive(Clone)]
 pub(crate) enum Json {
+    /// An exact value copied into a report, including its authored JSON tokens.
+    Exact(openbindings::JsonValue),
     Bool(bool),
     Number(usize),
     String(String),
@@ -26,6 +28,7 @@ impl Json {
 
     fn render(&self, text: &mut String, depth: usize) {
         match self {
+            Self::Exact(value) => text.push_str(value.text()),
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
             Self::String(value) => text.push_str(&quoted(value)),

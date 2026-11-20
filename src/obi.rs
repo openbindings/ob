@@ -18,6 +18,14 @@ pub(crate) struct Loaded {
     pub(crate) validation: DocumentValidation,
 }
 
+impl Loaded {
+    /// Judge bytes obtained directly from a document URL (R1).
+    pub(crate) fn from_bytes(argument: &str, bytes: Vec<u8>) -> Result<Self, Problem> {
+        let validation = validate_document(&bytes);
+        judge(argument, bytes.into(), validation)
+    }
+}
+
 /// Why a document was not judged, or a check of it was not made.
 pub(crate) struct Problem {
     pub(crate) status: Status,

@@ -1,0 +1,851 @@
+//! Schema command sessions and public CLI contracts. Socket tests are opt-in
+//! on hosts that permit a loopback listener.
+use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+use openbindings_json_schema_evaluator::DefaultEvaluator;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
+const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
+const DATE: &str = "https://schemas.example.com/common/date.json";
+const DATE_SCHEMA: &str = include_str!("fixtures/schema/date.json");
+
+fn ob(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+fn dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+fn output(r: Output, status: i32) -> (String, String) {
+    assert_eq!(r.status.code(), Some(status), "{r:?}");
+    (
+        String::from_utf8(r.stdout).unwrap(),
+        String::from_utf8(r.stderr).unwrap(),
+    )
+}
+fn run(args: &[&str], stdin: &str, status: i32) -> (String, String) {
+    output(ob(dir().path(), args, stdin), status)
+}
+fn parse(s: &str) -> Value {
+    serde_json::from_str(s).unwrap()
+}
+
+#[test]
+fn j3_show_schema_and_exact_tokens() {
+    let (out, err) = run(&["schema", "show", "-", "Problem"], TASKS, 0);
+    assert_eq!(out, include_str!("fixtures/schema/j3-show.txt"));
+    assert!(err.is_empty());
+    let raw = "{\r\n\t\"openbindings\":\"0.2.0\",\"operations\":{},\r\n\t\"schemas\":{\r\n\t\t\"N\": {\r\n\t\t\t\"enum\":[1.2300e+2,123456789012345678901234567890,\"\\u0061\"]\r\n\t\t}\r\n\t}\r\n}";
+    let (out, err) = run(&["schema", "show", "-", "N", "-F", "json"], raw, 0);
+    assert_eq!(
+        out,
+        "{\r\n\t\"enum\":[1.2300e+2,123456789012345678901234567890,\"\\u0061\"]\r\n}\n"
+    );
+    assert!(err.is_empty());
+}
+
+#[test]
+fn j15_rename_changes_only_the_key_and_three_reference_tokens() {
+    let dir = dir();
+    let path = dir.path().join("tasks.obi.json");
+    fs::write(&path, TASKS).unwrap();
+    let (out, err) = output(
+        ob(
+            dir.path(),
+            &["schema", "rename", "tasks.obi.json", "Problem", "Error"],
+            "",
+        ),
+        0,
+    );
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        (
+            "",
+            "renamed schema Problem to Error; updated 3 references\n"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        TASKS.replace("Problem", "Error")
+    );
+    assert!(
+        output(ob(dir.path(), &["validate", "tasks.obi.json"], ""), 0)
+            .0
+            .contains("conformant")
+    );
+}
+
+#[test]
+fn j18_lists_external_references_before_bundling_without_fetching() {
+    let dir = dir();
+    let original = TASKS.replace("\"done\": { \"type\": \"boolean\" }",&format!("\"done\": {{ \"type\": \"boolean\" }},\n        \"dueDate\": {{ \"$ref\": \"{DATE}\" }}"));
+    let path = dir.path().join("tasks.obi.json");
+    fs::write(&path, &original).unwrap();
+    let cli = |args: &[&str], code| output(ob(dir.path(), args, ""), code);
+    let (out, err) = cli(&["schema", "list", "tasks.obi.json"], 0);
+    assert_eq!(out, include_str!("fixtures/schema/j18-list.txt"));
+    assert!(err.is_empty());
+    let args = [
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "listTasks",
+        "--output",
+        r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#,
+    ];
+    let (before, hint) = cli(&args, 4);
+    assert_eq!(
+        before,
+        format!(
+            "listTasks\n  output 1   no-verdict (resource-unavailable): the answer rests on {DATE}, which the document does not contain\n"
+        )
+    );
+    assert_eq!(hint, "hint: ob schema bundle tasks.obi.json embeds it\n");
+}
+
+#[test]
+fn j31_profile_authoring_adds_no_schema_command_or_conformance_rule() {
+    let dir = dir();
+    let draft = ACME
+        .replace(
+            "\"id\": { \"type\": \"string\" }",
+            "\"id\": { \"type\": \"string\", \"pattern\": \"^t_\" }",
+        )
+        .replace("2.0.0", "2.1.0");
+    fs::write(dir.path().join("acme-tasks-next.obi.json"), draft).unwrap();
+    assert_eq!(
+        output(
+            ob(dir.path(), &["validate", "acme-tasks-next.obi.json"], ""),
+            0
+        )
+        .0,
+        "acme-tasks-next.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n"
+    );
+    let (out, err) = output(
+        ob(
+            dir.path(),
+            &["schema", "list", "acme-tasks-next.obi.json", "-F", "json"],
+            "",
+        ),
+        0,
+    );
+    assert_eq!(
+        parse(&out),
+        json!({"formatVersion":1,"schemas":[],"external":[]})
+    );
+    assert!(err.is_empty());
+}
+
+#[test]
+fn resource_scope_anchors_identifiers_and_same_document_pointers() {
+    let source = r##"{
+ "openbindings":"0.2.0","operations":{"op":{"input":{"allOf":[
+   {"$ref":"#task"},{"$ref":"#/schemas/A/properties/id"},{"$dynamicRef":"#%2Fschemas%2FA"},
+   {"$ref":"https://E.test/base/child#deep"},{"$ref":"https://e.test/base/child#deep"}
+ ]}}},
+ "schemas":{"A":{"$anchor":"task","properties":{"id":true}},
+ "Owned":{"$id":"https://E.test/base/root","$defs":{"inside":{"$id":"child","$dynamicAnchor":"deep"}},
+          "properties":{"x":{"$dynamicRef":"./child#deep"},"y":{"$ref":"../external/./x.json#last"}}}},
+ "x-ignored":{"$ref":"https://opaque.test/"}
+}"##;
+    let report = parse(&run(&["schema", "list", "-", "-F", "json"], source, 0).0);
+    let rows = report["schemas"].as_array().unwrap();
+    assert_eq!(rows[0]["key"], "A");
+    assert_eq!(rows[0]["references"].as_array().unwrap().len(), 3);
+    assert_eq!(rows[1]["id"], "https://E.test/base/root");
+    // §7.4 leaves URI equivalence beyond OBI-12 to JSON Schema. The
+    // SDK resolves the lowercase host alias to the identified child.
+    assert_eq!(rows[1]["references"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["external"][0]["uri"],
+        "https://E.test/external/x.json"
+    );
+    assert_eq!(report["external"].as_array().unwrap().len(), 1);
+    for row in &rows[0]["references"].as_array().unwrap()[..] {
+        let n = row["offset"].as_u64().unwrap() as usize;
+        assert_eq!(source.as_bytes()[n], b'"');
+        assert_eq!(
+            row["line"].as_u64().unwrap() as usize,
+            source[..n].lines().count()
+        );
+        assert_eq!(
+            row["column"].as_u64().unwrap() as usize,
+            source[..n].rsplit('\n').next().unwrap().chars().count() + 1
+        );
+    }
+    let (out, err) = run(&["schema", "remove", "-", "Owned"], source, 3);
+    assert!(out.is_empty());
+    assert!(err.contains("at /operations/op/input/allOf/3/$ref"));
+    assert!(!err.contains("at /schemas/Owned/properties/x"));
+}
+
+#[test]
+fn rename_preserves_json_escapes_percent_escapes_anchors_ids_and_opaque_data() {
+    let source = r##"{
+ "openbindings":"0.2.0","operations":{"op":{"input":{"allOf":[
+ {"$ref":"\u0023%2Fs%63hemas\/%4Fld%2fproperties%2fx"},
+ {"$dynamicRef":"#anchor"}, {"$ref":"https://EXAMPLE.test/s#n"},
+ {"const":{"$ref":"#/schemas/Old"}}, {"enum":[{"$ref":"#/schemas/Old"}]}]}}},
+ "schemas":{"\u004fld":{"$anchor":"anchor","properties":{"x":true,"self":{"$ref":"#/schemas/Old"}},
+ "$defs":{"sub":{"$id":"https://EXAMPLE.test/s","$anchor":"n","$ref":"#n"}}}},
+ "sources":{"api":{"kind":"example","data":{"$ref":"#/schemas/Old"}}},
+ "x-example":{"$ref":"#/schemas/Old"}
+}"##;
+    let (out, err) = run(&["schema", "rename", "-", "Old", "New"], source, 0);
+    assert_eq!(err, "renamed schema Old to New; updated 2 references\n");
+    let expected = source
+        .replace(r#""\u004fld":"#, r#""New":"#)
+        .replace("%4Fld%2f", "New%2f")
+        .replace(
+            r##""self":{"$ref":"#/schemas/Old"}"##,
+            r##""self":{"$ref":"#/schemas/New"}"##,
+        );
+    assert_eq!(out, expected);
+    run(&["validate", "-"], &out, 0);
+    let (report, _) = run(
+        &[
+            "schema",
+            "rename",
+            "-",
+            "Old",
+            "New",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        source,
+        0,
+    );
+    assert!(report.contains(r#""value": "\u0023%2Fs%63hemas\/New%2fproperties%2fx""#));
+    let r = parse(&report);
+    assert_eq!(
+        r["updated"][1]["pointer"],
+        "/schemas/Old/properties/self/$ref"
+    );
+    assert_eq!(
+        r["patch"][2],
+        json!({"op":"move","from":"/schemas/Old","path":"/schemas/New"})
+    );
+}
+
+#[test]
+fn a_draft_key_can_be_repaired_even_when_it_needs_pointer_escaping() {
+    let source = r##"{"schemas":{"a/b~c":{}, "x":{"$ref":"#%2Fschemas%2fa~1b~0c"}},"openbindings":"0.2.0","operations":{}}"##;
+    let (out, err) = run(&["schema", "rename", "-", "a/b~c", "Works"], source, 0);
+    assert_eq!(
+        out,
+        r##"{"schemas":{"Works":{}, "x":{"$ref":"#%2Fschemas%2fWorks"}},"openbindings":"0.2.0","operations":{}}"##
+    );
+    assert!(!err.contains("warning:"));
+}
+
+#[test]
+fn removing_a_self_referencing_schema_is_allowed_unless_an_outside_site_reaches_it() {
+    let source = r##"{"openbindings":"0.2.0","operations":{},"schemas":{"Tree":{"$id":"https://test/tree","properties":{"child":{"$ref":"#"}}},"Other":false}}"##;
+    let (out, err) = run(&["schema", "remove", "-", "Tree"], source, 0);
+    assert_eq!(parse(&out)["schemas"], json!({"Other":false}));
+    assert_eq!(err, "removed schema Tree\n");
+    let source = source.replace(
+        r#""Other":false"#,
+        r##""Other":{"$ref":"#/schemas/Tree/properties/child"}"##,
+    );
+    let (out, err) = run(&["schema", "remove", "-", "Tree"], &source, 3);
+    assert!(out.is_empty());
+    assert!(err.contains("at /schemas/Other/$ref"));
+    assert!(!err.contains("at /schemas/Tree/properties/child/$ref"));
+}
+
+#[test]
+fn dry_run_patch_matches_the_applied_patch_and_file_bytes_are_atomic() {
+    let dir = dir();
+    let path = dir.path().join("tasks.obi.json");
+    fs::write(&path, TASKS).unwrap();
+    let cli = |args: &[&str]| output(ob(dir.path(), args, ""), 0);
+    let mut args = vec![
+        "schema",
+        "rename",
+        "tasks.obi.json",
+        "Task",
+        "TaskItem",
+        "--dry-run",
+    ];
+    let (diff, err) = cli(&args);
+    assert!(diff.starts_with("--- tasks.obi.json\n+++ tasks.obi.json\n@@ "));
+    assert!(diff.contains("-    \"Task\": {\n+    \"TaskItem\": {\n"));
+    assert!(err.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), TASKS);
+    args.extend(["-F", "json"]);
+    let before = parse(&cli(&args).0);
+    args.remove(5);
+    let (out, err) = cli(&args);
+    let after = parse(&out);
+    assert_eq!(before["patch"], after["patch"]);
+    assert_eq!(before["applied"], false);
+    assert_eq!(after["applied"], true);
+    assert_eq!(after["renamed"], json!(["Task", "TaskItem"]));
+    assert_eq!(
+        err,
+        "renamed schema Task to TaskItem; updated 3 references\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        TASKS
+            .replace("#/schemas/Task", "#/schemas/TaskItem")
+            .replace("\"Task\": {", "\"TaskItem\": {")
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn no_change_stream_filter_reports_and_file_preservation() {
+    for args in [
+        vec!["schema", "rename", "-", "Task", "Task"],
+        vec!["schema", "bundle", "-"],
+    ] {
+        let (out, err) = run(&args, TASKS, 0);
+        assert_eq!(out, TASKS);
+        assert_eq!(err, "no change\n");
+        let mut dry = args.clone();
+        dry.extend(["--dry-run", "-F", "json"]);
+        let report = parse(&run(&dry, TASKS, 0).0);
+        assert_eq!(report["change"], "no-change");
+        assert_eq!(report["applied"], false);
+        assert_eq!(report["patch"], json!([]));
+    }
+}
+
+#[test]
+fn malformed_non_object_duplicates_surrogates_or_unsupported_versions_refuse_writing() {
+    for (s, code) in [
+        ("[]", 2),
+        ("xxx", 2),
+        ("\u{feff}{}", 2),
+        (r#"{"openbindings":"0.2.0","a":1,"\u0061":2}"#, 2),
+        (r#"{"openbindings":"0.2.0","x":"\uD800"}"#, 2),
+        (r#"{"openbindings":"0.3.1","a":1,"a":2}"#, 3),
+        (r#"{"openbindings":"0.2.0-rc.1"}"#, 3),
+    ] {
+        for (verb, rest) in [
+            ("list", vec![]),
+            ("rename", vec!["k", "v"]),
+            ("remove", vec!["k"]),
+            ("bundle", vec![]),
+        ] {
+            let args = [vec!["schema", verb, "-"], rest].concat();
+            let (out, err) = run(&args, s, code);
+            assert!(out.is_empty());
+            assert!(err.contains(if code == 2 {
+                "hint: ob validate -"
+            } else {
+                "ERR_UNSUPPORTED_VERSION"
+            }));
+        }
+    }
+}
+
+#[test]
+fn drafts_warn_once_and_report_unreadable_entries_or_collections() {
+    let bad =
+        r#"{"openbindings":"0.2.0","name":"é","operations":{},"schemas":{"bad":3,"ok":false}}"#;
+    let (out, err) = run(&["schema", "list", "-", "-F", "json"], bad, 0);
+    assert_eq!(
+        err,
+        "warning: <stdin> is non-conformant (OBI-02, OBI-10); ob validate - lists the findings\n"
+    );
+    let report = parse(&out);
+    let loc = &report["schemas"][0]["location"];
+    assert_eq!(report["schemas"][0]["unreadable"], true);
+    assert_eq!(loc["pointer"], "/schemas/bad");
+    assert_eq!(loc["offset"], bad.find('3').unwrap());
+    assert_eq!(
+        loc["column"],
+        bad[..bad.find('3').unwrap()].chars().count() + 1
+    );
+    assert_eq!(report["schemas"][1], json!({"key":"ok","references":[]}));
+    let (out, _) = run(&["schema", "show", "-", "bad"], bad, 0);
+    assert!(out.contains("unreadable: <stdin>:1:"));
+    let (out, _) = run(&["schema", "show", "-", "bad", "-F", "json"], bad, 0);
+    assert_eq!(out, "3\n");
+    let (out, _) = run(
+        &["schema", "list", "-", "-F", "json"],
+        r#"{"schemas":false}"#,
+        0,
+    );
+    assert_eq!(parse(&out)["schemas"]["location"]["pointer"], "/schemas");
+}
+
+#[test]
+fn name_errors_no_stdin_ambiguity_and_edit_urls() {
+    for args in [
+        vec!["schema", "show", "-", "Problm"],
+        vec!["schema", "remove", "-", "Problm"],
+        vec!["schema", "rename", "-", "Problm", "P"],
+    ] {
+        let (out, err) = run(&args, TASKS, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("hint: did you mean \"Problem\"?"));
+    }
+    for new in ["bad/key", "-bad", "Task"] {
+        let args = ["schema", "rename", "-", "Problem", "--", new];
+        let (out, err) = run(&args, TASKS, 3);
+        assert!(out.is_empty() && (err.contains("already exists") || err.contains("OBI-04")));
+    }
+    for mut args in [
+        vec!["schema", "rename", "-", "Task", "Another"],
+        vec!["schema", "remove", "-", "Task"],
+        vec!["schema", "bundle", "-"],
+    ] {
+        args.extend(["-F", "json"]);
+        assert!(run(&args, "", 2).0.is_empty());
+        args.truncate(args.len() - 2);
+        args[2] = "https://127.0.0.1/test";
+        assert!(run(&args, "", 2).1.contains("file path or -"));
+    }
+    assert!(
+        run(
+            &["schema", "bundle", "-", "https://not-referenced.test/s"],
+            TASKS,
+            2
+        )
+        .1
+        .contains("not an external schema")
+    );
+}
+
+#[test]
+fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
+    let draft = r##"{"operations":{},"schemas":{"Old":true,"Other":{"$id":"https://test.example/other","$ref":"#/schemas/Old"}}}"##;
+    let (out, err) = run(&["schema", "rename", "-", "Old", "New"], draft, 0);
+    assert_eq!(out, draft.replace("\"Old\":true", "\"New\":true"));
+    assert_eq!(err, "renamed schema Old to New; updated 0 references\n");
+    let (out, _) = run(
+        &["schema", "remove", "-", "Old", "--dry-run", "-F", "json"],
+        draft,
+        0,
+    );
+    assert_eq!(parse(&out)["removed"], json!(["Old"]));
+    assert_eq!(
+        parse(&out)["patch"],
+        json!([{"op":"remove","path":"/schemas/Old"}])
+    );
+}
+
+#[test]
+fn unsupported_transport_and_userinfo_are_rejected_before_acquisition() {
+    for uri in [
+        "file:///abs/schema",
+        "urn:id:example",
+        "https://user:private-value@localhost/x",
+    ] {
+        let s = json!({"openbindings":"0.2.0","operations":{},"schemas":{"x":{"$ref":uri}}})
+            .to_string();
+        let (out, err) = run(&["schema", "bundle", "-"], &s, 2);
+        assert!(out.is_empty() && !err.contains("private-value"));
+        assert!(err.contains("without credentials"));
+    }
+}
+
+#[test]
+fn each_schema_command_has_its_own_help_and_the_group_runs_without_input() {
+    for name in ["list", "show", "rename", "remove", "bundle"] {
+        let long = run(&["schema", name, "--help"], "", 0).0;
+        assert_eq!(run(&["help", "schema", name], "", 0).0, long);
+        assert!(long.contains(&format!("Usage: ob schema {name}")));
+        assert!(!long.contains("COMMAND SURFACE ONLY"));
+        assert!(long.contains("Exit status:"));
+        assert!(run(&["schema", name, "-h"], "", 0).0.len() < long.len());
+    }
+    assert_eq!(
+        run(&["schema"], "", 0).0,
+        run(&["schema", "--help"], "", 0).0
+    );
+}
+
+/// The four versioned report schemas are checked by the same 2020-12 evaluator
+/// that an OpenBindings application can use, with no remote resource loading.
+#[test]
+fn structured_reports_satisfy_their_published_schema() {
+    const BASE: &str = "https://reports.test/v1/";
+    let schemas = [
+        (
+            "schema-common.json",
+            include_str!("../schemas/reports/v1/schema-common.json"),
+        ),
+        (
+            "schema-list.json",
+            include_str!("../schemas/reports/v1/schema-list.json"),
+        ),
+        (
+            "schema-rename.json",
+            include_str!("../schemas/reports/v1/schema-rename.json"),
+        ),
+        (
+            "schema-remove.json",
+            include_str!("../schemas/reports/v1/schema-remove.json"),
+        ),
+        (
+            "schema-bundle.json",
+            include_str!("../schemas/reports/v1/schema-bundle.json"),
+        ),
+    ];
+    let set = ExternalSchemas::new(schemas.map(|(file, src)| ExternalSchema {
+        uri: format!("{BASE}{file}"),
+        document: JsonValue::parse(src).unwrap(),
+    }))
+    .unwrap();
+    for (verb, tail, input) in [
+        ("list", vec![], TASKS),
+        ("list", vec![], r#"{"schemas":[]}"#),
+        ("list", vec![], r#"{"schemas":{"broken":3}}"#),
+        ("rename", vec!["Task", "Item", "--dry-run"], TASKS),
+        (
+            "remove",
+            vec!["unused", "--dry-run"],
+            r#"{"schemas":{"unused":true}}"#,
+        ),
+        ("bundle", vec!["--dry-run"], TASKS),
+    ] {
+        let args = [vec!["schema", verb, "-"], tail, vec!["-F", "json"]].concat();
+        let report = JsonValue::parse(run(&args, input, 0).0).unwrap();
+        let validator = set
+            .prepare(
+                &format!("{BASE}schema-{verb}.json"),
+                &DefaultEvaluator::new(),
+            )
+            .unwrap();
+        assert!(
+            matches!(validator.evaluate(&report), ValueOutcome::Satisfies),
+            "{verb}: {}",
+            report.text()
+        );
+        assert!(matches!(
+            validator.evaluate(&JsonValue::parse("{}").unwrap()),
+            ValueOutcome::Fails { .. }
+        ));
+    }
+}
+
+#[test]
+fn explicit_reference_to_a_packaged_schema_is_external_until_embedded() {
+    let uri = "https://json-schema.org/draft/2020-12/meta/validation";
+    let source = json!({"openbindings":"0.2.0","operations":{"op":{"input":{"$ref":format!("{uri}#/$defs/nonNegativeInteger")}}}});
+    let (out, _) = run(
+        &["schema", "list", "-", "-F", "json"],
+        &source.to_string(),
+        0,
+    );
+    assert_eq!(parse(&out)["external"][0]["uri"], uri);
+}
+
+#[cfg(unix)]
+#[test]
+fn edits_preserve_file_mode_and_replace_the_target_of_a_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = dir();
+    let path = dir.path().join("actual");
+    fs::write(&path, TASKS).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("actual", dir.path().join("link")).unwrap();
+    output(
+        ob(
+            dir.path(),
+            &["schema", "rename", "link", "Problem", "Error"],
+            "",
+        ),
+        0,
+    );
+    assert!(dir.path().join("link").is_symlink());
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        TASKS.replace("Problem", "Error")
+    );
+}
+
+mod http {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        sync::mpsc::{Receiver, channel},
+        thread::{self, JoinHandle},
+    };
+
+    struct Server {
+        url: String,
+        requests: Receiver<String>,
+        handle: JoinHandle<()>,
+    }
+    impl Server {
+        fn new(
+            f: impl Fn(&str, &str) -> (u16, String, String) + Send + 'static,
+            count: usize,
+        ) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let base = url.clone();
+            let (tx, requests) = channel();
+            let handle = thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                for _ in 0..count {
+                    let (mut sock, _) = loop {
+                        match listener.accept() {
+                            Ok(conn) => break conn,
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::WouldBlock
+                                    && std::time::Instant::now() < deadline =>
+                            {
+                                thread::sleep(std::time::Duration::from_millis(10))
+                            }
+                            Err(e) => panic!("missing HTTP request: {e}"),
+                        }
+                    };
+                    sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let mut r = BufReader::new(&sock);
+                    let mut request = String::new();
+                    r.read_line(&mut request).unwrap();
+                    let path = request.split_whitespace().nth(1).unwrap().to_string();
+                    loop {
+                        let mut header = String::new();
+                        if r.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                            break;
+                        }
+                        assert!(!header.to_ascii_lowercase().starts_with("authorization:"));
+                    }
+                    tx.send(path.clone()).unwrap();
+                    let (status, extra, body) = f(&base, &path);
+                    write!(sock,"HTTP/1.1 {status} response\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}",body.len()).unwrap();
+                }
+            });
+            Self {
+                url,
+                requests,
+                handle,
+            }
+        }
+        fn finish(self, expected: &[&str]) {
+            self.handle.join().unwrap();
+            assert_eq!(self.requests.into_iter().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn j18_bundle_over_http_dry_run_apply_then_rename_and_validate() {
+        let server = Server::new(
+            |base, path| {
+                assert_eq!(path, "/common/date.json");
+                (
+                    200,
+                    String::new(),
+                    DATE_SCHEMA.replace(DATE, &format!("{base}/common/date.json")),
+                )
+            },
+            2,
+        );
+        let uri = format!("{}/common/date.json", server.url);
+        let dir = dir();
+        let original=TASKS.replace("\"done\": { \"type\": \"boolean\" }",&format!("\"done\": {{ \"type\": \"boolean\" }},\n        \"dueDate\": {{ \"$ref\": \"{uri}\" }}"));
+        let path = dir.path().join("tasks.obi.json");
+        fs::write(&path, &original).unwrap();
+        let cli = |args: &[&str]| output(ob(dir.path(), args, ""), 0);
+        let (patch, err) = cli(&[
+            "schema",
+            "bundle",
+            "tasks.obi.json",
+            "--dry-run",
+            "-F",
+            "json",
+        ]);
+        assert!(err.is_empty());
+        assert_eq!(parse(&patch)["added"], json!(["date"]));
+        assert_eq!(parse(&patch)["patch"][0]["value"]["$id"], uri);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(
+            cli(&["schema", "bundle", "tasks.obi.json"]),
+            ("".into(), format!("embedded {uri} as schemas/date\n"))
+        );
+        assert_eq!(
+            cli(&["schema", "show", "tasks.obi.json", "date", "-F", "json"]).0,
+            DATE_SCHEMA.replace(DATE, &uri)
+        );
+        assert_eq!(
+            cli(&["schema", "rename", "tasks.obi.json", "date", "DateOnly"]).1,
+            "renamed schema date to DateOnly; updated 0 references\n"
+        );
+        assert!(
+            parse(&fs::read_to_string(path).unwrap())["schemas"]["Task"]["properties"]["dueDate"]["$ref"]
+                == uri
+        );
+        let args = [
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "listTasks",
+            "--output",
+            r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#,
+        ];
+        assert_eq!(
+            cli(&args),
+            ("listTasks\n  output 1   satisfies\n".into(), String::new())
+        );
+        server.finish(&["/common/date.json", "/common/date.json"]);
+    }
+
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn direct_document_urls_redirect_and_origins_use_well_known() {
+        let server = Server::new(
+            |_, path| match path {
+                "/go" => (302, "Location: /obi\r\n".into(), String::new()),
+                "/obi" => (200, String::new(), TASKS.into()),
+                "/.well-known/openbindings" => (404, String::new(), String::new()),
+                "/absent" => (404, String::new(), String::new()),
+                _ => panic!("unexpected path"),
+            },
+            4,
+        );
+        assert_eq!(
+            run(
+                &["schema", "show", &format!("{}/go", server.url), "Problem"],
+                "",
+                0
+            )
+            .0,
+            include_str!("fixtures/schema/j3-show.txt")
+        );
+        assert!(
+            run(&["schema", "list", &server.url], "", 1)
+                .1
+                .contains("no OBI is published")
+        );
+        assert!(
+            run(
+                &["schema", "list", &format!("{}/absent", server.url)],
+                "",
+                2
+            )
+            .1
+            .contains("404")
+        );
+        server.finish(&["/go", "/obi", "/.well-known/openbindings", "/absent"]);
+    }
+
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn transitive_auth_refusal_and_mismatched_id_leave_file_untouched() {
+        let server = Server::new(
+            |_, path| match path {
+                "/a" => (200, String::new(), r#"{"$ref":"../private"}"#.into()),
+                "/private" => (403, String::new(), "SECRET should not be printed".into()),
+                "/wrong" => (
+                    200,
+                    String::new(),
+                    r#"{"$id":"https://other.test/SECRET"}"#.into(),
+                ),
+                _ => panic!("unexpected path"),
+            },
+            3,
+        );
+        let dir = dir();
+        let path = dir.path().join("obi");
+        for (remote, code) in [("a", 2), ("wrong", 3)] {
+            let src=json!({"openbindings":"0.2.0","operations":{"read":{"input":{"$ref":format!("{}/{remote}",server.url)}}}}).to_string();
+            fs::write(&path, &src).unwrap();
+            let (out, err) = output(ob(dir.path(), &["schema", "bundle", "obi"], ""), code);
+            assert!(out.is_empty() && !err.contains("SECRET"));
+            if code == 2 {
+                assert!(err.contains("403") && err.contains("hint:"));
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), src);
+        }
+        server.finish(&["/a", "/private", "/wrong"]);
+    }
+}
+
+#[test]
+fn list_keeps_authored_string_tokens_in_keys_and_identifiers() {
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"\u0041":{"$id":"https:\/\/test\/\u0061"},"\u0042":1}}"#;
+    let (report, _) = run(&["schema", "list", "-", "-F", "json"], doc, 0);
+    for token in [
+        r#""key": "\u0041""#,
+        r#""id": "https:\/\/test\/\u0061""#,
+        r#""key": "\u0042""#,
+    ] {
+        assert!(report.contains(token), "{token}");
+    }
+}
+
+#[test]
+fn a_missing_fragment_still_addresses_its_resource() {
+    let src = r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://json-schema.org/draft/2020-12/schema#absent"}}},"schemas":{
+        "Container":{"$id":"https://test/base","$defs":{"child":{"$id":"nested"}}},
+        "Caller":{"$id":"https://test/layer/caller","$ref":"../nested#bad"}}}"##;
+    let report = parse(&run(&["schema", "list", "-", "-F", "json"], src, 0).0);
+    assert_eq!(
+        report["external"][0]["uri"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    // The fragment identifies no schema inside Container. Removing Container
+    // would nevertheless externalize the resource addressed by Caller.
+    assert_eq!(report["schemas"][0]["references"], json!([]));
+    let (out, err) = run(&["schema", "remove", "-", "Container"], src, 3);
+    assert!(out.is_empty() && err.contains("at /schemas/Caller/$ref"));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_bundle_returns_the_shells_cancelled_status_and_no_document() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+        .args(["schema", "bundle", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(br#"{"openbindings":"0.2.0","operations":{"pending":"#)
+        .unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    drop(stdin);
+    let r = child.wait_with_output().unwrap();
+    assert_eq!(
+        r.status
+            .code()
+            .or_else(|| r.status.signal().map(|s| 128 + s)),
+        Some(130)
+    );
+    assert!(r.stdout.is_empty());
+}

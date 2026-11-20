@@ -352,6 +352,17 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
     best.map(|(_, shown)| shown)
 }
 
+/// Closest schema/part key within the same threshold as operation lookup.
+pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let len = name.chars().count();
+    let threshold = len / 3;
+    keys.filter(|key| key.chars().count().abs_diff(len) <= threshold)
+        .map(|key| (distance(name, key), key))
+        .filter(|(d, _)| *d <= threshold)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, key)| key)
+}
+
 /// Levenshtein distance in characters.
 fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
