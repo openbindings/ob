@@ -108,11 +108,18 @@ impl<'a> Comparison<'a> {
                     return conflict(key, &format!("schemas/{name}"), offered).map(Some);
                 }
                 Some(Err(p)) => {
+                    let message = if *p == UNKNOWN {
+                        format!(
+                            "The operation needs schemas/{name}, and the comparison could not decide whether the document's schemas/{name} equals the source's."
+                        )
+                    } else {
+                        p.1.to_owned()
+                    };
                     return exact(&json!({
                         "item": format!("operations/{key}"),
                         "status": "implementation-unsupported",
                         "reasonCode": p.0,
-                        "message": p.1
+                        "message": message
                     }))
                     .map(Some);
                 }

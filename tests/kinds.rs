@@ -461,6 +461,11 @@ async fn alias_reuse_and_named_schema_conflict_use_the_sdk_comparison_profile() 
         .unwrap();
     assert_eq!(conflict["status"], "conflict");
     assert_eq!(conflict["existing"], "schemas/Task");
+    // The message names the entry that differs, not the item left out.
+    assert_eq!(
+        conflict["message"],
+        "The operation needs schemas/Task, and the document's schemas/Task differs from the source's."
+    );
     assert_eq!(conflict["offered"]["type"], "object");
     assert!(
         r["additions"]["bindings"]
@@ -473,6 +478,48 @@ async fn alias_reuse_and_named_schema_conflict_use_the_sdk_comparison_profile() 
         "current"
     );
     assert_eq!(row(&r, "schema", "Task")["status"], "stale");
+}
+
+#[tokio::test]
+async fn added_operations_carry_the_summary_and_description_and_conflicts_name_their_schemas() {
+    let mut v = original();
+    let paths = &mut v["sources"]["httpApi"]["data"]["artifact"]["paths"];
+    paths["/tasks"]["get"]["summary"] = json!("List tasks");
+    paths["/tasks"]["get"]["description"] = json!("Every task, newest first.");
+    paths["/tasks"]["post"]["summary"] = json!("Create a task");
+    paths["/tasks"]["post"]["description"] = json!("Create a task");
+    paths["/tasks/{id}"]["delete"]["description"] = json!("Delete a task for good.");
+    let (r, _) = pull(&v, "httpApi").await;
+    let operations = &r["additions"]["operations"];
+    assert_eq!(
+        operations["listTasks"]["description"],
+        "List tasks\n\nEvery task, newest first."
+    );
+    assert_eq!(operations["createTask"]["description"], "Create a task");
+    assert_eq!(
+        operations["deleteTask"]["description"],
+        "Delete a task for good."
+    );
+    assert!(operations["completeTask"].get("description").is_none());
+    // An operation of the document under the same name, with other schemas.
+    let (_, mut pulled) = pull(&original(), "httpApi").await;
+    pulled["operations"]["listTasks"]["output"] = json!({"type":"string"});
+    pulled["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listTasks.httpApi");
+    let (r, _) = pull(&pulled, "httpApi").await;
+    let conflict = r["report"]["omitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["item"] == "operations/listTasks")
+        .unwrap();
+    assert_eq!(conflict["existing"], "operations/listTasks");
+    assert_eq!(
+        conflict["message"],
+        "The source offers different input or output schemas under an existing name."
+    );
 }
 
 #[tokio::test]
