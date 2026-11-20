@@ -1374,3 +1374,23 @@ fn validate_diagnostics_escape_terminal_controls_and_keep_json_identity() {
     assert_eq!(entry["document"], name);
     assert_eq!(entry["findings"][0]["location"]["pointer"], "/~1\u{0085}~0");
 }
+
+#[test]
+fn description_only_examples_are_present_without_values() {
+    let dir = Dir::new();
+    dir.write("described", r#"{"openbindings":"0.2.0","operations":{"op":{"examples":{"one":{"description":"An example"}}}}}"#);
+    for extra in [&[][..], &["--operation", "op"][..]] {
+        let args = ["validate", "described", "--examples"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect::<Vec<_>>();
+        let run = dir.run(&args);
+        assert_eq!(run.code, 0);
+        assert!(run.stdout.ends_with("no example values\n"));
+        let args = args.into_iter().chain(["-F", "json"]).collect::<Vec<_>>();
+        assert_eq!(
+            dir.run(&args).json()["documents"][0]["results"],
+            serde_json::json!([])
+        );
+    }
+}

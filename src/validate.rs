@@ -493,9 +493,11 @@ fn check_examples(
         },
     };
     let mut checked: Vec<(String, Checked)> = Vec::new();
+    let mut has_examples = false;
     for operation in &operations {
         let (mut inputs, mut outputs) = (None, None);
         for example in operation.examples().unwrap_or_default() {
+            has_examples = true;
             let given = [
                 ("input", example.input(), &mut inputs),
                 ("output", example.output(), &mut outputs),
@@ -533,6 +535,11 @@ fn check_examples(
     } else {
         String::new()
     };
+    let empty = if has_examples {
+        "no example values"
+    } else {
+        "no examples"
+    };
     let width = width(checked.iter().map(|(_, c)| c));
     for key in operations.iter().map(Operation::key) {
         let group: Vec<_> = checked
@@ -545,12 +552,12 @@ fn check_examples(
         }
         output.line(&format!("{prefix}{}", text::visible(key)))?;
         if group.is_empty() {
-            output.line("  no examples")?;
+            output.line(&format!("  {empty}"))?;
         }
         print(output, group.iter().copied(), width)?;
     }
     if checked.is_empty() && name.is_none() {
-        output.line(&format!("{}: no examples", obi::name(argument)))?;
+        output.line(&format!("{}: {empty}", obi::name(argument)))?;
     }
     bundle_hint(output, checked.iter().map(|(_, c)| c), argument)?;
     output.entries.push(Json::Object(vec![
