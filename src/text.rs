@@ -158,12 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn control_characters_are_escaped() {
-        assert_eq!(visible("/bindings/a\nb"), "/bindings/a\\u000ab");
-        assert_eq!(visible("/plain/é"), "/plain/é");
-    }
-
-    #[test]
     fn an_excerpt_keeps_tokens_and_string_spaces_on_one_short_line() {
         assert_eq!(
             excerpt("{\n  \"a b\": [1.0, \"\\\" \"]\n}", 40),
@@ -171,5 +165,11 @@ mod tests {
         );
         assert_eq!(excerpt("\"a\u{202e}b\"", 40), "\"a\\u202eb\"");
         assert_eq!(excerpt("\"éééééé\"", 5), "\"ééé…");
+    }
+
+    #[test]
+    fn control_characters_are_escaped() {
+        assert_eq!(visible("/bindings/a\nb"), "/bindings/a\\u000ab");
+        assert_eq!(visible("/plain/é"), "/plain/é");
     }
 }
