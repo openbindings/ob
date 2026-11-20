@@ -49,15 +49,7 @@ const REMOVED: &[(&str, &str)] = &[
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
-        "operation add",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
         "operation set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "operation example",
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
@@ -168,7 +160,7 @@ fn run() -> io::Result<u8> {
         return Ok(0);
     }
     let is_validate = words.first().is_some_and(|word| word == "validate");
-    let matches = match command.try_get_matches_from_mut(validate_value_arguments(args)) {
+    let matches = match command.try_get_matches_from_mut(json_value_arguments(args)) {
         Ok(matches) => matches,
         Err(error) => {
             let code = if matches!(
@@ -297,8 +289,16 @@ fn validate_parser_error(error: &clap::Error) -> io::Result<()> {
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
 /// JSON token to its value option without making unrelated flags valid as operands.
-fn validate_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    if args.get(1).is_none_or(|arg| arg != "validate") {
+fn json_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let operation_add = args
+        .get(1..3)
+        .is_some_and(|path| path == ["operation", "add"]);
+    let uses_value_options = operation_add
+        || args.get(1).is_some_and(|arg| arg == "validate")
+        || args
+            .get(1..4)
+            .is_some_and(|path| path == ["operation", "example", "add"]);
+    if !uses_value_options {
         return args;
     }
     let mut words = args.into_iter().peekable();
@@ -309,7 +309,9 @@ fn validate_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsSt
             normalized.extend(words);
             break;
         }
-        if matches!(word.to_str(), Some("--input" | "--output"))
+        let takes_json = matches!(word.to_str(), Some("--input" | "--output"))
+            || (operation_add && word == "--examples");
+        if takes_json
             && let Some(value) = words.next_if(|word| word.to_str().is_some_and(is_negative_json))
         {
             word.push("=");

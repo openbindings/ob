@@ -497,6 +497,107 @@
     ]
   },
   {
+    "source_path": "ob operation add",
+    "args": [
+      "operation",
+      "add",
+      "tasks.obi.json",
+      "createTask"
+    ]
+  },
+  {
+    "source_path": "ob operation add",
+    "args": [
+      "operation",
+      "add",
+      "tasks.obi.json",
+      "archiveTask",
+      "--alias",
+      "acme.tasks.archive",
+      "--input",
+      "@task-id.json",
+      "--output",
+      "#/schemas/Task",
+      "--dry-run"
+    ]
+  },
+  {
+    "source_path": "ob operation add",
+    "args": [
+      "operation",
+      "add",
+      "tasks.obi.json",
+      "ping",
+      "--output",
+      "true",
+      "--examples",
+      "{\"ok\":{\"output\":\"pong\"}}",
+      "-F",
+      "json"
+    ]
+  },
+  {
+    "source_path": "ob operation add",
+    "args": [
+      "binding",
+      "add",
+      "tasks.obi.json",
+      "ping.mcp",
+      "--operation",
+      "ping",
+      "--source",
+      "mcpServer",
+      "--data",
+      "{\"tool\":\"ping\"}"
+    ]
+  },
+  {
+    "source_path": "ob operation example add",
+    "args": [
+      "operation",
+      "example",
+      "add",
+      "tasks.obi.json",
+      "receipts",
+      "--operation",
+      "createTask",
+      "--input",
+      "{\"title\":\"File receipts\"}",
+      "--output",
+      "@created-task.json"
+    ]
+  },
+  {
+    "source_path": "ob operation example add",
+    "args": [
+      "operation",
+      "example",
+      "add",
+      "tasks.obi.json",
+      "first",
+      "--operation",
+      "listTasks",
+      "--output",
+      "[]",
+      "--dry-run",
+      "-F",
+      "json"
+    ]
+  },
+  {
+    "source_path": "ob operation example add",
+    "args": [
+      "operation",
+      "show",
+      "tasks.obi.json",
+      "createTask",
+      "--example",
+      "receipts",
+      "-F",
+      "json"
+    ]
+  },
+  {
     "source_path": "ob operation rename",
     "args": [
       "operation",
