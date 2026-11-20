@@ -81,6 +81,7 @@ impl<T: Transport> OpenApi<T> {
         complete(&outcome, DOCUMENT_TOO_LARGE).map_err(Operational)?;
         match outcome.status() {
             Some(200..=299) => Ok(outcome.raw().ok_or(Operational(HTTP))?.to_vec()),
+            Some(300..=399) => Err(Operational(REDIRECTED)),
             Some(401) if secret.is_none() => {
                 let challenge = exact(&json!({"message":"Reading the OpenAPI document requires a bearer token.",
                     "schema":{"type":"object","required":["documentToken"],"properties":{
@@ -102,16 +103,8 @@ fn admit(bytes: &[u8], base: Option<&str>) -> Result<Document> {
     if bytes.len() > MAX_BYTES {
         return Err(DOCUMENT_TOO_LARGE);
     }
-    let doc = Document::parse(bytes, base, engine_limits()).map_err(|e| {
-        use dynamic_openapi_client::diagnostics::{DiagnosticReason::Limit, LimitKind};
-        match e.reason() {
-            Some(Limit {
-                kind: LimitKind::DocumentBytes | LimitKind::NormalizedBytes,
-                ..
-            }) => DOCUMENT_TOO_LARGE,
-            _ => ARTIFACT,
-        }
-    })?;
+    let doc = Document::parse(bytes, base, engine_limits())
+        .map_err(|e| limit(&e, DOCUMENT_TOO_LARGE, DOCUMENT_TOO_DEEP, ARTIFACT))?;
     if doc.edition().ok() != Some(Edition::OpenApi31) {
         return Err(ARTIFACT);
     }

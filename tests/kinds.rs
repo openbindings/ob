@@ -858,4 +858,53 @@ mod e2e {
             ["ERROR example.openapi.too-large \"The response body exceeds the 4 MiB limit.\""]
         );
     }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn diagnostics_name_their_cause() {
+        use openbindings_kind_description::{
+            CheckFailure, CheckSourceRequest, KindError, SourceCheckerExt,
+        };
+        let api = Api::start();
+        let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        for (binding, expected) in [
+            (
+                "malformed.api",
+                "ERROR example.openapi.malformed \"The response body is not well-formed for its content type.\"",
+            ),
+            (
+                "deep.api",
+                "ERROR example.openapi.too-deep \"The response body nests values more than 64 levels deep.\"",
+            ),
+            (
+                "undeclared.api",
+                "ERROR example.openapi.status \"The API returned HTTP status 500, which the operation does not declare.\"",
+            ),
+            (
+                "redirected.api",
+                "ERROR example.openapi.redirected \"The API redirected the call (HTTP 307), and this kind does not follow redirects.\"",
+            ),
+        ] {
+            assert_eq!(invoke(&after, binding, None, None).await, [expected]);
+        }
+        let registry = kinds::registry();
+        let data = json!({"origin": format!("{}/moved-spec.json", api.base())});
+        let KindError::Provider(CheckFailure::Operational(e)) = registry
+            .get(KIND)
+            .unwrap()
+            .descriptor()
+            .check_source(
+                CheckSourceRequest::new(KIND, Some(value(&data)), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+        else {
+            panic!("expected an operational failure")
+        };
+        assert_eq!(
+            e.to_string(),
+            "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to."
+        );
+    }
 }

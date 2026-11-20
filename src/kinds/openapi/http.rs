@@ -54,6 +54,28 @@ pub(super) fn complete(outcome: &Outcome, too_large: Problem) -> Result<()> {
     Ok(())
 }
 
+/// The problem an engine parse refusal stands for: a byte or depth limit,
+/// or else `other`.
+pub(super) fn limit(
+    e: &dynamic_openapi_client::Diagnostic,
+    too_large: Problem,
+    too_deep: Problem,
+    other: Problem,
+) -> Problem {
+    use dynamic_openapi_client::diagnostics::{DiagnosticReason::Limit, LimitKind};
+    match e.reason() {
+        Some(Limit {
+            kind: LimitKind::Depth,
+            ..
+        }) => too_deep,
+        Some(Limit {
+            kind: LimitKind::DocumentBytes | LimitKind::NormalizedBytes | LimitKind::BodyBytes,
+            ..
+        }) => too_large,
+        _ => other,
+    }
+}
+
 const URL: Problem = Problem(
     "example.openapi.url",
     "The source URL must be an HTTP(S) URL without user information or fragment, representable exactly by the transport.",

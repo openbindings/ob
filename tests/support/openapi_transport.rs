@@ -785,3 +785,54 @@ async fn size_limit_hits_have_their_own_code() {
         Some("The response body exceeds the 4 MiB limit.")
     );
 }
+
+#[tokio::test]
+async fn input_failures_name_the_parameter_or_body_from_the_document() {
+    let api = api();
+    let mut s = spec();
+    s["paths"]["/echo/{id}"] = json!({"post":{"operationId":"echo","parameters":[
+        {"name":"id","in":"path","required":true,"schema":{"type":"string"}},
+        {"name":"q","in":"query","schema":{"type":"string"}}],
+        "requestBody":{"required":true,"content":{"application/json":{}}},
+        "responses":{"204":{"description":"done"}}}});
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    let message = |e: InvocationError| {
+        assert_eq!(e.code(), "example.openapi.input");
+        e.data().unwrap().view().as_str().unwrap().to_owned()
+    };
+    for (binding, input, expected) in [
+        (
+            "createTask.api",
+            None,
+            "The input lacks the required request body.",
+        ),
+        (
+            "completeTask.api",
+            None,
+            "The input lacks the required parameter id.",
+        ),
+        (
+            "echo.api",
+            Some(r#"{"body":{}}"#),
+            "The input lacks the required parameter id.",
+        ),
+        (
+            "echo.api",
+            Some(r#"{"id":"1"}"#),
+            "The input lacks the required request body.",
+        ),
+        (
+            "echo.api",
+            Some(r#"{"id":"1","body":{},"bogus":1}"#),
+            "The operation has no parameter or body named bogus.",
+        ),
+    ] {
+        let req = BindingRequest::new(doc.clone(), binding);
+        let inputs: Vec<&str> = input.into_iter().collect();
+        assert_eq!(
+            message(invoke(&api, req, &inputs).await.unwrap_err()),
+            expected
+        );
+    }
+    assert_eq!(api.0.calls(), 0);
+}

@@ -1,6 +1,6 @@
 use super::{
     context::{self, Security},
-    http::{Attempt, Transport, complete},
+    http::{Attempt, Transport, complete, limit},
     projection::{self, InputShape},
     source::LoadError,
     *,
@@ -129,7 +129,7 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
             if input.is_some() && io.next().await.is_some() {
                 return Err(INPUT.invocation());
             }
-            let prepared = prepare(request, &d, input.as_ref()).map_err(Problem::invocation)?;
+            let prepared = prepare(request, &d, input.as_ref())?;
             // The prepared target is where the request goes, whatever form the
             // server took. Check it against the permitted origin before sending.
             if let Some(allowed) = destination
@@ -151,7 +151,7 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
                 .send(&prepared, attempt.0.clone())
                 .await
                 .map_err(Problem::invocation)?;
-            if let Some(value) = decode(&prepared, &outcome).map_err(Problem::invocation)? {
+            if let Some(value) = decode(&prepared, &outcome)? {
                 io.send(value).await?;
             }
             Ok(())
@@ -163,20 +163,33 @@ fn prepare(
     mut req: RequestBuilder,
     d: &Description,
     json: Option<&JsonValue>,
-) -> Result<PreparedRequest> {
+) -> Invoke<PreparedRequest> {
     let v = json
         .map(|v| Value::parse(v.bytes(), engine_limits()).map_err(|_| INPUT))
-        .transpose()?;
-    let media = projection::request_media(d)?;
+        .transpose()
+        .map_err(Problem::invocation)?;
+    let media = projection::request_media(d).map_err(Problem::invocation)?;
+    let missing_body = || INPUT.detailed("The input lacks the required request body.");
+    let missing =
+        |name: &str| INPUT.detailed(&format!("The input lacks the required parameter {name}."));
+    let body_required = d.request_body.as_ref().is_some_and(|b| b.required);
     let mut body = None;
     match (projection::shape(d), v.as_ref()) {
+        (InputShape::Body, None) if body_required => return Err(missing_body()),
         (InputShape::Body, value) => body = value.cloned(),
         (InputShape::Path, Some(v)) => {
             let p = &d.parameters[0];
             req = req.parameter_exact(p.location(), p.name(), v);
         }
-        (InputShape::Fields, Some(v)) => {
-            for (name, value) in v.members().ok_or(INPUT)? {
+        (InputShape::Path, None) => return Err(missing(d.parameters[0].name())),
+        (InputShape::Fields, v) => {
+            let members = match v {
+                Some(v) => Some(v.members().ok_or(INPUT.invocation())?),
+                None => None,
+            };
+            let mut given = Vec::new();
+            for (name, value) in members.into_iter().flatten() {
+                given.push(name);
                 if name == "body" && media.is_some() {
                     body = Some(value);
                     continue;
@@ -185,39 +198,70 @@ fn prepare(
                     .parameters
                     .iter()
                     .find(|p| p.name() == name)
-                    .ok_or(INPUT)?;
+                    .ok_or_else(|| {
+                        INPUT.detailed(&format!(
+                            "The operation has no parameter or body named {name}."
+                        ))
+                    })?;
                 req = req.parameter_exact(p.location(), name, &value);
             }
+            if let Some(p) = d
+                .parameters
+                .iter()
+                .find(|p| p.required() && !given.contains(&p.name()))
+            {
+                return Err(missing(p.name()));
+            }
+            if body_required && body.is_none() {
+                return Err(missing_body());
+            }
         }
-        (_, None) => (),
     }
     if let Some(accept) = projection::accept(d) {
         req = req.header(dynamic_openapi_client::Header::new("Accept", accept));
     }
     if let Some(body) = body {
-        let media = &media.ok_or(INPUT)?.media_type;
+        let media = &media.ok_or(INPUT.invocation())?.media_type;
         req = req.media(media);
         req = if projection::text_media(media) {
-            req.raw_body(body.as_str().ok_or(INPUT)?.as_bytes())
+            req.raw_body(body.as_str().ok_or(INPUT.invocation())?.as_bytes())
         } else {
             req.json_exact(&body)
         };
     }
-    req.prepare().map_err(|_| INPUT)
+    req.prepare().map_err(|_| INPUT.invocation())
 }
 
+const STATUS: Problem = Problem(
+    "example.openapi.status",
+    "The API returned an undeclared HTTP status.",
+);
 const MEDIA: Problem = Problem(
     "example.openapi.media",
     "The response content type is not a declared media type this implementation can decode.",
 );
 
-fn decode(req: &PreparedRequest, outcome: &Outcome) -> Result<Option<JsonValue>> {
-    complete(outcome, RESPONSE_TOO_LARGE)?;
-    let status = outcome.status().ok_or(HTTP)?;
-    let (_, decl) = req.response_declaration(status).ok_or(Problem(
-        "example.openapi.status",
-        "The API returned an undeclared HTTP status.",
-    ))?;
+fn decode(req: &PreparedRequest, outcome: &Outcome) -> Invoke<Option<JsonValue>> {
+    complete(outcome, RESPONSE_TOO_LARGE).map_err(Problem::invocation)?;
+    let status = outcome.status().ok_or(HTTP.invocation())?;
+    let Some((_, decl)) = req.response_declaration(status) else {
+        return Err(if (300..400).contains(&status) {
+            REDIRECTED.detailed(&format!(
+                "The API redirected the call (HTTP {status}), and this kind does not follow redirects."
+            ))
+        } else {
+            STATUS.detailed(&format!(
+                "The API returned HTTP status {status}, which the operation does not declare."
+            ))
+        });
+    };
+    decoded(outcome, &decl).map_err(Problem::invocation)
+}
+
+fn decoded(
+    outcome: &Outcome,
+    decl: &dynamic_openapi_client::exact::Value,
+) -> Result<Option<JsonValue>> {
     let raw = outcome.raw().ok_or(HTTP)?;
     let Some(content) = decl
         .get("content")
@@ -242,8 +286,22 @@ fn decode(req: &PreparedRequest, outcome: &Outcome) -> Result<Option<JsonValue>>
         return Err(MEDIA);
     }
     if projection::text_media(ty) {
-        return exact(&std::str::from_utf8(raw).map_err(|_| HTTP)?).map(Some);
+        return exact(&std::str::from_utf8(raw).map_err(|_| MALFORMED)?).map(Some);
     }
-    let json = outcome.body_json().map_err(|_| HTTP)?;
-    JsonValue::parse(json.raw()).map(Some).map_err(|_| HTTP)
+    let json = outcome.body_json().map_err(|e| {
+        use dynamic_openapi_client::diagnostics::Code;
+        let other = match e.code() {
+            Code::InvalidJson
+            | Code::InvalidUtf8
+            | Code::DuplicateMember
+            | Code::UnsupportedString
+            | Code::EmptyBody => MALFORMED,
+            Code::InvalidMedia | Code::UnsupportedMedia => MEDIA,
+            _ => HTTP,
+        };
+        limit(&e, RESPONSE_TOO_LARGE, RESPONSE_TOO_DEEP, other)
+    })?;
+    JsonValue::parse(json.raw())
+        .map(Some)
+        .map_err(|_| MALFORMED)
 }

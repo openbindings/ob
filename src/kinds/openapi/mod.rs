@@ -46,9 +46,14 @@ impl Problem {
         io::Error::other(self.1)
     }
     fn invocation(self) -> openbindings_invocation::InvocationError {
+        self.detailed(self.1)
+    }
+    /// This code with a message naming a detail from the document or the
+    /// status line, such as a parameter name or a status number; never a value.
+    fn detailed(self, message: &str) -> openbindings_invocation::InvocationError {
         openbindings_invocation::InvocationError::new(
             self.0,
-            Some(JsonValue::string(self.1).unwrap_or_else(|_| JsonValue::null())),
+            Some(JsonValue::string(message).unwrap_or_else(|_| JsonValue::null())),
         )
         .unwrap_or_else(|_| openbindings_invocation::InvocationError::execution_failed())
     }
@@ -70,6 +75,22 @@ const DOCUMENT_TOO_LARGE: Problem = Problem(
 const RESPONSE_TOO_LARGE: Problem = Problem(
     "example.openapi.too-large",
     "The response body exceeds the 4 MiB limit.",
+);
+const DOCUMENT_TOO_DEEP: Problem = Problem(
+    "example.openapi.too-deep",
+    "The OpenAPI document nests values more than 64 levels deep.",
+);
+const RESPONSE_TOO_DEEP: Problem = Problem(
+    "example.openapi.too-deep",
+    "The response body nests values more than 64 levels deep.",
+);
+const REDIRECTED: Problem = Problem(
+    "example.openapi.redirected",
+    "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to.",
+);
+const MALFORMED: Problem = Problem(
+    "example.openapi.malformed",
+    "The response body is not well-formed for its content type.",
 );
 const TARGET: Problem = Problem(
     "example.openapi.target",
