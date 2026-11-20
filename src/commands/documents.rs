@@ -474,6 +474,9 @@ shared contract.
 
 --patch prints the differences as an RFC 6902 JSON Patch that turns
 <before> into <after>; ob patch applies it to this or another document.
+Each replace and remove follows a test of the value <before> holds
+there, so on a copy that differs there the patch fails and writes
+nothing; an add tests nothing, since RFC 6902 cannot test for absence.
 --exit-code makes the run a predicate: exit 1 when the documents differ,
 0 when they do not. A change reported as reordered does not count, so a
 CI gate does not fail over an order the specification gives no meaning.

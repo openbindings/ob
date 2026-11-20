@@ -40,10 +40,10 @@
     "ob diff": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "d45ce228251ace1e969794a9b0176b5a80dfee8814af00834842d5b625679aba",
+      "pageSha256": "faaae516dd2b6f113a2f752194f616049bab1184004d52caa746fb4469ace764",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/diff-page.txt",
-      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior. One sentence is added to the --patch paragraph for the test operations --patch now emits (draft issue D3), pending the same sentence in the draft."
     },
     "ob compat": {
       "source": "help/documents.md",

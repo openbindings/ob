@@ -22,7 +22,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     let changes = differences(left_doc, right_doc)?;
     let differs = changes.iter().any(|c| c.change != "reordered");
     if args.get_flag("patch") {
-        report::write(patch(&changes))?;
+        report::write(guarded(&changes))?;
     } else {
         list(args, &left, &right, entries(changes))?;
     }
@@ -218,9 +218,30 @@ impl Change {
         }
         Json::Object(object)
     }
+    /// RFC 6902 test of the value a replace or remove expects to find.
+    fn test(&self) -> Option<Json> {
+        let old = self.old.as_ref()?;
+        Some(Json::Object(vec![
+            ("op", Json::string("test")),
+            ("path", Json::string(&self.pointer)),
+            ("value", Json::Exact(old.clone())),
+        ]))
+    }
 }
+/// The change as applied, as every edit's report records it.
 pub(super) fn patch(changes: &[Change]) -> Json {
     Json::Array(changes.iter().map(Change::patch).collect())
+}
+/// The change to carry elsewhere: each replace and remove first tests the
+/// value <before> holds there, so a copy that has diverged there fails the
+/// patch instead of being overwritten (RFC 6902 §4.6).
+fn guarded(changes: &[Change]) -> Json {
+    Json::Array(
+        changes
+            .iter()
+            .flat_map(|c| c.test().into_iter().chain([c.patch()]))
+            .collect(),
+    )
 }
 
 fn names(value: JsonRef<'_>) -> impl Iterator<Item = (&str, JsonRef<'_>)> {

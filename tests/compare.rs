@@ -144,23 +144,83 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
         .iter()
         .map(|v| (v["op"].as_str().unwrap(), v["path"].as_str().unwrap()))
         .collect();
+    // Draft issue D3: each replace first tests the value it replaces, so the
+    // J10 transcript's jq listing gains the two test rows.
     assert_eq!(
         rows,
         vec![
+            ("test", "/version"),
             ("replace", "/version"),
             ("add", "/operations/completeTask/input/properties/doneBy"),
+            ("test", "/operations/completeTask/input/required"),
             ("replace", "/operations/completeTask/input/required"),
             ("add", "/operations/archiveTask"),
             ("add", "/bindings/archiveTask.http")
         ]
     );
     for op in ops.as_array().unwrap() {
-        let (parent, key) = op["path"].as_str().unwrap().rsplit_once('/').unwrap();
+        let path = op["path"].as_str().unwrap();
+        if op["op"] == "test" {
+            assert_eq!(replay.pointer(path), Some(&op["value"]));
+            continue;
+        }
+        let (parent, key) = path.rsplit_once('/').unwrap();
         replay.pointer_mut(parent).unwrap()[key] = op["value"].clone();
     }
     assert_eq!(
         replay,
         serde_json::from_str::<Value>(&f.read("tasks-next.obi.json")).unwrap()
+    );
+}
+/// A carried patch applies to a copy that matches <before> where it
+/// replaces or removes, and fails, writing nothing, on one that diverged.
+#[test]
+fn diff_patch_tests_what_it_replaces_or_removes() {
+    let f = Files::sample();
+    f.next();
+    let out = f.run(
+        &["diff", "tasks.obi.json", "tasks-next.obi.json", "--patch"],
+        0,
+    );
+    f.write("changes.json", stdout(&out));
+    f.write("copy.obi.json", TASKS);
+    let out = f.run(&["patch", "copy.obi.json", "changes.json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "applied 5 changes: 3 add, 2 replace (2 tests held)\n"
+    );
+    let mut diverged: Value = serde_json::from_str(TASKS).unwrap();
+    diverged["version"] = json!("1.4.1");
+    f.json("eu.obi.json", diverged);
+    let before = f.read("eu.obi.json");
+    let out = f.run(&["patch", "eu.obi.json", "changes.json"], 1);
+    assert!(
+        stderr(&out).contains("test failed at /version: the document has \"1.4.1\", the patch expects \"1.4.0\"; nothing was written"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(f.read("eu.obi.json"), before);
+    // The report of an edit records the change as applied, without tests.
+    let r = report(&f.run(
+        &[
+            "merge",
+            "tasks.obi.json",
+            "acme-tasks.obi.json",
+            "--operation",
+            DELETE,
+            "--no-bindings",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        0,
+    ));
+    assert!(
+        r["patch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["op"] != "test")
     );
 }
 #[test]
@@ -340,8 +400,21 @@ fn diff_names_entries_of_a_whole_map() {
         ])
     );
     let ops = report(&f.run(&["diff", "a", "b", "--patch"], 0));
-    let paths: Vec<_> = ops.as_array().unwrap().iter().map(|o| &o["path"]).collect();
-    assert_eq!(paths, ["/sources", "/bindings", "/dependencies"]);
+    let ops: Vec<_> = ops
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["op"].as_str().unwrap(), o["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            ("add", "/sources"),
+            ("add", "/bindings"),
+            ("test", "/dependencies"),
+            ("remove", "/dependencies")
+        ]
+    );
     f.json("empty", doc(json!({})));
     f.json(
         "with",
@@ -384,12 +457,11 @@ fn diff_only_ignores_order_for_specified_metadata_arrays() {
     let changes = report(&out)["changes"].as_array().unwrap().clone();
     assert_eq!(changes.len(), 3);
     assert!(changes.iter().all(|c| c["change"] == "reordered"));
+    let ops = report(&f.run(&["diff", "a", "b", "--patch", "--exit-code"], 0));
+    let ops: Vec<_> = ops.as_array().unwrap().iter().map(|o| &o["op"]).collect();
     assert_eq!(
-        report(&f.run(&["diff", "a", "b", "--patch", "--exit-code"], 0))
-            .as_array()
-            .unwrap()
-            .len(),
-        3
+        ops,
+        ["test", "replace", "test", "replace", "test", "replace"]
     );
     b["operations"]["x"]["input"]["x-ext"]["aliases"] = json!(["b", "a"]);
     f.json("b", b);
