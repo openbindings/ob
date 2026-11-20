@@ -496,6 +496,17 @@ fn review_an_unfetchable_scheme_names_the_uri() {
     );
 }
 
+/// Review rv-schema m4. ob's tables mark an empty cell with "-" (draft J2,
+/// J3, J15, J27), and so does the field list of schema show.
+#[test]
+fn review_an_unreferenced_schema_uses_the_tables_empty_marker() {
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"A":true}}"#;
+    let (out, _) = run(&["schema", "list", "-"], doc, 0);
+    assert_eq!(out, "NAME   REFERENCED AT\nA      -\n");
+    let (out, _) = run(&["schema", "show", "-", "A"], doc, 0);
+    assert_eq!(out, "A\n\nReferenced at   -\n\ntrue\n");
+}
+
 #[test]
 fn each_schema_command_has_its_own_help_and_the_group_runs_without_input() {
     for name in ["list", "show", "rename", "remove", "bundle"] {
