@@ -15,10 +15,14 @@ pub(crate) struct Place {
 
 impl Place {
     pub(crate) fn new(text: &[u8], at: &SourceLocation) -> Self {
+        Self::with_columns(text, at, &mut text::Columns::default())
+    }
+
+    fn with_columns(text: &[u8], at: &SourceLocation, columns: &mut text::Columns) -> Self {
         Self {
             pointer: at.pointer.clone(),
             line: at.line,
-            column: text::column(text, at),
+            column: columns.column(text, at),
             offset: at.byte_offset,
         }
     }
@@ -52,30 +56,28 @@ impl Shown<'_> {
 /// The report's findings, in document order.
 pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
     let document = loaded.validation.document();
-    let mut shown: Vec<_> = loaded
-        .validation
-        .report()
-        .findings
-        .iter()
+    let mut findings: Vec<_> = loaded.validation.report().findings.iter().collect();
+    findings.sort_by_key(|f| {
+        (
+            f.location.as_ref().map_or(usize::MAX, |p| p.byte_offset),
+            f.rule,
+        )
+    });
+    let mut columns = text::Columns::default();
+    findings
+        .into_iter()
         .map(|finding| Shown {
             finding,
             place: finding
                 .location
                 .as_ref()
-                .map(|at| Place::new(&loaded.text, at)),
+                .map(|at| Place::with_columns(&loaded.text, at, &mut columns)),
             message: document
                 .and_then(|document| message(finding, document))
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
         })
-        .collect();
-    shown.sort_by_key(|s| {
-        (
-            s.place.as_ref().map_or(usize::MAX, |p| p.offset),
-            s.finding.rule,
-        )
-    });
-    shown
+        .collect()
 }
 
 /// The finding in the document's words, from the SDK's code, keyword and

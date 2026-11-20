@@ -46,12 +46,29 @@ pub(crate) fn at(pointer: &Pointer) -> String {
     }
 }
 
-/// The one-based character column of a location the SDK gives in UTF-8 bytes,
-/// counted in the text the location refers to.
-pub(crate) fn column(text: &[u8], at: &SourceLocation) -> usize {
-    let end = at.byte_offset.min(text.len());
-    let start = end.saturating_sub(at.byte_column - 1);
-    String::from_utf8_lossy(&text[start..end]).chars().count() + 1
+/// A cursor for one document's locations in byte order. A column counts
+/// Unicode scalars. A tab counts as one.
+#[derive(Default)]
+pub(crate) struct Columns {
+    line: usize,
+    offset: usize,
+    column: usize,
+}
+
+impl Columns {
+    pub(crate) fn column(&mut self, text: &[u8], at: &SourceLocation) -> usize {
+        let end = at.byte_offset.min(text.len());
+        let start = end.saturating_sub(at.byte_column.saturating_sub(1));
+        let (from, column) = if self.line == at.line && (start..=end).contains(&self.offset) {
+            (self.offset, self.column)
+        } else {
+            (start, 1)
+        };
+        self.column = column + String::from_utf8_lossy(&text[from..end]).chars().count();
+        self.line = at.line;
+        self.offset = end;
+        self.column
+    }
 }
 
 #[cfg(test)]

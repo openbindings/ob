@@ -1288,3 +1288,23 @@ fn a_malformed_member_pointer_preserves_its_exact_target() {
         doc.find(r#""\ud800""#).unwrap().to_string()
     );
 }
+
+#[test]
+fn character_column_cursor_counts_unicode_between_findings() {
+    let dir = Dir::new();
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"é":0, "🍎":1, "窓":2}"#;
+    dir.write("unicode", doc);
+    let run = dir.run(&["validate", "unicode", "-F", "json"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    let report = run.json();
+    let findings = report["documents"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3);
+    for (finding, name) in findings.iter().zip(["é", "🍎", "窓"]) {
+        let offset = doc.find(&format!("\"{name}\"")).unwrap();
+        assert_eq!(
+            finding["location"]["column"],
+            1 + doc[..offset].chars().count()
+        );
+        assert_eq!(finding["location"]["offset"], offset);
+    }
+}
