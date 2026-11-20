@@ -1261,3 +1261,12 @@ fn separate_negative_numbers_are_json_operands() {
         assert!(missing.stderr.contains("a value is required"));
     }
 }
+
+#[test]
+fn validate_preflight_formats_its_own_error_and_hint() {
+    let run = Dir::new().run(&["validate", "tasks.obi.json", "--input", "null"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty());
+    assert!(run.stderr.starts_with("error: "));
+    assert!(run.stderr.contains("\nhint: ob validate --help "));
+}

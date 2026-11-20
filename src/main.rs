@@ -200,6 +200,13 @@ fn run() -> io::Result<u8> {
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
+        if id == CommandId::Validate {
+            writeln!(
+                io::stderr(),
+                "error: {message}\nhint: ob validate --help shows the syntax"
+            )?;
+            return Ok(2);
+        }
         writeln!(
             io::stderr(),
             "ob: {message}\nRun '{path} --help' for the intended syntax."
