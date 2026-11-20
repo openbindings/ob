@@ -20,8 +20,31 @@ pub(super) fn run(
     let check = desc
         .check()
         .ok_or_else(|| unsupported(provider.kind(), "check"))?;
-    let data = proposed_data(desc.source_data(), arg(m, "data"))?;
+    let data = proposed_data(provider.kind(), desc.source_data(), arg(m, "data"))?;
     let old = doc.value().get("sources").and_then(|s| s.get(key));
+    // Without --replace or a terminal to confirm at, a source already under
+    // the key is refused before the check sends anything (R8). The entry as
+    // given decides: the same kind, data and description is no change.
+    if let Some(old) = old
+        && !flag(m, "replace")
+        && !prompt::terminal()
+    {
+        let description = arg(m, "description").map(string).transpose()?;
+        if old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
+            && context::same(old.get("data"), data.as_ref().map(JsonValue::view))
+            && description
+                .as_ref()
+                .is_none_or(|d| context::same(old.get("description"), Some(d.view())))
+        {
+            let result = Finish::new(
+                vec![("replaced", strings([] as [&str; 0]))],
+                "no change".into(),
+            );
+            edit::finish(loaded, m, Plan::new(doc), result, io)?;
+            return Ok(Status::Done);
+        }
+        return Err(taken(key));
+    }
     let ctx = check_context(m, provider, old, data.as_ref())?;
     prompt::consent(
         check.executes(),
@@ -41,7 +64,15 @@ pub(super) fn run(
         io,
     )
 }
-fn proposed_data(schema: Option<JsonValue>, input: Option<&str>) -> Result<Option<JsonValue>> {
+fn taken(key: &str) -> Error {
+    Error::refuse(format!("source {} already exists", json::quoted(key)))
+        .hint("give --replace to replace it")
+}
+fn proposed_data(
+    kind: &str,
+    schema: Option<JsonValue>,
+    input: Option<&str>,
+) -> Result<Option<JsonValue>> {
     Ok(match (schema, input) {
         (None, None) => None,
         (None, Some(_)) => {
@@ -57,7 +88,7 @@ fn proposed_data(schema: Option<JsonValue>, input: Option<&str>) -> Result<Optio
             } else {
                 return Err(Error::usage("--data is required without a terminal"));
             };
-            prompt::validate(&schema, &value)?;
+            prompt::validate(kind, &schema, &value)?;
             Some(value)
         }
     })
@@ -110,10 +141,7 @@ fn write_checked(
         && !flag(m, "replace")
         && !prompt::yes(&format!("Replace source {}?", text::visible(key)))?
     {
-        return Err(
-            Error::refuse(format!("source {} already exists", json::quoted(key)))
-                .hint("give --replace to replace it"),
-        );
+        return Err(taken(key));
     }
     let mut plan = Plan::new(doc);
     plan.ensure_maps(["sources".into()])?;
@@ -257,6 +285,13 @@ fn checked(
                     ),
                     text::visible(r.code().as_str().unwrap_or("rejected"))
                 )));
+            }
+            Err(KindError::Provider(CheckFailure::Operational(e))) => {
+                return Err(failed(
+                    format!("{} could not check the source", text::visible(kind)),
+                    &e,
+                    kind,
+                ));
             }
             Err(_) => {
                 return Err(Error::usage(format!(

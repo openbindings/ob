@@ -1222,6 +1222,151 @@ fn an_added_source_and_an_emptied_map_follow_the_document_layout() {
 }
 
 #[test]
+fn a_kinds_operational_failure_says_why() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"fail":"the description server refused the request"}}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s"]).code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not read source s: the description server refused the request\nhint: ob kind describe test@1 shows what the kind reads\n"
+    );
+    let j = s
+        .cmd(&["pull", "doc", "--check", "-F", "json"])
+        .code(4)
+        .json();
+    assert_eq!(
+        j["sources"][0]["message"],
+        "test@1 could not read source s: the description server refused the request"
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "n",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{"fail":"no route\u001b[2J"}"#,
+        ])
+        .code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not check the source: no route\\u001b[2J\nhint: ob kind describe test@1 shows what the kind reads\n"
+    );
+}
+
+#[test]
+fn add_refuses_a_taken_key_before_the_check() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"a":1}"#,
+        "--description",
+        "A",
+    ])
+    .code(0);
+    let saved = s.text("doc");
+    // A check that ran would fail (exit 2); the refusal comes first.
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{"fail":"sent"}"#,
+        ])
+        .code(3);
+    assert_eq!(
+        r.stderr,
+        "error: source \"s\" already exists\nhint: give --replace to replace it\n"
+    );
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"a":1}"#,
+        "--description",
+        "B",
+    ])
+    .code(3);
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "test@1",
+            "--data",
+            r#"{ "a": 1 }"#,
+        ])
+        .code(0);
+    assert_eq!(r.stderr, "no change\n");
+    assert_eq!(s.text("doc"), saved);
+    // Nothing executes, and nothing is disclosed, for a refused entry.
+    s.cmd(&[
+        "add", "doc", "x", "--kind", "exec@1", "--data", "null", "--yes",
+    ])
+    .code(0);
+    let r = s
+        .cmd(&["add", "doc", "x", "--kind", "exec@1", "--data", "{}"])
+        .code(3);
+    assert!(
+        !r.stderr.contains("Read the test description."),
+        "{}",
+        r.stderr
+    );
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"fail":"sent"}"#,
+        "--replace",
+    ])
+    .code(2);
+}
+
+#[test]
+fn source_data_that_fails_the_schema_names_each_problem() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            r#"{"fetch":7}"#,
+        ])
+        .code(2);
+    assert_eq!(
+        r.stderr.lines().next(),
+        Some("error: example.openapi@1: source data does not satisfy the kind's schema")
+    );
+    assert!(r.stderr.contains("\n  at /"), "{}", r.stderr);
+    assert!(
+        r.stderr
+            .ends_with("hint: ob kind describe example.openapi@1 shows the source-data schema\n")
+    );
+}
+
+#[test]
 fn output_reaches_a_terminal_in_the_order_written() {
     let s = Session::new();
     s.put("tasks.obi.json", SAMPLE);

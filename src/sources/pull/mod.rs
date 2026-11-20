@@ -317,6 +317,13 @@ fn observe(
                     )),
                 ));
             }
+            Err(PullError::Provider(PullFailure::Operational(e))) => {
+                return Err(unreadable(failed(
+                    format!("{} could not read source {key}", text::visible(kind)),
+                    &e,
+                    kind,
+                )));
+            }
             Err(_) => {
                 return Err(unreadable(Error::usage(format!(
                     "{} could not read source {key}",

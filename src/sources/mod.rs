@@ -321,6 +321,20 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
             .collect(),
     )
 }
+/// A kind's operational failure, with the kind's own reason. Kinds keep
+/// that reason fixed and free of credentials; ob shows it as text.
+fn failed(message: String, reason: &impl std::fmt::Display, kind: &str) -> Error {
+    let reason = reason.to_string();
+    let message = if reason.trim().is_empty() {
+        message
+    } else {
+        format!("{message}: {}", text::visible(&reason))
+    };
+    Error::usage(message).hint(format!(
+        "ob kind describe {} shows what the kind reads",
+        text::shell(kind)
+    ))
+}
 fn unsupported(kind: &str, role: &str) -> Error {
     Error::refuse(format!(
         "this ob does not support {} for {role}",

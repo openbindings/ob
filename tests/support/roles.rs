@@ -113,6 +113,14 @@ impl SourceChecker for Roles {
         if r.data().is_some_and(|v| v.get("cancel").is_some()) {
             return ready(Err(CheckFailure::Cancelled));
         }
+        if let Some(reason) = r
+            .data()
+            .and_then(|v| v.get("fail")?.as_str().map(str::to_owned))
+        {
+            return ready(Err(CheckFailure::Operational(std::io::Error::other(
+                reason,
+            ))));
+        }
         if r.data().is_some_and(|v| v.get("reject").is_some()) {
             let rejection = CheckRejection::from_json(exact(
                 &json!({"code":"BAD_SOURCE","message":"the description is incomplete"}),
@@ -154,6 +162,12 @@ impl SourcePuller for Roles {
         let data = r.interface().source(r.source()).and_then(|s| s.data());
         if data.as_ref().is_some_and(|v| v.get("cancel").is_some()) {
             return ready(Err(PullFailure::Cancelled));
+        }
+        if let Some(reason) = data
+            .as_ref()
+            .and_then(|v| v.get("fail")?.as_str().map(str::to_owned))
+        {
+            return ready(Err(PullFailure::Operational(std::io::Error::other(reason))));
         }
         let result = if let Some(result) = data.as_ref().and_then(|d| d.get("result")) {
             result.to_owned()
