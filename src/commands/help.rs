@@ -53,6 +53,7 @@ Shell:
   completion    Print a shell completion script
 
 Help topics:
+  obi           What an OBI contains, and which command does what
   documents     Paths, standard input, and URLs
   exit-codes    What each exit status means
   output        Text and JSON output
@@ -63,104 +64,6 @@ Options:
 
 Run 'ob <command> -h' for a summary, and 'ob help <command>' or
 'ob <command> --help' for the full help."####;
-pub(crate) const TOPIC_DOCUMENTS: &str = r####"Documents
-
-Commands that read a document take it as <obi>:
-
-  a path        tasks.obi.json, ./api/tasks.json (any name; ob never
-                looks for a document by name)
-  -             standard input, read to its end
-  a URL         https://api.example.com/tasks.obi.json, fetched as given
-  an origin     https://api.example.com (a path of / or none, and no
-                query or fragment), looked up at
-                /.well-known/openbindings (HTTP Discovery)
-
-Commands that change a document take a path, or - to read standard input
-and write the result to standard output.
-
-Sign-in: ob fetches with no credentials of its own. A URL that answers
-401 or 403 is one ob cannot read (exit 2): fetch it with a tool that
-holds the credential and give ob the result as a file or on standard
-input. Context is for bindings, acquired through a kind's challenge and
-stored per document and source (ob context --help).
-
-Stored context lives in the OS keychain where there is one, otherwise in
-files under ob's per-user config directory, readable only by you.
-OB_CONFIG_DIR points ob at another directory for all its per-user state
-(context and delegate registrations), kept there as plain files.
-
-Versions: this ob reads OpenBindings 0.2. A document declaring another line,
-or a prerelease such as 0.2.0-rc.1, is never checked against 0.2's rules:
-ob show -F json prints its bytes, ob fetch saves them, and every other
-command refuses it (exit 3).
-
-Changing a document: commands that change one write it in place (or
-filter - to standard output), keep every byte they do not change, and
-refuse to break a rule the document met (exit 3); a further violation of
-a rule it already breaks is written, with a warning. They warn, without
-refusing, when they make an example fail that passed before. --dry-run
-prints the change instead of writing it: a unified diff, or with -F json
-a report holding the RFC 6902 patch. An applied edit prints the same
-report after writing, except when it reads - (exit 2).
-
-Conformance: commands that display a document answer from any document they
-can read and warn when it does not conform. Commands that rely on what a
-document means (checking values or examples, compat, merge, source pull,
-invoke, delegate add and set --obi) need a conformant document. Commands
-that change a document never break a rule the document met."####;
-pub(crate) const TOPIC_EXIT_CODES: &str = r####"Exit status
-
-  0    done, or yes; an edit that is already true is "no change"
-  1    a definite no: non-conformant, a value fails, incompatible, drift
-       found, the operation failed, no OBI is published there
-  2    ob could not do what was asked as given: bad arguments, a name or
-       file that does not exist, input it cannot read
-  3    refused: ob understood the request and declined it; nothing was
-       written, and no operation took effect. Output a binding printed
-       before ERR_REFUSED stays printed, and neither CONTEXT_REQUIRED nor
-       ERR_REFUSED promises that no request was sent
-  4    no verdict: a check could not decide
-  130  cancelled
-
-Scripts written for diff or grep read ob the same way: 0 yes, 1 no, 2
-trouble. Statuses 3 and 4 separate a refusal and a check with no verdict
-from both. Where a check gives some answers and some no verdict, a
-definite no wins, except in ob compat, which follows its comparison
-profile and warns when that hides a definite no. Each command's help
-lists the statuses it uses."####;
-pub(crate) const TOPIC_OUTPUT: &str = r####"Output
-
-Results go to standard output; error:, warning: and hint: lines go to
-standard error.
-
--F text (the default) is for people and may change between versions.
-
--F json is for programs. Each report is one JSON object with a
-formatVersion. Within a format version, fields are only added; read the
-fields you need and ignore the rest. Fields use the specification's and
-interfaces' words. Absent, null, false and 0 stay distinct. Values copied
-from a document keep their exact spelling; numbers are never rounded. JSON
-carries every fact the text shows.
-
-ob show -F json and the show commands of each part print the document, or
-the part, exactly as stored, rather than a report.
-
-Locations in JSON: pointer (a JSON Pointer), line and column (from 1; the
-column counts characters), and offset (bytes, from 0).
-
-Edit reports hold the RFC 6902 patch an edit would apply (with --dry-run)
-or applied, and the summary members its help names.
-
-The report schemas, one JSON Schema file per report with ob's
-diagnostic codes, are published with ob's source, by format version.
-
-Presence: a member copied from the document keeps the document's
-presence; a list ob computes is always present, possibly empty; a member
-that does not apply is omitted. In a document that does not conform, an
-entry whose shape is wrong appears with unreadable: true and its
-location, in place of the facts ob cannot read."####;
-
-/// The -h summary of a command path, cut from its page: usage, first paragraph, commands, options, examples, exit status.
 pub(crate) fn summary(path: &str) -> Option<&'static str> {
     match path {
         "ob init" => Some(
@@ -1768,6 +1671,8 @@ Exit status:
   See 'ob help exit-codes'.
 "####,
         ),
+        "ob completion" => Some(include_str!("../install/help/completion-short.txt")),
+        "ob help" => Some(include_str!("../install/help/help-short.txt")),
         "ob delegate" => Some(
             r####"Let other tools do jobs for ob
 
@@ -1780,7 +1685,9 @@ keeps a copy of its OBI, and gives the registration an ID and a
 preference per job, as the Delegate Manager interface describes. A
 delegate for either job also implements the Kind Descriptor for its
 kinds, which answers ob kind list and ob kind describe and checks a
-source entry for ob source add.
+source entry for ob source add; where several providers carry a kind,
+ob consults the descriptor of the one it would pull the kind with, or,
+where nothing pulls it, invoke it with.
 
 Commands:
   jobs       List the jobs ob accepts delegates for
@@ -1916,7 +1823,10 @@ Exit status:
 Usage: ob delegate remove <id>
 
 Remove a registered delegate. ob stops using it for every job and
-deletes its copy of the delegate's OBI and its preferences.
+deletes its copy of the delegate's OBI and its preferences. An ID that
+no registration has is already absent: ob says so and exits 0, as the
+Delegate Manager's own operation does, so a script that removes what it
+registered can run twice.
 
 Options:
   -h, --help    Print help (see a summary with '-h')
@@ -1927,8 +1837,8 @@ Examples:
       | jq -r '.delegates[].id' | xargs -n1 ob delegate remove
 
 Exit status:
-  0    removed
-  2    bad arguments, or no registration with that ID
+  0    removed, or already absent
+  2    bad arguments
   See 'ob help exit-codes'.
 "####,
         ),

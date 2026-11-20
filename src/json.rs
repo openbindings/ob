@@ -6,6 +6,8 @@ use std::io::{self, Write};
 
 #[derive(Clone)]
 pub(crate) enum Json {
+    /// Exact admitted JSON embedded in a report without re-encoding its values.
+    Raw(String),
     Bool(bool),
     Number(usize),
     String(String),
@@ -26,6 +28,7 @@ impl Json {
 
     fn render(&self, text: &mut String, depth: usize) {
         match self {
+            Self::Raw(value) => text.push_str(value),
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
             Self::String(value) => text.push_str(&quoted(value)),

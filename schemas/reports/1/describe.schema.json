@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob describe report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "homepage": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "maintainer": {
+      "type": "string"
+    },
+    "openbindings": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "string"
+        },
+        "release": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "release",
+        "revision"
+      ]
+    },
+    "httpDiscovery": {
+      "type": "string"
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      }
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      }
+    },
+    "kinds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "supports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "provider": {
+            "const": "built-in"
+          }
+        },
+        "required": [
+          "kind",
+          "supports",
+          "provider"
+        ]
+      }
+    }
+  },
+  "required": [
+    "formatVersion",
+    "name",
+    "version",
+    "description",
+    "homepage",
+    "repository",
+    "maintainer",
+    "openbindings",
+    "httpDiscovery",
+    "interfaces",
+    "profiles",
+    "kinds"
+  ]
+}

@@ -63,6 +63,20 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
+    /// A reader configured with R1's document-size allowance for origin discovery.
+    pub(crate) fn for_document_limit() -> Result<Self, Problem> {
+        let options = ClientOptions {
+            allow_http: true,
+            max_document_bytes: JsonLimits::default().max_bytes,
+            ..ClientOptions::default()
+        };
+        let discovery = start(options)
+            .map_err(|message| Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message))?;
+        Ok(Self {
+            discovery: Some(discovery),
+        })
+    }
+
     pub(crate) fn read(&mut self, argument: &str) -> Result<Loaded, Problem> {
         if is_url(argument) {
             return self.fetch(argument);
@@ -187,6 +201,12 @@ fn judge(
         )
         .hint("ob help documents says which versions this ob reads".to_owned())),
     }
+}
+
+/// Judge bytes acquired from an explicit document URL using the same version policy as a file.
+pub(crate) fn from_bytes(argument: &str, bytes: Vec<u8>) -> Result<Loaded, Problem> {
+    let validation = validate_document(&bytes);
+    judge(argument, bytes.into(), validation)
 }
 
 fn is_url(argument: &str) -> bool {

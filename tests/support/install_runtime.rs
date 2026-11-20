@@ -1,0 +1,787 @@
+// Integration across the live SDK role boundary. These cases use the same
+// handlers as the executable but supply the fictional local kind from J28/J29.
+use super::*;
+use crate::install_fake::{self, Local};
+use openbindings::{ConformantDocument, JsonValue};
+use openbindings_invocation::{
+    BindingInvokerExt, BindingRequest, CancellationToken, INVOKE_BINDING, OutputEvent,
+};
+use openbindings_kind_description::{
+    CHECK_SOURCE, CheckSourceRequest, DescribeKindRequest, KindDescriptorExt, SourceCheckerExt,
+};
+use openbindings_source_pull::{PULL_SOURCE, PullRequest, SourcePullerExt};
+use std::{collections::BTreeSet, rc::Rc};
+
+fn registration(
+    id: &str,
+    name: &str,
+    version: &str,
+    kind: &str,
+    supports: &[&str],
+    jobs: &[&str],
+) -> store::Registration {
+    store::Registration {
+        id: id.into(),
+        settings: store::Settings {
+            jobs: jobs.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+            ..Default::default()
+        },
+        document: install_fake::bridge_document(name, version, kind, supports),
+    }
+}
+fn output(answer: Answer) -> (String, String) {
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    answer.write(&mut stdout, &mut stderr).unwrap();
+    (
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+#[test]
+fn session_j29_describes_only_the_build_byte_for_byte() {
+    let result = runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(describe::describe(
+            &install_fake::registry(Local::default()),
+            false,
+        ));
+    let (description, hint) = output(result.unwrap_or_else(|p| panic!("{}", p.text())));
+    assert_eq!(
+        hint,
+        "hint: ob kind list shows current support, delegates included\n"
+    );
+    assert_eq!(
+        description + &hint,
+        include_str!("../fixtures/install/describe.txt")
+    );
+}
+#[test]
+fn session_j28_selects_the_advertised_bridge_byte_for_byte() {
+    let local = Local::default();
+    let count = local.calls.clone();
+    let rows = vec![
+        registration(
+            "d_91c2",
+            "MCP Bridge",
+            "1.2.0",
+            "example.mcp@1",
+            &[INVOKE_BINDING],
+            &["invoke"],
+        ),
+        registration(
+            "d_4e07",
+            "gRPC Bridge",
+            "0.4.0",
+            "example.grpc@1",
+            &[INVOKE_BINDING],
+            &["invoke"],
+        ),
+    ];
+    let answer = runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(resolve::resolve(
+            install_fake::registry(local),
+            rows,
+            "invoke",
+            "example.grpc@1",
+            false,
+        ));
+    assert_eq!(
+        output(answer),
+        (
+            include_str!("../fixtures/install/resolve.txt").into(),
+            String::new()
+        )
+    );
+    assert_eq!(count.get(), 2);
+}
+fn target() -> ConformantDocument {
+    openbindings::validate_document(br#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"remote":{"kind":"test.remote@1"}},"bindings":{"echo.remote":{"operation":"echo","source":"remote"}}}"#).unwrap().conformant().unwrap()
+}
+#[test]
+fn delegate_roles_round_trip_exact_values_and_isolate_context() {
+    let local = Local::default();
+    let count = local.calls.clone();
+    let remote = bridge::Delegate::new(
+        "d_7f3a".into(),
+        install_fake::bridge_document(
+            "Bridge",
+            "1",
+            "test.remote@1",
+            &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING],
+        ),
+        Rc::new(install_fake::registry(local)),
+    );
+    let ctx = openbindings_context::Context::try_from(
+        JsonValue::parse(r#"{"private":"stay local"}"#).unwrap(),
+    )
+    .unwrap();
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let cancel = CancellationToken::new();
+            assert_eq!(remote.list_kinds(cancel.clone()).await.unwrap().len(), 1);
+            let description = remote
+                .describe_kind(
+                    DescribeKindRequest::new("test.remote@1").unwrap(),
+                    cancel.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(description.supports().len(), 3);
+            let checked = remote
+                .check_source(
+                    CheckSourceRequest::new(
+                        "test.remote@1",
+                        Some(JsonValue::parse("null").unwrap()),
+                        Some(ctx.clone()),
+                    )
+                    .unwrap(),
+                    cancel.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(checked.data().unwrap().text(), "null");
+            let doc = target();
+            let (result, _) = remote
+                .pull_source(
+                    PullRequest::new(doc.clone(), "remote").with_context(ctx.clone()),
+                    cancel.clone(),
+                )
+                .await
+                .unwrap();
+            assert!(result.report().exhaustive());
+            let request = BindingRequest::new(doc, "echo.remote").with_context(ctx);
+            assert!(
+                remote
+                    .preflight(request.clone(), cancel.clone())
+                    .unwrap()
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let (mut input, mut output) = remote.invoke(request, cancel).unwrap().split();
+            let encode = async move {
+                for value in ["1.23000e-123", "900719925474099312345", "null"] {
+                    input.send(JsonValue::parse(value).unwrap()).await.unwrap();
+                }
+                input.close();
+            };
+            let decode = async move {
+                let mut values = Vec::new();
+                while let Some(event) = output.next().await {
+                    match event {
+                        OutputEvent::Output(value) => values.push(value.text().to_owned()),
+                        OutputEvent::Complete => return values,
+                        OutputEvent::InputClosed => (),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                panic!("missing terminal")
+            };
+            let (_, values) = tokio::join!(encode, decode);
+            assert_eq!(values, ["1.23000e-123", "900719925474099312345", "null"]);
+            assert_eq!(count.get(), 6);
+        });
+}
+
+#[test]
+fn descriptor_and_job_roles_are_selected_independently() {
+    let builtins = install_fake::registry(Local::default());
+    let mut inv = registration(
+        "d_0001",
+        "Invoker",
+        "1",
+        install_fake::KIND,
+        &[INVOKE_BINDING],
+        &["invoke"],
+    );
+    inv.settings.preferences.insert("invoke".into(), "1".into());
+    let mut pull = registration(
+        "d_0002",
+        "Puller",
+        "1",
+        install_fake::KIND,
+        &[PULL_SOURCE],
+        &["pull"],
+    );
+    pull.settings.preferences.insert("pull".into(), "2".into());
+    let mut unreachable = pull.clone();
+    unreachable.id = "d_0003".into();
+    unreachable.document =
+        openbindings::validate_document(include_bytes!("../../src/install/contracts/pull.json"))
+            .unwrap()
+            .conformant()
+            .unwrap();
+    unreachable
+        .settings
+        .preferences
+        .insert("pull".into(), "1e888".into());
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let rows = vec![inv, pull, unreachable];
+            let (registry, warnings) = resolve::assemble(builtins.clone(), rows.clone())
+                .await
+                .unwrap_or_else(|p| panic!("{}", p.text()));
+            assert_eq!(registry.iter().count(), 3);
+            assert_eq!(registry.unasked, ["d_0003"]);
+            assert_eq!(warnings.len(), 1);
+            let winner = registry.get(install_fake::KIND).unwrap();
+            assert_eq!(winner.origin(), "d_0002");
+            assert_eq!(winner.pull_origin(), Some("d_0002"));
+            assert_eq!(winner.invoke_origin(), Some("d_0001"));
+            assert!(winner.puller().is_some() && winner.invoker().is_some());
+            // Both returned roles route to the same winners as resolve. The
+            // descriptor (and hence check/source data) is from the pull winner.
+            let d = winner
+                .descriptor()
+                .describe_kind(
+                    DescribeKindRequest::new(install_fake::KIND).unwrap(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                d.supports().filter_map(|s| s.as_str()).collect::<Vec<_>>(),
+                [PULL_SOURCE]
+            );
+            for (job, id) in [("invoke", "d_0001"), ("pull", "d_0002")] {
+                let candidates = rows
+                    .iter()
+                    .filter(|r| r.settings.jobs.contains(job))
+                    .cloned()
+                    .collect();
+                let answer =
+                    resolve::resolve(builtins.clone(), candidates, job, install_fake::KIND, true)
+                        .await;
+                let (stdout, stderr) = output(answer);
+                let report = JsonValue::parse(&stdout).unwrap();
+                assert_eq!(report.get("provider").unwrap().as_str(), Some(id));
+                assert_eq!(
+                    report.get("reason").unwrap().as_str(),
+                    Some("higher-preference")
+                );
+                if job == "pull" {
+                    assert!(stderr.contains("might have ranked above"));
+                    assert_eq!(
+                        report.at("/candidates/0/answered").unwrap().as_bool(),
+                        Some(false)
+                    );
+                }
+            }
+        });
+}
+
+#[test]
+fn builtins_then_earlier_registration_win_numeric_ties() {
+    let builtins = install_fake::registry(Local::default());
+    for (kind, expected, reason) in [
+        (install_fake::KIND, "built-in", "built-in-at-tie"),
+        ("example.grpc@1", "d_91c2", "earlier-registration"),
+    ] {
+        let mut first = registration("d_91c2", "First", "1", kind, &[INVOKE_BINDING], &["invoke"]);
+        first
+            .settings
+            .preferences
+            .insert("invoke".into(), "-0.0".into());
+        let second = registration(
+            "d_4e07",
+            "Second",
+            "1",
+            kind,
+            &[INVOKE_BINDING],
+            &["invoke"],
+        );
+        let answers = runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(resolve::resolve(
+                builtins.clone(),
+                vec![first, second],
+                "invoke",
+                kind,
+                true,
+            ));
+        let report: serde_json::Value = serde_json::from_str(&output(answers).0).unwrap();
+        assert_eq!(report["provider"], expected);
+        assert_eq!(report["reason"], reason);
+    }
+}
+
+#[test]
+fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
+    use openbindings_invocation::{Invocation, InvocationError, InvocationLimits};
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            for (frames, expected) in [
+                (vec![], "ERR_FRAME_PROTOCOL"),
+                (
+                    vec![r#"{"kind":"complete"}"#, r#"{"kind":"complete"}"#],
+                    "ERR_FRAME_PROTOCOL",
+                ),
+                (
+                    vec![r#"{"kind":"output","value":1,"extra":true}"#],
+                    "ERR_FRAME_PROTOCOL",
+                ),
+                (
+                    vec![r#"{"kind":"complete","kind":"complete"}"#],
+                    "ERR_FRAME_PROTOCOL",
+                ),
+                (
+                    vec![
+                        r#"{"kind":"output","value":1}"#,
+                        r#"{"kind":"error","error":{"code":"ERR_REFUSED"}}"#,
+                    ],
+                    "ERR_REFUSED",
+                ),
+            ] {
+                let expect_value = frames.first() == Some(&r#"{"kind":"output","value":1}"#);
+                let call = Invocation::new(
+                    InvocationLimits::default(),
+                    CancellationToken::new(),
+                    |caller, control| async move {
+                        let wire = Invocation::new(
+                            InvocationLimits::default(),
+                            control,
+                            |mut io, _| async move {
+                                let _open = io.next().await.unwrap();
+                                for frame in frames {
+                                    io.send(JsonValue::parse(frame).unwrap()).await?;
+                                }
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                        super::frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await
+                    },
+                )
+                .unwrap();
+                let (_input, mut output) = call.split(); // keep input open while the service terminates
+                let mut got = Vec::new();
+                let error = loop {
+                    match output.next().await.unwrap() {
+                        OutputEvent::Error(e) => break e,
+                        OutputEvent::Output(v) => got.push(v.text().to_owned()),
+                        OutputEvent::InputClosed => (),
+                        other => panic!("{other:?}"),
+                    }
+                };
+                if expected == "ERR_FRAME_PROTOCOL" {
+                    assert_eq!(error.code(), InvocationError::frame_protocol().code());
+                } else {
+                    assert_eq!(error.code(), expected);
+                }
+                assert_eq!(got.len(), usize::from(expect_value));
+                assert!(output.next().await.is_none());
+            }
+        });
+}
+
+#[test]
+fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
+    use openbindings_context::{Context, ContextChallenge};
+    use openbindings_invocation::InvocationError;
+    use openbindings_kind_description::{CheckFailure, KindError};
+    use openbindings_source_pull::{PullError, PullFailure};
+    let local = Local::default();
+    let used = local.prompted.clone();
+    let remote = bridge::Delegate::new(
+        "d_gated".into(),
+        install_fake::bridge_document(
+            "Gated",
+            "1",
+            "test.gated@1",
+            &[CHECK_SOURCE, PULL_SOURCE, INVOKE_BINDING],
+        ),
+        Rc::new(install_fake::registry(local)),
+    );
+    let stored =
+        Context::try_from(JsonValue::parse(r#"{"stored":"must stay local"}"#).unwrap()).unwrap();
+    let ask = |id: &str, source: &str, challenge: &ContextChallenge| {
+        assert_eq!((id, source), ("d_gated", "remote"));
+        assert!(
+            challenge
+                .message()
+                .as_str()
+                .unwrap()
+                .contains("test bridge")
+        );
+        Some(
+            Context::try_from(JsonValue::parse(r#"{"answer":"for this bridge only"}"#).unwrap())
+                .unwrap(),
+        )
+    };
+    async fn invoke(
+        adapter: &bridge::Delegate,
+        r: BindingRequest,
+    ) -> std::result::Result<(), InvocationError> {
+        let (mut input, mut output) = adapter.invoke(r, CancellationToken::new()).unwrap().split();
+        input.close();
+        while let Some(event) = output.next().await {
+            match event {
+                OutputEvent::Complete => return Ok(()),
+                OutputEvent::Error(e) => return Err(e),
+                _ => (),
+            }
+        }
+        panic!("missing terminal")
+    }
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let doc = target();
+            let check =
+                CheckSourceRequest::new("test.gated@1", None, Some(stored.clone())).unwrap();
+            let Err(KindError::Provider(CheckFailure::ContextRequired(challenge))) = remote
+                .check_source(check.clone(), CancellationToken::new())
+                .await
+            else {
+                panic!("expected a check challenge");
+            };
+            remote
+                .prompted_check(
+                    "remote",
+                    check.clone(),
+                    &challenge,
+                    CancellationToken::new(),
+                    ask,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                remote.check_source(check, CancellationToken::new()).await,
+                Err(KindError::Provider(CheckFailure::ContextRequired(_)))
+            ));
+            let pull = PullRequest::new(doc.clone(), "remote").with_context(stored.clone());
+            let Err(PullError::Provider(PullFailure::ContextRequired(challenge))) = remote
+                .pull_source(pull.clone(), CancellationToken::new())
+                .await
+            else {
+                panic!("expected a pull challenge");
+            };
+            let attempt = remote
+                .prompted_pull(&pull, &challenge, ask)
+                .unwrap()
+                .unwrap();
+            attempt
+                .pull_source(pull, CancellationToken::new())
+                .await
+                .unwrap();
+            let binding = BindingRequest::new(doc, "echo.remote").with_context(stored);
+            let prediction = remote
+                .preflight(binding.clone(), CancellationToken::new())
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                prediction.message().as_str(),
+                Some("The test bridge needs an answer.")
+            );
+            assert_eq!(used.get(), 2);
+            let challenge = invoke(&remote, binding.clone())
+                .await
+                .unwrap_err()
+                .context_required()
+                .unwrap();
+            assert!(
+                remote
+                    .prompted_binding(&binding, &challenge, |_, _, _| None)
+                    .unwrap()
+                    .is_none()
+            );
+            let attempt = remote
+                .prompted_binding(&binding, &challenge, ask)
+                .unwrap()
+                .unwrap();
+            // A different original interface, even with the same binding key,
+            // receives no answer. It also cannot consume the intended attempt's answer.
+            let mut other: serde_json::Value = serde_json::from_slice(target().as_bytes()).unwrap();
+            other["name"] = "Other".into();
+            let other = openbindings::validate_document(other.to_string().as_bytes())
+                .unwrap()
+                .conformant()
+                .unwrap();
+            assert!(
+                invoke(&attempt, BindingRequest::new(other, "echo.remote"))
+                    .await
+                    .unwrap_err()
+                    .context_required()
+                    .is_some()
+            );
+            invoke(&attempt, binding.clone()).await.unwrap();
+            assert!(
+                invoke(&attempt.clone(), binding)
+                    .await
+                    .unwrap_err()
+                    .context_required()
+                    .is_some()
+            );
+            assert_eq!(used.get(), 3);
+        });
+}
+
+#[test]
+fn one_long_table_cell_does_not_expand_other_rows() {
+    let long = "x".repeat(10000);
+    let rows = vec![
+        vec![long.clone(), "end".into()],
+        vec!["y".into(), "z".into()],
+    ];
+    let output = table(&rows, &[3]);
+    let mut lines = output.lines();
+    assert_eq!(lines.next(), Some(format!("{long}   end").as_str()));
+    assert!(lines.next().unwrap().len() < 90);
+}
+
+#[test]
+fn direct_document_http_statuses_keep_gating_distinct_from_not_found() {
+    use reqwest::StatusCode;
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        let gated = super::read::check_status(status).err().unwrap();
+        assert_eq!(gated.status.code(), 2);
+        assert!(gated.text().contains("asks for sign-in"));
+        assert!(gated.hints[0].contains("standard input"));
+    }
+    let missing = super::read::check_status(StatusCode::NOT_FOUND)
+        .err()
+        .unwrap();
+    assert_eq!(missing.status.code(), 2);
+    assert!(missing.text().contains("404"));
+    assert!(super::read::check_status(StatusCode::OK).is_ok());
+}
+
+#[test]
+fn an_oversize_aggregate_is_an_operational_failure() {
+    let mut budget = SnapshotBudget(12);
+    budget.charge(10).unwrap_or_else(|p| panic!("{}", p.text()));
+    let failure = budget.charge(3).err().unwrap();
+    assert_eq!(failure.status.code(), 2);
+    assert!(failure.text().contains("aggregate memory limit"));
+    budget.charge(2).unwrap_or_else(|p| panic!("{}", p.text()));
+}
+
+#[test]
+fn a_failed_chosen_invocation_does_not_dispatch_to_the_runner_up() {
+    let local = Local::default();
+    let dispatched = local.calls.clone();
+    let builtins = install_fake::registry(local);
+    let mut first = registration(
+        "d_0001",
+        "Preferred",
+        "1",
+        "test.remote@1",
+        &[INVOKE_BINDING],
+        &["invoke"],
+    );
+    let second = registration(
+        "d_0002",
+        "Other",
+        "1",
+        "test.remote@1",
+        &[INVOKE_BINDING],
+        &["invoke"],
+    );
+    first
+        .settings
+        .preferences
+        .insert("invoke".into(), "2".into());
+    let mut document: serde_json::Value =
+        serde_json::from_slice(first.document.as_bytes()).unwrap();
+    document["bindings"][INVOKE_BINDING]["data"] = "fail".into();
+    first.document = openbindings::validate_document(document.to_string().as_bytes())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let (registry, warnings) = resolve::assemble(builtins, vec![first, second])
+                .await
+                .unwrap_or_else(|p| panic!("{}", p.text()));
+            assert!(warnings.is_empty());
+            let selected = registry.get("test.remote@1").unwrap();
+            assert_eq!(selected.invoke_origin(), Some("d_0001"));
+            assert_eq!(dispatched.get(), 2, "one descriptor query per registration");
+            let invoker = selected.invoker().unwrap();
+            let (mut input, mut output) = invoker
+                .invoke(
+                    BindingRequest::new(target(), "echo.remote"),
+                    CancellationToken::new(),
+                )
+                .unwrap()
+                .split();
+            input.close();
+            let failure = loop {
+                match output.next().await.unwrap() {
+                    OutputEvent::InputClosed => (),
+                    OutputEvent::Error(error) => break error,
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!(failure.code(), "ERR_EXECUTION_FAILED");
+            assert_eq!(dispatched.get(), 3, "one invocation, even after an error");
+        });
+}
+
+#[test]
+fn wire_input_closed_reaches_the_caller_before_the_terminal() {
+    use openbindings_invocation::{Invocation, InvocationLimits, WriteError};
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let test = async {
+                let (seen, acknowledged) = tokio::sync::oneshot::channel();
+                let attempt = Invocation::new(
+                    InvocationLimits::default(),
+                    CancellationToken::new(),
+                    |caller, control| async move {
+                        let wire = Invocation::new(
+                            InvocationLimits::default(),
+                            control,
+                            |mut io, _| async move {
+                                assert_eq!(
+                                    io.next().await.unwrap().get("kind").unwrap().as_str(),
+                                    Some("open")
+                                );
+                                io.send(JsonValue::parse(r#"{"kind":"input_closed"}"#).unwrap())
+                                    .await?;
+                                assert!(io.next().await.is_none());
+                                acknowledged.await.unwrap();
+                                io.send(
+                                    JsonValue::parse(r#"{"kind":"output","value":123}"#).unwrap(),
+                                )
+                                .await?;
+                                io.send(JsonValue::parse(r#"{"kind":"complete"}"#).unwrap())
+                                    .await
+                            },
+                        )
+                        .unwrap();
+                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await
+                    },
+                )
+                .unwrap();
+                let (mut input, mut output) = attempt.split();
+                assert!(matches!(
+                    output.next().await,
+                    Some(OutputEvent::InputClosed)
+                ));
+                assert_eq!(
+                    input.send(JsonValue::parse("null").unwrap()).await,
+                    Err(WriteError::Closed)
+                );
+                seen.send(()).unwrap();
+                assert!(
+                    matches!(output.next().await, Some(OutputEvent::Output(v)) if v.text()=="123")
+                );
+                assert!(matches!(output.next().await, Some(OutputEvent::Complete)));
+                assert!(output.next().await.is_none());
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(3), test)
+                .await
+                .expect("half-close stalled");
+        });
+}
+
+#[test]
+fn cancelling_an_open_delegate_stream_preserves_delivered_output() {
+    use openbindings_invocation::Invocation;
+    let remote = bridge::Delegate::new(
+        "d_0001".into(),
+        install_fake::bridge_document("Echo", "1", "test.remote@1", &[INVOKE_BINDING]),
+        Rc::new(install_fake::registry(Local::default())),
+    );
+    runtime().unwrap_or_else(|_| panic!("runtime")).block_on(async {
+        let control = CancellationToken::new();
+        let request = BindingRequest::new(target(), "echo.remote");
+        let attempt: Invocation<_> = remote.invoke(request, control.clone()).unwrap();
+        let (mut input, mut output) = attempt.split();
+        input.send(JsonValue::parse("123").unwrap()).await.unwrap();
+        assert!(matches!(output.next().await, Some(OutputEvent::Output(value)) if value.text() == "123"));
+        control.cancel();
+        loop {
+            match output.next().await {
+                Some(OutputEvent::InputClosed) => (),
+                Some(OutputEvent::Error(error)) => {
+                    assert_eq!(error.code(), "ERR_CANCELLED");
+                    break;
+                }
+                event => panic!("unexpected {event:?}"),
+            }
+        }
+        assert!(output.next().await.is_none());
+    });
+}
+
+#[test]
+fn a_registered_provider_cannot_become_another_delegates_bootstrap_transport() {
+    use crate::kinds::{Provider, Registry, Roles};
+    let local = Local::default();
+    let calls = local.calls.clone();
+    let mut registry = Registry::default();
+    registry.add(Provider::new(
+        install_fake::KIND.into(),
+        "d_other".into(),
+        Rc::new(Roles::Local(local)),
+        None,
+        Some(Rc::new(
+            openbindings_internal_json::decimal::Decimal::parse("99"),
+        )),
+    ));
+    let delegate = bridge::Delegate::new(
+        "d_0001".into(),
+        install_fake::bridge_document("Echo", "1", "test.remote@1", &[INVOKE_BINDING]),
+        Rc::new(registry),
+    );
+    assert!(
+        runtime()
+            .unwrap_or_else(|_| panic!("runtime"))
+            .block_on(delegate.list_kinds(CancellationToken::new()))
+            .is_err()
+    );
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
+fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
+    use openbindings_invocation::{Invocation, InvocationLimits};
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let attempt = Invocation::new(
+                InvocationLimits::default(),
+                CancellationToken::new(),
+                |caller, control| async move {
+                    let wire = Invocation::new(
+                        InvocationLimits::default(),
+                        control,
+                        |mut io, _| async move {
+                            io.send(JsonValue::parse(r#"{"kind":"complete"}"#).unwrap())
+                                .await
+                        },
+                    )
+                    .unwrap();
+                    let observations = wire.control();
+                    let result = frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await;
+                    assert_eq!(
+                        observations.undelivered_inputs(),
+                        Some(1),
+                        "the peer did not read the submitted opening"
+                    );
+                    result
+                },
+            )
+            .unwrap();
+            let (_input, mut output) = attempt.split();
+            while let Some(event) = output.next().await {
+                match event {
+                    OutputEvent::Complete => return,
+                    OutputEvent::InputClosed => (),
+                    other => panic!("{other:?}"),
+                }
+            }
+            panic!("missing terminal");
+        });
+}

@@ -1,0 +1,143 @@
+//! Full duplex translation of Binding Invoker 0.1 frames into SDK events.
+use openbindings::JsonValue;
+use openbindings_invocation::{
+    Invocation, InvocationError, InvocationInput, InvocationOutput, OutputEvent, ProviderInput,
+    ProviderIo, ProviderOutput, WriteError,
+};
+use std::future::Future;
+use tokio::sync::oneshot;
+
+type Outcome = Result<(), InvocationError>;
+
+fn frame(kind: &str, field: Option<(&str, JsonValue)>) -> Result<JsonValue, InvocationError> {
+    let kind = JsonValue::string(kind).map_err(|_| InvocationError::frame_protocol())?;
+    let mut fields = std::collections::BTreeMap::from([("kind", kind)]);
+    fields.extend(field);
+    JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
+}
+
+async fn transmit(
+    opening: JsonValue,
+    mut caller: ProviderInput,
+    mut wire: InvocationInput,
+    stop: oneshot::Receiver<()>,
+) -> Outcome {
+    let send = async {
+        wire.send(frame("open", Some(("input", opening)))?).await?;
+        while let Some(value) = caller.next().await {
+            wire.send(frame("input", Some(("value", value)))?).await?;
+        }
+        wire.send(frame("close", None)?).await?;
+        Ok::<(), SendFailure>(())
+    };
+    tokio::select! {
+        biased;
+        _ = stop => caller.close(),
+        result = send => match result {
+            // The transport can close input early and produce more outputs.
+            // Its terminal outcome is still observed by the receive half.
+            Err(SendFailure::Closed) => caller.close(),
+            Err(SendFailure::Error(error)) => return Err(error),
+            Ok(()) => (),
+        },
+    }
+    wire.close();
+    Ok(())
+}
+enum SendFailure {
+    Closed,
+    Error(InvocationError),
+}
+impl From<InvocationError> for SendFailure {
+    fn from(error: InvocationError) -> Self {
+        Self::Error(error)
+    }
+}
+impl From<WriteError> for SendFailure {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Closed => Self::Closed,
+            _ => Self::Error(InvocationError::frame_protocol()),
+        }
+    }
+}
+
+/// Interpret the closed wire frame even if the delegate left its output
+/// schema unspecified. Only the public SDK error decoder reads error data.
+fn decode(value: &JsonValue) -> Result<OutputEvent, InvocationError> {
+    let fail = InvocationError::frame_protocol;
+    let fields = value.view().members().ok_or_else(fail)?.len();
+    match (value.get("kind").and_then(|v| v.as_str()), fields) {
+        (Some("input_closed"), 1) => Ok(OutputEvent::InputClosed),
+        (Some("complete"), 1) => Ok(OutputEvent::Complete),
+        (Some("output"), 2) => Ok(OutputEvent::Output(
+            value.get("value").ok_or_else(fail)?.to_owned(),
+        )),
+        (Some("error"), 2) => {
+            let error = value.get("error").ok_or_else(fail)?.to_owned();
+            InvocationError::from_json(&error)
+                .map(OutputEvent::Error)
+                .map_err(|_| fail())
+        }
+        _ => Err(fail()),
+    }
+}
+
+fn close_input(stop: &mut Option<oneshot::Sender<()>>) {
+    if let Some(tx) = stop.take() {
+        let _ = tx.send(());
+    }
+}
+async fn receive<F: Future<Output = Outcome>>(
+    mut caller: ProviderOutput,
+    mut wire: InvocationOutput<F>,
+    stop: oneshot::Sender<()>,
+) -> Outcome {
+    let mut stop = Some(stop);
+    let mut terminal = None;
+    while let Some(event) = wire.next().await {
+        let inner = match event {
+            OutputEvent::Output(value) if terminal.is_none() => decode(&value)?,
+            OutputEvent::Error(error) => return Err(error),
+            OutputEvent::Complete => {
+                return terminal.unwrap_or_else(|| Err(InvocationError::frame_protocol()));
+            }
+            OutputEvent::InputClosed => OutputEvent::InputClosed,
+            _ => return Err(InvocationError::frame_protocol()),
+        };
+        match inner {
+            OutputEvent::Output(value) => caller.send(value).await?,
+            OutputEvent::InputClosed => close_input(&mut stop),
+            OutputEvent::Complete => {
+                terminal = Some(Ok(()));
+                close_input(&mut stop);
+            }
+            OutputEvent::Error(error) => {
+                terminal = Some(Err(error));
+                close_input(&mut stop);
+            }
+            _ => return Err(InvocationError::frame_protocol()),
+        }
+    }
+    Err(InvocationError::transport_closed())
+}
+
+pub(super) async fn relay<F: Future<Output = Outcome>>(
+    open: JsonValue,
+    caller: ProviderIo,
+    wire: Invocation<F>,
+) -> Outcome {
+    let (input, output) = wire.split();
+    let (from_caller, to_caller) = caller.split();
+    let (stop, stopped) = oneshot::channel();
+    let receive = receive(to_caller, output, stop);
+    tokio::pin!(receive);
+    // Submit the opening to the fresh wire queue before driving the transport.
+    // Afterwards either half can make progress, including a terminal while the
+    // caller still has input open. No accepted value is replayed.
+    tokio::select! {
+        biased;
+        sent = transmit(open, from_caller, input, stopped) => { sent?; receive.await },
+        result = &mut receive => result,
+    }
+}

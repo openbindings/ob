@@ -1,0 +1,7 @@
+invoke example.grpc@1: delegate d_4e07 (gRPC Bridge 0.4.0)
+reason: the only one that supports the kind
+
+CANDIDATE              PREFERENCE    SUPPORTS THE KIND
+built in               0 (fixed)     no
+d_91c2 (MCP Bridge)    0 (not set)   no
+d_4e07 (gRPC Bridge)   0 (not set)   yes

@@ -49,7 +49,9 @@ fn help_and_version_work_without_a_document() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
+        if usage {
+            assert!(help.contains("COMMAND SURFACE ONLY"), "{args:?}: {help}");
+        }
         assert_eq!(help.contains("Usage:"), usage, "{args:?}: {help}");
     }
     // -h is the summary cut; --help is the whole page.
@@ -67,11 +69,7 @@ fn help_and_version_work_without_a_document() {
     assert!(long.contains("Changes are proposals") && !short.contains("Changes are proposals"));
     let output = ob().arg("--version").output().unwrap();
     assert!(output.status.success());
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("only ob validate is implemented")
-    );
+    assert_eq!(output.stdout, b"ob 0.3.0\n");
     let output = ob().args(["help", "primer"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -106,7 +104,17 @@ fn removed_commands_get_a_fixed_hint() {
 
 /// Commands that are implemented, so their examples would do real work (read
 /// files, reach the network) and are tested on their own.
-const IMPLEMENTED: [&str; 1] = ["ob validate"];
+const IMPLEMENTED: [&str; 9] = [
+    "ob validate",
+    "ob describe",
+    "ob delegate jobs",
+    "ob delegate add",
+    "ob delegate set",
+    "ob delegate list",
+    "ob delegate show",
+    "ob delegate remove",
+    "ob delegate resolve",
+];
 
 #[test]
 fn every_help_example_reaches_the_placeholder_and_covers_all_domain_commands() {

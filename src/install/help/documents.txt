@@ -1,0 +1,52 @@
+Documents
+
+Commands that read a document take it as <obi>:
+
+  a path        tasks.obi.json, ./api/tasks.json (any name; ob never
+                looks for a document by name)
+  -             standard input, read to its end
+  a URL         https://api.example.com/tasks.obi.json, fetched as given
+  an origin     https://api.example.com (a path of / or none, and no
+                query or fragment), looked up at
+                /.well-known/openbindings (HTTP Discovery)
+
+Commands that change a document take a path, or - to read standard input
+and write the result to standard output.
+
+Sign-in: ob fetches with no credentials of its own. A URL that answers
+401 or 403 is one ob cannot read (exit 2): fetch it with a tool that
+holds the credential and give ob the result as a file or on standard
+input. Context is for bindings, acquired through a kind's challenge and
+stored per document and source entry (ob context --help); a document
+read from standard input has no path, so no stored context applies to
+it, and ob invoke, ob source add and ob source pull take --context
+instead.
+
+URLs: ob fetches https and http, follows redirects, admits a response up
+to the SDK's default size limit, and refuses no address by range or
+name: it runs as the user, on the user's network.
+
+Stored context lives in the OS keychain where there is one, otherwise in
+files under ob's per-user config directory, readable only by you.
+OB_CONFIG_DIR points ob at another directory for all its per-user state
+(context and delegate registrations), kept there as plain files.
+
+Versions: this ob reads OpenBindings 0.2. A document declaring another line,
+or a prerelease such as 0.2.0-rc.1, is never checked against 0.2's rules:
+ob show -F json prints its bytes, ob fetch saves them, and every other
+command refuses it (exit 3).
+
+Changing a document: commands that change one write it in place (or
+filter - to standard output), keep every byte they do not change, and
+refuse to break a rule the document met (exit 3); a further violation of
+a rule it already breaks is written, with a warning. They warn, without
+refusing, when they make an example fail that passed before. --dry-run
+prints the change instead of writing it: a unified diff, or with -F json
+a report holding the RFC 6902 patch. An applied edit prints the same
+report after writing, except when it reads - (exit 2).
+
+Conformance: commands that display a document answer from any document they
+can read and warn when it does not conform. Commands that rely on what a
+document means (checking values or examples, compat, merge, source pull,
+invoke, delegate add and set --obi) need a conformant document. Commands
+that change a document never break a rule the document met.

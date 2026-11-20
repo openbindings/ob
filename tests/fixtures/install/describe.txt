@@ -1,0 +1,17 @@
+ob 0.3.0
+Work with OpenBindings interface documents.
+
+Homepage         https://openbindings.com
+Repository       https://github.com/openbindings/ob
+Maintainer       the OpenBindings maintainers
+OpenBindings     the 0.2 line; applies 0.2.0, revision c1419c9
+HTTP Discovery   0.1.0
+Interfaces       Operation Invoker 0.1.0, Binding Invoker 0.1.0,
+                 Source Puller 0.1.0, Kind Descriptor 0.1.0, the context
+                 document 0.1, Delegate Manager 0.1.0,
+                 Software Descriptor 0.2.0
+Profiles         OB-2020-12 0.1
+
+KIND                SUPPORTS               PROVIDER
+example.openapi@1   check, pull, invoke    built in
+hint: ob kind list shows current support, delegates included

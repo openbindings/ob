@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob delegate report, format version 1",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "delegate": {
+      "$ref": "#/$defs/registration"
+    }
+  },
+  "required": [
+    "formatVersion",
+    "delegate"
+  ],
+  "$defs": {
+    "registration": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "interface": {
+          "type": "object",
+          "description": "The retained conformant OpenBindings interface, including all supplied extensions and exact JSON values."
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "pull",
+              "invoke"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "jobPreferences": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "pull",
+              "invoke"
+            ]
+          },
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "interface",
+        "jobs",
+        "jobPreferences"
+      ]
+    }
+  }
+}
