@@ -844,6 +844,12 @@ mod e2e {
         let sent = api.seen().pop().unwrap();
         assert_eq!(sent.target, "/api/items");
         assert_eq!(sent.header("accept"), Some("application/json"));
+        let agent = format!("ob/{}", env!("CARGO_PKG_VERSION"));
+        assert!(
+            api.seen()
+                .iter()
+                .all(|s| s.header("user-agent") == Some(&agent))
+        );
     }
 
     #[tokio::test]

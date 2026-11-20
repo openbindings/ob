@@ -130,7 +130,10 @@ pub(super) fn artifact_request(
     doc["paths"][path] = json!({"get":get});
     let read = Document::parse(doc.to_string(), None, limits).map_err(|_| URL)?;
     let op = read.operation(path, Method::Get).map_err(|_| URL)?;
-    let mut request = op.request().cancellation(cancel);
+    let mut request = op
+        .request()
+        .cancellation(cancel)
+        .header(dynamic_openapi_client::Header::new("User-Agent", AGENT));
     for (name, values) in &query {
         request = request.parameter(ParameterLocation::Query, name, values);
     }

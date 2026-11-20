@@ -961,3 +961,53 @@ async fn form_request_bodies_carry_the_input_object_as_fields() {
     );
     assert!(body.contains("{\"n\":1}"), "{body}");
 }
+
+#[tokio::test]
+async fn every_request_names_ob_as_its_user_agent() {
+    let api = api();
+    api.0.reply(Reply::json(200, SPEC));
+    let doc = pulled(&api, json!({"origin":URL})).await;
+    api.0.reply(Reply::json(200, SPEC));
+    api.0.reply(Reply::json(200, "[]"));
+    invoke(&api, BindingRequest::new(doc, "listTasks.api"), &[])
+        .await
+        .unwrap();
+    let mut s = spec();
+    s["paths"]["/tasks"]["get"]["parameters"] =
+        json!([{"in":"header","name":"User-Agent","schema":{"type":"string"}}]);
+    let own = pulled(&api, json!({"artifact":s})).await;
+    for input in [r#"{"User-Agent":"their-client/1"}"#, "{}"] {
+        api.0.reply(Reply::json(200, "[]"));
+        invoke(
+            &api,
+            BindingRequest::new(own.clone(), "listTasks.api"),
+            &[input],
+        )
+        .await
+        .unwrap();
+    }
+    let agents = api
+        .0
+        .requests
+        .borrow()
+        .iter()
+        .map(|r| {
+            r.headers()
+                .iter()
+                .filter(|h| h.name().eq_ignore_ascii_case("user-agent"))
+                .map(|h| String::from_utf8(h.value().to_vec()).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let ob = format!("ob/{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        agents,
+        [
+            vec![ob.clone()],
+            vec![ob.clone()],
+            vec![ob.clone()],
+            vec!["their-client/1".to_owned()],
+            vec![ob]
+        ]
+    );
+}

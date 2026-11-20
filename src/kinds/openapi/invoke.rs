@@ -175,6 +175,8 @@ fn prepare(
         |name: &str| INPUT.detailed(&format!("The input lacks the required parameter {name}."));
     let body_required = d.request_body.as_ref().is_some_and(|b| b.required);
     let mut body = None;
+    // A User-Agent header parameter the input supplies is the API's own.
+    let mut own_agent = false;
     match (projection::shape(d), v.as_ref()) {
         (InputShape::Body, None) if body_required => return Err(missing_body()),
         (InputShape::Body, value) => body = value.cloned(),
@@ -204,6 +206,8 @@ fn prepare(
                             "The operation has no parameter or body named {name}."
                         ))
                     })?;
+                own_agent |= p.location() == dynamic_openapi_client::ParameterLocation::Header
+                    && name.eq_ignore_ascii_case("user-agent");
                 req = req.parameter_exact(p.location(), name, &value);
             }
             if let Some(p) = d
@@ -220,6 +224,9 @@ fn prepare(
     }
     if let Some(accept) = projection::accept(d) {
         req = req.header(dynamic_openapi_client::Header::new("Accept", accept));
+    }
+    if !own_agent {
+        req = req.header(dynamic_openapi_client::Header::new("User-Agent", AGENT));
     }
     if let Some(body) = body {
         let media = &media.ok_or(INPUT.invocation())?.media_type;

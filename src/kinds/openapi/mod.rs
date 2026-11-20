@@ -27,6 +27,10 @@ struct OpenApi<T>(T);
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
+/// The User-Agent every request of the kind sends; some APIs refuse requests
+/// without one.
+const AGENT: &str = concat!("ob/", env!("CARGO_PKG_VERSION"));
+
 fn engine_limits() -> Limits {
     Limits {
         document_bytes: MAX_BYTES,
