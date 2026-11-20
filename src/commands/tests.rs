@@ -393,3 +393,150 @@ fn every_summary_is_the_cut_of_its_full_page() {
     assert!(root_short.ends_with("for the full help.\n"));
     assert!(root_short.contains("Print help (see more with '--help')"));
 }
+
+/// The words of one shell command line, as a POSIX shell splits them
+/// (quotes and backslashes; nothing the examples do not use).
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => words.extend(word.take()),
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|c| *c != '\''));
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_with(String::new).extend(chars.next()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// Each example group of a page: its comment lines and the ob commands
+/// it runs, continuation lines joined and pipelines split.
+fn example_groups(page: &str) -> Vec<(String, Vec<Vec<String>>)> {
+    let lines: Vec<&str> = page.lines().collect();
+    let Some(start) = lines.iter().position(|l| *l == "Examples:") else {
+        return Vec::new();
+    };
+    let body: Vec<&str> = lines[start + 1..]
+        .iter()
+        .take_while(|l| l.is_empty() || l.starts_with(' '))
+        .copied()
+        .collect();
+    let joined = body.join("\n").replace("\\\n", " ").replace("|\n", "| ");
+    joined
+        .split("\n\n")
+        .filter(|group| !group.trim().is_empty())
+        .map(|group| {
+            let (comments, commands): (Vec<&str>, Vec<&str>) = group
+                .lines()
+                .map(str::trim)
+                .partition(|l| l.starts_with('#'));
+            let runs = commands
+                .iter()
+                .flat_map(|l| l.split(" | ").flat_map(|s| s.split(" && ")))
+                .map(str::trim)
+                .filter(|s| s.starts_with("ob "))
+                .map(|s| {
+                    let command = s.split(" > ").next().unwrap_or(s);
+                    shell_words(command.split(" < ").next().unwrap_or(command))
+                })
+                .collect();
+            (comments.join(" "), runs)
+        })
+        .collect()
+}
+
+/// Help examples are runnable as written (STYLE S14): every group says
+/// what it does in a comment, every command parses, and a kind an example
+/// names is one this build has, or the example says a delegate provides
+/// it (the built-in example.openapi@1 is the only kind built in).
+#[test]
+fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
+    fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path.starts_with("ob help ") {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            out.push((path.clone(), page.render_long_help().to_string()));
+            walk(sub, &path, out);
+        }
+    }
+    let mut pages = Vec::new();
+    walk(&root(), "ob", &mut pages);
+    let mut checked = 0;
+    for (path, page) in &pages {
+        for (comment, runs) in example_groups(page) {
+            assert!(!comment.is_empty(), "{path}: an example without a comment");
+            for words in runs {
+                if let Err(error) = root().try_get_matches_from(&words) {
+                    assert!(
+                        error.kind() == clap::error::ErrorKind::DisplayHelp,
+                        "{path}: {words:?}: {error}"
+                    );
+                }
+                for (i, word) in words.iter().enumerate() {
+                    let named = word.starts_with("example.") && word.contains('@');
+                    let kind = named
+                        && (words[i - 1] == "--kind"
+                            || words[i - 1] == "describe"
+                            || words[i - 1].starts_with("--kind"));
+                    if kind && word != "example.openapi@1" {
+                        assert!(
+                            comment.contains("delegate"),
+                            "{path}: {word} is not built in: {comment}"
+                        );
+                    }
+                }
+                checked += 1;
+            }
+            assert!(
+                !comment.contains("mcp") || comment.contains("delegate"),
+                "{path}: {comment}"
+            );
+        }
+        for line in page.lines().filter(|l| l.trim_start().starts_with("ob ")) {
+            assert!(
+                !line.contains(".mcp") && !line.contains("mcpServer"),
+                "{path}: {line}"
+            );
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// The root page's Start here commands parse as written, and teach no
+/// kind this build lacks.
+#[test]
+fn start_here_commands_parse() {
+    let start = ROOT_HELP
+        .split("Start here:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .unwrap();
+    let mut count = 0;
+    for line in start.lines().filter(|l| l.starts_with("  ob ")) {
+        let command = line.trim().split("   ").next().unwrap();
+        let words = shell_words(command);
+        assert!(root().try_get_matches_from(&words).is_ok(), "{command}");
+        assert!(!command.contains("mcp"), "{command}");
+        count += 1;
+    }
+    assert!(count >= 8, "{count}");
+}

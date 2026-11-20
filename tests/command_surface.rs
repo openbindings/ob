@@ -225,14 +225,6 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob fmt takes no -F option\nhint: ob fmt --help shows the syntax\n",
         ),
         (
-            vec!["init", "new.obi.json", "--interface-version", ""],
-            "error: --interface-version must not be empty\nhint: ob init --help shows the syntax\n",
-        ),
-        (
-            vec!["init", "https://example.com/x.json"],
-            "error: <obi> must be a path or -, not a URL\nhint: ob init --help shows the syntax\n",
-        ),
-        (
             vec!["invoke", "tasks.obi.json", "listTasks", "--timeout", "0s"],
             "error: --timeout takes a positive duration, such as 30s\nhint: ob invoke --help shows the syntax\n",
         ),

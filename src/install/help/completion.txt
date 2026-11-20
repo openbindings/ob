@@ -22,7 +22,10 @@ Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
+  # Print the zsh script
   ob completion zsh
+
+  # Install the bash script where bash-completion finds it
   ob completion bash > ~/.local/share/bash-completion/completions/ob
 
 Exit status:

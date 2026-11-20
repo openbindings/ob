@@ -1,7 +1,11 @@
 Output
 
-Results go to standard output; error:, warning: and hint: lines go to
-standard error.
+Results go to standard output: a report, a table, a document, a value
+or a diff. error:, warning: and hint: lines go to standard error, and
+so do the one-line summary an edit prints (added operation archiveTask,
+no change), progress lines such as fetching <uri>, and questions asked
+at a terminal. Redirecting standard error (2>/dev/null) keeps only the
+result, and with -F json standard output is exactly one JSON value.
 
 -F text (the default) is for people and may change between versions.
 

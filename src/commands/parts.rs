@@ -37,23 +37,26 @@ identifies the operation when it equals one of them (§5.1). Bindings
 declare realizations of an operation (§5.3), and dependencies name
 points where the software described consumes one (§5.4).
 
-Add an operation with ob operation add. Add a sample later with
-ob operation example add, and give the operation a realization with
-ob binding add. Rename and remove account for references to the operation.
+Commands here read operations, add one (ob operation add) or an example
+of one (ob operation example add), and rename or remove one while
+accounting for every reference to it; ob binding add gives one a
+realization. You change an operation's fields (description, aliases,
+tags, deprecation, input, output, examples) in your editor, then run
+ob validate to check the result; scripts use ob patch, which refuses a
+change that breaks a rule the document met (see 'ob help obi').
 
 Commands:
   list      List operations, and how each is realized and consumed
   show      Show one operation, named by its key or an alias
   add       Add an operation
-  example   Add an example to an operation
+  example   Add examples to operations
   rename    Change an operation's key and every reference to it
   remove    Remove an operation
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
-Run 'ob operation <command> --help' for details.
-"####;
+Run 'ob operation <command> --help' for details."####;
 
 pub(super) fn cmd_operation_list() -> Command {
     leaf(
@@ -108,8 +111,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Every operation, and how each is realized and consumed
   ob operation list tasks.obi.json
+
+  # The operations a shared contract offers
   ob operation list acme-tasks.obi.json
+
+  # The operations a service publishes, for a script
   ob operation list https://api.example.com -F json
 
 Exit status:
@@ -190,9 +198,16 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # One operation: its schemas, examples, bindings and dependencies
   ob operation show tasks.obi.json createTask
+
+  # Named by an alias
   ob operation show tasks.obi.json acme.tasks.listTasks
+
+  # The operation as stored, for a script
   ob operation show tasks.obi.json notifications.send -F json
+
+  # One of its examples
   ob operation show tasks.obi.json createTask --example basic -F json
 
 Exit status:
@@ -293,10 +308,16 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Rename, keeping the old key as an alias so it still identifies it
   ob operation rename tasks.obi.json createTask addTask --keep-alias
+
+  # A plain rename: the old key stops identifying the operation
   ob operation rename tasks.obi.json createTask addTask
+
+  # Preview the references it would update
   ob operation rename tasks.obi.json completeTask finishTask --dry-run
-  ob operation rename tasks.obi.json listTasks findTasks --dry-run -F json
+
+  # As a filter, from standard input to a new file
   ob operation rename - listTasks findTasks < tasks.obi.json > next.obi.json
 
 Exit status:
@@ -342,8 +363,11 @@ stop identifying anything, and any correspondence it claimed through them
 goes with it.
 
 It refuses while bindings or dependencies name the operation, and lists
-them; --cascade removes those bindings and dependencies too. Sources and
-named schemas stay, even when nothing uses them any more.
+them; --cascade removes those bindings and dependencies too. A binding
+or dependency that names the operation by one of its aliases (in a
+document that breaks OBI-06 or OBI-08) names it too, and is listed and
+removed the same way. Sources and named schemas stay, even when nothing
+uses them any more.
 
 It also refuses while a reference from outside the operation reaches
 into it, and lists each one with its location: a same-document reference
@@ -379,8 +403,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Remove an operation and the dependency that names it
   ob operation remove tasks.obi.json notifications.send --cascade
+
+  # Preview removing an operation with its bindings
   ob operation remove tasks.obi.json completeTask --cascade --dry-run
+
+  # As a filter, from standard input to standard output
   ob operation remove - createTask --cascade < tasks.obi.json
 
 Exit status:
@@ -393,8 +422,7 @@ Exit status:
        points into it or to an $id declared in it, the result would break
        another rule, or the document declares a version outside the 0.2
        line; nothing was written
-  See 'ob help exit-codes'.
-"####;
+  See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_binding() -> Command {
     group(
@@ -479,7 +507,9 @@ operation's bindings, and deprecated recommends migrating away (§5.3).
 ob invoke shows them but does not choose a binding by them.
 
 --operation lists only the bindings of the operation a name identifies,
-given as its key or any alias.
+given as its key or any alias. A binding that names the operation by one
+of its aliases, which breaks OBI-06, is one of its bindings too, and is
+listed.
 
 With -F json, the report's bindings array lists the same facts in
 document order. A member copied from the document keeps its presence:
@@ -508,8 +538,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Every binding in the document
   ob binding list tasks.obi.json
+
+  # The bindings of one operation
   ob binding list tasks.obi.json --operation createTask
+
+  # Named by an alias, as JSON
   ob binding list tasks.obi.json --operation acme.tasks.listTasks -F json
 
 Exit status:
@@ -520,8 +555,7 @@ Exit status:
        no operation
   3    refused: the --operation name identifies two operations (OBI-05),
        or the document declares a version outside the 0.2 line
-  See 'ob help exit-codes'.
-"####;
+  See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_binding_show() -> Command {
     leaf(
@@ -564,8 +598,11 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # One binding: its operation, source, kind and data
   ob binding show tasks.obi.json createTask.http
-  ob binding show tasks.obi.json createTask.mcp -F json
+
+  # The binding as stored, for a script
+  ob binding show tasks.obi.json listTasks.http -F json
 
 Exit status:
   0    shown
@@ -573,8 +610,7 @@ Exit status:
   2    the arguments are wrong, <obi> cannot be read or fetched (a URL
        that is not found included), or no binding has the key <key>
   3    refused: the document declares a version outside the 0.2 line
-  See 'ob help exit-codes'.
-"####;
+  See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_binding_add() -> Command {
     leaf("add", "Add a binding, as its source's kind describes it", PAGE_BINDING_ADD, "ob binding add [options] --operation <name> --source <key> <obi> <key>")
@@ -598,7 +634,10 @@ Usage: ob binding add [options] --operation <name> --source <key>
 
 Add a binding under <key> that realizes the operation --operation names
 through the source --source names, with data in the form the source's
-kind describes. ob asks the Kind Descriptor for the kind's binding-data
+kind describes: from --data, or at a terminal from your answers to the
+kind's binding-data schema.
+
+ob asks the Kind Descriptor for the kind's binding-data
 schema (what ob kind describe shows) and fills it: from --data, or at a
 terminal from what you enter for the schema's members. The data is what
 the kind reads to carry out the operation: which target, and any
@@ -613,7 +652,10 @@ This is how a source realizes an operation you already have, including
 one that ob source pull left out as a conflict because the source offers
 it in a different shape; the hint pull printed gives this command. For
 what a source offers under new keys, ob source pull adds operations and
-bindings together.
+bindings together. The kind decides how the operation's input and output
+values travel through the target, so the operation's schemas should take
+the shape the kind maps: ob kind describe shows the kind, and ob source
+pull --dry-run shows the operation the source itself would offer.
 
 --operation names the operation by its key or an alias; the binding is
 written with the key, as bindings name operations (OBI-06). --idempotent
@@ -660,13 +702,14 @@ Options:
   -h, --help                   Print help (see a summary with '-h')
 
 Examples:
-  # At a terminal: answer the kind's binding schema
-  ob binding add tasks.obi.json createTask.mcp --operation createTask \
-      --source mcpServer
+  # At a terminal: answer the kind's binding-data schema
+  ob binding add tasks.obi.json archiveTask.http --operation archiveTask \
+      --source httpApi
 
   # In a script: the data, as the kind's schema describes it
-  ob binding add tasks.obi.json createTask.mcp --operation createTask \
-      --source mcpServer --data '{"tool":"create_task"}'
+  ob binding add tasks.obi.json archiveTask.http --operation archiveTask \
+      --source httpApi \
+      --data '{"target":"#/paths/~1tasks~1{id}~1archive/post"}'
 
   # By alias; the binding is written with the key, listTasks
   ob binding add tasks.obi.json listTasks.http \
@@ -675,17 +718,14 @@ Examples:
 
 Exit status:
   0    added, or an identical binding was already under <key>
-  2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -, no --data without a terminal, --data for a kind whose
-       bindings carry none, or data the kind's schema does not accept;
-       <obi> is a URL or cannot be read; --operation identifies no
-       operation; or --source names no source
+  2    bad arguments, such as no --data without a terminal, or data the
+       kind's schema does not accept; <obi> is a URL or cannot be read;
+       --operation identifies no operation; or --source names no source
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different binding, the result would break a rule,
        or the document declares a version outside the 0.2 line; nothing
        was written
-  See 'ob help exit-codes'.
-"####;
+  See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_dependency() -> Command {
     group(
@@ -725,9 +765,10 @@ declares, have a source whose kind meets the dependency's kinds. Whether
 this ob can invoke one is a question for ob kind list. ob dependency
 show prints the command for its dependency.
 
-Use ob dependency add to declare a consumption point. Change, rename or
-remove it in your editor and check the result with ob validate, or apply
-a change with ob patch.
+Commands here read dependencies, and ob dependency add declares one. You
+change, rename and remove dependencies in your editor, then run
+ob validate to check the result; scripts use ob patch, which refuses a
+change that breaks a rule the document met (see 'ob help obi').
 
 Commands:
   list    List dependencies, with their operation and kinds constraint
@@ -737,8 +778,7 @@ Commands:
 Options:
   -h, --help    Print help (see a summary with '-h')
 
-Run 'ob dependency <command> --help' for details.
-"####;
+Run 'ob dependency <command> --help' for details."####;
 
 pub(super) fn cmd_dependency_list() -> Command {
     leaf(
@@ -791,7 +831,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Every dependency, with its operation and kinds
   ob dependency list tasks.obi.json
+
+  # The same, for a script
   ob dependency list tasks.obi.json -F json
 
 Exit status:
@@ -857,7 +900,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # One dependency, and the ob compat command that checks a candidate
   ob dependency show tasks.obi.json assigneeNotifier
+
+  # The dependency as stored
   ob dependency show tasks.obi.json assigneeNotifier -F json
 
 Exit status:
@@ -895,8 +941,11 @@ resolve as §7 defines. An external schema is one a reference in the
 document identifies, once resolved (against the enclosing $id, inside a
 schema that declares one), that the document does not contain.
 
-Use ob schema add to give a schema a name. To change its contents, edit
-the document and run ob validate, or apply a change with ob patch.
+Commands here read schemas, add one under a name, rename or remove one
+while accounting for every reference to it, and bundle external schemas
+into the document. You change a schema in your editor, then run
+ob validate to check the result; scripts use ob patch, which refuses a
+change that breaks a rule the document met (see 'ob help obi').
 
 Commands:
   list      List named schemas, what references each, and external schemas
@@ -966,7 +1015,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Named schemas, what references each, and the external ones
   ob schema list tasks.obi.json
+
+  # The same, for a script
   ob schema list tasks.obi.json -F json
 
 Exit status:
@@ -1020,7 +1072,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # One named schema, and what references it
   ob schema show tasks.obi.json Task
+
+  # The schema as stored
   ob schema show tasks.obi.json Problem -F json
 
 Exit status:
@@ -1099,7 +1154,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Rename a schema and every reference to it
   ob schema rename tasks.obi.json Problem Error
+
+  # Preview the references it would update
   ob schema rename tasks.obi.json Task TaskItem --dry-run
 
 Exit status:
@@ -1222,7 +1280,12 @@ what it fetches. Checks never fetch one, so bundling is what lets them
 decide, and lets ob invoke call an operation whose input or output
 schema references one.
 
-ob fetches https and http URIs, sending no credentials of its own.
+ob fetches https and http URIs, sending no credentials of its own. It
+follows redirects, never from https to http, and gives up on a retrieval
+that has not finished within 30 seconds. At a terminal it prints
+fetching <uri> on standard error for each schema it fetches. One run
+fetches at most 100 schemas: a larger closure is refused (exit 3), so
+bundle it a few URIs at a time.
 
 It refuses a fetched schema that declares an $id other than its URI, or a
 $schema other than 2020-12 (OBI-09), and names the URI and the reason.
@@ -1234,6 +1297,15 @@ Each copy's key comes from its URI, such as date-time for
 https://schemas.example.com/date-time.json, made unique among the
 document's schemas. ob schema rename changes the key, and references keep
 resolving through the $id.
+
+A schema served from another URI than the one referenced, after a
+redirect, is embedded under the URI that served it, and the referenced
+URI gets an alias entry, {"$id": <referenced>, "$ref": <served>}, so a
+reference to either resolves to the copy; the summary names both. This
+holds when the fetched schema declares no absolute $id of its own. A
+reference with a fragment, such as <referenced>#/properties/n, cannot
+resolve through an alias, so ob refuses (exit 3) and names each one:
+point them at the served URI first.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -1255,8 +1327,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Embed every external schema the document references
   ob schema bundle tasks.obi.json
+
+  # See what it would embed, without writing
   ob schema bundle tasks.obi.json --dry-run
+
+  # Only one of them, and what it references in turn
   ob schema bundle tasks.obi.json https://schemas.example.com/date-time.json
 
 Exit status:
@@ -1265,9 +1342,10 @@ Exit status:
        <obi> is -; <obi> is a URL or cannot be read; a <uri> is not a
        schema the document references; or a schema cannot be fetched or
        read
-  3    refused: a fetched schema declares another $id or $schema, the
-       result would break another rule, or the document declares a
-       version outside the 0.2 line;
-       nothing was written
+  3    refused: a fetched schema declares another $id or $schema, more
+       than 100 schemas to fetch, a reference with a fragment to a URI
+       that redirected, the result would break another rule, or the
+       document declares a version outside the 0.2 line; nothing was
+       written
   130  cancelled; nothing was written
   See 'ob help exit-codes'."####;

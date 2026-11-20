@@ -892,7 +892,7 @@ fn root_groups_and_both_help_forms_lead_to_the_published_pages() {
     for flag in ["-h", "--help"] {
         let group = w.run(&["operation", flag]);
         assert!(stdout(&group).contains("add       Add an operation"));
-        assert!(stdout(&group).contains("example   Add an example"));
+        assert!(stdout(&group).contains("example   Add examples to operations"));
         let group = w.run(&["operation", "example", flag]);
         assert!(stdout(&group).contains("add    Add an example"));
     }

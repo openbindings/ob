@@ -93,12 +93,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
     if let Some(missing) = unprompted(id, m, stdin != 0) {
         return Err(format!("{missing} is required without a terminal"));
     }
-    // Commands that change a document take a path, or - (spine, R1).
-    if (edits_document(id) || matches!(id, Init | Fmt))
-        && values(m, "obi").iter().any(|v| crate::obi::is_url(v))
-    {
-        return usage("<obi> must be a path or -, not a URL");
-    }
     if edits_document(id)
         && values(m, "obi").first() == Some(&"-")
         && values(m, "format").first() == Some(&"json")
@@ -151,9 +145,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         Init => {
-            if values(m, "interface-version").first() == Some(&"") {
-                return usage("--interface-version must not be empty");
-            }
             if values(m, "obi").first() == Some(&"-")
                 && values(m, "format").first() == Some(&"json")
             {

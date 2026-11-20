@@ -29,7 +29,11 @@ For each operation of the shared contract, ob compat reports:
 
 An operation with both bindings and dependencies is checked both ways.
 One with neither is checked as --check-as says: realized, consumed, or
-both (the default). Where either operation states no schema for a side,
+both (the default). To check that a new version of an unbound shared
+contract still serves callers of the old one, give the new version as
+<obi>, the old as <shared-contract>, and --check-as realized: checked
+both ways, an addition such as a new optional property can leave the
+comparison indeterminate. Where either operation states no schema for a side,
 that side is not compared. Operations of <obi> that carry no
 published name of the shared contract are not part of the check.
 --operation limits the check to the shared contract's operations it
@@ -151,17 +155,11 @@ Examples:
   # Which of Acme's task operations does tasks.obi.json correspond to?
   ob compat tasks.obi.json acme-tasks.obi.json
 
-  # The same against a published shared contract, in a script
-  ob compat tasks.obi.json https://acme.example.com/tasks.obi.json -q
-
   # Does the next version break callers of this one?
   ob compat tasks-next.obi.json tasks.obi.json
 
   # A new version of an unbound shared contract, checked as realized
   ob compat acme-tasks-v3.obi.json acme-tasks.obi.json --check-as realized
-
-  # The service's published document, as a JSON report
-  ob compat https://api.example.com acme-tasks.obi.json -F json
 
   # Can the notification service serve the assigneeNotifier dependency?
   ob compat https://notify.example.com tasks.obi.json \
@@ -175,10 +173,10 @@ Exit status:
        comparison is indeterminate or errored; with --dependency, no
        operation serves and none gives no verdict; or no OBI is
        published at an origin given
-  2    bad arguments, such as --dependency with --operation or
-       --check-as; a name, file or URL that does not exist, such as a
-       dependency key <shared-contract> does not have; input ob cannot
-       read; a network failure
+  2    bad arguments, such as --dependency with --operation; a name,
+       file or URL that does not exist, such as a dependency key
+       <shared-contract> does not have; input ob cannot read; a network
+       failure
   3    refused: a document is non-conformant or declares a version
        outside the 0.2 line
   4    indeterminate, a comparison that errored included, and nothing is

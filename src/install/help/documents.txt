@@ -11,7 +11,9 @@ Commands that read a document take it as <obi>:
                 /.well-known/openbindings (HTTP Discovery)
 
 Commands that change a document take a path, or - to read standard input
-and write the result to standard output.
+and write the result to standard output. A path that starts with -, such
+as -h.obi.json, is written ./-h.obi.json, or after --, so that ob does
+not read it as an option: ob validate -- -h.obi.json.
 
 Sign-in: ob fetches with no credentials of its own. A URL that answers
 401 or 403 is one ob cannot read (exit 2): fetch it with a tool that
@@ -22,9 +24,16 @@ read from standard input has no path, so no stored context applies to
 it, and ob invoke, ob source add and ob source pull take --context
 instead.
 
-URLs: ob fetches https and http, follows redirects, admits a response up
-to the SDK's default size limit, and refuses no address by range or
-name: it runs as the user, on the user's network.
+URLs: ob fetches https and http, follows redirects (never from https to
+http), gives up on a retrieval that has not finished within 30 seconds
+(exit 2), and refuses no address by range or name: it runs as the user,
+on the user's network.
+
+Limits: ob admits a document, from a file, standard input or a URL, up
+to the SDK's default limits: 32 MiB, 1,000,000 JSON values and 10,000
+levels of nesting. ob reads no further than that: ob validate finds a
+larger document's conformance undetermined (exit 4), and other commands
+refuse it.
 
 Stored context lives in the OS keychain where there is one, otherwise in
 files under ob's per-user config directory, readable only by you. That
@@ -40,13 +49,16 @@ ob show -F json prints its bytes, ob fetch saves them, and every other
 command refuses it (exit 3).
 
 Changing a document: commands that change one write it in place (or
-filter - to standard output), keep every byte they do not change, and
+filter - to standard output), keep every byte they do not change, lay out
+what they insert as ob fmt does, in the document's own indentation, and
 refuse to break a rule the document met (exit 3); a further violation of
 a rule it already breaks is written, with a warning. They warn, without
 refusing, when they make an example fail that passed before. --dry-run
 prints the change instead of writing it: a unified diff, or with -F json
 a report holding the RFC 6902 patch. An applied edit prints the same
-report after writing, except when it reads - (exit 2).
+report after writing, except when it reads - (exit 2). ob fmt takes no
+-F: formatting changes no value. Each edit also prints a one-line
+summary of what changed on standard error, or no change.
 
 Conformance: commands that display a document answer from any document they
 can read and warn when it does not conform. Commands that rely on what a
