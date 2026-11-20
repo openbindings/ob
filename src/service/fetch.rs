@@ -187,9 +187,12 @@ async fn direct<
     mut get: impl FnMut(String) -> F,
 ) -> Result<Download> {
     for _ in 0..=http::MAX_REDIRECTS {
-        let mut response = get(url.to_string())
-            .await
-            .map_err(|e| Error::usage(format!("cannot read {url}: {e}")))?;
+        let mut response = get(url.to_string()).await.map_err(|e| {
+            Error::usage(format!(
+                "cannot read {}: {e}",
+                text::public_url(url.as_str())
+            ))
+        })?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let next = response
                 .headers
@@ -236,11 +239,19 @@ fn too_large() -> Error {
     Error::usage("response exceeds the document size limit")
 }
 fn http_error(url: &str, status: u16, out: Option<&str>) -> Error {
+    let shown = text::public_url(url);
     if matches!(status, 401 | 403) {
+        if url.contains(['?', '#']) {
+            return obi::gated(&shown, status).into();
+        }
         let file = out.map(text::shell).unwrap_or("<file>".into());
-        return Error::usage(format!("{url} asks for sign-in ({status}), which ob does not supply")).hint(format!("fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {} > {file}", text::shell(url)));
+        let hint = format!(
+            "fetch it with a tool that can sign in and keep the result, then give ob the file:\n    curl -sf -H \"Authorization: Bearer $TOKEN\" {} > {file}",
+            text::shell(&shown)
+        );
+        return obi::gated_with_hint(&shown, status, hint).into();
     }
-    Error::usage(format!("{url} answered HTTP {status}"))
+    Error::usage(format!("{shown} answered HTTP {status}"))
 }
 fn native(name: &str, out: Option<&str>) -> Result<Download> {
     #[cfg(test)]
@@ -260,7 +271,7 @@ pub(super) fn load(name: &str) -> Result<Loaded> {
     let d = native(name, None)?;
     let validation = d.validation.map_err(|r| unsupported(name, r.declared()))?;
     Ok(Loaded {
-        name: name.into(),
+        name: text::public_url(name).into_owned(),
         text: d.bytes,
         validation,
     })
@@ -272,7 +283,11 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         "ERR_UNSUPPORTED_VERSION",
         format!(
             "{} declares OpenBindings {}, outside the 0.2 line this ob reads",
-            text::visible(obi::name(name)),
+            if is_url(name) {
+                text::public_url(name)
+            } else {
+                text::visible(obi::name(name))
+            },
             text::visible(version)
         ),
     )
@@ -345,7 +360,9 @@ fn summary(d: &Download, name: &str, out: Option<&str>) -> Result<Option<String>
         .filter(|label| !label.is_empty()))
 }
 fn save(d: Download, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
-    let mut labels: Vec<_> = summary(&d, name, out)?.into_iter().collect();
+    let mut labels: Vec<_> = summary(&d, &text::public_url(name), out)?
+        .into_iter()
+        .collect();
     if let Some(path) = out {
         crate::storage::create(path, &d.bytes, force).map_err(|e| match e {
             crate::error::Error::Command(Status::Refused, _) if !force => exists(path),

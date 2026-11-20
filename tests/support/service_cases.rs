@@ -162,6 +162,24 @@ fn j1_j30_discovery_direct_url_and_atomic_save() {
     assert!(!d.path("partners.obi.json").exists());
 }
 #[test]
+fn fetch_keeps_query_values_out_of_diagnostics_and_retry_commands() {
+    let d = Dir::new();
+    for (resource, status) in [("denied", 2), ("absent", 2), ("next", 0)] {
+        let url = format!("https://test.example/{resource}?ticket=fixture-private");
+        let r = d.run(&["fetch", &url], "");
+        assert_eq!(r.code, status);
+        assert!(r.err.contains(&format!("https://test.example/{resource}")));
+        assert!(!r.err.contains("ticket") && !r.err.contains("fixture-private"));
+        if resource == "denied" {
+            assert!(
+                r.err
+                    .contains("hint: fetch it with a tool that holds the credential")
+            );
+        }
+    }
+}
+
+#[test]
 fn fetch_admission_redirects_and_original_bytes() {
     let d = Dir::new();
     for path in [

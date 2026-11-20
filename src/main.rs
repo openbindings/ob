@@ -128,7 +128,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "ob: {error}");
+            let _ = output::diagnostic(&mut io::stderr().lock(), "error", error);
             ExitCode::FAILURE
         }
     }
@@ -151,7 +151,6 @@ fn run() -> io::Result<u8> {
     }
     let mut command = commands::root();
     let short = short_help(&command, &words);
-    let is_validate = words.first().is_some_and(|word| word == "validate");
     let matches = match command.try_get_matches_from_mut(json_value_arguments(args)) {
         Ok(matches) => matches,
         Err(error) => {
@@ -170,11 +169,7 @@ fn run() -> io::Result<u8> {
                 2
             };
             if error.use_stderr() {
-                if is_validate {
-                    validate_parser_error(&error)?;
-                } else {
-                    write!(io::stderr(), "{error}")?;
-                }
+                parser_error(&error)?;
             } else {
                 write!(io::stdout(), "{error}")?;
             }
@@ -209,21 +204,15 @@ fn run() -> io::Result<u8> {
         return Ok(0);
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
-        if id == CommandId::Validate {
-            writeln!(
-                io::stderr(),
-                "error: {message}\nhint: ob validate --help shows the syntax"
+        let mut err = io::stderr().lock();
+        output::diagnostic(&mut err, "error", message)?;
+        if id != CommandId::Fmt {
+            output::diagnostic(
+                &mut err,
+                "hint",
+                format_args!("{path} --help shows the syntax"),
             )?;
-            return Ok(2);
         }
-        if id == CommandId::Fmt {
-            writeln!(io::stderr(), "error: {message}")?;
-            return Ok(2);
-        }
-        writeln!(
-            io::stderr(),
-            "ob: {message}\nRun '{path} --help' for the intended syntax."
-        )?;
         return Ok(2);
     }
     if let Some(command) = schema::Command::from_id(id) {
@@ -266,7 +255,7 @@ fn run() -> io::Result<u8> {
 }
 
 /// Preserve the parser's layout while rendering terminal controls visibly.
-fn validate_parser_error(error: &clap::Error) -> io::Result<()> {
+fn parser_error(error: &clap::Error) -> io::Result<()> {
     let mut stderr = io::stderr().lock();
     let rendered = error.to_string();
     for line in rendered.split_inclusive('\n') {

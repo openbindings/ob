@@ -228,12 +228,19 @@ pub(crate) fn judge(
 }
 
 pub(crate) fn gated(requested: &str, status: u16) -> Problem {
+    gated_with_hint(requested, status, "fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
+}
+
+pub(crate) fn gated_with_hint(requested: &str, status: u16, hint: String) -> Problem {
     Problem::new(
         Status::Trouble,
         "ERR_DOCUMENT_UNREADABLE",
-        format!("{requested} asks for sign-in ({status}), which ob does not supply"),
+        format!(
+            "{} asks for sign-in ({status}), which ob does not supply",
+            text::public_url(requested)
+        ),
     )
-    .hint("fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
+    .hint(hint)
 }
 
 pub(crate) fn is_url(argument: &str) -> bool {

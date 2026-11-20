@@ -24,7 +24,9 @@ pub(super) fn request(url: String) -> Ready<Result<HttpResponse<Body>, RequestEr
         ),
         "https://partners.example.com/.well-known/openbindings" => (401, b""),
         "https://test.example/" => (200, br#"{"openbindings":"0.2.0","operations":{}}"#),
-        "https://test.example/denied" => (403, b""),
+        "https://test.example/denied" | "https://test.example/denied?ticket=fixture-private" => {
+            (403, b"")
+        }
         "https://test.example/deep"
         | "https://test.example/deep-foreign"
         | "https://test.example/deep-bad"
@@ -42,7 +44,7 @@ pub(super) fn request(url: String) -> Ready<Result<HttpResponse<Body>, RequestEr
             );
             (200, generated.as_bytes())
         }
-        "https://test.example/next" => (
+        "https://test.example/next" | "https://test.example/next?ticket=fixture-private" => (
             200,
             b"{ \"openbindings\" : \"0.3.0\", \"x\": 1, \"x\":2 }\n",
         ),

@@ -3,6 +3,11 @@
 use openbindings::{Pointer, SourceLocation};
 use std::{borrow::Cow, fmt::Write};
 
+/// Display an admitted HTTP URL without its potentially private query or fragment.
+pub(crate) fn public_url(url: &str) -> Cow<'_, str> {
+    visible(url.split(['?', '#']).next().unwrap_or(url))
+}
+
 /// An argument quoted for a POSIX shell where it needs it.
 pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
     if argument.chars().any(needs_escape) {

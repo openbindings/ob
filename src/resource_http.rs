@@ -17,10 +17,6 @@ use hyper_util::{
 use openbindings::JsonLimits;
 use tokio::runtime::Runtime;
 
-fn safe_url(uri: &str) -> std::borrow::Cow<'_, str> {
-    text::visible(uri.split(['?', '#']).next().unwrap_or(uri))
-}
-
 pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>> {
     Uri::parse(uri)
         .ok()
@@ -66,7 +62,7 @@ impl Http {
             client
                 .get(target)
                 .await
-                .map_err(|e| Error::usage(format!("cannot fetch {}: {e}", safe_url(uri))))
+                .map_err(|e| Error::usage(format!("cannot fetch {}: {e}", text::public_url(uri))))
         }))
     }
 }
@@ -97,7 +93,7 @@ where
                 .ok_or_else(|| {
                     Error::usage(format!(
                         "{} returned an invalid redirect",
-                        safe_url(url.as_str())
+                        text::public_url(url.as_str())
                     ))
                 })?;
             url = redirect(&url, next)?;
@@ -148,7 +144,7 @@ async fn body<B: Body<Data = Bytes> + Unpin>(
     uri: &str,
     purpose: Purpose,
 ) -> Result<Vec<u8>> {
-    let shown = safe_url(uri);
+    let shown = text::public_url(uri);
     let status = res.status();
     check_status(&shown, status, purpose)?;
     let limit = JsonLimits::default().max_bytes;

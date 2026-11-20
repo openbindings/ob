@@ -124,6 +124,7 @@ fn argument_errors_are_distinct_and_do_not_echo_supplied_secrets() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty());
         let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("error: "), "{error}");
         assert!(!error.contains("do-not-echo-this"), "{error}");
     }
 }
