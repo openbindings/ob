@@ -1,6 +1,7 @@
 use super::*;
-use openbindings::{JsonRef, JsonValue};
+use openbindings::{ConformantDocument, ExternalSchema, ExternalSchemas, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
+use openbindings_json_schema_evaluator::DefaultEvaluator;
 use std::io::{IsTerminal, Read};
 pub(super) fn interactive() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
@@ -127,15 +128,25 @@ pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
     })
 }
 
-pub(super) async fn acquire(challenge: &ContextChallenge) -> Result<Context> {
+/// Ask for the object a challenge's schema describes. An answer that fails
+/// the schema the challenge gives its property, or that is not the JSON its
+/// type needs, is never used or stored: ob says why, without the value, and
+/// asks for it again.
+pub(super) async fn acquire(
+    challenge: &ContextChallenge,
+    document: &ConformantDocument,
+) -> Result<Context> {
     let schema = challenge.schema();
-    let schema = branch(schema.value().view()).await?;
+    let answers = Answers::new(&schema);
+    let (schema, at) = branch(schema.value().view()).await?;
     let Some(props) = schema.get("properties").and_then(JsonRef::members) else {
-        return context::parse(
-            line("  context (JSON object; not echoed):", true)
-                .await?
-                .as_bytes(),
-        );
+        loop {
+            let answer = line("  context (JSON object; not echoed):", true).await?;
+            match context::parse(answer.as_bytes()) {
+                Ok(context) => return Ok(context),
+                Err(e) => writeln!(io::stderr(), "  {}; enter it again", e.message)?,
+            }
+        }
     };
     let mut json = String::from("{");
     for prop in props {
@@ -144,7 +155,9 @@ pub(super) async fn acquire(challenge: &ContextChallenge) -> Result<Context> {
             .get("required")
             .and_then(JsonRef::elements)
             .is_some_and(|mut items| items.any(|v| v.as_string() == prop.name.as_string()));
-        if let Some(answer) = property(name, prop.value, required).await? {
+        let place = format!("{at}/properties/{}", token(name));
+        let check = |value: &str| answers.problems(&place, value, document);
+        if let Some(answer) = property(name, prop.value, required, check).await? {
             if json.len() > 1 {
                 json.push(',');
             }
@@ -161,7 +174,71 @@ pub(super) async fn acquire(challenge: &ContextChallenge) -> Result<Context> {
     json.push('}');
     context::parse(json.as_bytes())
 }
-async fn property(name: &str, spec: JsonRef<'_>, required: bool) -> Result<Option<String>> {
+/// A JSON Pointer reference token (RFC 6901).
+fn token(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+/// The challenge's schema, supplied to the evaluator under a name of ob's
+/// own so a property's schema is checked where it stands, with the
+/// references it makes into the rest of the schema. Supplying a schema
+/// fetches nothing.
+struct Answers(ExternalSchema);
+const CHALLENGE: &str = "https://challenge.ob.invalid/schema";
+const ANSWER: &str = "https://challenge.ob.invalid/answer";
+impl Answers {
+    fn new(schema: &openbindings::JsonObject) -> Self {
+        Self(ExternalSchema {
+            uri: CHALLENGE.into(),
+            document: schema.value().clone(),
+        })
+    }
+    /// Why `value` fails the schema at `place`, a JSON Pointer into the
+    /// challenge's schema; `None` when it satisfies it, or when the schema
+    /// gives no verdict, which leaves the value for the kind to judge.
+    fn problems(&self, place: &str, value: &str, document: &ConformantDocument) -> Option<String> {
+        let reference = format!("{CHALLENGE}#{}", fragment(place));
+        let wrapper = JsonValue::parse(format!("{{\"$ref\":{}}}", quoted(&reference))).ok()?;
+        let schemas = ExternalSchemas::new([
+            self.0.clone(),
+            ExternalSchema {
+                uri: ANSWER.into(),
+                document: wrapper,
+            },
+        ])
+        .ok()?;
+        let prepared = schemas.prepare(ANSWER, &DefaultEvaluator::new()).ok()?;
+        let value = JsonValue::parse(value).ok()?;
+        match crate::values::judged(&prepared.explain(&value), document) {
+            crate::values::Outcome::Fails(problems) => Some(
+                problems
+                    .iter()
+                    .map(|p| text::visible(&p.message).into_owned())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
+            _ => None,
+        }
+    }
+}
+/// A JSON Pointer as a URI fragment: every byte outside the fragment's
+/// unreserved set percent-encoded (RFC 3986 3.5, RFC 6901 6).
+fn fragment(pointer: &str) -> String {
+    let mut out = String::new();
+    for byte in pointer.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/!$&'()*+,;=:@".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+async fn property(
+    name: &str,
+    spec: JsonRef<'_>,
+    required: bool,
+    check: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>> {
     if let Some(ann) = spec
         .get("oauth2")
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
@@ -197,24 +274,66 @@ async fn property(name: &str, spec: JsonRef<'_>, required: bool) -> Result<Optio
     };
     // An echoed answer follows the prompt on its line; a hidden one ends it.
     let space = if secret { "" } else { " " };
-    let answer = line(&format!("  {}{note}:{space}", text::visible(name)), secret).await?;
-    if answer.is_empty() && !required {
-        return Ok(None);
-    }
-    let text = if spec.get("type").and_then(JsonRef::as_str) == Some("string") {
-        quoted(&answer)
-    } else {
-        JsonValue::parse(&answer).map_err(|_| Error::usage("expected a JSON value"))?;
-        answer
+    let shown = text::visible(name);
+    let types: Vec<&str> = match spec.get("type") {
+        Some(t) if t.as_str().is_some() => t.as_str().into_iter().collect(),
+        Some(t) => t
+            .elements()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str())
+            .collect(),
+        None => vec![],
     };
-    Ok(Some(text))
+    loop {
+        let answer = line(&format!("  {shown}{note}:{space}"), secret).await?;
+        if answer.is_empty() && !required {
+            return Ok(None);
+        }
+        // What was typed is the string itself, or JSON for any other type
+        // the schema names; with no type, the string unless only its JSON
+        // reading satisfies the schema.
+        let mut readings = vec![];
+        if types.is_empty() || types.contains(&"string") {
+            readings.push(quoted(&answer));
+        }
+        if types.iter().any(|t| *t != "string") || types.is_empty() {
+            if JsonValue::parse(&answer).is_ok() {
+                readings.push(answer);
+            } else if readings.is_empty() {
+                writeln!(io::stderr(), "  {shown} takes a JSON value; enter it again")?;
+                continue;
+            }
+        }
+        let mut first = None;
+        for reading in readings {
+            match check(&reading) {
+                None => return Ok(Some(reading)),
+                Some(problems) => {
+                    first.get_or_insert(problems);
+                }
+            }
+        }
+        if let Some(problems) = first {
+            writeln!(
+                io::stderr(),
+                "  {shown} fails the challenge's schema: {problems}; enter it again"
+            )?;
+        }
+    }
 }
-async fn branch(mut schema: JsonRef<'_>) -> Result<JsonRef<'_>> {
-    while let Some(branches) = schema
-        .get("oneOf")
-        .or_else(|| schema.get("anyOf"))
-        .filter(|v| v.elements().is_some())
-    {
+/// The branch of the schema the person chooses, while it offers a choice,
+/// and its JSON Pointer in the schema.
+async fn branch(mut schema: JsonRef<'_>) -> Result<(JsonRef<'_>, String)> {
+    let mut at = String::new();
+    loop {
+        let Some((keyword, branches)) = ["oneOf", "anyOf"]
+            .into_iter()
+            .find_map(|k| schema.get(k).map(|v| (k, v)))
+            .filter(|(_, v)| v.elements().is_some())
+        else {
+            return Ok((schema, at));
+        };
         let choices = branches
             .elements()
             .into_iter()
@@ -233,14 +352,20 @@ async fn branch(mut schema: JsonRef<'_>) -> Result<JsonRef<'_>> {
             })
             .collect::<Vec<_>>();
         writeln!(io::stderr(), "  {}", choices.join("   "))?;
-        schema = line("> ", false)
-            .await?
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|i| branches.element(i))
-            .ok_or_else(|| Error::usage("choose a listed alternative"))?;
+        loop {
+            let chosen = line("> ", false)
+                .await?
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| branches.element(i).map(|b| (i, b)));
+            if let Some((i, chosen)) = chosen {
+                at.push_str(&format!("/{keyword}/{i}"));
+                schema = chosen;
+                break;
+            }
+            writeln!(io::stderr(), "  choose 1 to {}", choices.len())?;
+        }
     }
-    Ok(schema)
 }

@@ -65,6 +65,14 @@ fn region() -> ContextChallenge {
     ))
     .unwrap()
 }
+/// A challenge whose schema constrains its answers, one through a
+/// reference into the rest of the schema.
+fn pin() -> ContextChallenge {
+    ContextChallenge::try_from(output(
+        r##"{"message":"Unlock the device.","schema":{"$defs":{"pin":{"type":"string","minLength":4}},"type":"object","properties":{"pin":{"$ref":"#/$defs/pin","writeOnly":true},"count":{"type":"integer","minimum":1}},"required":["pin","count"]}}"##,
+    ))
+    .unwrap()
+}
 fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
@@ -126,6 +134,16 @@ impl BindingInvoker for Fixture {
                         return Err(InvocationError::challenge(region()));
                     };
                     io.send(region).await?;
+                }
+                "pin" => {
+                    let Some(count) = r
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.value().value().get("count").map(|v| v.to_owned()))
+                    else {
+                        return Err(InvocationError::challenge(pin()));
+                    };
+                    io.send(count).await?;
                 }
                 "wait" => std::future::pending::<()>().await,
                 "wait-after-output" => {

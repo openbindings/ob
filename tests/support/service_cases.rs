@@ -1429,6 +1429,42 @@ fn only_a_write_only_value_is_typed_without_echo() {
         "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\n",
     );
 }
+/// An answer that fails the schema its challenge gives it, here an empty or
+/// short value under minLength reached through a reference, or a count that
+/// is not JSON or under its minimum, is asked for again and never stored.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
+    let d = Dir::new();
+    d.echo("pin", "fixture.echo", "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "12"),
+            ("not echoed):", ""),
+            ("not echoed):", "private-fixture-pin"),
+            ("count: ", "x"),
+            ("count: ", "0"),
+            ("count: ", "2"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    r.exact(
+        0,
+        "2\n",
+        "using binding b\nb needs context: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in the context store? [Y/n] y\nstored context for echo s\n",
+    );
+    let show = d.run(
+        &["context", "show", "echo", "s", "--reveal", "-F", "json"],
+        "",
+    );
+    let report: serde_json::Value = serde_json::from_str(&show.out).unwrap();
+    assert_eq!(
+        report["context"],
+        serde_json::json!({"pin": "private-fixture-pin", "count": 2})
+    );
+}
 #[test]
 fn a_streamed_value_that_fails_says_which_value_and_where() {
     let d = Dir::new();

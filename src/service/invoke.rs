@@ -695,7 +695,7 @@ impl Call<'_> {
                 text::visible(self.binding.source_key())
             )?,
         }
-        let value = prompt::acquire(ch).await?;
+        let value = prompt::acquire(ch, self.binding.document()).await?;
         if let Some(key) = self.key()?
             && prompt::confirm(
                 &format!(
