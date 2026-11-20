@@ -1,20 +1,29 @@
 //! The shared reader handles files, stdin and URLs (R1).
 use super::{Problem, Result, trouble};
-use crate::{exit::Status, obi};
+use crate::{exit::Status, obi, text};
 use openbindings::{Conformance, ConformantDocument, Evidence};
 use reqwest::Url;
-pub(super) fn document(argument: &str) -> Result<ConformantDocument> {
-    let loaded = read(argument)?;
+
+/// A delegate's OBI, which must be conformant to be registered. `command`
+/// is the command that read it, for its syntax hint, and `placeholder` the
+/// argument's name in that command's usage, for a copyable hint when the
+/// OBI came from standard input.
+pub(super) fn document(
+    argument: &str,
+    command: &str,
+    placeholder: &str,
+) -> Result<ConformantDocument> {
+    let loaded = read(argument, command)?;
     loaded.validation.conformant().ok_or_else(|| {
-        let (code, reason, status) = match loaded.validation.report().conclusion {
+        let (code, verdict, status) = match loaded.validation.report().conclusion {
             Conformance::Undetermined => (
                 "ERR_DOCUMENT_UNDETERMINED",
-                "has undetermined conformance",
+                "undetermined",
                 Evidence::Inconclusive,
             ),
             _ => (
                 "ERR_DOCUMENT_NON_CONFORMANT",
-                "does not conform",
+                "non-conformant",
                 Evidence::Violated,
             ),
         };
@@ -29,28 +38,46 @@ pub(super) fn document(argument: &str) -> Result<ConformantDocument> {
         Problem::new(
             Status::Refused,
             code,
-            format!("{} {reason} ({rules})", crate::text::visible(&loaded.name)),
+            format!(
+                "{} is {verdict} ({rules}), so it cannot be registered",
+                text::visible(&loaded.name)
+            ),
         )
         .hint(if obi::is_url(argument) && argument.contains(['?', '#']) {
             "save the document locally and run ob validate on the file".into()
         } else {
-            format!(
-                "ob validate {}",
-                crate::text::shell(&crate::text::visible(argument))
-            )
+            // Standard input cannot be read twice: name the argument instead.
+            let shown = if argument == "-" {
+                placeholder.into()
+            } else {
+                text::shell(&text::visible(argument)).into_owned()
+            };
+            format!("ob validate {shown} lists the findings")
         })
     })
 }
 
-fn read(argument: &str) -> Result<obi::Loaded> {
+fn read(argument: &str, command: &str) -> Result<obi::Loaded> {
     let scheme = argument.split_once("://").map(|(scheme, _)| scheme);
     let is_http =
         scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
-    if !is_http && scheme.is_some() && Url::parse(argument).is_ok() {
-        return Err(trouble("a document URL must use http or https"));
+    if !is_http
+        && scheme.is_some()
+        && let Ok(mut url) = Url::parse(argument)
+    {
+        // Never echo credentials, a query or a fragment.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        url.set_query(None);
+        url.set_fragment(None);
+        return Err(trouble(format!(
+            "{} is not an http or https URL",
+            text::visible(url.as_str())
+        ))
+        .hint(format!("ob {command} --help shows the syntax")));
     }
     obi::Reader::default().read(argument).map_err(|mut error| {
-        error.message = crate::text::visible(&error.message).into_owned();
+        error.message = text::visible(&error.message).into_owned();
         error
     })
 }

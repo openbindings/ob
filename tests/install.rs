@@ -82,6 +82,22 @@ impl Drop for Install {
 fn text(b: &[u8]) -> &str {
     std::str::from_utf8(b).unwrap()
 }
+/// JSON text without the whitespace between its tokens, every token as spelled.
+fn tokens(json: &str) -> String {
+    let (mut out, mut string, mut escaped) = (String::new(), false, false);
+    for c in json.chars() {
+        if string {
+            string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if c.is_whitespace() {
+            continue;
+        } else {
+            string = c == '"';
+        }
+        out.push(c);
+    }
+    out
+}
 
 fn combined() -> Value {
     let mut invoke: Value = serde_json::from_str(INVOKE).unwrap();
@@ -279,7 +295,13 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
         0,
     );
     let report = text(&out.stdout);
-    assert!(report.contains(original.trim()));
+    // Every token as given; the layout is the report's, each line of the
+    // retained OBI indented to its depth (S12).
+    assert!(tokens(report).contains(&tokens(&original)));
+    assert!(report.contains(
+        "\n    \"interface\": { \"x-opaque\": [1.2000000000000000000e+88, \"\\u0061\",null, false],\n      \"openbindings\": \"0.2.0\",\n"
+    ));
+    assert!(report.contains("\n    },\n    \"jobs\": [\"invoke\"],\n"));
     assert!(report.contains("\"invoke\": -0.000"));
     let id = serde_json::from_str::<Value>(report).unwrap()["delegate"]["id"]
         .as_str()
@@ -424,12 +446,12 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     // Summaries go to standard error and say what changed (R5, R7).
     let same = s.call(&["delegate", "set", &id, "--add-job", "pull"], 0);
     assert!(same.stdout.is_empty());
-    assert_eq!(text(&same.stderr), format!("{id}: no change\n"));
+    assert_eq!(text(&same.stderr), "no change\n");
     let set = s.call(&["delegate", "set", &id, "--preference", "invoke=10"], 0);
     assert!(set.stdout.is_empty());
     assert_eq!(
         text(&set.stderr),
-        format!("updated {id}: set the invoke preference to 10\n")
+        format!("updated registration {id}: set the invoke preference to 10\n")
     );
     let set = s.call(
         &[
@@ -446,7 +468,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     assert_eq!(
         text(&set.stderr),
         format!(
-            "updated {id}: set the invoke preference to 0; removed the explicit pull preference\n"
+            "updated registration {id}: set the invoke preference to 0; removed the explicit pull preference\n"
         )
     );
     s.call(&["delegate", "set", &id, "--preference", "pull=-1.5"], 0);
@@ -486,7 +508,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     );
     assert!(
         text(&change.stderr).contains(&format!(
-            "updated {id}: replaced its OBI with Source Puller with Kind Descriptor; removed job invoke\n"
+            "updated registration {id}: replaced its OBI with Source Puller with Kind Descriptor; removed job invoke\n"
         )),
         "{}",
         text(&change.stderr)
@@ -502,11 +524,11 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     assert!(removed.stdout.is_empty());
     assert_eq!(
         text(&removed.stderr),
-        format!("removed {id} (Source Puller with Kind Descriptor)\n")
+        format!("removed registration {id} (Source Puller with Kind Descriptor)\n")
     );
     assert_eq!(
         text(&s.call(&["delegate", "remove", &id], 0).stderr),
-        format!("{id}: already absent\n")
+        "already absent\n"
     );
     assert!(
         s.json(&["delegate", "list"])["delegates"]
@@ -560,7 +582,8 @@ fn bad_arguments_and_refusals_leave_no_partial_enrollment() {
             )
             .stderr
         ),
-        "error: --preference is for job pull, which --job does not request\n"
+        "error: --preference is for job pull, which --job does not request\n\
+         hint: ob delegate add --help shows the syntax\n"
     );
     s.call(&["delegate", "add", "missing", "--job", "pull"], 2);
     s.call(
@@ -1192,12 +1215,12 @@ fn invalid_replacement_options_are_rejected_before_document_acquisition() {
     let s = Install::new();
     let id = s.add(INVOKE, "invoke");
     for (flag, value, expected) in [
-        ("--preference", "invoke=NaN", "finite JSON number"),
-        ("--remove-job", "invoke", "at least one job"),
+        ("--preference", "invoke=NaN", "finite number for invoke"),
+        ("--remove-job", "invoke", "would leave"),
         (
             "--unset",
             "preference.pull",
-            "job pull is not in this registration",
+            "--unset is for job pull, which",
         ),
     ] {
         let result = s.call(
@@ -1223,7 +1246,8 @@ fn document_url_credentials_are_refused_without_disclosure() {
         ),
         (
             "ftp://user:DO_NOT_ECHO@localhost/doc",
-            "error: a document URL must use http or https\n",
+            "error: ftp://localhost/doc is not an http or https URL\n\
+             hint: ob delegate add --help shows the syntax\n",
         ),
     ] {
         let refused = s.call(&["delegate", "add", url, "--job", "invoke"], 2);
@@ -1441,4 +1465,162 @@ fn all_per_user_state_shares_one_base_directory() {
     // An empty OB_CONFIG_DIR is a mistake, never a fallback to the user's store.
     let empty = run(&[("OB_CONFIG_DIR", std::path::Path::new(""))], 2);
     assert_eq!(text(&empty.stderr), "error: OB_CONFIG_DIR is empty\n");
+}
+
+#[test]
+fn registration_refusals_and_usage_errors_read_as_every_command_does() {
+    let s = Install::new();
+    let bad = r#"{"openbindings":"0.2.0","operations":{},"bindings":{"b":{"operation":"nope","source":"s"}}}"#;
+    s.file("draft.obi.json", bad);
+    // S4: the refusal names the consequence before the code, and the hint
+    // says what ob validate shows; standard input is its placeholder (S6).
+    let refused = s.call(&["delegate", "add", "draft.obi.json", "--job", "invoke"], 3);
+    assert_eq!(
+        text(&refused.stderr),
+        "error: draft.obi.json is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n\
+         hint: ob validate draft.obi.json lists the findings\n"
+    );
+    let piped = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        bad.as_bytes(),
+        3,
+    );
+    assert_eq!(
+        text(&piped.stderr),
+        "error: <stdin> is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n\
+         hint: ob validate <delegate-obi> lists the findings\n"
+    );
+    let deep = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{}},"x-nested":{}0{}}}"#,
+        "[".repeat(10_001),
+        "]".repeat(10_001)
+    );
+    let undetermined = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        deep.as_bytes(),
+        3,
+    );
+    let undetermined = text(&undetermined.stderr);
+    assert!(
+        undetermined.starts_with("error: <stdin> is undetermined (OBI-01, ")
+            && undetermined.ends_with(
+                "), so it cannot be registered (ERR_DOCUMENT_UNDETERMINED)\n\
+                 hint: ob validate <delegate-obi> lists the findings\n"
+            ),
+        "{undetermined}"
+    );
+    // S4: ob's own sentence for a value it cannot take, then the syntax hint.
+    let add = "hint: ob delegate add --help shows the syntax\n";
+    for (flags, error) in [
+        (
+            vec!["--job", "invoke", "--job", "invoke"],
+            "--job names invoke twice",
+        ),
+        (
+            vec!["--job", "invoke", "--preference", "x=1"],
+            r#"--preference takes pull=NUMBER or invoke=NUMBER, not "x=1""#,
+        ),
+        (
+            vec!["--job", "invoke", "--preference", "invoke"],
+            r#"--preference takes pull=NUMBER or invoke=NUMBER, not "invoke""#,
+        ),
+        (
+            vec!["--job", "invoke", "--preference", "invoke=NaN"],
+            r#"--preference takes a finite number for invoke, not "NaN""#,
+        ),
+        (
+            vec![
+                "--job",
+                "invoke",
+                "--preference",
+                "invoke=1",
+                "--preference",
+                "invoke=2",
+            ],
+            "--preference sets the invoke preference twice",
+        ),
+    ] {
+        let mut args = vec!["delegate", "add", "draft.obi.json"];
+        args.extend(flags);
+        let out = s.call(&args, 2);
+        assert_eq!(text(&out.stderr), format!("error: {error}\n{add}"));
+    }
+    let id = s.add(INVOKE, "invoke");
+    let set = "hint: ob delegate set --help shows the syntax\n";
+    for (flags, expected) in [
+        (
+            vec!["--preference", "pull=1"],
+            format!(
+                "error: --preference is for job pull, which {id} is not registered for\n\
+                 hint: --add-job pull registers it for pull\n"
+            ),
+        ),
+        (
+            vec!["--unset", "preference.pull"],
+            format!("error: --unset is for job pull, which {id} is not registered for\n{set}"),
+        ),
+        (
+            vec![
+                "--unset",
+                "preference.invoke",
+                "--unset",
+                "preference.invoke",
+            ],
+            format!("error: --unset names preference.invoke twice\n{set}"),
+        ),
+        (
+            vec!["--unset", "preference.invoke", "--preference", "invoke=1"],
+            format!("error: --preference and --unset both change the invoke preference\n{set}"),
+        ),
+        (
+            vec!["--remove-job", "invoke"],
+            format!(
+                "error: --remove-job would leave {id} with no job\n\
+                 hint: ob delegate remove {id} removes the registration\n"
+            ),
+        ),
+    ] {
+        let mut args = vec!["delegate", "set", &id];
+        args.extend(flags);
+        assert_eq!(text(&s.call(&args, 2).stderr), expected);
+    }
+}
+
+#[test]
+fn registration_views_follow_the_show_and_list_forms() {
+    let s = Install::new();
+    // S8: an empty list is its header row, as every other list prints it.
+    let header = "ID   INTERFACE   JOBS   PREFERENCES\n";
+    assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), header);
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc["name"] = "Bridge".into();
+    doc["version"] = "1.2.0".into();
+    let id = s.add(&doc.to_string(), "invoke");
+    assert_eq!(
+        text(&s.call(&["delegate", "list", "--job", "pull"], 0).stdout),
+        header
+    );
+    // S9: the key, a blank line, then rows whose values share one column.
+    assert_eq!(
+        text(&s.call(&["delegate", "show", &id], 0).stdout),
+        format!(
+            "{id} (Bridge 1.2.0)\n\
+             \n\
+             Jobs          invoke\n\
+             Preferences   none\n\
+             Operations    openbindings.binding-invoker.invokeBinding\n\
+             \x20             openbindings.binding-invoker.preflightBinding\n\
+             \x20             openbindings.kind-descriptor.describeKind\n\
+             \x20             openbindings.kind-descriptor.listKinds\n"
+        )
+    );
+    // S12: an accepted interface keeps every token, laid out at its depth.
+    let jobs = text(&s.call(&["delegate", "jobs", "-F", "json"], 0).stdout).to_owned();
+    assert!(
+        jobs.contains(
+            "\"acceptedInterfaces\": [\n        {\n          \"openbindings\": \"0.2.0\",\n"
+        ),
+        "{jobs}"
+    );
+    assert!(tokens(&jobs).contains(&tokens(INVOKE)) && tokens(&jobs).contains(&tokens(PULL)));
 }

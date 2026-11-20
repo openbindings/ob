@@ -1,11 +1,14 @@
 use super::{
-    Answer, Result,
+    Answer, Problem, Result,
     bridge::Delegate,
     job, jobs, read,
     store::{Registration, Settings, Store},
     trouble,
 };
-use crate::{json::Json, text::visible};
+use crate::{
+    json::{Json, quoted},
+    text::visible,
+};
 use clap::ArgMatches;
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_kind_description::{DESCRIBE_KIND, LIST_KINDS};
@@ -14,90 +17,145 @@ use std::{
     rc::Rc,
 };
 
+const ADD: &str = "delegate add";
+const SET: &str = "delegate set";
+
 fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> {
     args.get_many::<String>(key)
         .into_iter()
         .flatten()
         .map(String::as_str)
 }
-fn job_set(args: &ArgMatches, key: &str) -> Result<BTreeSet<String>> {
+/// A value on the command line that the command cannot take (S4): ob's own
+/// sentence, then the syntax hint.
+fn usage(command: &str, message: String) -> Problem {
+    trouble(message).hint(format!("ob {command} --help shows the syntax"))
+}
+fn job_set(args: &ArgMatches, key: &str, command: &str) -> Result<BTreeSet<String>> {
     let mut result = BTreeSet::new();
     for value in values(args, key) {
-        if !result.insert(job(value)?.to_owned()) {
-            return Err(trouble(format!("--{key} requested the same job twice")));
+        let j = job(value)?;
+        if !result.insert(j.to_owned()) {
+            return Err(usage(command, format!("--{key} names {j} twice")));
         }
     }
     Ok(result)
 }
-fn number(text: &str) -> Result<()> {
-    if JsonValue::parse(text)
+/// A finite JSON number, spelled as the whole text.
+fn finite(text: &str) -> bool {
+    JsonValue::parse(text)
         .ok()
         .and_then(|n| n.view().number_text().map(|s| s == text))
         == Some(true)
-    {
-        Ok(())
-    } else {
-        Err(trouble(
-            "--preference takes JOB=NUMBER with a finite JSON number",
-        ))
-    }
 }
-fn preferences(args: &ArgMatches) -> Result<BTreeMap<String, String>> {
+fn preferences(args: &ArgMatches, command: &str) -> Result<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
     for value in values(args, "preference") {
-        let (key, n) = value
-            .split_once('=')
-            .ok_or_else(|| trouble("--preference takes JOB=NUMBER"))?;
-        number(n)?;
-        if result.insert(job(key)?.to_owned(), n.to_owned()).is_some() {
-            return Err(trouble("more than one --preference for the same job"));
+        let shape = || {
+            usage(
+                command,
+                format!(
+                    "--preference takes pull=NUMBER or invoke=NUMBER, not {}",
+                    quoted(value)
+                ),
+            )
+        };
+        let (key, n) = value.split_once('=').ok_or_else(shape)?;
+        let j = job(key).map_err(|_| shape())?;
+        if !finite(n) {
+            return Err(usage(
+                command,
+                format!(
+                    "--preference takes a finite number for {j}, not {}",
+                    quoted(n)
+                ),
+            ));
+        }
+        if result.insert(j.to_owned(), n.to_owned()).is_some() {
+            return Err(usage(
+                command,
+                format!("--preference sets the {j} preference twice"),
+            ));
         }
     }
     Ok(result)
 }
 impl Settings {
+    /// Whether a stored record's settings are ones ob writes.
     pub(super) fn validate(&self) -> Result<()> {
-        if self.jobs.is_empty() {
-            return Err(trouble(
-                "at least one job must remain; use ob delegate remove to remove the registration",
-            ));
-        }
-        for j in &self.jobs {
-            job(j)?;
-        }
-        for (j, n) in &self.preferences {
-            self.require_job(j)?;
-            number(n)?;
-        }
-        Ok(())
-    }
-    fn require_job(&self, j: &str) -> Result<()> {
-        if self.jobs.contains(j) {
+        let valid = !self.jobs.is_empty()
+            && self.jobs.iter().all(|j| job(j).is_ok())
+            && self
+                .preferences
+                .iter()
+                .all(|(j, n)| self.jobs.contains(j) && finite(n));
+        if valid {
             Ok(())
         } else {
-            Err(trouble(format!("job {j} is not in this registration")))
+            Err(trouble(
+                "the registration's settings are not ones ob writes",
+            ))
         }
     }
-    fn change(&mut self, args: &ArgMatches) -> Result<()> {
-        self.jobs.extend(job_set(args, "add-job")?);
-        for j in job_set(args, "remove-job")? {
+    /// Apply set's options to registration `id`. Every option is checked
+    /// before anything is changed.
+    fn change(&mut self, args: &ArgMatches, id: &str) -> Result<()> {
+        self.jobs.extend(job_set(args, "add-job", SET)?);
+        for j in job_set(args, "remove-job", SET)? {
             self.jobs.remove(&j);
             self.preferences.remove(&j);
         }
-        let set = preferences(args)?;
+        if self.jobs.is_empty() {
+            return Err(
+                trouble(format!("--remove-job would leave {id} with no job"))
+                    .hint(format!("ob delegate remove {id} removes the registration")),
+            );
+        }
+        let registered = |option: &str, j: &str| {
+            if self.jobs.contains(j) {
+                Ok(())
+            } else {
+                Err(trouble(format!(
+                    "{option} is for job {j}, which {id} is not registered for"
+                )))
+            }
+        };
+        let set = preferences(args, SET)?;
+        for j in set.keys() {
+            registered("--preference", j)
+                .map_err(|p| p.hint(format!("--add-job {j} registers it for {j}")))?;
+        }
         let mut unset = BTreeSet::new();
         for field in values(args, "unset") {
-            let j = job(field
+            let j = field
                 .strip_prefix("preference.")
-                .ok_or_else(|| trouble("--unset takes preference.JOB"))?)?;
-            self.require_job(j)?;
-            if !unset.insert(j) || set.contains_key(j) {
-                return Err(trouble("contradictory or repeated preference changes"));
+                .and_then(|j| job(j).ok())
+                .ok_or_else(|| {
+                    usage(
+                        SET,
+                        format!(
+                            "--unset takes preference.pull or preference.invoke, not {}",
+                            quoted(field)
+                        ),
+                    )
+                })?;
+            registered("--unset", j)
+                .map_err(|p| p.hint(format!("ob {SET} --help shows the syntax")))?;
+            if !unset.insert(j) {
+                return Err(usage(SET, format!("--unset names preference.{j} twice")));
             }
+            if set.contains_key(j) {
+                return Err(usage(
+                    SET,
+                    format!("--preference and --unset both change the {j} preference"),
+                ));
+            }
+        }
+        for j in unset {
             self.preferences.remove(j);
         }
         self.preferences.extend(set);
-        self.validate()
+        Ok(())
     }
 }
 
@@ -174,8 +232,8 @@ fn warn(answer: Answer, admission: Vec<String>, reachability: Vec<String>) -> An
 
 pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     let settings = Settings {
-        jobs: job_set(args, "job")?,
-        preferences: preferences(args)?,
+        jobs: job_set(args, "job", ADD)?,
+        preferences: preferences(args, ADD)?,
     };
     // No registration exists yet, so name the option that left the job out.
     if let Some(j) = settings
@@ -183,13 +241,14 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
         .keys()
         .find(|j| !settings.jobs.contains(*j))
     {
-        return Err(trouble(format!(
-            "--preference is for job {j}, which --job does not request"
-        )));
+        return Err(usage(
+            ADD,
+            format!("--preference is for job {j}, which --job does not request"),
+        ));
     }
     settings.validate()?;
     let given = super::arg(args, "delegate-obi")?;
-    let document = read::document(given)?;
+    let document = read::document(given, ADD, "<delegate-obi>")?;
     let mut row = Registration {
         id: String::new(),
         settings,
@@ -209,8 +268,8 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
         // Validate the proposed edit before consuming stdin or fetching a URL.
         // Recheck against the latest record under the write lock after acquisition.
         let mut current = Store::read()?.get(id)?;
-        current.settings.change(args)?;
-        Some(read::document(obi)?)
+        current.settings.change(args, id)?;
+        Some(read::document(obi, SET, "<delegate-obi>")?)
     } else {
         None
     };
@@ -221,7 +280,7 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
     let store = Store::update()?;
     let mut row = store.get(id)?;
     let original = row.settings.clone();
-    row.settings.change(args)?;
+    row.settings.change(args, id)?;
     let to_check = if replacement.is_some() {
         row.settings.jobs.clone()
     } else {
@@ -243,7 +302,7 @@ pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
         store.save(&row)?;
         changes(&original, &row, replaced)
     } else {
-        format!("{id}: no change")
+        "no change".to_owned()
     };
     let answer = if json {
         single(true, &row, "")
@@ -281,7 +340,7 @@ fn changes(before: &Settings, row: &Registration, replaced: bool) -> String {
             said.push(format!("removed the explicit {j} preference"));
         }
     }
-    format!("updated {}: {}", row.id, said.join("; "))
+    format!("updated registration {}: {}", row.id, said.join("; "))
 }
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;
@@ -290,9 +349,9 @@ pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let removed = store.remove(id)?;
     let id = visible(id);
     let summary = match (removed, label) {
-        (true, Some(label)) => format!("removed {id} ({label})"),
-        (true, None) => format!("removed {id}"),
-        (false, _) => format!("{id}: already absent"),
+        (true, Some(label)) => format!("removed registration {id} ({label})"),
+        (true, None) => format!("removed registration {id}"),
+        (false, _) => "already absent".to_owned(),
     };
     Ok(Answer::text(String::new()).summary(summary))
 }
@@ -306,7 +365,8 @@ fn single(json: bool, row: &Registration, message: &str) -> Answer {
 fn registration(row: &Registration) -> Json {
     Json::Object(vec![
         ("id", Json::string(&row.id)),
-        ("interface", Json::Exact(row.document.value().to_owned())),
+        // Every token as retained; the layout is the report's (S12).
+        ("interface", Json::Indented(row.document.value().to_owned())),
         (
             "jobs",
             Json::Array(row.settings.jobs.iter().map(Json::string).collect()),
@@ -357,15 +417,21 @@ pub(super) fn show(args: &ArgMatches, json: bool) -> Result<Answer> {
         return Ok(single(true, &row, ""));
     }
     let (jobs, prefs) = settings(&row);
-    let operations = row
+    // A show view (S9): the key, a blank line, then labelled rows whose
+    // values, continuations included, start in one column.
+    const COLUMN: &str = "              ";
+    let mut operations = row
         .document
         .operations()
         .iter()
         .map(|op| visible(op.key()).into_owned())
         .collect::<Vec<_>>()
-        .join("\n  ");
+        .join(&format!("\n{COLUMN}"));
+    if operations.is_empty() {
+        operations.push_str("none");
+    }
     Ok(Answer::text(format!(
-        "{} ({})\nJobs          {jobs}\nPreferences   {prefs}\nOperations\n  {operations}\n",
+        "{} ({})\n\nJobs          {jobs}\nPreferences   {prefs}\nOperations    {operations}\n",
         row.id,
         row.label()
     )))
@@ -400,13 +466,9 @@ pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
             rows.push(vec![id, label, jobs, prefs]);
         }
     }
+    // An empty list is its header row alone, as every list prints it (S8).
     let answer = if json {
         Answer::report("delegates", Json::Array(entries))
-    } else if rows.len() == 1 {
-        Answer::text(filter.map_or_else(
-            || "no delegates registered\n".to_owned(),
-            |j| format!("no delegates registered for {j}\n"),
-        ))
     } else {
         Answer::text(super::table(&rows, &[3, 3, 3]))
     };
