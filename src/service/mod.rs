@@ -42,13 +42,14 @@ pub(crate) fn no_core_dumps() {
 
 pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
     if id == CommandId::Invoke {
-        match crate::installed_kinds::registry_for("invoke") {
-            Ok(registry) => run_using(id, m, || registry),
-            Err(e) => Some(Error::from(e).print(m.get_flag("frames"))),
-        }
-    } else {
-        run_using(id, m, crate::kinds::Registry::default)
+        // The delegates registered for invoke are asked under the call's
+        // deadline, so --timeout bounds them too.
+        let result = invoke::run(m, async || {
+            Ok(crate::installed_kinds::registry_within("invoke").await?)
+        });
+        return Some(finish(id, m, result));
     }
+    run_using(id, m, crate::kinds::Registry::default)
 }
 
 pub(crate) fn run_using(
@@ -59,14 +60,18 @@ pub(crate) fn run_using(
     use CommandId::*;
     let result = match id {
         Fetch => fetch::run(m),
-        Invoke => invoke::run(m, &registry()),
+        Invoke => invoke::run(m, async || Ok(registry())),
         ContextSet | ContextList | ContextShow | ContextRemove => context::run(id, m),
         _ => return None,
     };
-    Some(match result {
+    Some(finish(id, m, result))
+}
+
+fn finish(id: CommandId, m: &ArgMatches, result: Result<u8>) -> io::Result<u8> {
+    match result {
         Ok(status) => Ok(status),
-        Err(error) => error.print(id == Invoke && m.get_flag("frames")),
-    })
+        Err(error) => error.print(id == CommandId::Invoke && m.get_flag("frames")),
+    }
 }
 
 pub(crate) struct Error {

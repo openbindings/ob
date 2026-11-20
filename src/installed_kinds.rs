@@ -8,15 +8,21 @@ pub(crate) fn registry() -> Result<kinds::Registry, Problem> {
 pub(crate) fn registry_for(job: &'static str) -> Result<kinds::Registry, Problem> {
     installed(Some(job))
 }
+/// The registry for one job, for a command already running asynchronously:
+/// ob invoke asks its delegates under the call's deadline.
+pub(crate) async fn registry_within(job: &'static str) -> Result<kinds::Registry, Problem> {
+    asked(Some(job)).await
+}
+fn installed(job: Option<&str>) -> Result<kinds::Registry, Problem> {
+    install::runtime()?.block_on(asked(job))
+}
 /// A delegate that cannot be asked is skipped with a warning naming it and
 /// why, whichever command asked (ob delegate jobs prints the rule).
-fn installed(job: Option<&str>) -> Result<kinds::Registry, Problem> {
-    install::runtime()?.block_on(async {
-        let (registry, warnings) = install::resolve::installed(kinds::registry(), job).await?;
-        let mut err = std::io::stderr().lock();
-        for warning in warnings {
-            let _ = crate::output::diagnostic(&mut err, "warning", warning);
-        }
-        Ok(registry)
-    })
+async fn asked(job: Option<&str>) -> Result<kinds::Registry, Problem> {
+    let (registry, warnings) = install::resolve::installed(kinds::registry(), job).await?;
+    let mut err = std::io::stderr().lock();
+    for warning in warnings {
+        let _ = crate::output::diagnostic(&mut err, "warning", warning);
+    }
+    Ok(registry)
 }

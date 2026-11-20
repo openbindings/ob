@@ -83,7 +83,9 @@ async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocumen
         text::shell(name)
     )))
 }
-pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
+/// `kinds` gives the registry the call selects from; asking delegates for it
+/// is part of what the deadline and Ctrl-C cover.
+pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>) -> Result<u8> {
     let opts = Options::new(m);
     let duration = m
         .get_one::<String>("timeout")
@@ -96,7 +98,8 @@ pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
         })
         .transpose()?;
     let control = CancellationToken::new();
-    // The deadline and Ctrl-C cover the whole call, reading the document included.
+    // The deadline and Ctrl-C cover the whole call: asking delegates and
+    // reading the document included.
     let deadline = Deadline::new(duration);
     runtime()?.block_on(async {
         tokio::select! { biased;
@@ -109,16 +112,17 @@ pub(super) fn run(m: &ArgMatches, registry: &Registry) -> Result<u8> {
                 control.cancel();
                 Err(deadline_error(opts.preflight))
             }
-            result = call(&opts, &deadline, registry, &control) => result,
+            result = call(&opts, &deadline, kinds, &control) => result,
         }
     })
 }
 async fn call(
     opts: &Options<'_>,
     deadline: &Deadline,
-    registry: &Registry,
+    kinds: impl AsyncFnOnce() -> Result<Registry>,
     control: &CancellationToken,
 ) -> Result<u8> {
+    let registry = kinds().await?;
     let proof = conformant(opts.doc, deadline)
         .await
         .map_err(|e| match e.code.as_str() {
@@ -130,7 +134,7 @@ async fn call(
         ..p.into()
     })?;
     references::check(&op, opts.doc)?;
-    execute(opts, op, registry, control, deadline).await
+    execute(opts, op, &registry, control, deadline).await
 }
 fn deadline_error(preflight: bool) -> Error {
     Error {
@@ -808,4 +812,34 @@ fn invalid_value(
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// --timeout bounds everything the command waits on: a delegate that
+    /// never answers while ob builds the registry ends with the deadline.
+    #[test]
+    fn the_deadline_covers_asking_delegates() {
+        for (preflight, status) in [(false, 1), (true, 4)] {
+            let mut args = vec!["ob", "invoke", "tasks.obi.json", "listTasks"];
+            args.extend(["--timeout", "50ms"]);
+            if preflight {
+                args.push("--preflight");
+            }
+            let matches = crate::commands::root().try_get_matches_from(args).unwrap();
+            let (_, invoke) = matches.subcommand().unwrap();
+            let started = Instant::now();
+            let error = run(invoke, async || {
+                std::future::pending::<Result<Registry>>().await
+            })
+            .unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert_eq!(
+                (error.status, error.code.as_str()),
+                (status, "ERR_CANCELLED")
+            );
+        }
+    }
 }
