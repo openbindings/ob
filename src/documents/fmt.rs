@@ -23,7 +23,7 @@ fn one(path: &str, m: &ArgMatches) -> Result<Status> {
         .document()
         .ok_or_else(|| unreadable_document(&loaded, path))?;
     if m.get_flag("canonical") {
-        let rendered = canonical::render(doc.value())?;
+        let rendered = canonical::render(doc.value(), &loaded)?;
         io::stdout().lock().write_all(rendered.as_bytes())?;
         return Ok(Status::Done);
     }

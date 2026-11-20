@@ -440,6 +440,31 @@ fn jcs_renders_ecmascript_numbers_and_requires_exact_decimal_equality() {
     }
 }
 
+/// In a large document the author must be able to find the value RFC 8785
+/// cannot carry (rv-docs m4).
+#[test]
+fn canonical_refusal_locates_the_value_and_hints_for_a_number() {
+    let d = Dir::new();
+    d.put(
+        "cn.json",
+        "{\"openbindings\":\"0.2.0\",\"operations\":{},\n  \"x-n\": [1, 1000000000000000128]}",
+    );
+    d.run(&["fmt", "--canonical", "cn.json"], "").expect(
+        3,
+        "",
+        "error: RFC 8785 cannot carry this document exactly: binary64 rendering would change a number's exact decimal value\n  cn.json:2:14 (at /x-n/1)\nhint: write a number that must keep every digit as a string\n",
+    );
+    d.run(
+        &["fmt", "--canonical", "-"],
+        r#"{"openbindings":"0.2.0","operations":{},"x-s":{"k":"\ufdd0"}}"#,
+    )
+    .expect(
+        3,
+        "",
+        "error: RFC 8785 cannot carry this document exactly: a string contains a Unicode noncharacter\n  <stdin>:1:52 (at /x-s/k)\n",
+    );
+}
+
 #[test]
 fn layout_orders_only_spec_fields_and_preserves_authored_tokens_and_extra_members() {
     let d = Dir::new();
