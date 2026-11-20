@@ -1,5 +1,6 @@
 mod command_id;
 mod commands;
+mod documents;
 mod exit;
 mod findings;
 mod json;
@@ -212,6 +213,10 @@ fn run() -> io::Result<u8> {
             )?;
             return Ok(2);
         }
+        if id == CommandId::Fmt {
+            writeln!(io::stderr(), "error: {message}")?;
+            return Ok(2);
+        }
         writeln!(
             io::stderr(),
             "ob: {message}\nRun '{path} --help' for the intended syntax."
@@ -220,6 +225,12 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
+    if matches!(
+        id,
+        CommandId::Init | CommandId::Show | CommandId::Fmt | CommandId::Patch
+    ) {
+        return documents::run(id, leaf);
+    }
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
@@ -289,11 +300,7 @@ fn removed_command(args: &[std::borrow::Cow<'_, str>]) -> Option<(&'static str, 
 fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Option<String> {
     if args == ["help", "validate", "-h"] {
         let path = "ob validate";
-        return Some(format!(
-            "{}\n\n{}",
-            commands::notice(path),
-            commands::summary(path)?
-        ));
+        return Some(commands::with_notice(path, commands::summary(path)?));
     }
     let mut words = args.iter().take_while(|word| *word != "--");
     let mut path = String::from("ob");
@@ -321,5 +328,5 @@ fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Optio
     } else {
         commands::summary(&path)?
     };
-    Some(format!("{}\n\n{text}", commands::notice(&path)))
+    Some(commands::with_notice(&path, text))
 }

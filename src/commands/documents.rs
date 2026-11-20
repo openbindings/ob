@@ -187,18 +187,13 @@ pub(super) fn cmd_validate() -> Command {
     .override_help(None)
     .help_template("{before-help}")
     .term_width(0)
-    .before_help(format!(
-        "{}\n\n{}",
-        super::notice("ob validate"),
+    .before_help(super::with_notice(
+        "ob validate",
         super::summary("ob validate")
             .expect("validate has a help summary")
             .trim_end(),
     ))
-    .before_long_help(format!(
-        "{}\n\n{}",
-        super::notice("ob validate"),
-        PAGE_VALIDATE,
-    ))
+    .before_long_help(super::with_notice("ob validate", PAGE_VALIDATE))
     .arg(positional(
         "obi",
         "The documents: paths, - for standard input, or URLs; with --operation, one document",

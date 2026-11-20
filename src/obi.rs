@@ -57,30 +57,76 @@ pub(crate) fn name(argument: &str) -> &str {
     if argument == "-" { "<stdin>" } else { argument }
 }
 
+/// Admitted source bytes are retained even when the declared version is refused.
+pub(crate) struct Versioned {
+    pub(crate) text: Arc<[u8]>,
+    pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
+}
+
+impl Versioned {
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
+        let validation = validate_document(&bytes);
+        Self {
+            text: bytes.into(),
+            validation,
+        }
+    }
+
+    pub(crate) fn loaded(self, argument: &str) -> Result<Loaded, Problem> {
+        judge(argument, self.text, self.validation)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Reader {
+    options: ClientOptions,
     discovery: Option<(tokio::runtime::Runtime, Client)>,
 }
 
 impl Reader {
+    /// Use the same byte admission bound for discovery and a document file.
+    pub(crate) fn with_document_limit() -> Self {
+        Self {
+            options: ClientOptions {
+                max_document_bytes: JsonLimits::default().max_bytes,
+                ..ClientOptions::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn read(&mut self, argument: &str) -> Result<Loaded, Problem> {
         if is_url(argument) {
             return self.fetch(argument);
         }
+        Self::local_source(argument)?.loaded(argument)
+    }
+
+    pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
+        if is_url(argument) {
+            return self.fetch_versioned(argument);
+        }
+        Self::local_source(argument)
+    }
+
+    fn local_source(argument: &str) -> Result<Versioned, Problem> {
         let text = if argument == "-" {
             admitted(io::stdin().lock())
         } else {
             std::fs::File::open(argument).and_then(admitted)
         }
         .map_err(|error| unreadable(argument, &error))?;
-        let validation = validate_document(&text);
-        judge(argument, text.into(), validation)
+        Ok(Versioned::from_bytes(text))
     }
 
     fn fetch(&mut self, url: &str) -> Result<Loaded, Problem> {
+        self.fetch_versioned(url)?.loaded(url)
+    }
+
+    fn fetch_versioned(&mut self, url: &str) -> Result<Versioned, Problem> {
         let options = ClientOptions {
             allow_http: true,
-            ..ClientOptions::default()
+            ..self.options
         };
         if options.endpoint(url).is_err() {
             return Err(Problem::new(
@@ -151,7 +197,7 @@ impl Reader {
             _ => return failed(format!("cannot read {requested}")),
         };
         let text = result.body.expect("a judged response keeps its body");
-        judge(url, text, validation)
+        Ok(Versioned { text, validation })
     }
 }
 
@@ -181,7 +227,7 @@ fn judge(
     }
 }
 
-fn gated(requested: &str, status: u16) -> Problem {
+pub(crate) fn gated(requested: &str, status: u16) -> Problem {
     Problem::new(
         Status::Trouble,
         "ERR_DOCUMENT_UNREADABLE",
@@ -190,14 +236,14 @@ fn gated(requested: &str, status: u16) -> Problem {
     .hint("fetch it with a tool that holds the credential, then give ob the file or the document on standard input".to_owned())
 }
 
-fn is_url(argument: &str) -> bool {
+pub(crate) fn is_url(argument: &str) -> bool {
     let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
 /// Read at most one byte past the SDK's default admission limit: the SDK
 /// judges a longer text by that byte (byte-limit) without the rest.
-fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
+pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
     let limit = JsonLimits::default().max_bytes as u64;
     let mut text = Vec::new();
     reader.take(limit + 1).read_to_end(&mut text)?;

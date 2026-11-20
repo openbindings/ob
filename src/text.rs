@@ -103,6 +103,11 @@ impl Columns {
     }
 }
 
+/// Character column of an isolated location. For ordered positions, reuse a cursor.
+pub(crate) fn column(text: &[u8], at: &SourceLocation) -> usize {
+    Columns::default().column(text, at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

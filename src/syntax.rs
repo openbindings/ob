@@ -129,7 +129,14 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         }
         Fmt => {
             if on(m, "canonical") && (on(m, "check") || on(m, "dry-run")) {
-                return usage("--canonical does not combine with --check or --dry-run");
+                let other = if on(m, "check") {
+                    "--check"
+                } else {
+                    "--dry-run"
+                };
+                return Err(format!(
+                    "--canonical cannot be used with {other}: it writes nothing and prints other bytes"
+                ));
             }
             if on(m, "canonical") && values(m, "obi").len() != 1 {
                 return usage("--canonical prints exactly one document");
