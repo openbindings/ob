@@ -138,7 +138,10 @@ fn check_document(reader: &mut Reader, argument: &str, output: &mut Output) -> i
     // Examples are author claims: a failing one is a warning, never a result.
     if let Some(document) = loaded.validation.conformant().filter(|_| !output.quiet) {
         let failing = values::failing_examples(&document);
-        let command = format!("ob validate {} --examples", text::shell(argument));
+        let command = format!(
+            "ob validate {} --examples",
+            text::document_argument(argument)
+        );
         match failing {
             0 => {}
             1 => output.note(
@@ -299,7 +302,7 @@ fn conformant(
     )
     .hint(format!(
         "ob validate {} lists the findings",
-        text::shell(argument)
+        text::document_argument(argument)
     )))
 }
 
@@ -630,7 +633,7 @@ fn bundle_hint<'a>(
         "hint",
         &format!(
             "ob schema bundle {} embeds {pronoun}",
-            text::shell(argument)
+            text::document_argument(argument)
         ),
     )
 }

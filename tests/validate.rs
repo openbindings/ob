@@ -1328,3 +1328,16 @@ fn unavailable_dynamic_reference_names_its_resource() {
     );
     assert_eq!(run.stderr, "hint: ob schema bundle dynamic embeds it\n");
 }
+
+#[test]
+fn example_hint_quotes_an_option_like_document_as_a_path() {
+    let dir = Dir::new();
+    dir.write("-record", r#"{"openbindings":"0.2.0","operations":{"op":{"input":false,"examples":{"e":{"input":null}}}}}"#);
+    let run = dir.run(&["validate", "--", "-record"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stderr,
+        "warning: an example value fails its schema; ob validate ./-record --examples lists it\n"
+    );
+    assert_eq!(dir.run(&["validate", "./-record", "--examples"]).code, 1);
+}

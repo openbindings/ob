@@ -16,6 +16,14 @@ pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
     }
 }
 
+/// Quote a document operand, spelling an option-like relative path explicitly.
+pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {
+    if argument.starts_with('-') && argument != "-" {
+        return Cow::Owned(shell(&format!("./{argument}")).into_owned());
+    }
+    shell(argument)
+}
+
 /// Text from a document, with control characters escaped so one finding stays
 /// one line and nothing reaches the terminal raw.
 pub(crate) fn visible(text: &str) -> Cow<'_, str> {
