@@ -249,7 +249,11 @@ fn no_verdict(detail: &NoVerdict, document: &ConformantDocument) -> Outcome {
         .location
         .as_ref()
         .filter(|at| {
-            at.retrieval_uri.is_none() && at.pointer.as_str().is_some_and(|p| p.ends_with("/$ref"))
+            at.retrieval_uri.is_none()
+                && at
+                    .pointer
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("/$ref") || p.ends_with("/$dynamicRef"))
         })
         .and_then(|at| {
             document

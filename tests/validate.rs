@@ -1308,3 +1308,23 @@ fn character_column_cursor_counts_unicode_between_findings() {
         assert_eq!(finding["location"]["offset"], offset);
     }
 }
+
+#[test]
+fn unavailable_dynamic_reference_names_its_resource() {
+    let dir = Dir::new();
+    dir.write("dynamic", r#"{"openbindings":"0.2.0","operations":{"op":{"input":{"$dynamicRef":"https://schemas.example.invalid/types#value"}}}}"#);
+    let run = dir.run(&[
+        "validate",
+        "dynamic",
+        "--operation",
+        "op",
+        "--input",
+        "null",
+    ]);
+    assert_eq!(run.code, 4, "{run:?}");
+    assert!(
+        run.stdout
+            .contains("the answer rests on https://schemas.example.invalid/types#value")
+    );
+    assert_eq!(run.stderr, "hint: ob schema bundle dynamic embeds it\n");
+}
