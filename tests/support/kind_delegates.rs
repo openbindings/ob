@@ -219,3 +219,43 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
         "d_pull"
     );
 }
+
+#[test]
+fn descriptions_wrap_by_one_rule_that_reproduces_j27() {
+    let lines = |label: &str, text: &str| {
+        let mut out = Vec::new();
+        wrap(&mut out, label, text).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    // J27's lines, as the draft prints them.
+    assert_eq!(
+        lines(
+            "Pull       ",
+            "reads the embedded document, or fetches the one at origin; sends no other request (does not execute)"
+        ),
+        "Pull       reads the embedded document, or fetches the one at origin;\n           sends no other request (does not execute)\n"
+    );
+    assert_eq!(
+        lines(
+            "Check      ",
+            "fetches the OpenAPI document when asked to embed it, or confirms it is served at origin; sends no other request (does not execute)"
+        ),
+        "Check      fetches the OpenAPI document when asked to embed it, or confirms\n           it is served at origin; sends no other request (does not execute)\n"
+    );
+    // The same rule at any clause boundary, for any provider's sentence: a
+    // line never ends on the first word of a new clause or sentence.
+    assert_eq!(
+        lines(
+            "Invoke     ",
+            "contacts the bridge listening on the configured local socket. It then runs the call (executes)"
+        ),
+        "Invoke     contacts the bridge listening on the configured local socket.\n           It then runs the call (executes)\n"
+    );
+    assert_eq!(
+        lines(
+            "",
+            "the bridge reads the configuration from the file the source data names, so it starts"
+        ),
+        "the bridge reads the configuration from the file the source data names,\nso it starts\n"
+    );
+}
