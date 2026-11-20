@@ -243,14 +243,14 @@ async fn execute(
         deadline,
         other_entry: Default::default(),
     };
-    if opts.bindings.len() > 1 {
+    if !opts.preflight {
+        // Every call names the binding that carries it, so a script knows
+        // where to store what it acquires; preflight names it in its value.
         writeln!(
             io::stderr(),
             "using binding {}",
             text::visible(call.binding.key())
         )?;
-    }
-    if !opts.preflight {
         call.confirm(control).await?;
     }
     let mut context = call.context().await?;
