@@ -22,7 +22,10 @@ struct Edits {
     messages: Vec<String>,
     warnings: Vec<String>,
     hints: BTreeSet<String>,
-    conflicts: Vec<String>,
+    conflicts: Vec<Conflict>,
+    /// The fields of a replaced entry that its replacement does not have,
+    /// by entry path, for the summary (the newcomer user test).
+    dropped: BTreeMap<String, Vec<String>>,
     // Incoming operation key to its installed key, only where its schemas
     // were taken. Kept/skipped operations do not introduce references.
     copied: BTreeMap<String, String>,
@@ -36,6 +39,14 @@ impl Edits {
         if previous.is_some_and(|p| p.to_owned().semantic_eq(&v) == Some(true)) {
             return;
         }
+        let dropped: Vec<String> = match (previous.and_then(|p| p.members()), map) {
+            (Some(members), "operations" | "sources" | "bindings") => members
+                .filter_map(|m| m.name.as_str())
+                .filter(|name| v.view().get(name).is_none())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
         if self
             .maps
             .entry(map)
@@ -45,20 +56,72 @@ impl Edits {
         {
             if previous.is_some() {
                 self.replaced.push(entry(map, key));
+                if !dropped.is_empty() {
+                    self.dropped.insert(entry(map, key), dropped);
+                }
             } else {
                 self.added.push(entry(map, key));
             }
         }
     }
-    fn conflict(&mut self, message: String) {
-        self.conflicts.push(message);
-    }
-    fn finish_conflicts(&self) -> Result<()> {
-        if self.conflicts.is_empty() {
-            Ok(())
-        } else {
-            Err(refused(self.conflicts.join("\nerror: ")))
+    fn conflict(&mut self, conflict: Conflict) {
+        if !self.conflicts.iter().any(|c| c.message == conflict.message) {
+            self.conflicts.push(conflict);
         }
+    }
+    /// Every conflict, reported once (STYLE S2: one error line per run): one
+    /// conflict as its own error, several under one summary line, each with
+    /// its detail lines, then each distinct hint once.
+    fn finish_conflicts(&self, ours: &Side, from: &Side) -> Result<()> {
+        let mut message = match self.conflicts.as_slice() {
+            [] => return Ok(()),
+            [one] => format!("{}; nothing was written", one.message),
+            many => format!(
+                "{} conflicts between {} and {}, so nothing was written",
+                many.len(),
+                text::visible(&ours.name),
+                text::visible(&from.name)
+            ),
+        };
+        let indent = if self.conflicts.len() == 1 { "" } else { "  " };
+        let mut hints: Vec<&String> = Vec::new();
+        for conflict in &self.conflicts {
+            if self.conflicts.len() > 1 {
+                message.push_str(&format!("\n  {}", conflict.message));
+            }
+            for detail in &conflict.details {
+                message.push_str(&format!("\n{indent}  {detail}"));
+            }
+            for hint in &conflict.hints {
+                if !hints.contains(&hint) {
+                    hints.push(hint);
+                }
+            }
+        }
+        for hint in hints {
+            message.push_str(&format!("\nhint: {hint}"));
+        }
+        Err(refused(message))
+    }
+}
+/// One reason a merge cannot be written: what conflicts, the lines that
+/// explain it, and the hints that resolve it.
+struct Conflict {
+    message: String,
+    details: Vec<String>,
+    hints: Vec<String>,
+}
+impl Conflict {
+    fn new(message: String) -> Self {
+        Self {
+            message,
+            details: Vec::new(),
+            hints: Vec::new(),
+        }
+    }
+    fn hint(mut self, hint: String) -> Self {
+        self.hints.push(hint);
+        self
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -139,7 +202,7 @@ impl Merge<'_> {
             } else if !same {
                 self.plan(&mut edits, &keys, &affected)?;
             }
-            edits.finish_conflicts()?;
+            edits.finish_conflicts(self.ours, self.from)?;
             let result = edit::document(original, self.from.doc.document(), &edits)?;
             if !edits.copied.is_empty() {
                 references::verify(self, &edits, &result)?;
@@ -276,10 +339,12 @@ impl Merge<'_> {
                     .map(text::visible)
                     .collect::<Vec<_>>()
                     .join(", ");
-                e.conflict(format!(
-                    "{} identifies more than one operation: {keys}; nothing was written",
-                    text::visible(&row.required)
-                ));
+                e.conflict(Conflict::new(format!(
+                    "{} in {} identifies more than one operation of {}: {keys}",
+                    text::visible(&row.required),
+                    text::visible(&self.from.name),
+                    text::visible(&self.ours.name)
+                )));
                 continue;
             }
             self.plan_op(e, row, affected.contains(&row.required))?;
@@ -298,7 +363,16 @@ impl Merge<'_> {
         }
         for (key, sources) in matches {
             if sources.len() > 1 {
-                e.conflict(format!("{} would receive competing operations {}; nothing was written\nhint: select one with --operation",text::visible(key),text::visible(&sources.join(", "))));
+                e.conflict(
+                    Conflict::new(format!(
+                        "{} in {} would receive competing operations of {}: {}",
+                        text::visible(key),
+                        text::visible(&self.ours.name),
+                        text::visible(&self.from.name),
+                        text::visible(&sources.join(", "))
+                    ))
+                    .hint("select one with --operation".into()),
+                );
             }
         }
         if !e.copied.is_empty() {
@@ -396,10 +470,12 @@ impl Merge<'_> {
             Choice::Ours => {}
             Choice::Theirs => {
                 if e.copied.values().any(|kept| kept == key) {
-                    e.conflict(format!(
-                        "more than one incoming operation would replace {}; nothing was written",
-                        text::visible(key)
-                    ));
+                    e.conflict(Conflict::new(format!(
+                        "more than one operation of {} would replace {} in {}",
+                        text::visible(&self.from.name),
+                        text::visible(key),
+                        text::visible(&self.ours.name)
+                    )));
                     return Ok(());
                 }
                 e.copied.insert(row.required.clone(), key.into());
@@ -421,13 +497,39 @@ impl Merge<'_> {
                 } else {
                     ", identified by a published name".into()
                 };
-                let note = format!(
-                    " ({} under {}, checked as {})",
-                    row.label(),
-                    profile::PROFILE,
-                    row.checked_as()
-                );
-                e.conflict(format!("{published} conflicts with {key}{matched}; nothing was written{}\nhint: keep {key} as it is with --ours, or take {}'s version with --theirs",details(row,&note),text::visible(&self.from.name)));
+                let note = |issue: &profile::Issue| {
+                    let role = issue
+                        .role
+                        .filter(|_| row.roles.len() > 1)
+                        .map_or_else(|| row.checked_as(), |r| profile::role_name(r).into());
+                    format!(
+                        " ({} under {}, checked as {role})",
+                        row.label(),
+                        profile::PROFILE
+                    )
+                };
+                // Name both documents: the two operations often share a key
+                // (the newcomer user test read "createTask conflicts with
+                // createTask").
+                let mut conflict = Conflict::new(format!(
+                    "{published} in {} conflicts with {key} in {}{matched}",
+                    text::visible(&self.from.name),
+                    text::visible(&self.ours.name)
+                ));
+                conflict.details = row
+                    .issues
+                    .iter()
+                    .map(|i| format!("{}{}", text::visible(&i.text), note(i)))
+                    .collect();
+                conflict.hints = row
+                    .hints
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                conflict.hints.push(self.sides_hint());
+                e.conflict(conflict);
             }
         }
         Ok(())
@@ -485,13 +587,22 @@ impl Merge<'_> {
                 text::visible(&aliases[initial..].join(", "))
             )
         };
+        let dropped = dropped(e, "operations", key);
         e.messages.push(format!(
-            "replaced {} with {} from {}, keeping its key and its aliases; {added}",
+            "replaced {} with {} from {}, keeping its key and its aliases; {added}{dropped}",
             text::visible(key),
             text::visible(incoming.key()),
             text::visible(&self.from.name)
         ));
         Ok(())
+    }
+    /// The two ways through a conflict, in the help's words for the options.
+    fn sides_hint(&self) -> String {
+        format!(
+            "keep what {} has with --ours, or take what {} has with --theirs",
+            text::visible(&self.ours.name),
+            text::visible(&self.from.name)
+        )
     }
     fn bind(&self, e: &mut Edits, incoming: &Operation, key: &str) -> Result<()> {
         if !self.bindings {
@@ -510,7 +621,15 @@ impl Merge<'_> {
                 match self.choice {
                     Choice::Ours => continue,
                     Choice::Neither => {
-                        e.conflict(format!("binding {} conflicts; nothing was written\nhint: choose --ours or --theirs",text::visible(binding.key())));
+                        e.conflict(
+                            Conflict::new(format!(
+                                "binding {} differs between {} and {}",
+                                text::visible(binding.key()),
+                                text::visible(&self.ours.name),
+                                text::visible(&self.from.name)
+                            ))
+                            .hint(self.sides_hint()),
+                        );
                     }
                     Choice::Theirs => {}
                 }
@@ -544,24 +663,33 @@ impl Merge<'_> {
                 _ => false,
             };
             if !same_data || old.kind() != source.kind() {
-                let message = format!(
-                    "source {} has a different kind or data; nothing was written\nhint: ob source rename {} {} <new-key>",
-                    text::visible(key),
-                    text::shell(&self.from.argument),
-                    text::shell(key)
+                e.conflict(
+                    Conflict::new(format!(
+                        "source {} has a different kind or data in {} than in {}",
+                        text::visible(key),
+                        text::visible(&self.from.name),
+                        text::visible(&self.ours.name)
+                    ))
+                    .hint(format!(
+                        "ob source rename {} {} <new-key>",
+                        validate::operand(&self.from.argument, "<from>"),
+                        text::shell(key)
+                    )),
                 );
-                if !e.conflicts.contains(&message) {
-                    e.conflict(message);
-                }
                 return;
             }
             match self.choice {
                 Choice::Ours => return,
                 Choice::Neither => {
-                    e.conflict(format!(
-                        "source {} conflicts; nothing was written\nhint: choose --ours or --theirs",
-                        text::visible(key)
-                    ));
+                    e.conflict(
+                        Conflict::new(format!(
+                            "source {} differs between {} and {}",
+                            text::visible(key),
+                            text::visible(&self.ours.name),
+                            text::visible(&self.from.name)
+                        ))
+                        .hint(self.sides_hint()),
+                    );
                     return;
                 }
                 Choice::Theirs => {}
@@ -598,13 +726,30 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
         text: doc.as_bytes().into(),
         validation,
     };
+    // Both documents conform, so any rule the result does not meet is one
+    // the merge broke: the guard's sentence (STYLE S4), without a code.
+    let report = loaded.validation.report();
+    let rules = |evidence: Evidence| {
+        report
+            .evidence
+            .iter()
+            .filter(move |(_, e)| **e == evidence)
+            .map(|(rule, _)| *rule)
+            .collect::<Vec<_>>()
+    };
+    let mut effects = Vec::new();
+    match rules(Evidence::Violated).as_slice() {
+        [] => {}
+        [rule] => effects.push(format!("introduces a violation of {rule}")),
+        many => effects.push(format!("introduces violations of {}", many.join(", "))),
+    }
+    let undecided = rules(Evidence::Inconclusive);
+    if !undecided.is_empty() {
+        effects.push(format!("leaves {} undecided", undecided.join(", ")));
+    }
     let mut error = format!(
-        "the merged document is {}; nothing was written",
-        if loaded.validation.report().conclusion == Conformance::NonConformant {
-            "non-conformant (ERR_DOCUMENT_NON_CONFORMANT)"
-        } else {
-            "undetermined (ERR_DOCUMENT_UNDETERMINED)"
-        }
+        "the merge {}, so nothing was written",
+        effects.join(" and ")
     );
     for f in findings::shown(&loaded) {
         error.push_str(&format!("\n  {}", f.line(&loaded.name)));
@@ -717,6 +862,20 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
     }
     Ok(Status::Done)
 }
+/// The summary clause for the fields --theirs dropped from an entry it
+/// replaced, which its replacement does not have; empty when none.
+fn dropped(e: &Edits, map: &str, key: &str) -> String {
+    let Some(fields) = e.dropped.get(&entry(map, key)) else {
+        return String::new();
+    };
+    format!(
+        "; dropped {} field{} of {}: {}",
+        fields.len(),
+        if fields.len() == 1 { "" } else { "s" },
+        text::visible(key),
+        text::visible(&fields.join(", "))
+    )
+}
 fn summary(e: &Edits, changed: bool) -> String {
     let mut parts = e.messages.clone();
     for (action, paths) in [("added", &e.added), ("replaced", &e.replaced)] {
@@ -734,10 +893,9 @@ fn summary(e: &Edits, changed: bool) -> String {
                 "bindings" => "binding",
                 _ => "schema",
             };
-            parts.push(format!(
-                "{action} {part} {}",
-                text::visible(&key.replace("~1", "/").replace("~0", "~"))
-            ));
+            let key = key.replace("~1", "/").replace("~0", "~");
+            let dropped = dropped(e, map, &key);
+            parts.push(format!("{action} {part} {}{dropped}", text::visible(&key)));
         }
     }
     if !changed {

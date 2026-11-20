@@ -959,8 +959,21 @@ fn merge_lists_independent_conflicts_and_never_swaps_a_sources_data() {
         doc(json!({"x":{"input":{"type":"number"}},"y":{"output":{"type":"null"}}})),
         doc(json!({"x":{"input":{"type":"string"}},"y":{"output":{"type":"boolean"}}})),
     );
+    // Several conflicts are reported once, under one summary line (STYLE
+    // S2), each naming both documents, with one hint for the way through.
     let out = f.run(&["merge", "a", "b"], 3);
-    assert!(stderr(&out).contains("x conflicts") && stderr(&out).contains("y conflicts"));
+    assert_eq!(
+        stderr(&out),
+        "error: 2 conflicts between a and b, so nothing was written
+  x in b conflicts with x in a
+    input: a does not allow the type \"string\", which b allows (incompatible under OB-2020-12, checked as realized)
+    input: b does not allow the type \"number\", which a allows (incompatible under OB-2020-12, checked as consumed)
+  y in b conflicts with y in a
+    output: a may produce the type \"null\", which b does not allow (incompatible under OB-2020-12, checked as realized)
+    output: b may produce the type \"boolean\", which a does not allow (incompatible under OB-2020-12, checked as consumed)
+hint: keep what a has with --ours, or take what b has with --theirs
+"
+    );
     let mut a = doc(json!({}));
     a["sources"] = json!({"s":{"kind":"k"}});
     let mut b = doc(json!({"y":{}}));
@@ -1183,9 +1196,14 @@ fn merge_guard_rejects_duplicate_resource_identity_and_stale_claims() {
         doc(json!({"incoming":{"input":{"$id":"urn:example:shared"}}})),
     );
     let before = f.read("a");
+    // The guard's sentence (STYLE S4): what the merge breaks, no code.
     let out = f.run(&["merge", "a", "b"], 3);
     assert!(
-        stderr(&out).contains("OBI-13") && stderr(&out).contains("ERR_DOCUMENT_NON_CONFORMANT")
+        stderr(&out).starts_with(
+            "error: the merge introduces a violation of OBI-13, so nothing was written\n  a:"
+        ),
+        "{}",
+        stderr(&out)
     );
     assert_eq!(f.read("a"), before);
     f.two(
@@ -1693,5 +1711,80 @@ fn diff_json_indents_copied_values_with_the_report() {
         ),
         "{}",
         stdout(&out)
+    );
+}
+
+/// What merge copies takes the document's layout through the writer every
+/// edit shares, so a formatted document stays formatted (the CI user test
+/// found fmt --check failing right after a merge).
+#[test]
+fn merge_writes_copied_entries_in_the_documents_layout() {
+    let f = Files::new();
+    let four = |value: &Value| {
+        let mut out = Vec::new();
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
+        serde::Serialize::serialize(value, &mut ser).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let mut from = doc(json!({
+        "send": {"description": "Send a message to every subscriber of a channel, now.",
+            "input": {"type": "object", "properties": {"channel": {"type": "string"}, "text": {"$ref": "#/schemas/Text"}}, "required": ["channel"]}},
+        "count": {"output": {"type": "integer"}}
+    }));
+    from["sources"] = json!({"api": {"kind": "example.openapi@1"}});
+    from["bindings"] = json!({"send.api": {"operation": "send", "source": "api"}});
+    from["schemas"] = json!({"Text": {"type": "string", "maxLength": 500}});
+    f.write("from", &four(&from));
+    f.run(&["init", "a.obi.json", "--name", "A"], 0);
+    f.run(&["merge", "a.obi.json", "from", "--operation", "send"], 0);
+    let out = f.run(&["fmt", "--check", "a.obi.json"], 0);
+    assert!(out.stdout.is_empty(), "{}", f.read("a.obi.json"));
+    // Into maps that exist, and replacing an entry under --theirs.
+    f.run(&["merge", "a.obi.json", "from"], 0);
+    f.run(&["fmt", "--check", "a.obi.json"], 0);
+    from["operations"]["count"]["output"] = json!({"type": "string", "description": "A count, spelled out in words for a person to read aloud."});
+    f.write("from", &four(&from));
+    f.run(&["merge", "a.obi.json", "from", "--theirs"], 0);
+    f.run(&["fmt", "--check", "a.obi.json"], 0);
+    let got: Value = serde_json::from_str(&f.read("a.obi.json")).unwrap();
+    assert_eq!(got["operations"]["count"], from["operations"]["count"]);
+    assert_eq!(got["schemas"], from["schemas"]);
+}
+
+/// --theirs takes <from>'s operation whole; the summary lists the fields of
+/// the replaced one that the replacement does not have (the newcomer user
+/// test lost a description, tags, an output and an example unawares).
+#[test]
+fn merge_theirs_lists_the_fields_it_drops() {
+    let f = Files::new();
+    // In the document's order.
+    f.write(
+        "a",
+        r#"{"openbindings": "0.2.0", "operations": {"createTask": {"description": "Create a task.",
+            "tags": ["write"], "input": {"type": "object", "properties": {"title": {"type": "string"}}},
+            "output": {"type": "object"}, "examples": {"basic": {"input": {"title": "x"}}}}}}"#,
+    );
+    f.json(
+        "b",
+        doc(json!({"createTask": {"input": {"type": "object", "properties": {"title": {"type": "integer"}}}}})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced createTask with createTask from b, keeping its key and its aliases; added no alias; dropped 4 fields of createTask: description, tags, output, examples\n"
+    );
+    let mut a = doc(json!({"x": {}}));
+    a["sources"] = json!({"s": {"kind": "k"}});
+    a["bindings"] = json!({"x.s": {"operation": "x", "source": "s", "description": "Ours."}});
+    let mut b = doc(json!({"x": {}}));
+    b["sources"] = json!({"s": {"kind": "k"}});
+    b["bindings"] = json!({"x.s": {"operation": "x", "source": "s", "idempotent": true}});
+    f.two(a, b);
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert!(
+        stderr(&out).contains("replaced binding x.s; dropped 1 field of x.s: description"),
+        "{}",
+        stderr(&out)
     );
 }

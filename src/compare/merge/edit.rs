@@ -1,5 +1,8 @@
-//! Splice only the members touched by a merge. JSON node boundaries and
-//! token spellings come from the SDK. Existing layout stays in the gaps.
+//! Write a merge: the entries it copies or replaces go through the writer
+//! every edit shares (documents::write), so they take the document's
+//! layout and a formatted document stays formatted; an alias --onto adds
+//! is spliced into the operation in place. JSON node boundaries and token
+//! spellings come from the SDK. Existing layout stays in the gaps.
 use super::*;
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::collections::BTreeMap;
@@ -8,17 +11,6 @@ pub(super) fn value(text: &str) -> Result<JsonValue> {
     JsonValue::parse(text).map_err(|e| refused(format!("cannot construct the merged entry: {e}")))
 }
 
-pub(super) const MAP_ORDER: [&str; 9] = [
-    "openbindings",
-    "name",
-    "version",
-    "description",
-    "operations",
-    "sources",
-    "bindings",
-    "dependencies",
-    "schemas",
-];
 const OP_ORDER: [&str; 7] = [
     "description",
     "deprecated",
@@ -29,19 +21,11 @@ const OP_ORDER: [&str; 7] = [
     "examples",
 ];
 
-pub(super) struct Member {
+/// A member to set in an object: an existing one keeps its place and is
+/// replaced verbatim, a new one goes where its field order puts it.
+struct Member {
     key: String,
     value: String,
-    rebase: bool,
-}
-impl Member {
-    pub fn new(key: &str, value: String) -> Self {
-        Self {
-            key: key.into(),
-            value,
-            rebase: true,
-        }
-    }
 }
 fn offset(root: &str, slice: &str) -> usize {
     // JsonRef::text returns an actual subslice of the exact parsed source.
@@ -136,11 +120,7 @@ fn object(
             edits.push(Splice {
                 at,
                 end: at + m.value.text().len(),
-                value: if field.rebase {
-                    reindent(&field.value, indent_at(raw, at), newline)?
-                } else {
-                    field.value
-                },
+                value: field.value,
             });
         } else {
             let i = if order.is_empty() {
@@ -239,8 +219,10 @@ fn render_members(fields: Vec<Member>, indent: &str, newline: &str, sep: &str) -
     Ok(pairs)
 }
 pub(super) fn with_field(obj: JsonRef<'_>, field: &str, new: String) -> Result<JsonValue> {
-    let mut member = Member::new(field, new);
-    member.rebase = false;
+    let member = Member {
+        key: field.into(),
+        value: new,
+    };
     value(&object(obj, vec![member], &OP_ORDER, 2, false)?)
 }
 pub(super) fn append_names(old: Option<JsonRef<'_>>, names: &[String]) -> String {
@@ -258,17 +240,32 @@ pub(super) fn append_names(old: Option<JsonRef<'_>>, names: &[String]) -> String
     let sep = if last.is_some() { ", " } else { "" };
     format!("{}{sep}{extra}{}", &raw[..pos], &raw[pos..])
 }
-/// Rebuild only affected maps, keeping every existing gap and surrounding
-/// whitespace. Replacing a map within the root requires no reindentation.
+/// The merged document. Each entry copied or replaced is written by the
+/// writer every edit shares (documents::write), in <from>'s order: in the
+/// document's layout, a new map where ob's field order puts it, every other
+/// byte kept. An operation --onto gave an alias already has its own layout:
+/// only its aliases changed, so it is spliced in place.
 pub(super) fn document(original: &Document, source: &Document, edits: &Edits) -> Result<Document> {
     if edits.maps.is_empty() {
         return Ok(original.clone());
     }
-    let root = original.value().view();
-    let mut fields = Vec::new();
+    let mut doc = original.clone();
+    if let Some(operations) = edits.maps.get("operations")
+        && !edits.in_place.is_empty()
+    {
+        let mut splices = crate::documents::Splices::new(original);
+        for key in &edits.in_place {
+            let old = original
+                .value()
+                .get("operations")
+                .and_then(|map| map.get(key))
+                .ok_or_else(|| refused("cannot locate the operation the alias is added to"))?;
+            splices.replace(old, operations[key].text().to_owned());
+        }
+        doc = splices.apply()?;
+    }
+    let mut changes = Vec::new();
     for (map, entries) in &edits.maps {
-        let empty = value("{}")?;
-        let object_value = root.get(map).unwrap_or(empty.view());
         let order: BTreeMap<_, _> = source
             .value()
             .get(map)
@@ -280,52 +277,26 @@ pub(super) fn document(original: &Document, source: &Document, edits: &Edits) ->
             .collect();
         let mut members: Vec<_> = entries
             .iter()
-            .map(|(key, v)| {
-                let mut m = Member::new(key, v.text().into());
-                m.rebase = !(*map == "operations" && edits.in_place.contains(key));
-                m
-            })
+            .filter(|(key, _)| !(*map == "operations" && edits.in_place.contains(*key)))
             .collect();
-        members.sort_by_key(|m| order.get(m.key.as_str()).copied().unwrap_or(usize::MAX));
-        let rendered = object(object_value, members, &[], 1, true)?;
-        fields.push(Member::new(map, rendered));
+        if members.is_empty() {
+            continue;
+        }
+        members.sort_by_key(|(key, _)| order.get(key.as_str()).copied().unwrap_or(usize::MAX));
+        if doc.value().get(map).is_some() {
+            changes.extend(
+                members
+                    .into_iter()
+                    .map(|(key, v)| (entry(map, key), Some(v.clone()))),
+            );
+        } else {
+            let whole = members
+                .iter()
+                .map(|(key, v)| format!("{}:{}", crate::json::quoted(key), v.text()))
+                .collect::<Vec<_>>()
+                .join(",");
+            changes.push((format!("/{map}"), Some(value(&format!("{{{whole}}}"))?)));
+        }
     }
-    // Existing maps already carry their exact document indentation. Replace
-    // their tokens verbatim; run the insertion formatter only for new maps.
-    let (existing, additions): (Vec<_>, Vec<_>) =
-        fields.into_iter().partition(|m| root.get(&m.key).is_some());
-    let mut changes = Vec::new();
-    let source =
-        std::str::from_utf8(original.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
-    for m in existing {
-        let raw = root.get(&m.key).expect("existing map").text();
-        let at = offset(source, raw);
-        changes.push(Splice {
-            at,
-            end: at + raw.len(),
-            value: m.value,
-        });
-    }
-    let current = Document::parse_owned(splice(source, changes)?.into_bytes())
-        .map_err(|e| refused(format!("cannot read merged document: {e}")))?;
-    if additions.is_empty() {
-        return Ok(current);
-    }
-    let body = current.value().view();
-    let raw =
-        std::str::from_utf8(current.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
-    let at = offset(raw, body.text());
-    let root = object(body, additions, &MAP_ORDER, 0, true)?;
-    Document::parse_owned(
-        splice(
-            raw,
-            vec![Splice {
-                at,
-                end: at + body.text().len(),
-                value: root,
-            }],
-        )?
-        .into_bytes(),
-    )
-    .map_err(|e| refused(format!("cannot read merged document: {e}")))
+    Ok(crate::documents::write(&doc, &changes)?)
 }

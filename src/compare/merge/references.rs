@@ -97,11 +97,36 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                     replacements.insert(key.clone());
                 }
                 Choice::Ours => {
-                    e.conflict(format!("cannot keep an identical target for {} in {}{cause}; nothing was written\nhint: ob schema rename {} {} <new-key>",text::visible(&spelling),text::visible(&merge.ours.name),text::shell(&merge.ours.argument),text::shell(&key)));
+                    e.conflict(
+                        Conflict::new(format!(
+                            "cannot keep an identical target for {} in {}: its schema {} differs from {}'s{cause}",
+                            text::visible(&spelling),
+                            text::visible(&merge.ours.name),
+                            text::visible(&key),
+                            text::visible(&merge.from.name)
+                        ))
+                        .hint(format!(
+                            "ob schema rename {} {} <new-key>",
+                            validate::operand(&merge.ours.argument, "<obi>"),
+                            text::shell(&key)
+                        )),
+                    );
                     continue;
                 }
                 Choice::Neither => {
-                    e.conflict(format!("schema {} conflicts at reference {}{cause}; nothing was written\nhint: rename one schema first with ob schema rename, or choose --theirs",text::visible(&key),text::visible(&spelling)));
+                    e.conflict(
+                        Conflict::new(format!(
+                            "schema {} of {} conflicts with {}'s, which {} reaches{cause}",
+                            text::visible(&key),
+                            text::visible(&merge.ours.name),
+                            text::visible(&merge.from.name),
+                            text::visible(&spelling)
+                        ))
+                        .hint(
+                            "rename one schema first with ob schema rename, or choose --theirs"
+                                .into(),
+                        ),
+                    );
                     continue;
                 }
             }
@@ -139,7 +164,17 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Res
         } else {
             format!(", or also name {}", add.join(" "))
         };
-        e.conflict(format!("replacing schema {} would change operations outside the merge: {}; nothing was written\nhint: rename one schema first with ob schema rename{also}",text::visible(&key),text::visible(&ops.join(", "))));
+        e.conflict(
+            Conflict::new(format!(
+                "replacing schema {} of {} would change operations outside the merge: {}",
+                text::visible(&key),
+                text::visible(&merge.ours.name),
+                text::visible(&ops.join(", "))
+            ))
+            .hint(format!(
+                "rename one schema first with ob schema rename{also}"
+            )),
+        );
     }
     Ok(())
 }
