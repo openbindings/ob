@@ -9,6 +9,28 @@ pub(super) enum LoadError {
     Challenge(ContextChallenge),
 }
 
+/// Whether a live document read is kept for the invocation that follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    /// Check and pull read afresh.
+    Fresh,
+    /// Preflight reads afresh and keeps the bytes.
+    Keep,
+    /// Invocation uses the kept read once if it is for the same URL and
+    /// document token, and otherwise reads afresh; it discards the kept read.
+    Take,
+}
+
+/// The document a preflight read, for the one invocation that follows it.
+#[derive(Default)]
+pub(super) struct Kept(std::cell::RefCell<Option<KeptRead>>);
+
+struct KeptRead {
+    url: String,
+    token: Option<String>,
+    bytes: Vec<u8>,
+}
+
 pub(super) struct Loaded {
     pub doc: Document,
     pub data: JsonValue,
@@ -23,6 +45,7 @@ impl<T: Transport> OpenApi<T> {
         data: Option<JsonValue>,
         context: Option<&Context>,
         embedded_base: Option<&str>,
+        read: Read,
     ) -> std::result::Result<Loaded, LoadError> {
         use LoadError::Invalid;
         if kind != KIND {
@@ -42,7 +65,7 @@ impl<T: Transport> OpenApi<T> {
             }
             Some(name @ ("origin" | "fetch")) => {
                 let url = member.value.as_str().ok_or(Invalid(DATA))?;
-                let bytes = self.read_url(url, context).await?;
+                let bytes = self.read_url(url, context, read).await?;
                 let keep_origin = name == "origin";
                 let base = Some(url);
                 let doc = admit(&bytes, base).map_err(Invalid)?;
@@ -65,12 +88,20 @@ impl<T: Transport> OpenApi<T> {
         &self,
         url: &str,
         context: Option<&Context>,
+        read: Read,
     ) -> std::result::Result<Vec<u8>, LoadError> {
         use LoadError::{Invalid, Operational};
         let secret = context
             .and_then(|ctx| ctx.value().value().get("documentToken"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty());
+        if read == Read::Take
+            && let Some(kept) = self.1.0.take()
+            && kept.url == url
+            && kept.token.as_deref() == secret
+        {
+            return Ok(kept.bytes);
+        }
         let attempt = Attempt::default();
         let request = artifact_request(url, secret, attempt.0.clone()).map_err(Invalid)?;
         let outcome = self
@@ -80,7 +111,17 @@ impl<T: Transport> OpenApi<T> {
             .map_err(Operational)?;
         complete(&outcome, DOCUMENT_TOO_LARGE).map_err(Operational)?;
         match outcome.status() {
-            Some(200..=299) => Ok(outcome.raw().ok_or(Operational(HTTP))?.to_vec()),
+            Some(200..=299) => {
+                let bytes = outcome.raw().ok_or(Operational(HTTP))?.to_vec();
+                if read == Read::Keep {
+                    self.1.0.replace(Some(KeptRead {
+                        url: url.to_owned(),
+                        token: secret.map(str::to_owned),
+                        bytes: bytes.clone(),
+                    }));
+                }
+                Ok(bytes)
+            }
             Some(300..=399) => Err(Operational(REDIRECTED)),
             Some(401) if secret.is_none() => {
                 let challenge = exact(&json!({"message":"Reading the OpenAPI document requires a bearer token.",

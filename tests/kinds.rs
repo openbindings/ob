@@ -952,4 +952,33 @@ mod e2e {
             "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to."
         );
     }
+
+    #[test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    fn ob_invoke_reads_a_live_document_once_per_call() {
+        let api = Api::start();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let doc = dir.path().join("review.obi.json");
+        std::fs::write(
+            &doc,
+            json!({"openbindings":"0.2.0","operations":{"listItems":{}},
+                "sources":{"api":{"kind":KIND,"data":{"origin":format!("{}/spec.json", api.base())}}},
+                "bindings":{"listItems.api":{"operation":"listItems","source":"api",
+                    "data":{"target":"#/paths/~1items/get"}}}})
+            .to_string(),
+        )
+        .unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(["invoke", doc.to_str().unwrap(), "listItems"])
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let seen = api
+            .seen()
+            .iter()
+            .map(|s| s.target.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(seen, ["/spec.json", "/api/items"]);
+    }
 }

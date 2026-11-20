@@ -1,4 +1,8 @@
-use super::{http::Transport, source::LoadError, *};
+use super::{
+    http::Transport,
+    source::{LoadError, Read},
+    *,
+};
 use openbindings_kind_description::*;
 use serde_json::json;
 use std::future::{Ready, ready};
@@ -80,6 +84,7 @@ impl<T: Transport> SourceChecker for OpenApi<T> {
                     req.data(),
                     req.context().as_ref(),
                     None,
+                    Read::Fresh,
                 )
                 .await?;
             let value = object([

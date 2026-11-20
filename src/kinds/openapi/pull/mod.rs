@@ -4,7 +4,7 @@ use super::{
     http::Transport,
     invoke::address,
     projection::{self, Offer},
-    source::LoadError,
+    source::{LoadError, Read},
     *,
 };
 use catalog::Catalog;
@@ -32,7 +32,7 @@ impl<T: Transport> SourcePuller for OpenApi<T> {
                 .source(req.source())
                 .ok_or_else(|| PullFailure::Operational(DATA.into()))?;
             let loaded = self
-                .load(s.kind(), s.data(), req.context(), None)
+                .load(s.kind(), s.data(), req.context(), None, Read::Fresh)
                 .await
                 .map_err(|e| match e {
                     LoadError::Invalid(p) | LoadError::Operational(p) => {

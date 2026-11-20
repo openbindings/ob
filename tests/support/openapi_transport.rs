@@ -79,7 +79,7 @@ impl http::Transport for Memory {
     }
 }
 fn api() -> OpenApi<Memory> {
-    OpenApi(Memory::default())
+    OpenApi(Memory::default(), source::Kept::default())
 }
 fn doc(data: Value) -> ConformantDocument {
     Document::parse(
@@ -174,7 +174,7 @@ async fn fetch_embeds_once_origin_reads_each_time_and_preflight_never_dispatches
         assert_eq!(requests[1].body().unwrap().as_ref(), EXACT.as_bytes());
     }
     let data = json!({"origin":URL});
-    for _ in 0..4 {
+    for _ in 0..3 {
         api.0.reply(Reply::json(200, SPEC));
     }
     let entry = api
@@ -197,15 +197,32 @@ async fn fetch_embeds_once_origin_reads_each_time_and_preflight_never_dispatches
             .unwrap()
             .is_none()
     );
+    // The invocation after a preflight uses the document the preflight read;
+    // an invocation on its own reads it afresh.
+    api.0.reply(Reply::json(200, "[]"));
+    assert_eq!(
+        invoke(&api, req.clone(), &[]).await.unwrap()[0].text(),
+        "[]"
+    );
+    api.0.reply(Reply::json(200, SPEC));
     api.0.reply(Reply::json(200, "[]"));
     assert_eq!(invoke(&api, req, &[]).await.unwrap()[0].text(), "[]");
     let requests = api.0.requests.borrow();
-    assert!(
-        requests[2..6]
-            .iter()
-            .all(|r| r.method().as_str() == "GET" && r.target() == URL)
+    let targets = requests[2..]
+        .iter()
+        .map(|r| r.target().replace(URL, "document"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            "document",
+            "document",
+            "document",
+            "https://api.example.com/v1/tasks",
+            "document",
+            "https://api.example.com/v1/tasks"
+        ]
     );
-    assert_eq!(requests[6].target(), "https://api.example.com/v1/tasks");
 }
 
 #[tokio::test]
@@ -314,7 +331,6 @@ async fn mutable_artifact_cannot_redirect_source_context_to_another_host() {
         .unwrap()
         .unwrap();
     assert!(challenge.value().value().text().contains("serverOrigin"));
-    api.0.reply(Reply::json(200, &s.to_string()));
     assert_eq!(
         invoke(&api, req.clone(), &[]).await.unwrap_err().code(),
         "CONTEXT_REQUIRED"
@@ -363,7 +379,6 @@ async fn a_live_document_cannot_send_anonymous_calls_to_another_origin() {
             let text = predicted.unwrap().value().value().text().to_owned();
             assert!(text.contains("serverOrigin") && text.contains("another origin"));
         }
-        api.0.reply(Reply::json(200, &s.to_string()));
         let error = invoke(&api, req.clone(), &[]).await.unwrap_err();
         assert_eq!(error.code(), "CONTEXT_REQUIRED");
         assert!(api.0.requests.borrow().iter().all(|r| r.target() == URL));
@@ -643,7 +658,7 @@ async fn cancelling_an_in_flight_artifact_read_cancels_the_engine_token() {
             std::future::pending().await
         }
     }
-    let api = OpenApi(Waiting::default());
+    let api = OpenApi(Waiting::default(), source::Kept::default());
     let control = CancellationToken::new();
     let reading = api.check_source(checked(json!({"origin":URL})), control.clone());
     let stop = async {
@@ -1008,6 +1023,54 @@ async fn every_request_names_ob_as_its_user_agent() {
             vec![ob.clone()],
             vec!["their-client/1".to_owned()],
             vec![ob]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_kept_read_serves_only_the_next_invocation_with_the_same_document_token() {
+    let api = api();
+    api.0.reply(Reply::json(200, SPEC));
+    let doc = pulled(&api, json!({"origin":URL})).await;
+    let with = |token: &str| {
+        BindingRequest::new(doc.clone(), "listTasks.api")
+            .with_context(ctx(json!({"documentToken":token})))
+    };
+    api.0.reply(Reply::json(200, SPEC));
+    assert!(
+        api.preflight(with("first"), CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Another token reads afresh, and discards the kept read.
+    api.0.reply(Reply::json(200, SPEC));
+    api.0.reply(Reply::json(200, "[]"));
+    invoke(&api, with("second"), &[]).await.unwrap();
+    api.0.reply(Reply::json(200, SPEC));
+    api.0.reply(Reply::json(200, "[]"));
+    invoke(&api, with("first"), &[]).await.unwrap();
+    let tokens = api
+        .0
+        .requests
+        .borrow()
+        .iter()
+        .filter(|r| r.target() == URL)
+        .map(|r| {
+            r.headers()
+                .iter()
+                .find(|h| h.name().eq_ignore_ascii_case("authorization"))
+                .map(|h| String::from_utf8(h.value().to_vec()).unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tokens,
+        [
+            None,
+            Some("Bearer first".to_owned()),
+            Some("Bearer second".to_owned()),
+            Some("Bearer first".to_owned())
         ]
     );
 }

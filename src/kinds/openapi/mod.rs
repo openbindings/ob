@@ -16,14 +16,14 @@ const KIND: &str = "example.openapi@1";
 type Job<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub(super) fn provider() -> Provider {
-    let api = Rc::new(OpenApi(http::Native::default()));
+    let api = Rc::new(OpenApi(http::Native::default(), source::Kept::default()));
     Provider::new(KIND, "built-in", api.clone())
         .with_checker(api.clone())
         .with_puller(api.clone(), 0)
         .with_invoker(api, 0)
 }
 
-struct OpenApi<T>(T);
+struct OpenApi<T>(T, source::Kept);
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 

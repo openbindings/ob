@@ -2,7 +2,7 @@ use super::{
     context::{self, Security},
     http::{Attempt, Transport, complete, limit},
     projection::{self, InputShape},
-    source::LoadError,
+    source::{LoadError, Read},
     *,
 };
 use dynamic_openapi_client::{
@@ -55,7 +55,11 @@ impl From<LoadError> for InvocationError {
 }
 
 impl<T: Transport> OpenApi<T> {
-    async fn resolve(&self, req: &BindingRequest) -> Invoke<(Operation, Description, Security)> {
+    async fn resolve(
+        &self,
+        req: &BindingRequest,
+        read: Read,
+    ) -> Invoke<(Operation, Description, Security)> {
         let b = req
             .interface
             .binding(&req.binding)
@@ -66,7 +70,7 @@ impl<T: Transport> OpenApi<T> {
         let s = b.source();
         let base = context::server_origin(req.context.as_ref()).map_err(Problem::invocation)?;
         let src = self
-            .load(s.kind(), s.data(), req.context.as_ref(), base)
+            .load(s.kind(), s.data(), req.context.as_ref(), base, read)
             .await?;
         let op = src
             .doc
@@ -90,7 +94,7 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
         T: 'a;
     fn handle_preflight(&self, req: BindingRequest, _: CancellationToken) -> Self::Preflight<'_> {
         Box::pin(async move {
-            match self.resolve(&req).await {
+            match self.resolve(&req, Read::Keep).await {
                 Ok((_, _, Security::Missing(c))) => Ok(Some(c)),
                 Ok((_, _, Security::Ready { .. })) => Ok(None),
                 Err(error) => match error.context_required() {
@@ -107,7 +111,7 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
         control: CancellationToken,
     ) -> Self::Invoke<'_> {
         Box::pin(async move {
-            let (op, d, security) = self.resolve(&req).await?;
+            let (op, d, security) = self.resolve(&req, Read::Take).await?;
             let attempt = Attempt::default();
             let mut request = op.request().server(0).cancellation(attempt.0.clone());
             let destination = match security {
