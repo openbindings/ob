@@ -1,2 +1,2 @@
 warning: whether completeTask can claim acme.tasks.deleteTask is indeterminate under OB-2020-12 (checked as realized); an indeterminate comparison does not stop the claim
-  output: alternative 1 of completeTask's output has no compatible alternative in acme.tasks.deleteTask's output; unresolved: pairwise coverage does not establish inclusion or a common failure
+  output: alternative 1 of tasks.obi.json's output has no compatible alternative in acme-tasks.obi.json's; comparing them alternative by alternative does not decide it

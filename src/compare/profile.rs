@@ -13,9 +13,9 @@ pub(super) struct Side {
     pub argument: String,
 }
 impl Side {
-    pub fn load(reader: &mut obi::Reader, arg: &str, edit: bool) -> Result<Self> {
+    pub fn load(reader: &mut obi::Reader, arg: &str, edit: bool, operand: Operand) -> Result<Self> {
         let loaded = read(reader, arg)?;
-        let doc = proof(&loaded, arg, edit)?;
+        let doc = proof(&loaded, arg, edit, operand)?;
         let context = ComparisonContext::new(doc.document().value().clone());
         Ok(Self {
             doc,
@@ -44,6 +44,11 @@ impl Roles {
                 _ => Role::Both,
             },
         }
+    }
+    /// Whether `op` is checked as --check-as says: it has neither bindings
+    /// nor a dependency that consumes it.
+    pub fn defaulted(&self, op: &Operation) -> bool {
+        op.bindings().is_empty() && !self.consumed.contains(op.key())
     }
     pub fn get(&self, op: &Operation) -> Role {
         match (!op.bindings().is_empty(), self.consumed.contains(op.key())) {
@@ -370,53 +375,247 @@ fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue 
     }
 }
 
+/// The profile's reason in plain words, for the text output (JSON keeps it
+/// verbatim, as the compat page says). "candidate" and "target" become the
+/// documents they stand for, a variant counts from 1 as an alternative
+/// (R7), the deciding keyword joins the sentence, and a nested position
+/// follows as ", at <pointer>", so no profile code name reads as prose.
 fn plain_reason(reason: &str, slot: &str, pair: &Pair<'_>, role: Role) -> String {
-    let (t, p, top, pop) = if role == Role::Consumed {
-        (pair.provided, pair.required, &pair.candidate, &pair.target)
+    // An explicit consumed check swaps the operands (see `explicit`).
+    let (target, candidate) = if role == Role::Consumed {
+        (pair.provided, pair.required)
     } else {
-        (pair.required, pair.provided, &pair.target, &pair.candidate)
+        (pair.required, pair.provided)
     };
-    if let Some(field) = reason
-        .strip_prefix("required: candidate requires ")
-        .and_then(|s| s.strip_suffix(" but target does not"))
-    {
-        return format!("{} requires {field}; {} does not", p.name, t.name);
+    let names = Names {
+        target: text::visible(&target.name).into_owned(),
+        candidate: text::visible(&candidate.name).into_owned(),
+        input: slot == "input",
+    };
+    let (pointer, rest) = position(reason);
+    let (main, why) = match rest.split_once("; unresolved: ") {
+        Some((main, why)) => (main, Some(why)),
+        None => (rest, None),
+    };
+    let mut plain = names.sentence(main, slot);
+    if let Some(why) = why {
+        plain.push_str("; ");
+        plain.push_str(&undecided(why));
     }
-    for (side, other, a, b) in [
-        ("target", "candidate", top, pop),
-        ("candidate", "target", pop, top),
-    ] {
-        let Some(rest) = reason.strip_prefix(&format!("anyOf: {side} variant ")) else {
-            continue;
-        };
-        let Some((index, suffix)) = rest.split_once(&format!(" has no compatible {other} variant"))
-        else {
-            continue;
-        };
-        if let Ok(i) = index.parse::<usize>()
-            && let Some(n) = i.checked_add(1)
+    if !pointer.is_empty() {
+        plain.push_str(&format!(", at {pointer}"));
+    }
+    plain
+}
+
+/// The schema position a reason's path prefixes name, as a JSON Pointer
+/// relative to the slot's schema, and the reason that follows them.
+fn position(reason: &str) -> (String, &str) {
+    let mut rest = reason;
+    let mut pointer = String::new();
+    loop {
+        if let Some(after) = rest.strip_prefix("properties[") {
+            let mut decoder = serde_json::Deserializer::from_str(after).into_iter::<String>();
+            let Some(Ok(key)) = decoder.next() else {
+                break;
+            };
+            let Some(next) = after
+                .get(decoder.byte_offset()..)
+                .and_then(|s| s.strip_prefix("]: "))
+            else {
+                break;
+            };
+            pointer.push_str(&format!("/properties/{}", escape(&key)));
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("items: ") {
+            pointer.push_str("/items");
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("additionalProperties: ")
+            && !next.starts_with("candidate ")
+            && !next.starts_with("target ")
         {
-            return format!(
-                "alternative {n} of {}'s {slot} has no compatible alternative in {}'s {slot}{suffix}",
-                a.key(),
-                b.key()
-            );
+            pointer.push_str("/additionalProperties");
+            rest = next;
+        } else {
+            break;
         }
     }
-    reason.into()
+    (pointer, rest)
+}
+
+/// The two documents a comparison's reason speaks of.
+struct Names {
+    target: String,
+    candidate: String,
+    /// Values flow from target to candidate for an input, the other way
+    /// for an output.
+    input: bool,
+}
+impl Names {
+    fn side(&self, word: &str) -> &str {
+        if word == "target" {
+            &self.target
+        } else {
+            &self.candidate
+        }
+    }
+    /// One reason of the profile (its directional rules), in plain words;
+    /// any other keeps its words, with the documents named.
+    fn sentence(&self, main: &str, slot: &str) -> String {
+        let (t, c) = (&self.target, &self.candidate);
+        match main {
+            "outside-profile: differing position has no profile decision rule" => {
+                return "the schemas differ in a way the profile does not decide".into();
+            }
+            "top: inclusion in constrained receiver is unresolved" => {
+                let (sender, receiver) = if self.input { (t, c) } else { (c, t) };
+                return format!(
+                    "the profile cannot decide whether {receiver} accepts every value {sender} allows"
+                );
+            }
+            "additionalProperties: candidate forbids but target allows" => {
+                return format!("{c} forbids additional properties, which {t} allows");
+            }
+            "additionalProperties: target forbids but candidate allows" => {
+                return format!("{t} forbids additional properties, which {c} allows");
+            }
+            "candidate property not allowed by target" => {
+                return format!("{c} may produce this property, which {t} does not allow");
+            }
+            "target property not allowed by candidate" => {
+                return format!("{t} allows this property, which {c} does not");
+            }
+            _ => {}
+        }
+        if let Some(ty) = main.strip_prefix("type: candidate does not allow ") {
+            return format!("{c} does not allow the type {ty}, which {t} allows");
+        }
+        if let Some(ty) = main
+            .strip_prefix("type: candidate may produce ")
+            .and_then(|s| s.strip_suffix(" which target does not allow"))
+        {
+            return format!("{c} may produce the type {ty}, which {t} does not allow");
+        }
+        if let Some((cv, tv)) = main
+            .strip_prefix("const: candidate const ")
+            .and_then(|s| s.split_once(" does not match target const "))
+        {
+            return format!("{c}'s const {cv} differs from {t}'s const {tv}");
+        }
+        for (a, b) in [("candidate", "target"), ("target", "candidate")] {
+            let (one, other) = (self.side(a), self.side(b));
+            if let Some(name) = main
+                .strip_prefix(&format!("required: {a} requires "))
+                .and_then(|s| s.strip_suffix(&format!(" but {b} does not")))
+            {
+                return format!("{one} requires {name}; {other} does not");
+            }
+            for key in ["const", "enum"] {
+                if main == format!("{key}: {a} is unconstrained but {b} has {key}") {
+                    return format!("{one} allows any value, which {other} limits with {key}");
+                }
+            }
+            if let Some((value, constant)) = main
+                .strip_prefix(&format!("const: {a} value "))
+                .and_then(|s| s.split_once(&format!(" does not match {b} const ")))
+            {
+                return format!(
+                    "{one} allows {value}, which differs from {other}'s const {constant}"
+                );
+            }
+            if let Some(value) = main
+                .strip_prefix(&format!("enum: {a} value "))
+                .and_then(|s| s.strip_suffix(&format!(" not in {b} enum")))
+            {
+                return format!("{one} allows {value}, which {other}'s enum does not list");
+            }
+            if let Some(index) = main
+                .strip_prefix(&format!("anyOf: {a} variant "))
+                .and_then(|s| s.strip_suffix(&format!(" has no compatible {b} variant")))
+                && let Some(n) = index.parse::<usize>().ok().and_then(|i| i.checked_add(1))
+            {
+                return format!(
+                    "alternative {n} of {one}'s {slot} has no compatible alternative in {other}'s"
+                );
+            }
+        }
+        // A bound: minimum, maximum, minLength, maxItems and the like.
+        if let Some((key, rest)) = main.split_once(": ") {
+            if let Some(rest) = rest.strip_prefix(&format!("candidate {key} ")) {
+                for order in ["greater", "less"] {
+                    if let Some((cv, tv)) =
+                        rest.split_once(&format!(" is {order} than target {key} "))
+                    {
+                        return format!("{c}'s {key} {cv} is {order} than {t}'s {tv}");
+                    }
+                }
+            }
+            if let Some(bound) = rest
+                .strip_prefix(&format!("candidate has {key} "))
+                .and_then(|s| s.strip_suffix(" but target is unconstrained"))
+            {
+                return format!("{c} has {key} {bound}; {t} has none");
+            }
+            if let Some(bound) =
+                rest.strip_prefix(&format!("candidate missing {key} required by target "))
+            {
+                return format!("{c} has no {key}; {t} has {key} {bound}");
+            }
+        }
+        self.substitute(main)
+    }
+    /// A reason with no plain form: the words candidate and target, outside
+    /// the quoted names, become the documents they stand for.
+    fn substitute(&self, reason: &str) -> String {
+        let mut out = String::with_capacity(reason.len());
+        let mut word = String::new();
+        let (mut quoted, mut escaped) = (false, false);
+        let flush = |word: &mut String, out: &mut String| {
+            out.push_str(match word.as_str() {
+                "candidate" => &self.candidate,
+                "target" => &self.target,
+                other => other,
+            });
+            word.clear();
+        };
+        for ch in reason.chars() {
+            if !quoted && ch.is_ascii_alphabetic() {
+                word.push(ch);
+                continue;
+            }
+            flush(&mut word, &mut out);
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quoted = false;
+                }
+            } else if ch == '"' {
+                quoted = true;
+            }
+            out.push(ch);
+        }
+        flush(&mut word, &mut out);
+        out
+    }
+}
+
+/// Why the profile left a comparison undecided, after the reason.
+fn undecided(why: &str) -> String {
+    match why {
+        "pairwise coverage does not establish inclusion or a common failure" => {
+            "comparing them alternative by alternative does not decide it".into()
+        }
+        _ => format!("the profile cannot decide it: {why}"),
+    }
 }
 
 /// Expand the SDK's boundary message only when the reported position is
 /// directly present and its sole outside-profile keyword is unambiguous.
 fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String, String)> {
-    let mut reason = reason;
-    let mut pointer = String::new();
-    while let Some(rest) = reason.strip_prefix("properties[") {
-        let mut decoder = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-        let key = decoder.next()?.ok()?;
-        reason = rest.get(decoder.byte_offset()..)?.strip_prefix("]: ")?;
-        pointer.push_str(&format!("/properties/{}", escape(&key)));
-    }
+    let (pointer, reason) = position(reason);
     if reason != "outside-profile: differing position has no profile decision rule" {
         return None;
     }

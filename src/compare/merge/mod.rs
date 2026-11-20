@@ -80,8 +80,24 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         return Err(trouble("the document to change must be a path or -"));
     }
     let mut reader = obi::Reader::default();
-    let ours = Side::load(&mut reader, path, true)?;
-    let from = Side::load(&mut reader, arg(args, "from"), true)?;
+    let ours = Side::load(
+        &mut reader,
+        path,
+        true,
+        Operand {
+            placeholder: "<obi>",
+            consequence: "nothing can be merged into it",
+        },
+    )?;
+    let from = Side::load(
+        &mut reader,
+        arg(args, "from"),
+        true,
+        Operand {
+            placeholder: "<from>",
+            consequence: "its operations cannot be merged",
+        },
+    )?;
     let merge = Merge {
         from: &from,
         ours: &ours,

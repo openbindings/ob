@@ -40,9 +40,20 @@ impl Answer {
         }
     }
 }
+/// A command that would resolve an entry: its arguments, and which of them
+/// are placeholders for the user to fill in.
+struct Remedy {
+    argv: Vec<String>,
+    placeholders: Vec<usize>,
+}
+impl Remedy {
+    fn command(&self) -> String {
+        report::command(&self.argv, &self.placeholders)
+    }
+}
 struct Entry {
     row: Row,
-    remedies: Vec<Vec<String>>,
+    remedies: Vec<Remedy>,
     bindings: Vec<BindingRow>,
     serving: Option<Answer>,
 }
@@ -86,18 +97,32 @@ impl Entry {
             && arg(args, "obi") != "-"
             && !obi::is_url(arg(args, "obi"))
         {
+            // A shared contract read from standard input cannot be read
+            // again: the command names its placeholder (STYLE S6).
+            let shared = arg(args, "shared-contract");
+            let from = if shared == "-" {
+                "<shared-contract>"
+            } else {
+                shared
+            };
             let base = [
                 "ob",
                 "merge",
                 arg(args, "obi"),
-                arg(args, "shared-contract"),
+                from,
                 "--operation",
                 &result.row.required,
             ];
             for tail in [&["--no-bindings"][..], &["--onto", "<operation>"]] {
-                result
-                    .remedies
-                    .push(base.iter().chain(tail).map(|s| s.to_string()).collect());
+                let argv: Vec<String> = base.iter().chain(tail).map(|s| s.to_string()).collect();
+                let mut placeholders = Vec::new();
+                if shared == "-" {
+                    placeholders.push(3);
+                }
+                if tail.len() == 2 {
+                    placeholders.push(argv.len() - 1);
+                }
+                result.remedies.push(Remedy { argv, placeholders });
             }
         }
         result
@@ -171,11 +196,13 @@ impl Entry {
                 Json::Array(
                     self.remedies
                         .iter()
-                        .enumerate()
-                        .map(|(i, argv)| {
+                        .map(|remedy| {
                             Json::Object(vec![
-                                ("command", Json::string(report::command(argv, i == 1))),
-                                ("argv", report::strings(argv.iter().map(String::as_str))),
+                                ("command", Json::string(remedy.command())),
+                                (
+                                    "argv",
+                                    report::strings(remedy.argv.iter().map(String::as_str)),
+                                ),
                             ])
                         })
                         .collect(),
@@ -219,8 +246,17 @@ fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
 
 pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     let mut reader = obi::Reader::default();
-    let provided = Side::load(&mut reader, arg(args, "obi"), false)?;
-    let required = Side::load(&mut reader, arg(args, "shared-contract"), false)?;
+    let compared = |placeholder| Operand {
+        placeholder,
+        consequence: "it cannot be compared",
+    };
+    let provided = Side::load(&mut reader, arg(args, "obi"), false, compared("<obi>"))?;
+    let required = Side::load(
+        &mut reader,
+        arg(args, "shared-contract"),
+        false,
+        compared("<shared-contract>"),
+    )?;
     let dep = args
         .get_one::<String>("dependency")
         .map(|key| dependency(&required, key))
@@ -263,13 +299,13 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     }
     let mut err = io::stderr().lock();
     for e in &entries {
-        for (i, argv) in e.remedies.iter().enumerate() {
+        for (i, remedy) in e.remedies.iter().enumerate() {
             let label = if i == 0 {
                 "copy it in"
             } else {
                 "or claim it for an existing operation"
             };
-            writeln!(err, "hint: {label}: {}", report::command(argv, i == 1))?;
+            writeln!(err, "hint: {label}: {}", remedy.command())?;
         }
     }
     let mut hints = BTreeSet::new();
@@ -278,7 +314,60 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             writeln!(err, "hint: {hint}")?;
         }
     }
+    for hint in undecided_hints(args, &provided, &roles, &entries, dep.is_some()) {
+        writeln!(err, "hint: {hint}")?;
+    }
     Ok(status)
+}
+
+/// The next step for comparisons the profile cannot decide (e2e user
+/// tests). An unbound operation is checked both ways by default; when only
+/// the consumed side is undecided, a new version of a shared contract is
+/// checked as its implementations use it, as realized (J31). Any other
+/// undecided difference is decided by hand or removed.
+fn undecided_hints(
+    args: &ArgMatches,
+    provided: &Side,
+    roles: &Roles,
+    entries: &[Entry],
+    dependency: bool,
+) -> Vec<String> {
+    let defaulted = !dependency
+        && args.value_source("check-as") != Some(clap::parser::ValueSource::CommandLine);
+    let (mut realized, mut other) = (false, false);
+    for entry in entries.iter().filter(|e| e.row.label() == "indeterminate") {
+        let consumed_only = entry
+            .row
+            .issues
+            .iter()
+            .all(|i| i.role == Some(Role::Consumed));
+        let unbound = entry
+            .row
+            .provided
+            .as_deref()
+            .and_then(|key| provided.doc.operation(key))
+            .is_some_and(|op| roles.defaulted(&op));
+        if defaulted && unbound && consumed_only {
+            realized = true;
+        } else {
+            other = true;
+        }
+    }
+    let mut hints = Vec::new();
+    if realized {
+        hints.push(format!(
+            "ob compat {} {} --check-as realized checks unbound operations as realized only",
+            validate::operand(arg(args, "obi"), "<obi>"),
+            validate::operand(arg(args, "shared-contract"), "<shared-contract>")
+        ));
+    }
+    if other {
+        hints.push(
+            "no verdict means the profile cannot compare these differences; make the schemas match there, or judge them by hand"
+                .into(),
+        );
+    }
+    hints
 }
 fn json(
     provided: &Side,
@@ -392,12 +481,50 @@ fn show(
                 text::visible(&bindings)
             )?;
         } else if answer == Answer::Undecided {
-            writeln!(out, "answer: no verdict for {key}")?;
+            writeln!(
+                out,
+                "answer: no verdict for {key}, because {}",
+                why(entries)
+            )?;
         } else {
-            writeln!(out, "answer: no operation can serve {key}")?;
+            writeln!(
+                out,
+                "answer: no operation can serve {key}, because {}",
+                why(entries)
+            )?;
         }
     }
     Ok(())
+}
+/// Why each identified operation does not serve a dependency, so the answer
+/// line never contradicts the verdict line above it without a reason.
+fn why(entries: &[Entry]) -> String {
+    let reasons: Vec<String> = entries
+        .iter()
+        .filter(|e| e.serving != Some(Answer::Serves))
+        .map(|e| {
+            let Some(key) = e.row.provided.as_deref() else {
+                return e
+                    .row
+                    .issues
+                    .first()
+                    .map_or_else(|| "no operation corresponds".into(), |i| i.detail.clone());
+            };
+            let key = text::visible(key);
+            if e.bindings.is_empty() {
+                format!("{key} has no binding")
+            } else if !e.bindings.iter().any(|b| b.meets) {
+                format!("no binding of {key} meets the kinds")
+            } else if e.row.verdict == Verdict::Incompatible {
+                format!("{key} is incompatible")
+            } else if e.row.label() == "error" {
+                format!("the comparison of {key} failed")
+            } else {
+                format!("the comparison of {key} is indeterminate")
+            }
+        })
+        .collect();
+    reasons.join("; ")
 }
 fn show_operations(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     let header = [
@@ -424,6 +551,9 @@ fn show_operations(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
                     .unwrap_or_default();
                 writeln!(out, "  {}{role}", text::visible(&issue.text))?;
             }
+        }
+        if entry.serving.is_some() && entry.bindings.is_empty() {
+            writeln!(out, "  bindings   none")?;
         }
         show_bindings(out, &entry.bindings)?;
     }

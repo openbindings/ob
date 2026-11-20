@@ -8,11 +8,13 @@ pub(super) fn write(value: Json) -> io::Result<()> {
     crate::json::write(&mut io::stdout().lock(), &value)
 }
 
-pub(super) fn command(argv: &[String], placeholder: bool) -> String {
+/// A command's display form: each argument quoted for the shell, except a
+/// placeholder (`<operation>`, `<shared-contract>`), which the user replaces.
+pub(super) fn command(argv: &[String], placeholders: &[usize]) -> String {
     argv.iter()
         .enumerate()
         .map(|(i, arg)| {
-            if placeholder && i + 1 == argv.len() {
+            if placeholders.contains(&i) {
                 arg.clone()
             } else {
                 text::visible(&text::shell(arg)).into_owned()
