@@ -451,17 +451,49 @@ fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
 
 #[test]
 fn unsupported_transport_and_userinfo_are_rejected_before_acquisition() {
-    for uri in [
-        "file:///abs/schema",
-        "urn:id:example",
-        "https://user:private-value@localhost/x",
+    for (uri, shown) in [
+        ("file:///abs/schema", "file:///abs/schema"),
+        ("urn:id:example", "urn:id:example"),
+        (
+            "https://user:private-value@localhost/x",
+            "https://localhost/x",
+        ),
     ] {
         let s = json!({"openbindings":"0.2.0","operations":{},"schemas":{"x":{"$ref":uri}}})
             .to_string();
         let (out, err) = run(&["schema", "bundle", "-"], &s, 2);
         assert!(out.is_empty() && !err.contains("private-value"));
-        assert!(err.contains("without credentials"));
+        assert_eq!(
+            err,
+            format!(
+                "error: cannot fetch {shown}: ob fetches only http and https URLs without credentials\n"
+            )
+        );
     }
+}
+
+/// Review rv-schema m1. The draft: a refusal "names the URI and the reason".
+/// A document can hold several external schemas; an unfetchable one must be
+/// named, and the hint names the rest, which bundle without it.
+#[test]
+fn review_an_unfetchable_scheme_names_the_uri() {
+    let doc =
+        r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":"urn:example:thing"}}}}"#;
+    let (out, err) = run(&["schema", "bundle", "-"], doc, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        "error: cannot fetch urn:example:thing: ob fetches only http and https URLs without credentials\n"
+    );
+    let doc = r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"anyOf":[
+        {"$ref":"urn:example:thing"},{"$ref":"http://127.0.0.1:9/it's.json"}]}}}}"#;
+    let (_, err) = run(&["schema", "bundle", "-"], doc, 2);
+    assert!(
+        err.ends_with(
+            "\nhint: ob schema bundle - 'http://127.0.0.1:9/it'\\''s.json' bundles the others without it\n"
+        ),
+        "{err}"
+    );
 }
 
 #[test]

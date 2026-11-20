@@ -10,15 +10,22 @@ use crate::{
     text,
 };
 use openbindings::{Document, Edit, Evidence, JsonKind, JsonRef, JsonValue};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn plan(
     doc: &Document,
+    obi: &str,
     requested: &[&str],
     mut fetch: impl FnMut(&str) -> Result<Fetched>,
 ) -> Result<Change> {
     let mut inventory = Inventory::read(doc)?;
     let selected = selection(&inventory, requested)?;
+    let named: Vec<String> = inventory
+        .uris
+        .iter()
+        .filter(|uri| requested.is_empty() || selected.contains(*uri))
+        .cloned()
+        .collect();
     if !inventory.uris.is_empty()
         && doc
             .value()
@@ -34,6 +41,7 @@ pub(super) fn plan(
     let mut fetched = HashSet::new();
     let mut summaries = Vec::new();
     let mut aliases = Vec::new();
+    let mut keys = HashMap::<String, Vec<String>>::new();
     loop {
         let dependencies = if requested.is_empty() {
             HashSet::new()
@@ -52,10 +60,27 @@ pub(super) fn plan(
                 text::visible(&uri)
             )));
         }
-        let response = fetch(&uri)?;
-        let served = resource::identity(&response.uri).unwrap_or(response.uri);
-        let (schema, base) = identified(&response.bytes, &uri, &served)?;
+        let acquired = fetch(&uri).and_then(|response| {
+            let served = resource::identity(&response.uri).unwrap_or(response.uri);
+            identified(&response.bytes, &uri, &served)
+        });
+        let (schema, base) = match acquired {
+            Ok(acquired) => acquired,
+            Err(error) => {
+                // Those whose copies reach the failed URI would fail again.
+                let rest = named.iter().filter(|other| {
+                    **other != uri
+                        && !keys.get(*other).is_some_and(|keys| {
+                            inventory
+                                .dependencies(&change.doc, keys)
+                                .contains(uri.as_str())
+                        })
+                });
+                return Err(naming_the_rest(error, obi, rest));
+            }
+        };
         let key = unique_key(&change.doc, &uri);
+        let first = added.len();
         if base == uri {
             embed(&mut change, &key, schema)?;
             summaries.push(format!("{} as schemas/{key}", text::visible(&uri)));
@@ -79,8 +104,9 @@ pub(super) fn plan(
                 text::visible(&uri),
                 text::visible(&base)
             ));
-            aliases.push((key, uri, base));
+            aliases.push((key, uri.clone(), base));
         }
+        keys.insert(uri, added[first..].to_vec());
         // A fetched copy can also declare other resource identities, including
         // one already on the worklist. Ask the SDK again before the next GET.
         inventory = Inventory::read(&change.doc)?;
@@ -96,6 +122,28 @@ pub(super) fn plan(
         Json::Array(added.into_iter().map(Json::string).collect()),
     ));
     Ok(change)
+}
+
+/// Nothing is written, so every schema stays external. The hint names the
+/// others, which bundle without the one that failed.
+fn naming_the_rest<'a>(error: Error, obi: &str, rest: impl Iterator<Item = &'a String>) -> Error {
+    let rest: Vec<_> = rest.collect();
+    if rest.is_empty() {
+        return error;
+    }
+    // A query can hold a secret; such a command is left for you to complete.
+    let uris = if rest.iter().any(|uri| uri.contains('?')) {
+        "<uri>...".to_owned()
+    } else {
+        rest.iter()
+            .map(|uri| text::shell(uri))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    error.hint(format!(
+        "ob schema bundle {} {uris} bundles the others without it",
+        text::document_argument(obi)
+    ))
 }
 
 fn selection(inventory: &Inventory, requested: &[&str]) -> Result<HashSet<String>> {

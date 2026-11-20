@@ -152,7 +152,7 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             let mut http = http::Http::default();
-            bundle::plan(doc, &uris, |uri| {
+            bundle::plan(doc, path, &uris, |uri| {
                 http.fetch(uri, http::Purpose::Schema).map_err(Into::into)
             })?
         }

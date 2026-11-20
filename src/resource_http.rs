@@ -22,17 +22,39 @@ use tokio::runtime::Runtime;
 /// body share it, as the SDK's discovery deadline bounds a whole attempt.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
 
+const FETCHABLE: &str = "ob fetches only http and https URLs without credentials";
+
 pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>> {
-    Uri::parse(uri)
-        .ok()
-        .filter(|url| {
-            let scheme = url.scheme().as_str();
-            (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-                && url
-                    .authority()
-                    .is_some_and(|a| a.userinfo().is_none() && !a.host().is_empty())
+    fetchable(uri).ok_or_else(|| {
+        Error::usage(format!(
+            "cannot fetch {}: {FETCHABLE}",
+            without_credentials(uri)
+        ))
+    })
+}
+
+fn fetchable(uri: &str) -> Option<Uri<&str>> {
+    Uri::parse(uri).ok().filter(|url| {
+        let scheme = url.scheme().as_str();
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && url
+                .authority()
+                .is_some_and(|a| a.userinfo().is_none() && !a.host().is_empty())
+    })
+}
+
+/// A URI ob refuses to fetch, for a message: its userinfo, query and
+/// fragment left out, since any of them can hold a secret.
+fn without_credentials(uri: &str) -> String {
+    let shown = uri
+        .split_once("://")
+        .and_then(|(scheme, rest)| {
+            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+            let at = authority.rfind('@')?;
+            Some(format!("{scheme}://{}", &rest[at + 1..]))
         })
-        .ok_or_else(|| Error::usage("ob can fetch only http and https URLs without credentials"))
+        .unwrap_or_else(|| uri.to_owned());
+    text::public_url(&shown).into_owned()
 }
 
 #[derive(Clone, Copy)]
@@ -106,11 +128,14 @@ where
     B: Body<Data = Bytes> + Unpin,
 {
     let mut url = url.strip_fragment().to_owned();
+    let requested = text::public_url(url.as_str()).into_owned();
     for _ in 0..=10 {
-        let target = url
-            .as_str()
-            .parse()
-            .map_err(|_| Error::usage("cannot represent the resource URI in an HTTP request"))?;
+        let target = url.as_str().parse().map_err(|_| {
+            Error::usage(format!(
+                "cannot fetch {}: its URI cannot be sent in an HTTP request",
+                text::public_url(url.as_str())
+            ))
+        })?;
         let res = get(target).await?;
         if matches!(res.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             let next = res
@@ -133,20 +158,27 @@ where
             bytes,
         });
     }
-    Err(Error::usage("too many HTTP redirects"))
+    Err(Error::usage(format!(
+        "{requested} redirected more than 10 times"
+    )))
 }
 
 fn redirect(base: &Uri<String>, location: UriRef<&str>) -> Result<Uri<String>> {
     let reference = location.strip_fragment();
+    let shown = text::public_url(base.as_str());
     let absolute = crate::schema::resource::resolve(base.as_str(), reference.as_str())
-        .ok_or_else(|| Error::usage("cannot resolve the HTTP redirect"))?;
-    let target = checked_url(&absolute)?;
+        .ok_or_else(|| Error::usage(format!("{shown} returned a redirect ob cannot resolve")))?;
+    // The target is the server's; it may carry a secret, so it is not shown.
+    let target = fetchable(&absolute).ok_or_else(|| {
+        Error::usage(format!(
+            "{shown} redirected to a URL ob does not fetch; {FETCHABLE}"
+        ))
+    })?;
     if base.scheme().as_str().eq_ignore_ascii_case("https")
         && !target.scheme().as_str().eq_ignore_ascii_case("https")
     {
         return Err(Error::usage(format!(
-            "{} redirected to {}; ob does not follow a redirect from https to http",
-            text::public_url(base.as_str()),
+            "{shown} redirected to {}; ob does not follow a redirect from https to http",
             text::public_url(target.as_str())
         )));
     }
@@ -320,6 +352,29 @@ mod tests {
         assert_eq!(
             message,
             "https://test/schema.json redirected to http://test/plain.json; ob does not follow a redirect from https to http"
+        );
+    }
+
+    // Review (rv-schema) m1: a failed acquisition names the URI it was for;
+    // a bundle can fetch many.
+    #[test]
+    fn review_too_many_redirects_names_the_requested_uri() {
+        let source = checked_url("http://test/loop.json").unwrap();
+        let error = runtime()
+            .block_on(fetch(source, Purpose::Schema, async |_| {
+                Ok(Response::builder()
+                    .status(302)
+                    .header(LOCATION, "/loop.json")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap())
+            }))
+            .unwrap_err();
+        let Error::Command(_, message) = error else {
+            panic!("expected a fetch error")
+        };
+        assert_eq!(
+            message,
+            "http://test/loop.json redirected more than 10 times"
         );
     }
 
