@@ -114,9 +114,11 @@ impl Error {
         for detail in self.details {
             writeln!(err, "  {detail}")?;
         }
+        // A kind's message, a JSON string, is already in the error line.
         if !frames
             && self.code != "CONTEXT_REQUIRED"
             && let Some(value) = &self.data
+            && value.view().as_str().is_none()
         {
             writeln!(err, "  {}", carrier(value.text()))?;
         }

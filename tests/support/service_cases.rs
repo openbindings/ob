@@ -1477,6 +1477,46 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         "using binding b\nerror: output value 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
 }
+/// A binding's failure names the binding and relays the kind's message after
+/// a colon (STYLE S4), with or without --frames; a refusal, which promises no
+/// effect, exits 3 rather than 1.
+#[test]
+fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
+    let d = Dir::new();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("kind-failure", "fixture.echo", "");
+    let failed = "error: b did not complete: The request did not complete. (fixture.http)\n";
+    call(&[]).exact(1, "", &format!("using binding b\n{failed}"));
+    call(&["--frames"]).exact(
+        1,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"fixture.http\",\"data\":\"The request did not complete.\"}}\n",
+        &format!("using binding b\n{failed}"),
+    );
+    d.echo("refused-before-sending", "fixture.echo", "");
+    call(&[]).exact(
+        3,
+        "",
+        "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n",
+    );
+    d.echo("late-refusal", "fixture.echo", "");
+    call(&[]).exact(
+        3,
+        "1\n",
+        "using binding b\nerror: b refused the call (ERR_REFUSED)\n  {\"reason\":\"closed\"}\n",
+    );
+    d.echo("preflight-error", "fixture.echo", "");
+    call(&["--preflight"]).exact(
+        4,
+        "",
+        "error: b could not answer preflight (ERR_EXECUTION_FAILED)\n",
+    );
+    d.echo("preflight-refused", "fixture.echo", "");
+    call(&["--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
+}
 /// A name that identifies no operation and is close to none: the names
 /// there are what can be called, so the error lists them.
 #[test]

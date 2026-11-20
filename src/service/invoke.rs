@@ -312,7 +312,7 @@ async fn execute(
                 Some(challenge) => {
                     context = Some(call.acquire(&challenge, context.is_some()).await?);
                 }
-                None => return Err(terminal(&error, false)),
+                None => return Err(terminal(&error, false, call.binding.key())),
             },
         }
     }
@@ -545,7 +545,7 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                Err(e) => return Err(terminal(&e, self.opts.preflight)),
+                Err(e) => return Err(terminal(&e, self.opts.preflight, self.binding.key())),
             };
             if let Some(ch) = &challenge
                 && prompt::interactive()
@@ -716,21 +716,33 @@ impl Call<'_> {
     }
 }
 
-fn terminal(e: &InvocationError, preflight: bool) -> Error {
-    let (status, message) = match e.code() {
-        "ERR_REFUSED" => (3, "the binding refused the call"),
+/// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
+/// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
+/// that may have taken effect. A message the kind carries as its data, a JSON
+/// string, follows ob's sentence after a colon; other data is shown below it.
+fn terminal(e: &InvocationError, preflight: bool, binding: &str) -> Error {
+    let b = text::visible(binding);
+    let (status, sentence) = match e.code() {
+        "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
+        "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
             if preflight { 4 } else { 1 },
-            "the binding cancelled the request",
+            format!("{b} cancelled the call"),
         ),
-        "CONTEXT_REQUIRED" => (3, "the binding requires context"),
-        _ if preflight => (4, "the binding could not answer preflight"),
-        "ERR_OPERATION_VALIDATION_FAILED" => (1, "a streamed value fails the operation schema"),
+        "CONTEXT_REQUIRED" => (3, format!("{b} requires context")),
+        _ if preflight => (4, format!("{b} could not answer preflight")),
+        "ERR_OPERATION_VALIDATION_FAILED" => {
+            (1, "a streamed value fails the operation's schema".into())
+        }
         "ERR_SCHEMA_UNRESOLVED" => (
             1,
-            "a streamed value gave no verdict against the operation schema",
+            "a streamed value gets no verdict against the operation's schema".into(),
         ),
-        _ => (1, "the call did not complete"),
+        _ => (1, format!("{b} did not complete")),
+    };
+    let message = match e.data().and_then(|d| d.view().as_str()) {
+        Some(relayed) => format!("{sentence}: {}", text::visible(relayed)),
+        None => sentence,
     };
     let mut error = Error::new(status, e.code(), message);
     error.data = e.data().cloned();

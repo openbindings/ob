@@ -161,6 +161,26 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A kind's own code with its message as the data, as the
+                // built-in kind reports a request that did not complete.
+                "kind-failure" => {
+                    return Err(InvocationError::new(
+                        "fixture.http",
+                        Some(JsonValue::string("The request did not complete.").unwrap()),
+                    )
+                    .unwrap());
+                }
+                // The kind knows nothing was sent, so nothing took effect.
+                "refused-before-sending" => {
+                    return Err(InvocationError::new(
+                        "ERR_REFUSED",
+                        Some(
+                            JsonValue::string("The connection to api.test:443 was refused.")
+                                .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
                 "cancelled" => return Err(InvocationError::cancelled()),
                 "context-keys" => {
                     let keys: Vec<_> = r
