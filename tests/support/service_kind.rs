@@ -58,6 +58,13 @@ fn challenge() -> ContextChallenge {
     )
     .unwrap()
 }
+/// A challenge for a value that is not a secret.
+fn region() -> ContextChallenge {
+    ContextChallenge::try_from(output(
+        r#"{"message":"Choose a region.","schema":{"type":"object","properties":{"region":{"type":"string","description":"The region the call runs in."}},"required":["region"]}}"#,
+    ))
+    .unwrap()
+}
 fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
@@ -110,6 +117,16 @@ impl BindingInvoker for Fixture {
                 assert!(r.context.is_none(), "delegate received host context");
             }
             match mode.as_str() {
+                "region" => {
+                    let Some(region) = r
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.value().value().get("region").map(|v| v.to_owned()))
+                    else {
+                        return Err(InvocationError::challenge(region()));
+                    };
+                    io.send(region).await?;
+                }
                 "wait" => std::future::pending::<()>().await,
                 "wait-after-output" => {
                     io.send(output("1")).await?;

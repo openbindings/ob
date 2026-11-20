@@ -1357,3 +1357,19 @@ fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
     assert_eq!(preflight.code, 3);
     assert!(preflight.out.contains(CHALLENGE.trim_end()));
 }
+#[cfg(unix)]
+#[test]
+fn only_a_write_only_value_is_typed_without_echo() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+    );
+    r.exact(
+        0,
+        "\"eu-west\"\n",
+        "b needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\n",
+    );
+}

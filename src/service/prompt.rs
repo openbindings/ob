@@ -183,16 +183,18 @@ async fn property(name: &str, spec: JsonRef<'_>, required: bool) -> Result<Optio
         .and_then(JsonRef::as_str)
         .unwrap_or("")
         .trim_end_matches('.');
-    let note = if desc.is_empty() {
-        String::new()
-    } else {
-        format!("{}; ", text::visible(desc))
+    // A writeOnly value is a secret (context, Security): it is typed without
+    // echo. Any other value is shown as it is typed, so a typo can be seen.
+    let secret = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
+    let note = match (text::visible(desc), secret) {
+        (desc, true) if desc.is_empty() => " (not echoed)".to_owned(),
+        (desc, true) => format!(" ({desc}; not echoed)"),
+        (desc, false) if desc.is_empty() => String::new(),
+        (desc, false) => format!(" ({desc})"),
     };
-    let answer = line(
-        &format!("  {} ({note}not echoed):", text::visible(name)),
-        true,
-    )
-    .await?;
+    // An echoed answer follows the prompt on its line; a hidden one ends it.
+    let space = if secret { "" } else { " " };
+    let answer = line(&format!("  {}{note}:{space}", text::visible(name)), secret).await?;
     if answer.is_empty() && !required {
         return Ok(None);
     }
