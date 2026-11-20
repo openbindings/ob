@@ -623,6 +623,9 @@ mod http {
                             Err(e) => panic!("missing HTTP request: {e}"),
                         }
                     };
+                    // An accepted socket inherits the listener's nonblocking
+                    // mode on BSD and macOS; read the request blocking.
+                    sock.set_nonblocking(false).unwrap();
                     sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
                         .unwrap();
                     let mut r = BufReader::new(&sock);
@@ -750,7 +753,7 @@ mod http {
                 2
             )
             .1
-            .contains("404")
+            .contains("/absent does not exist")
         );
         server.finish(&["/go", "/obi", "/.well-known/openbindings", "/absent"]);
     }
