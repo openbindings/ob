@@ -27,6 +27,8 @@ struct Reply {
     ty: &'static str,
     body: Vec<u8>,
     state: BodyState,
+    /// No response: the transport failed with this fixed detail.
+    failed: Option<&'static str>,
 }
 impl Reply {
     fn json(status: u16, body: &str) -> Self {
@@ -35,6 +37,14 @@ impl Reply {
             ty: "application/json",
             body: body.as_bytes().to_vec(),
             state: BodyState::Complete,
+            failed: None,
+        }
+    }
+    /// The native transport's failure, with its fixed detail.
+    fn failed(detail: &'static str) -> Self {
+        Self {
+            failed: Some(detail),
+            ..Self::json(0, "")
         }
     }
 }
@@ -61,6 +71,13 @@ impl http::Transport for Memory {
                     .borrow_mut()
                     .pop_front()
                     .expect("unexpected HTTP request");
+                if let Some(detail) = r.failed {
+                    return std::future::ready(TransportResult {
+                        response: None,
+                        upload: UploadState::Unknown,
+                        error_detail: Some(detail.into()),
+                    });
+                }
                 let mut response = ResponseInput::new(
                     r.status,
                     vec![Header::new("Content-Type", r.ty)],
@@ -776,7 +793,7 @@ async fn size_limit_hits_have_their_own_code() {
     };
     assert_eq!(
         e.to_string(),
-        "The OpenAPI document exceeds the 4 MiB limit."
+        "The OpenAPI document from api.example.com:443 exceeds the 4 MiB limit."
     );
     let mut big = spec();
     big["info"]["description"] = json!("x".repeat(MAX_BYTES));
@@ -797,7 +814,7 @@ async fn size_limit_hits_have_their_own_code() {
     assert_eq!(e.code(), "example.openapi.too-large");
     assert_eq!(
         e.data().unwrap().view().as_str(),
-        Some("The response body exceeds the 4 MiB limit.")
+        Some("The response from api.example.com:443 (HTTP 200) exceeds the 4 MiB limit.")
     );
 }
 
@@ -811,8 +828,9 @@ async fn input_failures_name_the_parameter_or_body_from_the_document() {
         "requestBody":{"required":true,"content":{"application/json":{}}},
         "responses":{"204":{"description":"done"}}}});
     let doc = pulled(&api, json!({"artifact":s})).await;
+    // Nothing was sent, so each is a refusal: the call had no effect.
     let message = |e: InvocationError| {
-        assert_eq!(e.code(), "example.openapi.input");
+        assert_eq!(e.code(), "ERR_REFUSED");
         e.data().unwrap().view().as_str().unwrap().to_owned()
     };
     for (binding, input, expected) in [
@@ -1072,5 +1090,275 @@ async fn a_kept_read_serves_only_the_next_invocation_with_the_same_document_toke
             Some("Bearer second".to_owned()),
             Some("Bearer first".to_owned())
         ]
+    );
+}
+
+/// One binding of operation `op` to source `api`, with this target.
+fn bound(source: Value, target: &str) -> ConformantDocument {
+    Document::parse(
+        json!({"openbindings":"0.2.0","operations":{"op":{}},
+            "sources":{"api":{"kind":KIND,"data":source}},
+            "bindings":{"op.api":{"operation":"op","source":"api","data":{"target":target}}}})
+        .to_string(),
+    )
+    .unwrap()
+    .validate()
+    .unwrap()
+    .conformant()
+    .unwrap()
+}
+fn said(e: &InvocationError) -> (String, String) {
+    (
+        e.code().to_owned(),
+        e.data()
+            .and_then(|d| d.view().as_str().map(str::to_owned))
+            .unwrap_or_default(),
+    )
+}
+fn pair(code: &str, message: &str) -> (String, String) {
+    (code.to_owned(), message.to_owned())
+}
+
+#[tokio::test]
+async fn failures_before_the_request_is_sent_are_refusals_that_name_their_cause() {
+    let api = api();
+    let embedded = json!({"artifact":spec()});
+    for (target, message) in [
+        (
+            "#/paths/~1nope/get",
+            "The OpenAPI document has no path /nope.",
+        ),
+        (
+            "#/paths/~1tasks/put",
+            "The OpenAPI document has no PUT operation at /tasks.",
+        ),
+    ] {
+        let req = BindingRequest::new(bound(embedded.clone(), target), "op.api");
+        let e = invoke(&api, req.clone(), &[]).await.unwrap_err();
+        assert_eq!(said(&e), pair("ERR_REFUSED", message));
+        // Invocation would refuse the same request, so preflight says so.
+        let e = api
+            .preflight(req, CancellationToken::new())
+            .unwrap()
+            .await
+            .unwrap_err();
+        assert_eq!(said(&e), pair("ERR_REFUSED", message));
+    }
+    let doc = pulled(&api, embedded).await;
+    let create = BindingRequest::new(doc.clone(), "createTask.api");
+    let e = invoke(&api, create, &["{}", "{}"]).await.unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair(
+            "ERR_REFUSED",
+            "The operation takes one input value, and a second one arrived."
+        )
+    );
+    assert_eq!(api.0.calls(), 0);
+    // The transport's own failures: no connection means nothing was sent;
+    // after sending began the call may have reached the API.
+    let list = BindingRequest::new(doc, "listTasks.api");
+    for (detail, expected) in [
+        (
+            "connection or TLS establishment failed",
+            pair(
+                "ERR_REFUSED",
+                "Could not connect to api.example.com:443, so the request was not sent.",
+            ),
+        ),
+        (
+            "request deadline exceeded",
+            pair(
+                "example.openapi.http",
+                "api.example.com:443 did not answer in time: the limits are 10 seconds to connect and 30 seconds in all.",
+            ),
+        ),
+        (
+            "request dispatch failed",
+            pair(
+                "example.openapi.http",
+                "The exchange with api.example.com:443 failed before a response arrived.",
+            ),
+        ),
+    ] {
+        api.0.reply(Reply::failed(detail));
+        let e = invoke(&api, list.clone(), &[]).await.unwrap_err();
+        assert_eq!(said(&e), expected);
+    }
+}
+
+#[tokio::test]
+async fn a_document_read_that_fails_names_the_host_and_refuses_the_call() {
+    let api = api();
+    let check = |reply: Reply| {
+        api.0.reply(reply);
+        async {
+            let KindError::Provider(CheckFailure::Operational(e)) = api
+                .check_source(checked(json!({"origin":URL})), CancellationToken::new())
+                .await
+                .unwrap_err()
+            else {
+                panic!("expected an operational failure")
+            };
+            e.to_string()
+        }
+    };
+    assert_eq!(
+        check(Reply::failed("connection or TLS establishment failed")).await,
+        "Could not connect to api.example.com:443 to read the OpenAPI document."
+    );
+    assert_eq!(
+        check(Reply::json(404, "{}")).await,
+        "api.example.com:443 answered HTTP 404 instead of serving the OpenAPI document."
+    );
+    assert_eq!(
+        check(Reply::json(301, "")).await,
+        "api.example.com:443 redirected the request for the OpenAPI document (HTTP 301), and this kind does not follow redirects. Use the URL it redirects to."
+    );
+    let req = BindingRequest::new(
+        bound(json!({"origin":URL}), "#/paths/~1tasks/get"),
+        "op.api",
+    );
+    // A read that failed for preflight says nothing about the call's own
+    // read; the call itself sent nothing.
+    api.0.reply(Reply::json(503, ""));
+    let e = api
+        .preflight(req.clone(), CancellationToken::new())
+        .unwrap()
+        .await
+        .unwrap_err();
+    let message = "api.example.com:443 answered HTTP 503 instead of serving the OpenAPI document.";
+    assert_eq!(said(&e), pair("example.openapi.acquisition", message));
+    api.0.reply(Reply::json(503, ""));
+    let e = invoke(&api, req, &[]).await.unwrap_err();
+    assert_eq!(said(&e), pair("ERR_REFUSED", message));
+    assert!(api.0.requests.borrow().iter().all(|r| r.target() == URL));
+}
+
+#[tokio::test]
+async fn an_undeclared_status_quotes_the_problem_unless_it_repeats_a_secret_or_query() {
+    let api = api();
+    let mut s = spec();
+    s["paths"]["/search"] = json!({"get":{"operationId":"search",
+        "parameters":[{"name":"q","in":"query","schema":{"type":"string"}}],
+        "responses":{"200":{"description":"found","content":{"application/json":{}}}}}});
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    let list = BindingRequest::new(doc.clone(), "listTasks.api")
+        .with_context(ctx(json!({"apiKey":"test-secret-value"})));
+    let undeclared = "api.example.com:443 answered HTTP 500, which the operation does not declare";
+    let long = "x".repeat(300);
+    for (ty, body, expected) in [
+        (
+            "application/problem+json",
+            json!({"type":"about:blank","title":"Internal Server Error","detail":"the echo chamber collapsed"}).to_string(),
+            format!("{undeclared}: Internal Server Error: the echo chamber collapsed."),
+        ),
+        (
+            "application/json",
+            json!({"message":"database\nunavailable\u{1b}[2J"}).to_string(),
+            format!("{undeclared}: database unavailable [2J."),
+        ),
+        (
+            "text/plain; charset=utf-8",
+            "\nDown for maintenance\nretry later".to_owned(),
+            format!("{undeclared}: Down for maintenance."),
+        ),
+        (
+            "application/json",
+            json!({"detail": long}).to_string(),
+            format!("{undeclared}: {}....", "x".repeat(200)),
+        ),
+        (
+            "application/json",
+            json!({"detail":"bad key test-secret-value"}).to_string(),
+            format!("{undeclared}."),
+        ),
+        (
+            "text/html",
+            "<h1>Server Error</h1>".to_owned(),
+            format!("{undeclared}."),
+        ),
+    ] {
+        api.0.reply(Reply {
+            ty,
+            body: body.into_bytes(),
+            ..Reply::json(500, "")
+        });
+        let e = invoke(&api, list.clone(), &[]).await.unwrap_err();
+        assert_eq!(said(&e), pair("example.openapi.status", &expected));
+    }
+    api.0.reply(Reply::json(
+        500,
+        r#"{"detail":"nothing matches private-term"}"#,
+    ));
+    let search = BindingRequest::new(doc, "search.api");
+    let e = invoke(&api, search, &[r#"{"q":"private-term"}"#])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair("example.openapi.status", &format!("{undeclared}."))
+    );
+}
+
+#[tokio::test]
+async fn response_failures_name_the_status_content_type_and_length() {
+    let api = api();
+    let doc = pulled(&api, json!({"artifact":spec()})).await;
+    let list = BindingRequest::new(doc.clone(), "listTasks.api");
+    let from = "The response from api.example.com:443 (HTTP 200)";
+    for (reply, expected) in [
+        (
+            Reply::json(200, ""),
+            pair(
+                "example.openapi.malformed",
+                &format!(
+                    "{from} is not well-formed for its content type application/json (0 bytes)."
+                ),
+            ),
+        ),
+        (
+            Reply {
+                ty: "text/html; charset=utf-8",
+                ..Reply::json(200, "<p>")
+            },
+            pair(
+                "example.openapi.media",
+                &format!(
+                    "{from} has content type text/html, which the operation does not declare for that status."
+                ),
+            ),
+        ),
+        (
+            Reply {
+                state: BodyState::Failed,
+                ..Reply::json(200, "[")
+            },
+            pair(
+                "example.openapi.http",
+                &format!("{from} arrived incomplete."),
+            ),
+        ),
+        (
+            Reply::json(307, ""),
+            pair(
+                "example.openapi.redirected",
+                "api.example.com:443 redirected the call (HTTP 307), and this kind does not follow redirects.",
+            ),
+        ),
+    ] {
+        api.0.reply(reply);
+        let e = invoke(&api, list.clone(), &[]).await.unwrap_err();
+        assert_eq!(said(&e), expected);
+    }
+    api.0.reply(Reply::json(204, "unexpected"));
+    let complete = BindingRequest::new(doc, "completeTask.api");
+    let e = invoke(&api, complete, &[r#""t_1""#]).await.unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair(
+            "example.openapi.http",
+            "The response from api.example.com:443 (HTTP 204) has a body, and the operation declares none for that status."
+        )
     );
 }

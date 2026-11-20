@@ -40,8 +40,11 @@ fn engine_limits() -> Limits {
     }
 }
 
-// Only fixed codes/messages enter errors. Engine diagnostics can have pointers
-// into either the artifact or the request, and native errors can contain URLs.
+// Messages are built from fixed text and the facts section 4 of the kind
+// document lists: a host and port, a status number, a content type, a body
+// length, a name from the document, or a problem excerpt that repeats no
+// credential or query value. Engine diagnostics can have pointers into
+// either the artifact or the request, and native errors can contain URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Problem(&'static str, &'static str);
 
@@ -52,15 +55,31 @@ impl Problem {
     fn invocation(self) -> openbindings_invocation::InvocationError {
         self.detailed(self.1)
     }
-    /// This code with a message naming a detail from the document or the
-    /// status line, such as a parameter name or a status number; never a value.
+    /// This code with a message naming what happened.
     fn detailed(self, message: &str) -> openbindings_invocation::InvocationError {
-        openbindings_invocation::InvocationError::new(
-            self.0,
-            Some(JsonValue::string(message).unwrap_or_else(|_| JsonValue::null())),
-        )
-        .unwrap_or_else(|_| openbindings_invocation::InvocationError::execution_failed())
+        coded(self.0, message)
     }
+}
+
+fn coded(code: &str, message: &str) -> openbindings_invocation::InvocationError {
+    openbindings_invocation::InvocationError::new(
+        code,
+        Some(JsonValue::string(message).unwrap_or_else(|_| JsonValue::null())),
+    )
+    .unwrap_or_else(|_| openbindings_invocation::InvocationError::execution_failed())
+}
+
+/// Binding Invoker's code for a call that had no effect: this kind uses it
+/// exactly when the operation request was not sent.
+const REFUSED: &str = "ERR_REFUSED";
+
+/// Where a request goes, as `host:port`, for messages: never the scheme's
+/// user information, path, query or fragment.
+fn authority(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
+        .unwrap_or_else(|| "the server".into())
 }
 type Result<T> = std::result::Result<T, Problem>;
 const DATA: Problem = Problem(
@@ -91,6 +110,10 @@ const RESPONSE_TOO_DEEP: Problem = Problem(
 const REDIRECTED: Problem = Problem(
     "example.openapi.redirected",
     "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to.",
+);
+const ACQUISITION: Problem = Problem(
+    "example.openapi.acquisition",
+    "The source did not serve an OpenAPI document successfully.",
 );
 const MALFORMED: Problem = Problem(
     "example.openapi.malformed",

@@ -819,9 +819,13 @@ mod e2e {
             Some(json!({"serverOrigin": api.other_base()})),
         )
         .await;
-        assert!(
-            out[0].starts_with("ERROR example.openapi.server-origin"),
-            "{out:?}"
+        // Refused before sending: the call had no effect.
+        assert_eq!(
+            out,
+            [format!(
+                "ERROR ERR_REFUSED \"The request would go to 127.0.0.1:{}, outside the supplied HTTP API origin.\"",
+                api.main
+            )]
         );
     }
 
@@ -900,7 +904,10 @@ mod e2e {
         let out = invoke(&after, "huge.api", None, None).await;
         assert_eq!(
             out,
-            ["ERROR example.openapi.too-large \"The response body exceeds the 4 MiB limit.\""]
+            [format!(
+                "ERROR example.openapi.too-large \"The response from 127.0.0.1:{} (HTTP 200) exceeds the 4 MiB limit.\"",
+                api.main
+            )]
         );
     }
 
@@ -912,22 +919,31 @@ mod e2e {
         };
         let api = Api::start();
         let (_, after) = pull(json!({"origin": format!("{}/spec.json", api.base())})).await;
+        let at = format!("127.0.0.1:{}", api.main);
         for (binding, expected) in [
             (
                 "malformed.api",
-                "ERROR example.openapi.malformed \"The response body is not well-formed for its content type.\"",
+                format!(
+                    "ERROR example.openapi.malformed \"The response from {at} (HTTP 200) is not well-formed for its content type application/json (5 bytes).\""
+                ),
             ),
             (
                 "deep.api",
-                "ERROR example.openapi.too-deep \"The response body nests values more than 64 levels deep.\"",
+                format!(
+                    "ERROR example.openapi.too-deep \"The response from {at} (HTTP 200) nests values more than 64 levels deep.\""
+                ),
             ),
             (
                 "undeclared.api",
-                "ERROR example.openapi.status \"The API returned HTTP status 500, which the operation does not declare.\"",
+                format!(
+                    "ERROR example.openapi.status \"{at} answered HTTP 500, which the operation does not declare.\""
+                ),
             ),
             (
                 "redirected.api",
-                "ERROR example.openapi.redirected \"The API redirected the call (HTTP 307), and this kind does not follow redirects.\"",
+                format!(
+                    "ERROR example.openapi.redirected \"{at} redirected the call (HTTP 307), and this kind does not follow redirects.\""
+                ),
             ),
         ] {
             assert_eq!(invoke(&after, binding, None, None).await, [expected]);
@@ -949,7 +965,69 @@ mod e2e {
         };
         assert_eq!(
             e.to_string(),
-            "The URL redirects, and this kind does not follow redirects. Use the URL it redirects to."
+            format!(
+                "{at} redirected the request for the OpenAPI document (HTTP 302), and this kind does not follow redirects. Use the URL it redirects to."
+            )
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
+    async fn a_call_that_cannot_connect_names_the_host_and_ob_exits_as_refused() {
+        // A port nothing listens on: bind it, then let it go.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let mut artifact = super::http_api::document(&format!("http://127.0.0.1:{port}/api"));
+        artifact["paths"] = json!({"/items":artifact["paths"]["/items"].clone()});
+        std::fs::write(
+            dir.path().join("down.obi.json"),
+            json!({"openbindings":"0.2.0","operations":{"listItems":{}},
+                "sources":{"api":{"kind":KIND,"data":{"artifact":artifact}}},
+                "bindings":{"listItems.api":{"operation":"listItems","source":"api",
+                    "data":{"target":"#/paths/~1items/get"}}}})
+            .to_string(),
+        )
+        .unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(["invoke", "down.obi.json", "listItems", "--frames"])
+            .current_dir(dir.path())
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
+            .output()
+            .unwrap();
+        // Nothing was sent, so the call was refused (exit 3), not a call
+        // that may have taken effect (exit 1).
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "{{\"kind\":\"error\",\"error\":{{\"code\":\"ERR_REFUSED\",\"data\":\"Could not connect to 127.0.0.1:{port}, so the request was not sent.\"}}}}\n"
+            )
+        );
+        // The same for the document read of a live source, through check.
+        use openbindings_kind_description::{
+            CheckFailure, CheckSourceRequest, KindError, SourceCheckerExt,
+        };
+        let data = json!({"origin": format!("http://127.0.0.1:{port}/spec.json")});
+        let KindError::Provider(CheckFailure::Operational(e)) = kinds::registry()
+            .get(KIND)
+            .unwrap()
+            .descriptor()
+            .check_source(
+                CheckSourceRequest::new(KIND, Some(value(&data)), None).unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+        else {
+            panic!("expected an operational failure")
+        };
+        assert_eq!(
+            e.to_string(),
+            format!("Could not connect to 127.0.0.1:{port} to read the OpenAPI document.")
         );
     }
 

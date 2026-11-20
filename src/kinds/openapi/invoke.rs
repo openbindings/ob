@@ -1,12 +1,12 @@
 use super::{
     context::{self, Security},
-    http::{Attempt, Transport, complete, limit},
+    http::{Attempt, ContentType, DEADLINES_IN_WORDS, Gap, Transport, excerpt, gap, limit},
     projection::{self, InputShape},
     source::{LoadError, Read},
     *,
 };
 use dynamic_openapi_client::{
-    Operation, Outcome, RequestBuilder,
+    Document, Operation, Outcome, RequestBuilder,
     exact::Value,
     form::FormField,
     inspect::{EffectiveOperationDescription as Description, Method},
@@ -45,13 +45,51 @@ pub(super) fn address(data: Option<&JsonValue>) -> Result<(&str, Method)> {
     Ok((path, Method::parse(method).ok_or(TARGET)?))
 }
 
+/// What `doc` lacks when it has no operation at `path` and `method`:
+/// `has no path /x`, or `has no POST operation at /x`. None when it has
+/// the operation, or when the engine could not read that path item.
+pub(super) fn absent(doc: &Document, path: &str, method: Method) -> Option<String> {
+    use dynamic_openapi_client::diagnostics::Code;
+    let verb = method.as_str().to_ascii_uppercase();
+    match doc.operation(path, method) {
+        Err(e) if e.code() == Code::MissingOperation => Some(
+            if doc
+                .root()
+                .get("paths")
+                .and_then(|paths| paths.get(path))
+                .is_some()
+            {
+                format!("has no {verb} operation at {path}")
+            } else {
+                format!("has no path {path}")
+            },
+        ),
+        _ => None,
+    }
+}
+
 impl From<LoadError> for InvocationError {
     fn from(e: LoadError) -> Self {
         match e {
-            LoadError::Invalid(p) | LoadError::Operational(p) => p.invocation(),
+            LoadError::Invalid(p) => p.invocation(),
+            LoadError::Operational(p, message) => p.detailed(&message),
             LoadError::Challenge(c) => Self::challenge(c),
         }
     }
+}
+
+/// The codes of a failed document read, which a later read may not repeat.
+const UNREAD: [&str; 3] = [HTTP.0, ACQUISITION.0, REDIRECTED.0];
+
+/// A failure of this kind before the operation request was sent, as
+/// Binding Invoker's `ERR_REFUSED` with the same message: the call had no
+/// effect. Other codes pass unchanged.
+fn unsent(e: InvocationError) -> InvocationError {
+    if !e.code().starts_with("example.openapi.") {
+        return e;
+    }
+    let data = e.data().cloned();
+    InvocationError::new(REFUSED, data).unwrap_or(e)
 }
 
 impl<T: Transport> OpenApi<T> {
@@ -72,10 +110,15 @@ impl<T: Transport> OpenApi<T> {
         let src = self
             .load(s.kind(), s.data(), req.context.as_ref(), base, read)
             .await?;
-        let op = src
-            .doc
-            .operation(&path, method)
-            .map_err(|_| TARGET.invocation())?;
+        let op = match src.doc.operation(&path, method.clone()) {
+            Ok(op) => op,
+            Err(_) => {
+                return Err(absent(&src.doc, &path, method).map_or_else(
+                    || TARGET.invocation(),
+                    |what| TARGET.detailed(&format!("The OpenAPI document {what}.")),
+                ));
+            }
+        };
         let d = projection::describe(&op).map_err(Problem::invocation)?;
         let security = context::security(&d, req.context.as_ref(), src.origin.as_deref())
             .map_err(Problem::invocation)?;
@@ -97,9 +140,13 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
             match self.resolve(&req, Read::Keep).await {
                 Ok((_, _, Security::Missing(c))) => Ok(Some(c)),
                 Ok((_, _, Security::Ready { .. })) => Ok(None),
+                Ok((_, _, Security::Outside(origin))) => Err(unsent(context::outside(&origin))),
                 Err(error) => match error.context_required() {
                     Some(c) => Ok(Some(c)),
-                    None => Err(error),
+                    // The call reads the document again, so a failed read
+                    // predicts nothing about it.
+                    None if UNREAD.contains(&error.code()) => Err(error),
+                    None => Err(unsent(error)),
                 },
             }
         })
@@ -111,57 +158,101 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
         control: CancellationToken,
     ) -> Self::Invoke<'_> {
         Box::pin(async move {
-            let (op, d, security) = self.resolve(&req, Read::Take).await?;
             let attempt = Attempt::default();
-            let mut request = op.request().server(0).cancellation(attempt.0.clone());
-            let destination = match security {
-                Security::Missing(c) => return Err(InvocationError::challenge(c)),
-                Security::Ready {
-                    choice,
-                    credentials,
-                    destination,
-                } => {
-                    if let Some(i) = choice {
-                        request = request.security(i);
-                    }
-                    for (scheme, value) in credentials {
-                        request = request.credential(scheme, value);
-                    }
-                    destination
-                }
-            };
-            let input = io.next().await;
-            if input.is_some() && io.next().await.is_some() {
-                return Err(INPUT.invocation());
-            }
-            let prepared = prepare(request, &d, input.as_ref())?;
-            // The prepared target is where the request goes, whatever form the
-            // server took. Check it against the permitted origin before sending.
-            if let Some(allowed) = destination
-                && dynamic_openapi_client::uri::origin(prepared.target()).ok() != Some(allowed)
-            {
-                let explicit = context::server_origin(req.context.as_ref())
-                    .map_err(Problem::invocation)?
-                    .is_some();
-                return Err(match context::elsewhere(explicit) {
-                    Ok(c) => InvocationError::challenge(c),
-                    Err(p) => p.invocation(),
-                });
-            }
+            let prepared = self.ready(&req, &mut io, &attempt).await.map_err(unsent)?;
             if control.is_cancelled() {
                 return Err(InvocationError::cancelled());
             }
+            let at = authority(prepared.target());
             let outcome = self
                 .0
                 .send(&prepared, attempt.0.clone())
                 .await
-                .map_err(Problem::invocation)?;
-            if let Some(value) = decode(&prepared, &outcome)? {
+                .map_err(|_| {
+                    coded(
+                        REFUSED,
+                        &format!(
+                            "The HTTP client could not start, so the request to {at} was not sent."
+                        ),
+                    )
+                })?;
+            let withheld = withheld(&req, &prepared);
+            let withheld = withheld.iter().map(String::as_str).collect::<Vec<_>>();
+            if let Some(value) = decode(&prepared, &outcome, &withheld)? {
                 io.send(value).await?;
             }
             Ok(())
         })
     }
+}
+
+impl<T: Transport> OpenApi<T> {
+    /// The operation request, ready to send: everything before it is sent.
+    async fn ready(
+        &self,
+        req: &BindingRequest,
+        io: &mut ProviderIo,
+        attempt: &Attempt,
+    ) -> Invoke<PreparedRequest> {
+        let (op, d, security) = self.resolve(req, Read::Take).await?;
+        let mut request = op.request().server(0).cancellation(attempt.0.clone());
+        let destination = match security {
+            Security::Missing(c) => return Err(InvocationError::challenge(c)),
+            Security::Outside(origin) => return Err(context::outside(&origin)),
+            Security::Ready {
+                choice,
+                credentials,
+                destination,
+            } => {
+                if let Some(i) = choice {
+                    request = request.security(i);
+                }
+                for (scheme, value) in credentials {
+                    request = request.credential(scheme, value);
+                }
+                destination
+            }
+        };
+        let input = io.next().await;
+        if input.is_some() && io.next().await.is_some() {
+            return Err(
+                INPUT.detailed("The operation takes one input value, and a second one arrived.")
+            );
+        }
+        let prepared = prepare(request, &d, input.as_ref())?;
+        // The prepared target is where the request goes, whatever form the
+        // server took. Check it against the permitted origin before sending.
+        if let Some(allowed) = destination
+            && dynamic_openapi_client::uri::origin(prepared.target()).ok() != Some(allowed)
+        {
+            let explicit = context::server_origin(req.context.as_ref())
+                .map_err(Problem::invocation)?
+                .is_some();
+            return Err(if explicit {
+                context::outside(prepared.target())
+            } else {
+                context::elsewhere().map_or_else(Problem::invocation, InvocationError::challenge)
+            });
+        }
+        Ok(prepared)
+    }
+}
+
+/// What a message about the response must never repeat: every string the
+/// context holds, credentials included, and each query value sent.
+fn withheld(req: &BindingRequest, prepared: &PreparedRequest) -> Vec<String> {
+    let mut values = req
+        .context
+        .as_ref()
+        .and_then(|c| c.value().value().view().members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.value.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    if let Ok(url) = reqwest::Url::parse(prepared.target()) {
+        values.extend(url.query_pairs().map(|(_, v)| v.into_owned()));
+    }
+    values
 }
 
 fn prepare(
@@ -191,7 +282,13 @@ fn prepare(
         (InputShape::Path, None) => return Err(missing(d.parameters[0].name())),
         (InputShape::Fields, v) => {
             let members = match v {
-                Some(v) => Some(v.members().ok_or_else(|| INPUT.invocation())?),
+                Some(v) => Some(v.members().ok_or_else(|| {
+                    INPUT.detailed(if media.is_some() {
+                        "The input must be an object of the operation's parameters and its body."
+                    } else {
+                        "The input must be an object of the operation's parameters."
+                    })
+                })?),
                 None => None,
             };
             let mut given = Vec::new();
@@ -233,18 +330,27 @@ fn prepare(
         req = req.header(dynamic_openapi_client::Header::new("User-Agent", AGENT));
     }
     if let Some(body) = body {
-        let media = &media.ok_or_else(|| INPUT.invocation())?.media_type;
+        let media = &media
+            .ok_or_else(|| INPUT.detailed("The operation takes no request body."))?
+            .media_type;
         req = req.media(media);
         req = if projection::text_media(media) {
-            req.raw_body(body.as_str().ok_or_else(|| INPUT.invocation())?.as_bytes())
+            let text = body.as_str().ok_or_else(|| {
+                INPUT.detailed("The request body is text/plain, so it must be a string.")
+            })?;
+            req.raw_body(text.as_bytes())
         } else if projection::form_media(media) {
-            let fields = body.members().ok_or_else(|| INPUT.invocation())?;
+            let fields = body.members().ok_or_else(|| {
+                INPUT.detailed("The request body is a form, so it must be an object of its fields.")
+            })?;
             req.form_fields(fields.map(|(name, value)| FormField::exact(name, value)))
         } else {
             req.json_exact(&body)
         };
     }
-    req.prepare().map_err(|_| INPUT.invocation())
+    req.prepare().map_err(|_| {
+        INPUT.detailed("The input cannot be encoded as the operation's parameters and body.")
+    })
 }
 
 const STATUS: Problem = Problem(
@@ -256,22 +362,82 @@ const MEDIA: Problem = Problem(
     "The response content type is not a declared media type this implementation can decode.",
 );
 
-fn decode(req: &PreparedRequest, outcome: &Outcome) -> Invoke<Option<JsonValue>> {
-    complete(outcome, RESPONSE_TOO_LARGE).map_err(Problem::invocation)?;
-    let status = outcome.status().ok_or_else(|| HTTP.invocation())?;
+fn decode(
+    req: &PreparedRequest,
+    outcome: &Outcome,
+    withheld: &[&str],
+) -> Invoke<Option<JsonValue>> {
+    let at = authority(req.target());
+    let status = outcome.status();
+    let response = || {
+        format!(
+            "The response from {at} (HTTP {})",
+            status.unwrap_or_default()
+        )
+    };
+    if let Some(gap) = gap(outcome) {
+        let message = match gap {
+            Gap::NotSent => format!(
+                "The HTTP transport cannot send the request to {at} exactly as prepared, so it was not sent."
+            ),
+            Gap::NoConnection => format!("Could not connect to {at}, so the request was not sent."),
+            Gap::Timeout => format!("{at} did not answer in time: {DEADLINES_IN_WORDS}."),
+            Gap::Failed => format!("The exchange with {at} failed before a response arrived."),
+            Gap::TooLarge => format!("{} exceeds the 4 MiB limit.", response()),
+            Gap::Incomplete => format!("{} arrived incomplete.", response()),
+            Gap::Coding => format!(
+                "{} has a content coding, which this kind does not decode.",
+                response()
+            ),
+        };
+        return Err(match gap {
+            _ if !gap.sent() => coded(REFUSED, &message),
+            Gap::TooLarge => RESPONSE_TOO_LARGE.detailed(&message),
+            _ => HTTP.detailed(&message),
+        });
+    }
+    let status = status.ok_or_else(|| HTTP.invocation())?;
     let Some((_, decl)) = req.response_declaration(status) else {
         return Err(if (300..400).contains(&status) {
             REDIRECTED.detailed(&format!(
-                "The API redirected the call (HTTP {status}), and this kind does not follow redirects."
+                "{at} redirected the call (HTTP {status}), and this kind does not follow redirects."
             ))
         } else {
+            let problem = excerpt(outcome, withheld)
+                .map(|words| format!(": {words}"))
+                .unwrap_or_default();
             STATUS.detailed(&format!(
-                "The API returned HTTP status {status}, which the operation does not declare."
+                "{at} answered HTTP {status}, which the operation does not declare{problem}."
             ))
         });
     };
-    decoded(outcome, &decl).map_err(Problem::invocation)
+    decoded(outcome, &decl).map_err(|p| {
+        let response = response();
+        let length = outcome.raw().map_or(0, <[u8]>::len);
+        let ty = ContentType::of(outcome);
+        let message = match p {
+            MEDIA if matches!(ty, ContentType::Several) => format!("{response} has {ty}."),
+            MEDIA => format!(
+                "{response} has {ty}, which the operation does not declare for that status."
+            ),
+            MALFORMED => format!(
+                "{response} is not well-formed for its {ty} ({length} {}).",
+                if length == 1 { "byte" } else { "bytes" }
+            ),
+            UNDECLARED_BODY => {
+                format!("{response} has a body, and the operation declares none for that status.")
+            }
+            RESPONSE_TOO_LARGE => format!("{response} exceeds the 4 MiB limit."),
+            RESPONSE_TOO_DEEP => format!("{response} nests values more than 64 levels deep."),
+            p => format!("{response}: {}", p.1),
+        };
+        let p = if p == UNDECLARED_BODY { HTTP } else { p };
+        p.detailed(&message)
+    })
 }
+
+/// A body where the operation declares none: reported under HTTP's code.
+const UNDECLARED_BODY: Problem = Problem(HTTP.0, "The response has an undeclared body.");
 
 fn decoded(
     outcome: &Outcome,
@@ -282,7 +448,11 @@ fn decoded(
         .get("content")
         .filter(|c| c.members().is_some_and(|m| m.len() > 0))
     else {
-        return if raw.is_empty() { Ok(None) } else { Err(HTTP) };
+        return if raw.is_empty() {
+            Ok(None)
+        } else {
+            Err(UNDECLARED_BODY)
+        };
     };
     let mut types = outcome
         .headers()

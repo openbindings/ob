@@ -20,6 +20,8 @@ pub(super) enum Security {
         destination: Option<String>,
     },
     Missing(ContextChallenge),
+    /// The call would go to this origin, outside the supplied `serverOrigin`.
+    Outside(String),
 }
 
 fn usable(alt: &SecurityAlternative) -> bool {
@@ -136,20 +138,27 @@ fn serve_challenge(message: &str) -> Result<ContextChallenge> {
     .map_err(|_| CARRIER)
 }
 
-const SERVER_ORIGIN: Problem = Problem(
+pub(super) const SERVER_ORIGIN: Problem = Problem(
     "example.openapi.server-origin",
     "The supplied HTTP API origin does not match the selected server.",
 );
 
-/// A request bound outside the permitted origin: a live document's call asks
-/// for the API origin in context; one outside a supplied origin is refused.
-pub(super) fn elsewhere(explicit: bool) -> Result<ContextChallenge> {
-    if explicit {
-        return Err(SERVER_ORIGIN);
-    }
+/// A live document's call bound outside the document's origin asks for the
+/// API origin in context; one outside a supplied origin is refused instead
+/// ([outside]).
+pub(super) fn elsewhere() -> Result<ContextChallenge> {
     serve_challenge(
         "The OpenAPI document sends this call to another origin than the one serving it. Supply the HTTP API origin to allow it.",
     )
+}
+
+/// The refusal of a call that would go to `origin`, outside the supplied
+/// `serverOrigin`.
+pub(super) fn outside(origin: &str) -> openbindings_invocation::InvocationError {
+    SERVER_ORIGIN.detailed(&format!(
+        "The request would go to {}, outside the supplied HTTP API origin.",
+        authority(origin)
+    ))
 }
 
 /// The origin the first server names, its variables at their defaults, as
@@ -186,7 +195,11 @@ pub(super) fn security(
     if let (Some(allowed), Some(target)) = (&destination, named_origin(server))
         && allowed != &target
     {
-        return elsewhere(explicit.is_some()).map(Security::Missing);
+        return if explicit.is_some() {
+            Ok(Security::Outside(target))
+        } else {
+            elsewhere().map(Security::Missing)
+        };
     }
     if d.security.is_empty() {
         return Ok(Security::Ready {
