@@ -300,10 +300,12 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.status.code(), 3);
-            assert!(
-                error.message.contains("OBI-12")
-                    && error.lines[0].contains("/operations/o/input/$ref")
+            // Review rv-schema m7: the draft's form of the guard's refusal.
+            assert_eq!(
+                error.message,
+                "the edit introduces a violation of OBI-12, a rule the document met, so nothing was written"
             );
+            assert!(error.lines[0].contains("/operations/o/input/$ref"));
         }
     }
 }

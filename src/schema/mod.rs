@@ -252,7 +252,7 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         .flatten()
         .filter_map(|m| m.name.as_str());
     if let Some(suggestion) = crate::validate::suggest_key(key, keys) {
-        err = err.hint(format!("did you mean {}?", quoted(suggestion)));
+        err = err.hint(format!("did you mean {}?", text::visible(suggestion)));
     }
     Err(err)
 }

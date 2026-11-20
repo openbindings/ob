@@ -28,10 +28,24 @@ pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
         .map(|(r, _)| *r)
         .collect::<BTreeSet<_>>();
     if !newly_broken.is_empty() {
-        let rules = newly_broken.iter().copied().collect::<Vec<_>>().join(", ");
-        let mut error = Error::refused(format!(
-            "the edit introduces a violation of {rules}, so nothing was written"
-        ));
+        // The same words as ob patch's guard and the draft's sessions.
+        let rules: Vec<_> = newly_broken.iter().copied().collect();
+        let message = if let [rule] = rules[..] {
+            let state = if old.evidence.get(rule) == Some(&Evidence::Met) {
+                "met"
+            } else {
+                "did not already violate"
+            };
+            format!(
+                "the edit introduces a violation of {rule}, a rule the document {state}, so nothing was written"
+            )
+        } else {
+            format!(
+                "the edit introduces violations of {}, rules the document did not already violate, so nothing was written",
+                rules.join(", ")
+            )
+        };
+        let mut error = Error::refused(message);
         for shown in findings::shown(&after).iter().filter(|s| {
             newly_broken.contains(s.finding.rule) && s.finding.status == Evidence::Violated
         }) {

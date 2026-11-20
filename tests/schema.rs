@@ -402,7 +402,8 @@ fn name_errors_no_stdin_ambiguity_and_edit_urls() {
     ] {
         let (out, err) = run(&args, TASKS, 2);
         assert!(out.is_empty());
-        assert!(err.contains("hint: did you mean \"Problem\"?"));
+        // Review rv-schema m7: as validate and the draft (J3) suggest a key.
+        assert!(err.ends_with("\nhint: did you mean Problem?\n"), "{err}");
     }
     for new in ["bad/key", "-bad", "Task"] {
         let args = ["schema", "rename", "-", "Problem", "--", new];
