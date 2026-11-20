@@ -48,26 +48,39 @@ impl Registration {
     }
 }
 
-fn directory() -> Result<PathBuf> {
+/// The one base directory for all of ob's per-user state, delegate
+/// registrations and stored context alike, and whether OB_CONFIG_DIR chose
+/// it. Without OB_CONFIG_DIR it is %APPDATA%\ob on Windows and, on every
+/// other platform, macOS included, $XDG_CONFIG_HOME/ob when that is an
+/// absolute path (the XDG rule ignores a relative one), else ~/.config/ob,
+/// where earlier ob releases kept it. An empty OB_CONFIG_DIR is refused
+/// rather than read as unset, so a CI job never falls back to the user's
+/// own store.
+pub(crate) fn state_dir() -> std::result::Result<(PathBuf, bool), &'static str> {
+    if let Some(dir) = env::var_os("OB_CONFIG_DIR") {
+        if dir.is_empty() {
+            return Err("OB_CONFIG_DIR is empty");
+        }
+        return Ok((PathBuf::from(dir), true));
+    }
     let var = |name| {
         env::var_os(name)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
     };
-    let base = var("OB_CONFIG_DIR")
-        .or_else(|| {
-            if cfg!(windows) {
-                var("APPDATA").map(|d| d.join("ob"))
-            } else if let Some(dir) = var("XDG_CONFIG_HOME").filter(|p| p.is_absolute()) {
-                Some(dir.join("ob"))
-            } else if cfg!(target_os = "macos") {
-                var("HOME").map(|d| d.join("Library/Application Support/ob"))
-            } else {
-                var("HOME").map(|d| d.join(".config/ob"))
-            }
-        })
-        .ok_or_else(|| trouble("cannot locate the per-user config directory; set OB_CONFIG_DIR"))?;
-    Ok(base.join("delegates"))
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else {
+        var("XDG_CONFIG_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| var("HOME").map(|home| home.join(".config")))
+    };
+    base.map(|dir| (dir.join("ob"), false))
+        .ok_or("cannot locate the per-user config directory; set OB_CONFIG_DIR")
+}
+
+fn directory() -> Result<PathBuf> {
+    Ok(state_dir().map_err(trouble)?.0.join("delegates"))
 }
 
 fn private_file(path: &Path, fresh: bool) -> io::Result<File> {

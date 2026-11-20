@@ -10,6 +10,7 @@ mod manage;
 mod read;
 pub(crate) mod resolve;
 mod store;
+pub(crate) use store::state_dir;
 
 use crate::{
     command_id::CommandId,

@@ -27,9 +27,12 @@ to the SDK's default size limit, and refuses no address by range or
 name: it runs as the user, on the user's network.
 
 Stored context lives in the OS keychain where there is one, otherwise in
-files under ob's per-user config directory, readable only by you.
-OB_CONFIG_DIR points ob at another directory for all its per-user state
-(context and delegate registrations), kept there as plain files.
+files under ob's per-user config directory, readable only by you. That
+directory holds all of ob's per-user state (context and delegate
+registrations): %APPDATA%\ob on Windows; elsewhere, macOS included,
+$XDG_CONFIG_HOME/ob, or ~/.config/ob when XDG_CONFIG_HOME is not set.
+OB_CONFIG_DIR points ob at another directory for all of it, kept there
+as plain files.
 
 Versions: this ob reads OpenBindings 0.2. A document declaring another line,
 or a prerelease such as 0.2.0-rc.1, is never checked against 0.2's rules:

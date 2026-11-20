@@ -1392,3 +1392,45 @@ fn a_delegates_own_text_cannot_reorder_a_table_row() {
         assert!(!out.contains(['\u{202e}', '\u{2066}', '\u{200f}']), "{out}");
     }
 }
+
+#[cfg(not(windows))]
+#[test]
+fn all_per_user_state_shares_one_base_directory() {
+    let s = Install::new();
+    let run = |env: &[(&str, &std::path::Path)], code| {
+        let mut cmd = s.command(&["delegate", "add", "-", "--job", "invoke"]);
+        cmd.env_remove("OB_CONFIG_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", s.0.join("home"));
+        for (name, value) in env {
+            cmd.env(name, value);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(INVOKE.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out.stderr));
+        out
+    };
+    // ~/.config/ob on every platform but Windows, macOS included, where
+    // stored context already lives; a relative XDG_CONFIG_HOME is ignored.
+    run(&[], 0);
+    run(&[("XDG_CONFIG_HOME", std::path::Path::new("relative"))], 0);
+    let base = s.0.join("home/.config/ob/delegates");
+    assert!(base.join("d_0001.obi").is_file() && base.join("d_0002.obi").is_file());
+    let xdg = s.0.join("xdg");
+    run(&[("XDG_CONFIG_HOME", &xdg)], 0);
+    assert!(xdg.join("ob/delegates/d_0001.obi").is_file());
+    // An empty OB_CONFIG_DIR is a mistake, never a fallback to the user's store.
+    let empty = run(&[("OB_CONFIG_DIR", std::path::Path::new(""))], 2);
+    assert_eq!(text(&empty.stderr), "error: OB_CONFIG_DIR is empty\n");
+}
