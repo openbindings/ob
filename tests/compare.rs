@@ -1799,3 +1799,21 @@ fn merge_theirs_lists_the_fields_it_drops() {
         stderr(&out)
     );
 }
+
+/// The summary gives each kind of change once, with its count and keys
+/// (STYLE S7), not one clause per entry (the CI and newcomer user tests
+/// read one line of twenty-two "added ..." clauses).
+#[test]
+fn merge_summary_counts_each_kind_of_change() {
+    let f = Files::new();
+    let mut b = doc(
+        json!({"a": {"input": {"$ref": "#/schemas/A"}}, "b": {"output": {"$ref": "#/schemas/B"}}, "c": {}}),
+    );
+    b["schemas"] = json!({"A": {"type": "string"}, "B": {"type": "number"}});
+    f.two(doc(json!({"c": {"description": "Ours."}})), b);
+    let out = f.run(&["merge", "a", "b"], 0);
+    assert_eq!(
+        stderr(&out),
+        "added 2 operations: a, b; added 2 schemas: A, B; skipped operation c as already compatible\n"
+    );
+}

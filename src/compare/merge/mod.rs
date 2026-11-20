@@ -851,11 +851,17 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
         crate::output::summary(&mut err, summary(e, changed))?;
     }
     if dry && changed && !e.bindings_skipped.is_empty() {
-        writeln!(
-            err,
-            "skipped bindings {}",
-            text::visible(&e.bindings_skipped.join(", "))
-        )?;
+        let keys: Vec<_> = e
+            .bindings_skipped
+            .iter()
+            .filter_map(|path| path.strip_prefix("/bindings/"))
+            .map(|key| key.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        let line = match keys.as_slice() {
+            [one] => format!("skipped binding {one}"),
+            many => format!("skipped {} bindings: {}", many.len(), many.join(", ")),
+        };
+        writeln!(err, "{}", text::visible(&line))?;
     }
     for hint in &e.hints {
         crate::output::diagnostic(&mut err, "hint", hint)?;
@@ -876,43 +882,64 @@ fn dropped(e: &Edits, map: &str, key: &str) -> String {
         text::visible(&fields.join(", "))
     )
 }
+/// One line in STYLE S7's form: each kind of change once, `<verb> <part>
+/// <key>` for one entry or `<verb> <n> <parts>: <keys>` for several, so a
+/// merge of twenty entries does not print twenty clauses.
 fn summary(e: &Edits, changed: bool) -> String {
     let mut parts = e.messages.clone();
-    for (action, paths) in [("added", &e.added), ("replaced", &e.replaced)] {
+    if !changed {
+        parts.insert(0, "no change".into());
+    }
+    let mut groups: Vec<(&str, &str, Vec<String>)> = Vec::new();
+    let mut dropped_clauses = Vec::new();
+    for (action, paths) in [
+        ("added", &e.added),
+        ("replaced", &e.replaced),
+        ("skipped", &e.bindings_skipped),
+    ] {
         for path in paths {
             let (map, key) = path
                 .trim_start_matches('/')
                 .split_once('/')
                 .expect("entry path");
+            // A replaced operation has its own sentence among the messages.
             if map == "operations" && action == "replaced" {
                 continue;
             }
-            let part = match map {
-                "operations" => "operation",
-                "sources" => "source",
-                "bindings" => "binding",
-                _ => "schema",
-            };
             let key = key.replace("~1", "/").replace("~0", "~");
-            let dropped = dropped(e, map, &key);
-            parts.push(format!("{action} {part} {}{dropped}", text::visible(&key)));
+            dropped_clauses.push(dropped(e, map, &key).trim_start_matches("; ").to_owned());
+            match groups
+                .iter_mut()
+                .find(|(a, m, _)| *a == action && *m == map)
+            {
+                Some((_, _, keys)) => keys.push(key),
+                None => groups.push((action, map, vec![key])),
+            }
         }
     }
-    if !changed {
-        parts.insert(0, "no change".into());
+    let skipped = ("skipped", "operations", e.skipped.clone());
+    for (action, map, keys) in groups.into_iter().chain([skipped]) {
+        if keys.is_empty() {
+            continue;
+        }
+        let part = match map {
+            "operations" => "operation",
+            "sources" => "source",
+            "bindings" => "binding",
+            _ => "schema",
+        };
+        let compatible = if map == "operations" && action == "skipped" {
+            " as already compatible"
+        } else {
+            ""
+        };
+        let keys_text = text::visible(&keys.join(", ")).into_owned();
+        parts.push(match keys.len() {
+            1 => format!("{action} {part} {keys_text}{compatible}"),
+            n => format!("{action} {n} {part}s{compatible}: {keys_text}"),
+        });
     }
-    if !e.skipped.is_empty() {
-        parts.push(format!(
-            "skipped {} as already compatible",
-            text::visible(&e.skipped.join(", "))
-        ));
-    }
-    if !e.bindings_skipped.is_empty() {
-        parts.push(format!(
-            "skipped bindings {}",
-            text::visible(&e.bindings_skipped.join(", "))
-        ));
-    }
+    parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
     parts.join("; ")
 }
 fn locations(doc: &Document, pointers: &[String]) -> Result<Json> {
