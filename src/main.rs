@@ -287,6 +287,14 @@ fn removed_command(args: &[std::borrow::Cow<'_, str>]) -> Option<(&'static str, 
 /// paragraph, commands, options, examples, exit status); `--help` and
 /// `ob help <command>` print the whole page.
 fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Option<String> {
+    if args == ["help", "validate", "-h"] {
+        let path = "ob validate";
+        return Some(format!(
+            "{}\n\n{}",
+            commands::notice(path),
+            commands::summary(path)?
+        ));
+    }
     let mut words = args.iter().take_while(|word| *word != "--");
     let mut path = String::from("ob");
     let mut current = root;

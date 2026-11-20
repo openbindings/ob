@@ -1600,3 +1600,13 @@ fn a_value_admission_limit_is_distinct_from_invalid_json() {
     );
     assert!(!run.stderr.contains("is not JSON"));
 }
+
+#[test]
+fn validate_short_help_is_also_available_through_ob_help() {
+    let dir = Dir::new();
+    let direct = dir.run(&["validate", "-h"]);
+    let via_help = dir.run(&["help", "validate", "-h"]);
+    assert_eq!(via_help.code, 0);
+    assert_eq!(via_help.stdout, direct.stdout);
+    assert!(via_help.stderr.is_empty());
+}
