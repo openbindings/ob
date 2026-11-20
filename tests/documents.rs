@@ -1158,7 +1158,10 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
             assert_eq!(r.out(), MIN);
         }
         if status == 403 {
-            assert!(r.err().contains("curl -sf -H"));
+            assert!(
+                r.err()
+                    .contains("hint: fetch it with a tool that holds the credential")
+            );
         }
         let req = request.join().unwrap();
         assert!(req.starts_with(&format!("GET {path} HTTP")));
