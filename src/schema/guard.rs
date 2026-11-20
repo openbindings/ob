@@ -28,14 +28,30 @@ pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
         .map(|(r, _)| *r)
         .collect::<BTreeSet<_>>();
     if !newly_broken.is_empty() {
-        let rules = newly_broken.iter().copied().collect::<Vec<_>>().join(", ");
-        let mut error = Error::refused(format!(
-            "the edit introduces a violation of {rules}, so nothing was written"
-        ));
+        // The same words as ob patch's guard and the draft's sessions.
+        let rules: Vec<_> = newly_broken.iter().copied().collect();
+        let message = if let [rule] = rules[..] {
+            let state = if old.evidence.get(rule) == Some(&Evidence::Met) {
+                "met"
+            } else {
+                "did not already violate"
+            };
+            format!(
+                "the edit introduces a violation of {rule}, a rule the document {state}, so nothing was written"
+            )
+        } else {
+            format!(
+                "the edit introduces violations of {}, rules the document did not already violate, so nothing was written",
+                rules.join(", ")
+            )
+        };
+        let mut error = Error::refused(message);
         for shown in findings::shown(&after).iter().filter(|s| {
             newly_broken.contains(s.finding.rule) && s.finding.status == Evidence::Violated
         }) {
-            error.lines.push(format!("  {}", shown.line(&after.name)));
+            error
+                .lines
+                .push(format!("  {}", line(shown, &after.name, change)));
             if let Some(hint) = &shown.hint {
                 error.lines.push(format!("hint: {}", hint.message));
             }
@@ -57,7 +73,7 @@ pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
             if shown.finding.status == Evidence::Violated
                 && !known.contains(&signature(shown.finding, None))
             {
-                warnings.push(format!("warning: {}", shown.line(&after.name)));
+                warnings.push(format!("warning: {}", line(&shown, &after.name, change)));
                 if let Some(hint) = shown.hint {
                     warnings.push(format!("hint: {}", hint.message));
                 }
@@ -71,6 +87,33 @@ pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
         warn_examples(&old, &new, &mut warnings);
     }
     Ok(warnings)
+}
+
+/// A finding inside a schema the edit embeds has no line in a file on disk.
+/// It is placed in the schema fetched, at a pointer from that schema's root.
+fn line(shown: &findings::Shown<'_>, document: &str, change: &Change) -> String {
+    let pointer = shown
+        .place
+        .as_ref()
+        .and_then(|place| place.pointer.as_ref())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    for (key, uri) in &change.fetched {
+        let Some(inside) = pointer
+            .strip_prefix(&schema_path(key))
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        else {
+            continue;
+        };
+        return format!(
+            "in the schema fetched from {}: {}: {} (at {})",
+            text::visible(uri),
+            shown.finding.rule,
+            shown.message,
+            text::visible(if inside.is_empty() { "/" } else { inside })
+        );
+    }
+    shown.line(document)
 }
 
 fn signature(

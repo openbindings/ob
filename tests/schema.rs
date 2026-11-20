@@ -402,7 +402,8 @@ fn name_errors_no_stdin_ambiguity_and_edit_urls() {
     ] {
         let (out, err) = run(&args, TASKS, 2);
         assert!(out.is_empty());
-        assert!(err.contains("hint: did you mean \"Problem\"?"));
+        // Review rv-schema m7: as validate and the draft (J3) suggest a key.
+        assert!(err.ends_with("\nhint: did you mean Problem?\n"), "{err}");
     }
     for new in ["bad/key", "-bad", "Task"] {
         let args = ["schema", "rename", "-", "Problem", "--", new];
@@ -451,17 +452,60 @@ fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
 
 #[test]
 fn unsupported_transport_and_userinfo_are_rejected_before_acquisition() {
-    for uri in [
-        "file:///abs/schema",
-        "urn:id:example",
-        "https://user:private-value@localhost/x",
+    for (uri, shown) in [
+        ("file:///abs/schema", "file:///abs/schema"),
+        ("urn:id:example", "urn:id:example"),
+        (
+            "https://user:private-value@localhost/x",
+            "https://localhost/x",
+        ),
     ] {
         let s = json!({"openbindings":"0.2.0","operations":{},"schemas":{"x":{"$ref":uri}}})
             .to_string();
         let (out, err) = run(&["schema", "bundle", "-"], &s, 2);
         assert!(out.is_empty() && !err.contains("private-value"));
-        assert!(err.contains("without credentials"));
+        assert_eq!(
+            err,
+            format!(
+                "error: cannot fetch {shown}: ob fetches only http and https URLs without credentials\n"
+            )
+        );
     }
+}
+
+/// Review rv-schema m1. The draft: a refusal "names the URI and the reason".
+/// A document can hold several external schemas; an unfetchable one must be
+/// named, and the hint names the rest, which bundle without it.
+#[test]
+fn review_an_unfetchable_scheme_names_the_uri() {
+    let doc =
+        r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":"urn:example:thing"}}}}"#;
+    let (out, err) = run(&["schema", "bundle", "-"], doc, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        "error: cannot fetch urn:example:thing: ob fetches only http and https URLs without credentials\n"
+    );
+    let doc = r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"anyOf":[
+        {"$ref":"urn:example:thing"},{"$ref":"http://127.0.0.1:9/it's.json"}]}}}}"#;
+    let (_, err) = run(&["schema", "bundle", "-"], doc, 2);
+    assert!(
+        err.ends_with(
+            "\nhint: ob schema bundle - 'http://127.0.0.1:9/it'\\''s.json' bundles the others without it\n"
+        ),
+        "{err}"
+    );
+}
+
+/// Review rv-schema m4. ob's tables mark an empty cell with "-" (draft J2,
+/// J3, J15, J27), and so does the field list of schema show.
+#[test]
+fn review_an_unreferenced_schema_uses_the_tables_empty_marker() {
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"A":true}}"#;
+    let (out, _) = run(&["schema", "list", "-"], doc, 0);
+    assert_eq!(out, "NAME   REFERENCED AT\nA      -\n");
+    let (out, _) = run(&["schema", "show", "-", "A"], doc, 0);
+    assert_eq!(out, "A\n\nReferenced at   -\n\ntrue\n");
 }
 
 #[test]
@@ -589,8 +633,13 @@ mod http {
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
-        sync::mpsc::{Receiver, channel},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc::{Receiver, channel},
+        },
         thread::{self, JoinHandle},
+        time::Duration,
     };
 
     struct Server {
@@ -653,6 +702,252 @@ mod http {
         fn finish(self, expected: &[&str]) {
             self.handle.join().unwrap();
             assert_eq!(self.requests.into_iter().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    /// A loopback server that answers any number of requests until dropped and
+    /// records their paths. A handler that returns `None` holds the connection
+    /// open without answering.
+    struct Open {
+        url: String,
+        paths: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Open {
+        fn new(f: impl Fn(&str) -> Option<(u16, String, String)> + Send + Sync + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let f = Arc::new(f);
+            let (p, s) = (paths.clone(), stop.clone());
+            thread::spawn(move || {
+                while !s.load(Ordering::SeqCst) {
+                    let Ok((sock, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
+                    let (p, s, f) = (p.clone(), s.clone(), f.clone());
+                    thread::spawn(move || {
+                        sock.set_nonblocking(false).unwrap();
+                        let mut r = BufReader::new(&sock);
+                        let mut line = String::new();
+                        if r.read_line(&mut line).is_err() {
+                            return;
+                        }
+                        let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                        loop {
+                            let mut h = String::new();
+                            if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                                break;
+                            }
+                        }
+                        p.lock().unwrap().push(path.clone());
+                        match f(&path) {
+                            Some((status, extra, body)) => {
+                                let mut sock = &sock;
+                                let _ = write!(
+                                    sock,
+                                    "HTTP/1.1 {status} x\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+                                    body.len()
+                                );
+                            }
+                            None => {
+                                while !s.load(Ordering::SeqCst) {
+                                    thread::sleep(Duration::from_millis(50));
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            Self { url, paths, stop }
+        }
+        fn paths(&self) -> Vec<String> {
+            self.paths.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Review rv-schema M2. A server that accepts and never answers must not
+    /// hang ob: every retrieval has a deadline, and its expiry exits 2. The
+    /// external schema, a direct document URL and an origin wait together.
+    #[test]
+    #[ignore = "requires a loopback listener; waits for the fetch deadline"]
+    fn review_a_server_that_never_answers_ends_the_bundle_with_exit_2() {
+        let server = Open::new(|_| None);
+        let dir = dir();
+        let slow = format!("{}/slow.json", server.url);
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":slow}}}});
+        fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let commands = [
+            (vec!["schema", "bundle", "d.obi.json"], slow.clone()),
+            (vec!["schema", "list", slow.as_str()], slow.clone()),
+            (
+                vec!["schema", "list", server.url.as_str()],
+                server.url.clone(),
+            ),
+        ];
+        let children: Vec<_> = commands
+            .iter()
+            .map(|(args, _)| {
+                Command::new(env!("CARGO_BIN_EXE_ob"))
+                    .current_dir(dir.path())
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        for (mut child, (args, uri)) in children.into_iter().zip(&commands) {
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() > deadline {
+                    child.kill().unwrap();
+                    panic!("ob {args:?} was still waiting after 120 s");
+                }
+                thread::sleep(Duration::from_millis(200));
+            };
+            let err = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
+            assert_eq!(status.code(), Some(2), "{args:?}: {err}");
+            assert_eq!(err, format!("error: {uri} timed out\n"), "{args:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("d.obi.json")).unwrap(),
+            doc.to_string()
+        );
+    }
+
+    /// Review rv-schema m2. At a terminal, bundle says what it fetches, on
+    /// standard error without a prefix (R7); a pipe gets no progress lines.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a loopback listener and python3 for a terminal"]
+    fn review_bundle_prints_progress_lines_at_a_terminal() {
+        let server = Open::new(|path| {
+            Some(match path {
+                "/a.json" => (200, String::new(), r#"{"$ref":"b.json?v=1"}"#.into()),
+                "/b.json?v=1" => (200, String::new(), "true".into()),
+                _ => (404, String::new(), String::new()),
+            })
+        });
+        let dir = dir();
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":format!("{}/a.json", server.url)}}}});
+        fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let args = ["schema", "bundle", "d.obi.json", "--dry-run"];
+        let (_, err) = output(ob(dir.path(), &args, ""), 0);
+        assert_eq!(err, "");
+        let terminal = Command::new("python3")
+            .current_dir(dir.path())
+            .args([
+                "-c",
+                "import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)",
+                env!("CARGO_BIN_EXE_ob"),
+            ])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(terminal.status.code(), Some(0));
+        let shown = String::from_utf8(terminal.stdout).unwrap();
+        assert!(
+            shown.starts_with(&format!(
+                "fetching {0}/a.json\r\nfetching {0}/b.json\r\n--- d.obi.json\r\n",
+                server.url
+            )),
+            "{shown}"
+        );
+    }
+
+    /// Review rv-schema m5. A patch value in a JSON report is indented with
+    /// the report, so the report reads as one JSON document rather than a
+    /// pasted fragment; every token stays exact.
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn review_bundle_report_patch_values_follow_the_report_indentation() {
+        let server = Open::new(|_| {
+            Some((
+                200,
+                String::new(),
+                "{\n  \"type\": \"string\",\n  \"maximum\": 1.50\n}".into(),
+            ))
+        });
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":format!("{}/date.json", server.url)}}}});
+        let (out, _) = run(
+            &["schema", "bundle", "-", "--dry-run", "-F", "json"],
+            &doc.to_string(),
+            0,
+        );
+        assert_eq!(parse(&out)["patch"][1]["value"]["type"], "string");
+        assert!(
+            out.contains(&format!(
+                "      \"value\": {{\n        \"$id\": \"{}/date.json\",\n        \"type\": \"string\",\n        \"maximum\": 1.50\n      }}\n",
+                server.url
+            )),
+            "{out}"
+        );
+    }
+
+    /// Review rv-schema M1. RFC 3986 §5.1.3, to which JSON Schema 2020-12
+    /// §9.1.1 defers: after a redirect, a schema without an absolute $id has
+    /// the URI that served it as its base. Its relative references resolve
+    /// there; bundling must not resolve them against the requested alias.
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn review_relative_references_in_a_redirected_schema_keep_the_served_base() {
+        let server = Open::new(|path| {
+            Some(match path {
+                "/moved/x.json" => (301, "Location: /v2/x.json\r\n".into(), String::new()),
+                "/v2/x.json" => (
+                    200,
+                    String::new(),
+                    r#"{"type":"object","properties":{"n":{"$ref":"y.json"}}}"#.into(),
+                ),
+                "/v2/y.json" => (200, String::new(), r#"{"type":"integer"}"#.into()),
+                "/moved/y.json" => (200, String::new(), r#"{"type":"string"}"#.into()),
+                _ => (404, String::new(), String::new()),
+            })
+        });
+        let dir = dir();
+        let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":format!("{}/moved/x.json", server.url)}}}});
+        fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let (out, err) = output(ob(dir.path(), &["schema", "bundle", "d.obi.json"], ""), 0);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            format!(
+                "embedded {0}/moved/x.json as schemas/x (served from {0}/v2/x.json, as schemas/x-2), \
+                 {0}/v2/y.json as schemas/y\n",
+                server.url
+            )
+        );
+        assert!(
+            !server.paths().contains(&"/moved/y.json".to_string()),
+            "y.json was resolved against the requested alias, not the served URI: {:?}",
+            server.paths()
+        );
+        for (value, status) in [(r#"{"n":7}"#, 0), (r#"{"n":"seven"}"#, 1)] {
+            let args = [
+                "validate",
+                "d.obi.json",
+                "--operation",
+                "get",
+                "--output",
+                value,
+            ];
+            output(ob(dir.path(), &args, ""), status);
         }
     }
 
@@ -746,14 +1041,16 @@ mod http {
                 .1
                 .contains("no OBI is published")
         );
-        assert!(
+        // R1: a URL other than an origin that answers 404 is not found,
+        // like a missing file (exit 2).
+        assert_eq!(
             run(
                 &["schema", "list", &format!("{}/absent", server.url)],
                 "",
                 2
             )
-            .1
-            .contains("/absent does not exist")
+            .1,
+            format!("error: {}/absent does not exist\n", server.url)
         );
         server.finish(&["/go", "/obi", "/.well-known/openbindings", "/absent"]);
     }

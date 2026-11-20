@@ -13,7 +13,7 @@ use crate::{command_id::CommandId, exit::Status, findings, json::quoted, obi, te
 use clap::ArgMatches;
 use obi::Loaded;
 use openbindings::{Conformance, Document, Evidence, JsonMember};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 pub(crate) enum Command {
     List,
@@ -152,8 +152,12 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             let mut http = http::Http::default();
-            bundle::plan(doc, &uris, |uri| {
-                http.get(uri, http::Purpose::Schema).map_err(Into::into)
+            let progress = io::stderr().is_terminal();
+            bundle::plan(doc, path, &uris, |uri| {
+                if progress {
+                    writeln!(io::stderr(), "fetching {}", text::public_url(uri))?;
+                }
+                http.fetch(uri, http::Purpose::Schema).map_err(Into::into)
             })?
         }
     };
@@ -248,7 +252,7 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         .flatten()
         .filter_map(|m| m.name.as_str());
     if let Some(suggestion) = crate::validate::suggest_key(key, keys) {
-        err = err.hint(format!("did you mean {}?", quoted(suggestion)));
+        err = err.hint(format!("did you mean {}?", text::visible(suggestion)));
     }
     Err(err)
 }

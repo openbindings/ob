@@ -150,7 +150,7 @@ fn table(out: &mut impl Write, header: &str, rows: &[(String, Vec<String>)]) -> 
 
 fn field(out: &mut impl Write, name: &str, rows: &[String], width: usize) -> io::Result<()> {
     let Some((first, rest)) = rows.split_first() else {
-        return writeln!(out, "{name:width$}—");
+        return writeln!(out, "{name:width$}-");
     };
     writeln!(out, "{name:width$}{first}")?;
     for line in rest {

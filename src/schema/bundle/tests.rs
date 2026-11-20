@@ -11,6 +11,14 @@ fn load(s: &str) -> Loaded {
         .loaded("tasks.obi.json")
         .unwrap_or_else(|e| panic!("{}", e.text()))
 }
+/// A response served from the URI requested, with no redirect.
+fn at(uri: &str, body: impl AsRef<[u8]>) -> Result<Fetched> {
+    Ok(Fetched {
+        uri: uri.to_owned(),
+        bytes: body.as_ref().to_vec(),
+    })
+}
+
 fn checked(doc: &Document) -> openbindings::ConformantDocument {
     doc.validate()
         .unwrap()
@@ -33,9 +41,9 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
         .join("\n");
     for body in [response, &response_without_id] {
         let mut requests = Vec::new();
-        let change = plan(doc, &[], |uri| {
+        let change = plan(doc, "tasks.obi.json", &[], |uri| {
             requests.push(uri.to_owned());
-            Ok(body.as_bytes().to_vec())
+            at(uri, body)
         })
         .unwrap();
         assert_eq!(requests, [DATE]);
@@ -63,7 +71,10 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
                 .as_deref(),
             Some(DATE)
         );
-        let noop = plan(&change.doc, &[], |_| panic!("unexpected GET")).unwrap();
+        let noop = plan(&change.doc, "tasks.obi.json", &[], |_| {
+            panic!("unexpected GET")
+        })
+        .unwrap();
         assert!(noop.patch.is_empty());
 
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
@@ -114,13 +125,15 @@ fn partial_bundle_follows_nested_ids_and_anchors_across_existing_resources_and_c
     ]);
     let candidate = plan(
         before.validation.document().unwrap(),
+        "tasks.obi.json",
         &["https://EX.test/a/./main.json#"],
         |uri| {
-            Ok(bodies
-                .remove(uri)
-                .unwrap_or_else(|| panic!("unexpected GET {uri}"))
-                .as_bytes()
-                .to_vec())
+            at(
+                uri,
+                bodies
+                    .remove(uri)
+                    .unwrap_or_else(|| panic!("unexpected GET {uri}")),
+            )
         },
     )
     .unwrap();
@@ -175,25 +188,30 @@ fn relative_root_ids_keep_their_retrieval_identity_when_embedded() {
             r##"{{"$id":{},"$defs":{{"t":true}},"$ref":"#/$defs/t"}}"##,
             json::quoted(id)
         );
-        let c = plan(&input, &[], |_| Ok(body.as_bytes().to_vec())).unwrap();
+        let c = plan(&input, "tasks.obi.json", &[], |uri| at(uri, &body)).unwrap();
         checked(&c.doc);
         assert_eq!(
             c.doc.value().at("/schemas/file/$id").unwrap().as_str(),
             Some("https://host/a/file.json")
         );
     }
-    let err = plan(&input, &[], |_| Ok(br#"{"$id":"other.json"}"#.to_vec()))
-        .err()
-        .unwrap();
+    let err = plan(&input, "tasks.obi.json", &[], |uri| {
+        at(uri, br#"{"$id":"other.json"}"#)
+    })
+    .err()
+    .unwrap();
     assert_eq!(err.status.code(), 3);
 }
 
 #[test]
 fn nested_resources_discovered_in_a_copy_are_not_fetched_again() {
     let input=Document::parse(r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"anyOf":[{"$ref":"https://test/r"},{"$ref":"https://test/n#name"}]}}}}"##).unwrap();
-    let c = plan(&input, &[], |uri| {
+    let c = plan(&input, "tasks.obi.json", &[], |uri| {
         assert_eq!(uri, "https://test/r");
-        Ok(br##"{"$defs":{"nested":{"$id":"n","$anchor":"name","$ref":"#name"}}}"##.to_vec())
+        at(
+            uri,
+            br##"{"$defs":{"nested":{"$id":"n","$anchor":"name","$ref":"#name"}}}"##,
+        )
     })
     .unwrap();
     assert!(Inventory::read(&c.doc).unwrap().uris.is_empty());
@@ -219,12 +237,12 @@ fn late_fetch_identifier_dialect_and_json_failures_leave_the_original_exact() {
         ("{", 2, "cannot read schema"),
         ("HTTP 404", 2, "HTTP 404"),
     ] {
-        let error = plan(&doc, &[], |uri| match uri {
-            "https://test/a" => Ok(br#"{"$ref":"./b"}"#.to_vec()),
+        let error = plan(&doc, "tasks.obi.json", &[], |uri| match uri {
+            "https://test/a" => at(uri, br#"{"$ref":"./b"}"#),
             "https://test/b" if body == "HTTP 404" => {
                 Err(Error::trouble(format!("{uri} answered HTTP 404")))
             }
-            "https://test/b" => Ok(body.as_bytes().to_vec()),
+            "https://test/b" => at(uri, body),
             _ => panic!("unexpected request"),
         })
         .err()
@@ -245,7 +263,7 @@ fn opaque_dialect_names_pass_and_empty_fragment_dialect_is_allowed() {
         r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/ok"}}}}"#,
     )
     .unwrap();
-    let c=plan(&doc,&[],|_|Ok(br##"{"$schema":"https://json-schema.org/draft/2020-12/schema#","const":{"$schema":"urn:opaque","$id":"http://opaque/","$ref":"unfetched"},"x-number":123456789012345678901234567890.00}"##.to_vec())).unwrap();
+    let c=plan(&doc, "tasks.obi.json",&[],|uri|at(uri, br##"{"$schema":"https://json-schema.org/draft/2020-12/schema#","const":{"$schema":"urn:opaque","$id":"http://opaque/","$ref":"unfetched"},"x-number":123456789012345678901234567890.00}"##)).unwrap();
     checked(&c.doc);
     assert_eq!(
         c.doc.value().at("/schemas/ok/x-number").unwrap().text(),
@@ -263,9 +281,12 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
             src.into()
         };
         let before = load(&s);
-        let c = plan(before.validation.document().unwrap(), &[], |_| {
-            Ok(b"{}".to_vec())
-        })
+        let c = plan(
+            before.validation.document().unwrap(),
+            "tasks.obi.json",
+            &[],
+            |uri| at(uri, b"{}"),
+        )
         .unwrap();
         let result = guard::check(&before, &c);
         if draft {
@@ -279,10 +300,12 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.status.code(), 3);
-            assert!(
-                error.message.contains("OBI-12")
-                    && error.lines[0].contains("/operations/o/input/$ref")
+            // Review rv-schema m7: the draft's form of the guard's refusal.
+            assert_eq!(
+                error.message,
+                "the edit introduces a violation of OBI-12, a rule the document met, so nothing was written"
             );
+            assert!(error.lines[0].contains("/operations/o/input/$ref"));
         }
     }
 }
@@ -297,8 +320,11 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
     std::fs::write(&path, src).unwrap();
     let mut previous_patch = None;
     for dry in [true, false] {
-        let change = plan(doc, &[], |_| {
-            Ok(br#"{"type":"number","minimum":123456789012345678901234567890.00}"#.to_vec())
+        let change = plan(doc, "tasks.obi.json", &[], |uri| {
+            at(
+                uri,
+                br#"{"type":"number","minimum":123456789012345678901234567890.00}"#,
+            )
         })
         .unwrap();
         let candidate = change.doc.clone();
@@ -396,8 +422,8 @@ fn dynamic_scope_has_the_same_verdicts_with_supplied_embedded_and_renamed_resour
     };
     check(&original, &supplied);
     let bodies = HashMap::from(external);
-    let bundled = plan(&original, &[OUTER], |uri| {
-        Ok(bodies[uri].as_bytes().to_vec())
+    let bundled = plan(&original, "tasks.obi.json", &[OUTER], |uri| {
+        at(uri, bodies[uri])
     })
     .unwrap()
     .doc;
@@ -423,5 +449,242 @@ fn dynamic_scope_has_the_same_verdicts_with_supplied_embedded_and_renamed_resour
             .unwrap()
             .as_str(),
         Some(INNER)
+    );
+}
+
+/// Review rv-schema M1. After a redirect, a root without an absolute $id has
+/// the URI that served it as its base (RFC 3986 §5.1.3). The copy is embedded
+/// there and the requested URI becomes an alias of it, so every verdict holds.
+#[test]
+fn a_redirected_schema_keeps_the_served_base_behind_an_alias() {
+    const MOVED: &str = "https://test/moved/x.json";
+    const SERVED: &str = "https://test/v2/x.json";
+    let src = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"get":{{"output":{{"$ref":"{MOVED}"}}}}}}}}"#
+    );
+    let before = load(&src);
+    let doc = before.validation.document().unwrap();
+    for root in ["", r#""$id":"x.json","#, r#""$id":"./x.json#","#] {
+        let mut requests = Vec::new();
+        let change = plan(doc, "tasks.obi.json", &[], |uri| {
+            requests.push(uri.to_owned());
+            match uri {
+                MOVED => Ok(Fetched {
+                    uri: SERVED.into(),
+                    bytes: format!(
+                        r#"{{{root}"type":"object","properties":{{"n":{{"$ref":"y.json"}}}}}}"#
+                    )
+                    .into_bytes(),
+                }),
+                "https://test/v2/y.json" => at(uri, r#"{"type":"integer"}"#),
+                _ => panic!("unexpected GET {uri}"),
+            }
+        })
+        .unwrap();
+        assert_eq!(requests, [MOVED, "https://test/v2/y.json"]);
+        assert_eq!(
+            change.summary,
+            format!(
+                "embedded {MOVED} as schemas/x (served from {SERVED}, as schemas/x-2), https://test/v2/y.json as schemas/y"
+            )
+        );
+        let at = |p: &str| change.doc.value().at(p).unwrap().text().to_owned();
+        assert_eq!(
+            at("/schemas/x"),
+            format!(r#"{{"$id":"{MOVED}","$ref":"{SERVED}"}}"#)
+        );
+        assert_eq!(at("/schemas/x-2/$id"), format!("\"{SERVED}\""));
+        assert!(guard::check(&before, &change).unwrap().is_empty());
+        let proof = checked(&change.doc);
+        let side = Side::output(&proof.operation("get").unwrap());
+        for (value, satisfies) in [(r#"{"n":7}"#, true), (r#"{"n":"seven"}"#, false)] {
+            let outcome = side.check(&JsonValue::parse(value).unwrap(), &proof);
+            assert_eq!(matches!(outcome, Outcome::Satisfies), satisfies, "{value}");
+        }
+    }
+    // A relative $id that names the requested URI makes that URI the base.
+    let change = plan(doc, "tasks.obi.json", &[], |_| {
+        Ok(Fetched {
+            uri: SERVED.into(),
+            bytes: br#"{"$id":"../moved/x.json","type":"integer"}"#.to_vec(),
+        })
+    })
+    .unwrap();
+    assert_eq!(change.summary, format!("embedded {MOVED} as schemas/x"));
+    // An absolute $id other than the requested URI is still refused.
+    let error = plan(doc, "tasks.obi.json", &[], |_| {
+        Ok(Fetched {
+            uri: SERVED.into(),
+            bytes: format!(r#"{{"$id":"{SERVED}"}}"#).into_bytes(),
+        })
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.status.code(), 3);
+    assert!(
+        error
+            .message
+            .contains(&format!("{MOVED} (served from {SERVED})"))
+    );
+}
+
+#[test]
+fn a_redirect_to_a_schema_the_document_contains_adds_only_the_alias() {
+    let src = r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":"https://test/latest"}}},
+        "schemas":{"V2":{"$id":"https://test/v2","type":"integer"}}}"#;
+    let before = load(src);
+    let change = plan(
+        before.validation.document().unwrap(),
+        "tasks.obi.json",
+        &[],
+        |_| {
+            Ok(Fetched {
+                uri: "https://test/v2".into(),
+                bytes: br#"{"type":"string"}"#.to_vec(),
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        change.summary,
+        "embedded https://test/latest as schemas/latest (served from https://test/v2, which the document contains)"
+    );
+    assert!(guard::check(&before, &change).unwrap().is_empty());
+    assert!(Inventory::read(&change.doc).unwrap().uris.is_empty());
+}
+
+/// A pointer or plain name into the requested URI resolved against the served
+/// copy. An alias carries no fragment of it, so bundling refuses.
+#[test]
+fn a_fragment_reference_through_a_redirect_is_refused() {
+    let src = r##"{"openbindings":"0.2.0","operations":{"get":{"output":{"anyOf":[
+        {"$ref":"https://test/moved/x.json"},{"$ref":"https://test/moved/x.json#/properties/n"}]}}}}"##;
+    let doc = Document::parse(src).unwrap();
+    let error = plan(&doc, "tasks.obi.json", &[], |_| {
+        Ok(Fetched {
+            uri: "https://test/v2/x.json".into(),
+            bytes: br#"{"properties":{"n":true}}"#.to_vec(),
+        })
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.status.code(), 3);
+    assert_eq!(
+        error.message,
+        "https://test/moved/x.json redirects to https://test/v2/x.json, and an alias cannot carry a fragment to it, so nothing was written"
+    );
+    assert_eq!(
+        error.lines,
+        [
+            r#"  "https://test/moved/x.json#/properties/n" (at /operations/get/output/anyOf/1/$ref)"#,
+            "hint: point those references at https://test/v2/x.json instead, then bundle again",
+        ]
+    );
+}
+
+/// Review rv-schema m1. Nothing is written when one URI fails, so the hint
+/// names the others, leaving out any whose copy reaches the failed one.
+#[test]
+fn a_failed_uri_names_the_others_which_bundle_without_it() {
+    let src = r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"anyOf":[
+        {"$ref":"https://test/a"},{"$ref":"https://test/b"},{"$ref":"https://test/c"}]}}}}"#;
+    let doc = Document::parse(src).unwrap();
+    let error = plan(&doc, "my docs.json", &[], |uri| match uri {
+        "https://test/a" => at(uri, r#"{"$ref":"c"}"#),
+        "https://test/b" => at(uri, "true"),
+        _ => Err(Error::trouble(format!("{uri} answered HTTP 500"))),
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.status.code(), 2);
+    assert_eq!(error.message, "https://test/c answered HTTP 500");
+    assert_eq!(
+        error.lines,
+        ["hint: ob schema bundle 'my docs.json' https://test/b bundles the others without it"]
+    );
+    // A refusal of a fetched schema names the others the same way.
+    let src = src.replace(r#""https://test/c""#, r#""https://test/c?key=private""#);
+    let doc = Document::parse(&src).unwrap();
+    let error = plan(&doc, "-", &[], |uri| {
+        at(uri, r#"{"$id":"https://elsewhere.test/"}"#)
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.status.code(), 3);
+    assert_eq!(
+        error.lines,
+        ["hint: ob schema bundle - <uri>... bundles the others without it"]
+    );
+}
+
+/// Review rv-schema m2. An endless chain of references stops at the bound on
+/// fetches, before the document byte limit, and nothing is written.
+#[test]
+fn an_endless_reference_chain_stops_at_the_fetch_bound() {
+    let doc = Document::parse(
+        r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/0"}}}}"#,
+    )
+    .unwrap();
+    let mut n = 0;
+    let error = plan(&doc, "tasks.obi.json", &[], |uri| {
+        n += 1;
+        let next = uri.rsplit('/').next().unwrap().parse::<usize>().unwrap() + 1;
+        at(uri, format!(r#"{{"$ref":"{next}"}}"#))
+    })
+    .err()
+    .unwrap();
+    assert_eq!(n, MAX_FETCHES);
+    assert_eq!(error.status.code(), 3);
+    assert_eq!(
+        error.message,
+        format!(
+            "bundling stops at {MAX_FETCHES} external schemas, the most one run fetches, so nothing was written"
+        )
+    );
+    assert_eq!(
+        error.lines,
+        [
+            "hint: name some of them to bundle fewer at a time: ob schema bundle tasks.obi.json <uri>..."
+        ]
+    );
+}
+
+/// Review rv-schema m6. A finding inside an embedded copy has no line in any
+/// file on disk: it names the URI the schema was fetched from, at a pointer
+/// from that schema's root.
+#[test]
+fn a_refusal_inside_a_fetched_schema_names_where_it_came_from() {
+    let src = r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/collide.json"}}},
+        "schemas":{"Local":{"$id":"https://test/local"}}}"#;
+    let before = load(src);
+    let change = plan(
+        before.validation.document().unwrap(),
+        "tasks.obi.json",
+        &[],
+        |uri| at(uri, r#"{"$defs":{"Local":{"$id":"https://test/local"}}}"#),
+    )
+    .unwrap();
+    let error = guard::check(&before, &change).unwrap_err();
+    assert_eq!(error.status.code(), 3);
+    let fetched: Vec<_> = error
+        .lines
+        .iter()
+        .filter(|line| line.contains("/$defs/Local/$id"))
+        .collect();
+    assert!(!fetched.is_empty(), "{:?}", error.lines);
+    for line in fetched {
+        assert!(
+            line.starts_with("  in the schema fetched from https://test/collide.json: OBI-13: ")
+                && line.ends_with(" (at /$defs/Local/$id)"),
+            "{line}"
+        );
+    }
+    assert!(
+        !error
+            .lines
+            .iter()
+            .any(|line| line.contains("/schemas/collide")),
+        "{:?}",
+        error.lines
     );
 }

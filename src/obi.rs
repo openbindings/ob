@@ -126,6 +126,7 @@ impl Reader {
     fn fetch_versioned(&mut self, url: &str) -> Result<Versioned, Problem> {
         let options = ClientOptions {
             allow_http: true,
+            timeout: Some(crate::resource_http::DEADLINE),
             ..self.options
         };
         if options.endpoint(url).is_err() {
@@ -285,11 +286,7 @@ fn start(options: ClientOptions) -> Result<(tokio::runtime::Runtime, Client), St
         .enable_all()
         .build()
         .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
-    let stall = crate::resource_http::STALL;
-    let builder = reqwest::Client::builder()
-        .connect_timeout(stall)
-        .read_timeout(stall);
-    let client = Client::new(builder, options)
+    let client = Client::new(reqwest::Client::builder(), options)
         .map_err(|error| format!("cannot start HTTP discovery: {error}"))?;
     Ok((runtime, client))
 }

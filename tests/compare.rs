@@ -1249,8 +1249,8 @@ fn credential_bearing_urls_are_refused_before_io() {
     }
 }
 
-/// A server that accepts and never answers fails the read (exit 2) once it
-/// has made no progress for 30 seconds, read as a document URL or an origin.
+/// A server that accepts and never answers fails the read (exit 2) when the
+/// retrieval's 30-second deadline passes, read as a document URL or an origin.
 #[test]
 #[ignore = "requires a loopback listener and waits 30s; run with cargo test --test compare -- --ignored"]
 fn a_stalled_server_times_out() {
