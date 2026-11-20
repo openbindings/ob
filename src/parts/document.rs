@@ -64,19 +64,15 @@ impl<'a> Parts<'a> {
             )?;
         }
         let mut malformed = HashSet::new();
-        for finding in &report.findings {
-            if finding.rule != "OBI-02" {
-                continue;
-            }
-            if let Some(p) = finding
-                .location
-                .as_ref()
-                .and_then(|l| l.pointer.as_ref())
-                .and_then(|p| p.as_str())
-            {
-                let mut segments = p.split('/').skip(1);
-                if let (Some(map), Some(key)) = (segments.next(), segments.next()) {
-                    malformed.insert(format!("/{map}/{key}"));
+        if report.evidence.get("OBI-02") == Some(&Evidence::Violated) {
+            for finding in report.findings.iter().filter(|f| f.rule == "OBI-02") {
+                if let Some(p) = finding
+                    .location
+                    .as_ref()
+                    .and_then(|l| l.pointer.as_ref())
+                    .and_then(|p| p.as_str())
+                {
+                    malformed.insert(unit(p));
                 }
             }
         }
@@ -136,7 +132,8 @@ impl<'a> Parts<'a> {
         };
         index.get(key).map(Vec::as_slice).unwrap_or_default()
     }
-    pub fn bad(&self, map: &str, key: &str, v: JsonRef<'_>) -> bool {
+    /// An entry ob cannot read at all: not an object, or wrong as a whole.
+    pub fn unreadable(&self, map: &str, key: &str, v: JsonRef<'_>) -> bool {
         if v.kind() != JsonKind::Object {
             return true;
         }
@@ -151,6 +148,30 @@ impl<'a> Parts<'a> {
         // row's position might have been omitted, ask the same fixed schema
         // about this row in isolation before displaying it as readable.
         report.findings_truncated && invalid_entry_shape(map, v)
+    }
+    /// A list row ob cannot show: the entry, or a field the row reads, is
+    /// unreadable. A display of the entry alone shows its other fields.
+    pub fn bad(&self, map: &str, key: &str, v: JsonRef<'_>) -> bool {
+        let fields: &[&str] = match map {
+            "operations" => &["aliases", "deprecated"],
+            "bindings" => &[
+                "operation",
+                "source",
+                "idempotent",
+                "preference",
+                "deprecated",
+            ],
+            _ => &["operation", "kinds"],
+        };
+        self.unreadable(map, key, v) || fields.iter().any(|f| self.malformed(map, key, f))
+    }
+    /// A field of a readable entry whose shape is wrong.
+    pub fn malformed(&self, map: &str, key: &str, field: &str) -> bool {
+        self.malformed_at(&path(&path(&format!("/{map}"), key), field))
+    }
+    /// The value at `pointer`, an example or a field of one, has the wrong shape.
+    pub fn malformed_at(&self, pointer: &str) -> bool {
+        self.malformed.contains(pointer)
     }
     pub fn kind(&self, binding: JsonRef<'_>) -> Option<&'a str> {
         field(
@@ -207,6 +228,20 @@ impl<'a> Parts<'a> {
             )),
         }
     }
+}
+
+/// What an OBI-02 finding at `pointer` makes unreadable: a part collection,
+/// an entry, one field of an entry, or an operation's example or one field of
+/// it (R3).
+fn unit(pointer: &str) -> String {
+    let segments: Vec<_> = pointer.split('/').skip(1).take(5).collect();
+    let depth = match segments.as_slice() {
+        ["operations", _, "examples", ..] => segments.len(),
+        s => s.len().min(3),
+    };
+    segments[..depth]
+        .iter()
+        .fold(String::new(), |unit, s| format!("{unit}/{s}"))
 }
 
 fn invalid_entry_shape(map: &str, value: JsonRef<'_>) -> bool {

@@ -1051,3 +1051,63 @@ fn lists_and_show_count_relations_that_name_an_operation_by_an_alias() {
         ALIAS_NAMED.replacen("\"send\"", "\"post\"", 1)
     );
 }
+
+// R3: a field whose shape is wrong is shown as unreadable, with its own
+// location; the rest of its part stays readable. A draft-07 $schema in an
+// input (OBI-09, and so OBI-02) used to blank the whole operation.
+#[test]
+fn show_keeps_readable_fields_of_an_operation_with_one_bad_field() {
+    let w = Work::new();
+    w.write(
+        "d7.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["acme.a"],"description":"Hi","input":{"$schema":"http://json-schema.org/draft-07/schema#","type":"string"}}},"sources":{"s":{"kind":"k@1"}},"bindings":{"a.s":{"operation":"a","source":"s"}}}"#,
+    );
+    let out = w.run(&["operation", "show", "d7.obi.json", "a"]);
+    status(&out, 0);
+    let text = stdout(&out);
+    for shown in ["Hi", "acme.a", "a.s", "/operations/a/input"] {
+        assert!(text.contains(shown), "{shown} missing from:\n{text}");
+    }
+}
+
+#[test]
+fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
+    let w = Work::new();
+    let d = r#"{"openbindings":"0.2.0","operations":{"a":{"description":5,"deprecated":"yes","examples":{"e":{"input":1,"zz":2},"f":{"description":3,"output":2},"g":4}},"b":{"x-tag":1}},"bindings":{"b1":{"operation":"b","source":"s","idempotent":"no","data":{"k":1}},"b2":{"operation":"b","source":"s","foo":1}},"sources":{"s":{"kind":"k@1"}},"dependencies":{"d":{"operation":"b","kinds":"k@1"}}}"#;
+    let show = w.input(&["operation", "show", "-", "a"], d);
+    status(&show, 0);
+    assert_eq!(
+        stdout(&show),
+        "a\nunreadable at <stdin>:1:58 (/operations/a/description)\n\nAliases           none\nDeprecated        unreadable at <stdin>:1:73 (/operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable at <stdin>:1:133 (/operations/a/examples/f/description)\n                    output   2\n                  g   unreadable at <stdin>:1:151 (/operations/a/examples/g)\nBindings          none\nDependencies      none\n"
+    );
+    let example = w.input(&["operation", "show", "-", "a", "--example", "g"], d);
+    assert_eq!(
+        stdout(&example),
+        "a, example g   unreadable at <stdin>:1:151 (/operations/a/examples/g)\n"
+    );
+    let binding = w.input(&["binding", "show", "-", "b1"], d);
+    assert_eq!(
+        stdout(&binding),
+        "b1\n\nOperation    b\nSource       s (k@1)\nData         {\"k\":1}\nIdempotent   unreadable at <stdin>:1:232 (/bindings/b1/idempotent)\n"
+    );
+    let dependency = w.input(&["dependency", "show", "-", "d"], d);
+    assert!(
+        stdout(&dependency).ends_with(
+            "Operation   b\nKinds       unreadable at <stdin>:1:374 (/dependencies/d/kinds)\n"
+        ),
+        "{}",
+        stdout(&dependency)
+    );
+    // A list row cannot show a field it reads, so the row is unreadable; one
+    // that reads no unreadable field (b2's foo, a's examples) stays readable.
+    let ops = report(&w.input(&["operation", "list", "-", "-F", "json"], d));
+    assert_eq!(ops["operations"][0]["unreadable"], true);
+    assert_eq!(ops["operations"][0]["location"]["pointer"], "/operations/a");
+    assert_eq!(ops["operations"][1]["key"], "b");
+    assert_eq!(ops["operations"][1]["bindings"], json!(["b1", "b2"]));
+    let bindings = report(&w.input(&["binding", "list", "-", "-F", "json"], d));
+    assert_eq!(bindings["bindings"][0]["unreadable"], true);
+    assert_eq!(bindings["bindings"][1]["source"], "s");
+    let deps = report(&w.input(&["dependency", "list", "-", "-F", "json"], d));
+    assert_eq!(deps["dependencies"][0]["unreadable"], true);
+}
