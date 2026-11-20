@@ -1,0 +1,369 @@
+//! Values an edit command writes on its caller's behalf, in the document's
+//! layout. A new member follows its siblings' separators, and a new root map
+//! takes its place in ob's field order. Each written value takes the layout
+//! ob fmt gives it in its role, in the document's own indent unit and line
+//! ending, and a part in ob's layout that a write reaches into is laid out
+//! again, so a formatted document stays formatted. An object or array a
+//! removal empties closes up. Every other byte stays as it was. Each kind of
+//! change is one snapshot, so a large pull costs a few admissions.
+use super::{Error, Result, layout};
+use crate::{json::quoted, text};
+use openbindings::{Document, Edit, JsonKind, JsonRef, JsonValue};
+use std::ops::Range;
+
+/// A JSON Pointer and the value to write there, or `None` to remove it.
+/// The changes of one call address distinct, unrelated locations.
+pub(crate) type Change = (String, Option<JsonValue>);
+
+pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
+    if changes
+        .iter()
+        .any(|(_, v)| v.as_ref().is_some_and(JsonValue::has_duplicate_names))
+    {
+        return Err(Error::refused("a value to write repeats a member name"));
+    }
+    let style = Style::of(doc);
+    let reflow = parts_in_layout(doc, changes, &style)?;
+    let doc = remove(doc, changes)?;
+    let doc = replace(&doc, changes, &style)?;
+    let doc = insert(&doc, changes, &style)?;
+    relayout(&doc, &reflow, &style)
+}
+
+struct Style {
+    indent: String,
+    newline: &'static str,
+}
+impl Style {
+    /// The indentation of the first root member, and the document's line ending.
+    fn of(doc: &Document) -> Self {
+        let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
+        let root = doc.value().view();
+        let indent = root
+            .members()
+            .and_then(|mut m| m.next())
+            .map(|first| {
+                let line = source[..first.name.location().byte_offset]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap_or("");
+                line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
+            })
+            .filter(|indent| !indent.is_empty())
+            .unwrap_or_else(|| "  ".to_owned());
+        let newline = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        Self { indent, newline }
+    }
+}
+
+fn segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .skip(1)
+        .map(|t| t.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+fn pointer(segments: &[String]) -> String {
+    segments
+        .iter()
+        .map(|s| format!("/{}", s.replace('~', "~0").replace('/', "~1")))
+        .collect()
+}
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// `value` laid out where `at` stands: its column, and whether a comma follows.
+fn laid(
+    doc: &Document,
+    at: JsonRef<'_>,
+    value: JsonRef<'_>,
+    segments: &[String],
+    style: &Style,
+) -> Result<String> {
+    let bytes = doc.as_bytes();
+    let column = text::column(bytes, &at.location()) - 1;
+    let end = at.location().byte_offset + at.text().len();
+    let comma = bytes[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
+    let path: Vec<&str> = segments.iter().map(String::as_str).collect();
+    layout::fragment_in(value, &path, column, comma, &style.indent, style.newline)
+}
+
+/// The column after `text` written from `column`.
+fn advance(column: usize, text: &str) -> usize {
+    match text.rsplit_once('\n') {
+        Some((_, tail)) => tail.chars().count(),
+        None => column + text.chars().count(),
+    }
+}
+
+/// The parts (map entries such as an operation or a binding) that a write
+/// reaches into and that are in ob's layout before it.
+fn parts_in_layout(doc: &Document, changes: &[Change], style: &Style) -> Result<Vec<Vec<String>>> {
+    let mut parts: Vec<Vec<String>> = Vec::new();
+    for (path, _) in changes {
+        let segments = segments(path);
+        if segments.len() <= 2
+            || !matches!(
+                segments[0].as_str(),
+                "operations" | "sources" | "bindings" | "dependencies" | "schemas"
+            )
+        {
+            continue;
+        }
+        let part = segments[..2].to_vec();
+        if parts.contains(&part) {
+            continue;
+        }
+        if let Some(v) = doc.value().at(&pointer(&part))
+            && laid(doc, v, v, &part, style)? == v.text()
+        {
+            parts.push(part);
+        }
+    }
+    Ok(parts)
+}
+
+fn remove(doc: &Document, changes: &[Change]) -> Result<Document> {
+    let paths: Vec<&str> = changes
+        .iter()
+        .filter(|(path, value)| value.is_none() && doc.value().at(path).is_some())
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if paths.is_empty() {
+        return Ok(doc.clone());
+    }
+    let edits: Vec<_> = paths.iter().map(|p| Edit::remove_at(*p)).collect();
+    let removed = doc
+        .edit(&edits)
+        .map_err(|e| Error::refused(format!("cannot apply the edits: {e}")))?;
+    let mut splices = Splices::new(&removed);
+    let mut closed = Vec::new();
+    for path in paths {
+        let at = parent(path);
+        if closed.contains(&at) {
+            continue;
+        }
+        closed.push(at);
+        if let Some(v) = removed.value().at(at)
+            && v.is_empty() == Some(true)
+        {
+            let empty = if v.kind() == JsonKind::Object {
+                "{}"
+            } else {
+                "[]"
+            };
+            if v.text() != empty {
+                splices.replace(v, empty.to_owned());
+            }
+        }
+    }
+    splices.apply()
+}
+
+fn replace(doc: &Document, changes: &[Change], style: &Style) -> Result<Document> {
+    let mut splices = Splices::new(doc);
+    for (path, value) in changes {
+        let (Some(value), Some(old)) = (value, doc.value().at(path)) else {
+            continue;
+        };
+        splices.replace(old, laid(doc, old, value.view(), &segments(path), style)?);
+    }
+    splices.apply()
+}
+
+fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document> {
+    let mut doc = doc.clone();
+    // New root maps one at a time, each before the first root member that
+    // ob's field order puts after it.
+    for (path, value) in changes {
+        let segments = segments(path);
+        if let (Some(value), [key]) = (value, segments.as_slice())
+            && doc.value().at(path).is_none()
+        {
+            doc = root_member(&doc, key, value, style)?;
+        }
+    }
+    // The other new members of one object, in their order, in one splice.
+    let mut groups: Vec<(&str, Vec<(String, &JsonValue)>)> = Vec::new();
+    for (path, value) in changes {
+        let Some(value) = value else { continue };
+        let segments = segments(path);
+        if segments.len() < 2 || doc.value().at(path).is_some() {
+            continue;
+        }
+        let key = segments.last().expect("a member segment").clone();
+        let at = parent(path);
+        match groups.iter_mut().find(|(p, _)| *p == at) {
+            Some((_, members)) => members.push((key, value)),
+            None => groups.push((at, vec![(key, value)])),
+        }
+    }
+    let mut splices = Splices::new(&doc);
+    for (at, members) in groups {
+        let object = doc
+            .value()
+            .at(at)
+            .filter(|v| v.kind() == JsonKind::Object)
+            .ok_or_else(|| Error::refused("cannot locate the object the edit adds to"))?;
+        let path = segments(at);
+        if object.is_empty() == Some(true) {
+            let mut raw = String::from("{");
+            for (i, (key, value)) in members.iter().enumerate() {
+                if i != 0 {
+                    raw.push(',');
+                }
+                raw.push_str(&quoted(key));
+                raw.push(':');
+                raw.push_str(value.text());
+            }
+            raw.push('}');
+            let container = JsonValue::parse(raw)
+                .map_err(|e| Error::refused(format!("cannot compose the edit: {e}")))?;
+            splices.replace(object, laid(&doc, object, container.view(), &path, style)?);
+            continue;
+        }
+        let (end, sep, colon) = siblings(&doc, object);
+        let mut column = end.1;
+        let mut raw = String::new();
+        for (i, (key, value)) in members.iter().enumerate() {
+            let lead = format!(",{sep}{}{colon}", quoted(key));
+            column = advance(column, &lead);
+            raw.push_str(&lead);
+            let mut member = path.clone();
+            member.push(key.clone());
+            let segments: Vec<&str> = member.iter().map(String::as_str).collect();
+            let value = layout::fragment_in(
+                value.view(),
+                &segments,
+                column,
+                i + 1 != members.len(),
+                &style.indent,
+                style.newline,
+            )?;
+            column = advance(column, &value);
+            raw.push_str(&value);
+        }
+        splices.insert(end.0, raw);
+    }
+    splices.apply()
+}
+
+/// Where a new last member goes, as (byte offset, column); the separator
+/// before the first member; and the text between its name and value.
+fn siblings<'a>(doc: &'a Document, object: JsonRef<'a>) -> ((usize, usize), &'a str, &'a str) {
+    let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
+    let mut members = object.members().expect("an object");
+    let first = members.next().expect("a nonempty object");
+    let last = members.last().unwrap_or(first).value;
+    let open = object.location().byte_offset + 1;
+    let sep = &source[open..first.name.location().byte_offset];
+    let colon = &source[first.name.location().byte_offset + first.name.text().len()
+        ..first.value.location().byte_offset];
+    let end = last.location().byte_offset + last.text().len();
+    let column = advance(
+        text::column(doc.as_bytes(), &last.location()) - 1,
+        last.text(),
+    );
+    ((end, column), sep, colon)
+}
+
+fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> Result<Document> {
+    let root = doc.value().view();
+    let mut splices = Splices::new(doc);
+    let lay = |column, comma| {
+        layout::fragment_in(
+            value.view(),
+            &[key],
+            column,
+            comma,
+            &style.indent,
+            style.newline,
+        )
+    };
+    if root.is_empty() == Some(true) {
+        let whole = JsonValue::parse(format!("{{{}:{}}}", quoted(key), value.text()))
+            .map_err(|e| Error::refused(format!("cannot compose the edit: {e}")))?;
+        splices.replace(root, laid(doc, root, whole.view(), &[], style)?);
+        return splices.apply();
+    }
+    let (end, sep, colon) = siblings(doc, root);
+    if let Some(next) = layout::next_root_field(root, key) {
+        let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
+        let start = next.location().byte_offset;
+        let prefix = &source[..start];
+        let gap = &prefix[prefix.trim_end_matches([' ', '\t', '\r', '\n']).len()..];
+        let lead = format!("{}{colon}", quoted(key));
+        let column = advance(text::column(doc.as_bytes(), &next.location()) - 1, &lead);
+        splices.insert(start, format!("{lead}{},{gap}", lay(column, true)?));
+    } else {
+        let lead = format!(",{sep}{}{colon}", quoted(key));
+        let column = advance(end.1, &lead);
+        splices.insert(end.0, format!("{lead}{}", lay(column, false)?));
+    }
+    splices.apply()
+}
+
+fn relayout(doc: &Document, parts: &[Vec<String>], style: &Style) -> Result<Document> {
+    let mut splices = Splices::new(doc);
+    for part in parts {
+        if let Some(v) = doc.value().at(&pointer(part)) {
+            let raw = laid(doc, v, v, part, style)?;
+            if raw != v.text() {
+                splices.replace(v, raw);
+            }
+        }
+    }
+    splices.apply()
+}
+
+/// Byte edits against one snapshot, admitted once.
+struct Splices<'a> {
+    doc: &'a Document,
+    edits: Vec<(Range<usize>, String)>,
+}
+impl<'a> Splices<'a> {
+    fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            edits: Vec::new(),
+        }
+    }
+    fn replace(&mut self, v: JsonRef<'_>, text: String) {
+        let at = v.location().byte_offset;
+        self.edits.push((at..at + v.text().len(), text));
+    }
+    fn insert(&mut self, at: usize, text: String) {
+        self.edits.push((at..at, text));
+    }
+    fn apply(mut self) -> Result<Document> {
+        if self.edits.is_empty() {
+            return Ok(self.doc.clone());
+        }
+        self.edits
+            .sort_by_key(|(range, _)| (range.start, range.end));
+        let old = self.doc.as_bytes();
+        let limit = self.doc.limits().max_bytes;
+        let mut bytes = Vec::new();
+        let mut previous = 0;
+        for (range, text) in &self.edits {
+            if range.start < previous {
+                return Err(Error::refused("the edits overlap"));
+            }
+            bytes.extend_from_slice(&old[previous..range.start]);
+            bytes.extend_from_slice(text.as_bytes());
+            previous = range.end;
+            if bytes.len() > limit {
+                return Err(Error::refused(
+                    "the edited document exceeds the SDK byte limit",
+                ));
+            }
+        }
+        bytes.extend_from_slice(&old[previous..]);
+        Document::parse_owned_with_limits(bytes, self.doc.limits())
+            .map_err(|e| Error::refused(format!("cannot admit the edited document: {e}")))
+    }
+}

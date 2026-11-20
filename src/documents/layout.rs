@@ -210,8 +210,19 @@ pub(crate) fn fragment(
     column: usize,
     comma: bool,
 ) -> Result<String> {
+    fragment_in(value, path, column, comma, "  ", "\n")
+}
+/// A fragment in a document's own indent unit and line ending.
+pub(crate) fn fragment_in(
+    value: JsonRef<'_>,
+    path: &[&str],
+    column: usize,
+    comma: bool,
+    indent: &str,
+    newline: &str,
+) -> Result<String> {
     let role = path.iter().fold(Role::Root, |role, key| role.child(key));
-    let mut out = Writer::new("  ", "\n", column);
+    let mut out = Writer::new(indent, newline, column);
     render(&mut out, value, role, path.len(), comma)?;
     Ok(out.output)
 }

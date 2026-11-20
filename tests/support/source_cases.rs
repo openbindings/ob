@@ -166,6 +166,11 @@ impl Session {
             .into()
     }
 }
+/// The bytes ob fmt writes for a document.
+fn formatted(text: &str) -> String {
+    let doc = openbindings::Document::parse(text).unwrap();
+    crate::documents::fragment(doc.value().view(), &[], 0, false).unwrap() + "\n"
+}
 #[test]
 fn j3_show_and_exact_source() {
     let s = Session::new();
@@ -1143,6 +1148,78 @@ fn document_urls_and_discovery_use_distinct_statuses() {
 }
 
 // Review findings M1 to M4 and m1 to m7 (rv-sources/REPORT.md).
+
+#[test]
+fn pulled_entries_and_proposals_keep_the_document_layout() {
+    let s = Session::new();
+    let additions = json!({
+        "operations":{"new":{"input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}},
+        "schemas":{"S":{"type":"array","items":{"type":"string"}}},
+        "bindings":{"new.s":{"operation":"new","source":"s","data":{"target":"x"}}}});
+    let report = json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"target":"moved","n":1},"input":{"type":"string"}}}]});
+    s.put_result(report, additions);
+    let raw = s.text("doc");
+    s.put("doc", &formatted(&raw));
+    s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    let text = s.text("doc");
+    assert_eq!(text, formatted(&text));
+    let d = s.doc();
+    assert_eq!(d["operations"]["op"]["input"], json!({"type":"string"}));
+    assert_eq!(d["bindings"]["b"]["data"], json!({"target":"moved","n":1}));
+    assert_eq!(d["schemas"]["S"]["items"], json!({"type":"string"}));
+    // A document in another layout keeps its bytes; what is written follows
+    // its indentation, and a new map takes its place in ob's field order.
+    let source = d["sources"]["s"].to_string();
+    let custom = format!(
+        "{{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {{\n        \"op\": {{}}\n    }},\n    \"sources\": {{\n        \"s\": {source}\n    }},\n    \"dependencies\": {{}},\n    \"bindings\": {{\"b\":{{\"source\":\"s\",\"operation\":\"op\"}}}}\n}}\n"
+    );
+    s.put("doc", &custom);
+    s.cmd(&["pull", "doc", "s"]).code(0);
+    let text = s.text("doc");
+    assert!(
+        text.starts_with("{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"op\": {},\n        \"new\": {\n            \"input\": {\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("\n        \"s\": {source}\n    }},\n    \"dependencies\": {{}},\n    \"bindings\": {{\"b\":{{\"source\":\"s\",\"operation\":\"op\"}},\"new.s\":")),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n    \"schemas\": {\n        \"S\": { \"items\": { \"type\": \"string\" }, \"type\": \"array\" }\n    }\n}\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_added_source_and_an_emptied_map_follow_the_document_layout() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.cmd(&[
+        "add",
+        "doc",
+        "s",
+        "--kind",
+        "test@1",
+        "--data",
+        r#"{"b":[1,2],"a":{}}"#,
+    ])
+    .code(0);
+    assert_eq!(
+        s.text("doc"),
+        "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {},\n  \"sources\": {\n    \"s\": { \"kind\": \"test@1\", \"data\": { \"b\": [1, 2], \"a\": {} } }\n  }\n}\n"
+    );
+    let mut d = s.doc();
+    d["operations"]["op"] = json!({});
+    d["bindings"] = json!({"one":{"operation":"op","source":"s"}});
+    s.put("doc", &formatted(&d.to_string()));
+    s.cmd(&["remove", "doc", "s", "--cascade"]).code(0);
+    let text = s.text("doc");
+    assert_eq!(text, formatted(&text));
+    assert!(
+        text.contains("\n  \"sources\": {},\n  \"bindings\": {}\n"),
+        "{text}"
+    );
+}
 
 #[test]
 fn output_reaches_a_terminal_in_the_order_written() {

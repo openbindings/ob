@@ -1,6 +1,6 @@
 use super::*;
 use crate::values::{Outcome, Side};
-use openbindings::{ConformantDocument, Edit, Example};
+use openbindings::{ConformantDocument, Example};
 use std::collections::HashSet;
 
 pub(super) type Fields = Vec<(&'static str, Json)>;
@@ -19,7 +19,8 @@ impl Plan {
     pub fn changed(&self) -> bool {
         !self.patch.is_empty()
     }
-    /// One SDK batch, with RFC 6902 operations addressed against its input.
+    /// One batch, with RFC 6902 operations addressed against its input. The
+    /// written values follow the document's layout (documents::write).
     pub fn batch(&mut self, changes: Vec<Change>) -> Result<()> {
         let mut edits = Vec::new();
         let mut patch = Vec::new();
@@ -36,13 +37,13 @@ impl Plan {
                         Json::string(if previous.is_some() { "replace" } else { "add" }),
                     ));
                     fields.push(("path", Json::string(&path)));
-                    edits.push(Edit::set_at(&path, v.clone()));
-                    fields.push(("value", Json::Exact(v)));
+                    fields.push(("value", Json::Exact(v.clone())));
+                    edits.push((path, Some(v)));
                 }
                 None if previous.is_some() => {
                     fields.push(("op", Json::string("remove")));
                     fields.push(("path", Json::string(&path)));
-                    edits.push(Edit::remove_at(path.as_str()));
+                    edits.push((path, None));
                 }
                 None => continue,
             }
@@ -51,10 +52,7 @@ impl Plan {
         if edits.is_empty() {
             return Ok(());
         }
-        self.doc = self
-            .doc
-            .edit(&edits)
-            .map_err(|e| Error::refuse(format!("cannot apply source edits: {e}")))?;
+        self.doc = crate::documents::write(&self.doc, &edits)?;
         self.patch.extend(patch);
         Ok(())
     }
