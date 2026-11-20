@@ -144,7 +144,7 @@ pub(super) async fn assemble(
     for row in rows {
         let o = observe(builtins.clone(), row).await;
         if let Err(cause) = &o.kinds {
-            warnings.push(format!("delegate {} could not be asked: {cause}", o.row.id));
+            warnings.push(cause.warning(&o.row.id));
             registry.unavailable(o.row.id.clone());
         }
         o.register(&mut registry, &mut budget)?;
@@ -160,8 +160,8 @@ struct Candidate {
     rank: Decimal,
     annotation: &'static str,
     supported: Option<bool>,
-    /// Why a delegate could not be asked, when it could not.
-    cause: Option<String>,
+    /// The warning saying why a delegate could not be asked, when it could not.
+    unasked: Option<String>,
 }
 impl Candidate {
     fn builtin(registry: &Registry, job: &str, kind: &str) -> Self {
@@ -180,11 +180,11 @@ impl Candidate {
             rank: Decimal::parse("0"),
             annotation: " (fixed)",
             supported: Some(supported),
-            cause: None,
+            unasked: None,
         }
     }
     fn delegate(o: Observation, job: &str, kind: &str) -> Self {
-        let (supported, cause) = match &o.kinds {
+        let (supported, unasked) = match &o.kinds {
             Ok(items) => (
                 Some(
                     items
@@ -193,7 +193,7 @@ impl Candidate {
                 ),
                 None,
             ),
-            Err(cause) => (None, Some(cause.to_string())),
+            Err(cause) => (None, Some(cause.warning(&o.row.id))),
         };
         let preference = preference(&o.row, job).to_owned();
         let annotation = if o.row.settings.preferences.contains_key(job) {
@@ -209,7 +209,7 @@ impl Candidate {
             preference,
             annotation,
             supported,
-            cause,
+            unasked,
         }
     }
     fn label(&self, full: bool) -> String {
@@ -281,17 +281,14 @@ fn explain(job: &str, kind: &str, mut candidates: Vec<Candidate>, json: bool) ->
     let warnings = candidates
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| Some((i, c, c.cause.as_ref()?)))
-        .map(|(i, c, cause)| {
+        .filter_map(|(i, c)| Some((i, c.unasked.as_ref()?)))
+        .map(|(i, warning)| {
             let detail = if winner.is_some_and(|(index, _)| i < index) {
                 "; it might have ranked above the provider chosen"
             } else {
                 ""
             };
-            format!(
-                "delegate {} could not be asked: {cause}{detail}",
-                c.provider
-            )
+            format!("{warning}{detail}")
         })
         .collect();
     let choice = winner.map(|(_, c)| c).zip(why);

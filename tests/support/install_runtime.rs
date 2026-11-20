@@ -949,13 +949,19 @@ fn every_could_not_be_asked_warning_says_why() {
             vec![
                 unbound("d_0001"),
                 bound("d_0002", Some("hang")),
-                bound("d_0003", Some("fail"))
+                bound("d_0003", Some("fail")),
+                bound("d_0005", Some("down")),
+                bound("d_0006", Some("status"))
             ]
         ),
+        // Nothing answered a delegate that is down; one that answered
+        // unusably is relayed in the carrying kind's own words (S4).
         format!(
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
-             warning: delegate d_0003 could not be asked: it answered with an error (ERR_EXECUTION_FAILED)\n"
+             warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
+             warning: delegate d_0005 could not be reached: The HTTP request did not return a complete usable response. (example.openapi.http)\n\
+             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n"
         )
     );
     let executing = Local {
