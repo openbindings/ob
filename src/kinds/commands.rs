@@ -69,6 +69,14 @@ fn origin(id: &str) -> String {
         format!("delegate {}", visible(id))
     }
 }
+/// The provider as a table cell, with the preview mark ob describe shows.
+fn provider_cell(id: &str, preview: bool) -> String {
+    if preview {
+        format!("{} (preview)", origin(id))
+    } else {
+        origin(id)
+    }
+}
 
 async fn list(
     registry: &Registry,
@@ -122,7 +130,7 @@ async fn list(
                 .map(|s| String::from_utf16_lossy(&s.utf16_units().collect::<Vec<_>>()))
                 .collect::<Vec<_>>();
             if filter.is_none_or(|f| supports.iter().any(|s| s == f)) {
-                kinds.push((kind.to_owned(), supports, id));
+                kinds.push((kind.to_owned(), supports, id, provider.preview()));
             }
         }
     }
@@ -133,15 +141,20 @@ async fn list(
     if as_json {
         let rows = kinds
             .into_iter()
-            .map(|(k, s, id)| {
-                Json::Object(vec![
+            .map(|(k, s, id, preview)| {
+                let mut row = vec![
                     ("kind", Json::string(k)),
                     (
                         "supports",
                         Json::Array(s.into_iter().map(Json::string).collect()),
                     ),
                     ("provider", Json::string(id)),
-                ])
+                ];
+                // As ob describe marks it: present only for a preview.
+                if preview {
+                    row.push(("preview", Json::Bool(true)));
+                }
+                Json::Object(row)
             })
             .collect();
         let unavailable = unasked
@@ -164,7 +177,13 @@ async fn list(
     } else {
         let rows = kinds
             .into_iter()
-            .map(|(k, s, id)| (visible(&k).into_owned(), labels(&s), origin(id)))
+            .map(|(k, s, id, preview)| {
+                (
+                    visible(&k).into_owned(),
+                    labels(&s),
+                    provider_cell(id, preview),
+                )
+            })
             .collect::<Vec<_>>();
         let mut table = vec![[
             "KIND".to_owned(),
@@ -208,7 +227,7 @@ async fn describe(
             .await
         {
             Ok(d) => {
-                render_description(out, &d, provider.origin(), as_json)?;
+                render_description(out, &d, provider.origin(), provider.preview(), as_json)?;
                 return Ok(Status::Done);
             }
             Err(_) if provider.origin() != "built-in" => {
@@ -262,21 +281,29 @@ fn render_description(
     out: &mut impl Write,
     d: &KindDescription,
     id: &str,
+    preview: bool,
     as_json: bool,
 ) -> io::Result<()> {
     if as_json {
         writeln!(out, "{{\n  \"formatVersion\": 1,")?;
         for m in d.value().value().view().members().into_iter().flatten() {
-            if matches!(m.name.as_str(), Some("formatVersion" | "provider")) {
+            if matches!(
+                m.name.as_str(),
+                Some("formatVersion" | "provider" | "preview")
+            ) {
                 continue;
             }
             write!(out, "  {}: ", m.name.text())?;
             json_value(out, m.value, 1)?;
             writeln!(out, ",")?;
         }
-        writeln!(out, "  \"provider\": {}\n}}", json::quoted(id))?;
+        write!(out, "  \"provider\": {}", json::quoted(id))?;
+        if preview {
+            write!(out, ",\n  \"preview\": true")?;
+        }
+        writeln!(out, "\n}}")?;
     } else {
-        show_description(out, d, id)?;
+        show_description(out, d, id, preview)?;
     }
     Ok(())
 }
@@ -352,12 +379,18 @@ fn wrap(w: &mut impl Write, label: &str, words: &str) -> io::Result<()> {
     writeln!(w, "{line}")
 }
 
-fn show_description(out: &mut impl Write, d: &KindDescription, id: &str) -> io::Result<()> {
+fn show_description(
+    out: &mut impl Write,
+    d: &KindDescription,
+    id: &str,
+    preview: bool,
+) -> io::Result<()> {
     writeln!(
         out,
-        "{} ({})",
+        "{} ({}{})",
         visible(d.kind().as_str().unwrap_or_default()),
-        origin(id)
+        origin(id),
+        if preview { ", preview" } else { "" }
     )?;
     wrap(
         out,

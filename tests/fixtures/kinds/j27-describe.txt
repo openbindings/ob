@@ -1,4 +1,4 @@
-example.openapi@1 (built in)
+example.openapi@1 (built in, preview)
 An OpenAPI 3.1 document and the HTTP API it describes, supported here as a
 preview: how its operations take input, report error responses and use
 credentials may change. Each operation in the document becomes an operation;

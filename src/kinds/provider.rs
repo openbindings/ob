@@ -46,6 +46,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingCheck>,
+    preview: bool,
 }
 
 pub trait ProviderError {
@@ -94,7 +95,22 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            preview: false,
         }
+    }
+
+    /// Mark built-in support whose design may still change. ob says so
+    /// wherever it lists or describes the kind.
+    #[must_use]
+    pub(super) fn as_preview(mut self) -> Self {
+        self.preview = true;
+        self
+    }
+
+    /// Whether this is built-in support marked as a preview. A delegate's
+    /// provider never is: no interface carries the mark.
+    pub fn preview(&self) -> bool {
+        self.preview
     }
 
     /// Attach the check of a built-in kind's binding data against its

@@ -18,7 +18,10 @@ type Job<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 pub(super) fn provider() -> Provider {
     let api = Rc::new(OpenApi(http::Native::default(), source::Kept::default()));
     let embedded = source::Embedded::default();
+    // A preview: how its operations take input, report error responses and
+    // use credentials may change (the owner's ruling of 2026-11-20).
     Provider::new(KIND, "built-in", api.clone())
+        .as_preview()
         .with_checker(api.clone())
         .with_puller(api.clone(), 0)
         .with_invoker(api, 0)

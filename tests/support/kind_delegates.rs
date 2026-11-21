@@ -100,7 +100,7 @@ fn add(
     reg.register(p);
 }
 const HEADER: &str = "KIND                SUPPORTS               PROVIDER\n";
-const BUILTIN: &str = "example.openapi@1   check, pull, invoke    built in\n";
+const BUILTIN: &str = "example.openapi@1   check, pull, invoke    built in (preview)\n";
 const MCP: &str = "example.mcp@1       invoke                 delegate d_91c2\n";
 const GRPC: &str = "example.grpc@1      invoke                 delegate d_4e07\n";
 

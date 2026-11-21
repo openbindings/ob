@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::process::{Command, Output};
 
 const KIND: &str = "example.openapi@1";
-const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in\n";
+const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in (preview)\n";
 const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
 fn ob(args: &[&str]) -> Output {
@@ -191,9 +191,7 @@ fn parser_and_help_cover_the_published_surface() {
 #[test]
 fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
     let description = out(&["kind", "describe", KIND]);
-    assert!(description.starts_with(
-        "example.openapi@1 (built in)\nAn OpenAPI 3.1 document and the HTTP API it describes, supported here as a\npreview:"
-    ));
+    assert!(description.starts_with("example.openapi@1 (built in, preview)\n"));
     let report: Value =
         serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
     assert!(
@@ -202,6 +200,13 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
             .unwrap()
             .contains("supported here as a preview")
     );
+    assert_eq!(report["preview"], true);
+    // kind list marks it as ob describe does, in text and in JSON.
+    assert!(out(&["kind", "list"]).contains("   built in (preview)\n"));
+    let list: Value = serde_json::from_str(&out(&["kind", "list", "-F", "json"])).unwrap();
+    assert_eq!(list["kinds"][0]["preview"], true);
+    let describe: Value = serde_json::from_str(&out(&["describe", "-F", "json"])).unwrap();
+    assert_eq!(describe["kinds"], list["kinds"]);
     // A definite no carries its fact in JSON too, as validate's does.
     let result = ob(&["kind", "describe", "example.grpc@1", "-F", "json"]);
     assert_eq!(result.status.code(), Some(1));
@@ -236,6 +241,10 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         Some(json!("built-in"))
     );
     assert_eq!(
+        reported.as_object_mut().unwrap().remove("preview"),
+        Some(json!(true))
+    );
+    assert_eq!(
         reported,
         serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
     );
@@ -246,7 +255,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         serde_json::from_str(&out(&["kind", "list", "--supports", "pull", "-F", "json"])).unwrap();
     assert_eq!(
         list,
-        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in"}],"unasked":[]})
+        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[]})
     );
 }
 
