@@ -324,8 +324,8 @@ Exit status:
        identifies no operation
   3    refused: <key> is an alias or identifies two operations,
        <new-key> is taken or breaks the name grammar, the result would
-       break another rule, or the document declares a version outside the
-       0.2 line; nothing was written
+       break another rule, or the document declares no OpenBindings
+       version, or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'.
 "####;
 
@@ -416,9 +416,9 @@ Exit status:
        identifies no operation
   3    refused: <key> is an alias or identifies two operations, bindings
        or dependencies name it and --cascade was not given, a reference
-       points into it or to an $id declared in it, the result would break
-       another rule, or the document declares a version outside the 0.2
-       line; nothing was written
+       points into it or to an $id declared in it, the result would
+       break another rule, or the document declares no OpenBindings
+       version, or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_binding() -> Command {
@@ -724,8 +724,8 @@ Exit status:
        --operation identifies no operation; or --source names no source
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different binding, the result would break a rule,
-       or the document declares a version outside the 0.2 line; nothing
-       was written
+       or the document declares no OpenBindings version, or one outside
+       the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_dependency() -> Command {
@@ -1164,9 +1164,10 @@ Exit status:
   2    the arguments are wrong, such as -F json without --dry-run when
        <obi> is -; <obi> is a URL or cannot be read; or no schema has
        the key <key>
-  3    refused: <new-key> is taken or breaks the name grammar, the result
-       would break another rule, or the document declares a version
-       outside the 0.2 line; nothing was written
+  3    refused: <new-key> is taken or breaks the name grammar, the
+       result would break another rule, or the document declares no
+       OpenBindings version, or one outside the 0.2 line; nothing was
+       written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_schema_remove() -> Command {
@@ -1235,8 +1236,8 @@ Exit status:
        <obi> is -; <obi> is a URL or cannot be read; or no schema has
        the key <key>
   3    refused: something references the schema, the result would break
-       another rule, or the document declares a version outside the 0.2
-       line; nothing was written
+       another rule, or the document declares no OpenBindings version,
+       or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_schema_bundle() -> Command {
@@ -1344,7 +1345,7 @@ Exit status:
   3    refused: a fetched schema declares another $id or $schema, more
        than 100 schemas to fetch, a reference with a fragment to a URI
        that redirected, the result would break another rule, or the
-       document declares a version outside the 0.2 line; nothing was
-       written
+       document declares no OpenBindings version, or one outside the 0.2
+       line; nothing was written
   130  cancelled; nothing was written
   See 'ob help exit-codes'."####;

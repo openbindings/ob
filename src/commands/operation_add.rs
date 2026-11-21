@@ -87,6 +87,11 @@ different one is refused. To change an operation that exists, such as
 its description or its aliases, edit the document in your editor, then
 run ob validate; scripts use ob patch (see 'ob help obi').
 
+After adding an operation no binding names yet, a hint gives the
+ob binding add command that realizes it; when a dependency already
+consumes it, the hint says it needs no binding unless this document
+serves it too.
+
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
 a rule the document met, and warns about an example it makes fail (see
@@ -136,8 +141,8 @@ Exit status:
        file that does not exist; <obi> is a URL or cannot be read
   3    refused: <key> already names a different operation, operations is
        not an object, the result would break a rule, the file changed
-       since ob read it, or the document declares a version outside the
-       0.2 line; nothing was written
+       since ob read it, or the document declares no OpenBindings
+       version, or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."##;
 
 pub(super) const EXAMPLE_GROUP: &str = r#"Add examples to operations
@@ -223,6 +228,6 @@ Exit status:
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different example, the examples are not an
        object, the result would break a rule, the file changed since ob
-       read it, or the document declares a version outside the 0.2 line;
-       nothing was written
+       read it, or the document declares no OpenBindings version, or one
+       outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."#;

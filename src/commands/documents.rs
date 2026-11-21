@@ -934,8 +934,14 @@ editor, then run ob validate to check the result.
 
 Like every edit, ob patch changes <obi> in place, keeping every byte the
 patch does not touch, or filters - to standard output (with <patch> then
-a file or inline); --dry-run prints the change instead of writing it. With
--F json, the report holds the patch that would apply or was applied, and
+a file or inline); --dry-run prints the change instead of writing it. A
+value it adds or replaces is laid out as ob fmt lays it out, in the
+document's own indent unit; a value copied or moved to the same depth
+keeps its text, and a member moved to a new key in the same object is
+renamed where it stands. A finding inside what the patch wrote reads
+<doc> after the patch, with its pointer. The summary tallies what
+applied: applied 3 changes: 2 add, 1 replace (1 test held). With -F
+json, the report holds the patch that would apply or was applied, and
 adds no summary members. A patch whose result is already true is "no
 change".
 
@@ -978,8 +984,8 @@ Exit status:
        --dry-run when <obi> is -; a file that does not exist; a patch or
        document ob cannot read; an operation that cannot apply
   3    refused: the result would break a rule the document met, or the
-       document declares a version outside the 0.2 line; nothing was
-       written
+       document declares no OpenBindings version, or one outside the 0.2
+       line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_fmt() -> Command {
@@ -1013,6 +1019,10 @@ Rewrite each document in ob's layout, the one ob's edits write:
 two-space indentation and ob's field order, with every value kept
 exactly. --check lists the documents that would change, and --canonical
 prints the RFC 8785 form of one.
+
+ob formats OBIs only: a file that declares no OpenBindings version, such
+as a package.json or a tsconfig.json, is refused (exit 3), so ob fmt
+*.json never rewrites other JSON files.
 
 The root object, and each of its top-level maps that is not empty
 (operations, sources, bindings, dependencies, schemas), always puts its
@@ -1049,15 +1059,16 @@ With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not
 be read or was refused leaves the run incomplete.
 
---canonical prints the JSON Canonicalization Scheme form (RFC 8785) of
-one document to standard output and writes nothing, for hashing and
-signing (spec Appendix A), so it excludes --check and --dry-run
-(exit 2). JCS sorts members, removes whitespace, and writes each number
-from its binary64 value, so 1.0 becomes 1, the same number. ob refuses a
-document that JCS cannot carry exactly (exit 3) rather than alter it:
-one with a number whose value that rendering would change, such as
-1000000000000000128, or other input RFC 8785 does not accept, such as a
-number too large for binary64 or a noncharacter in a string.
+--canonical prints the JSON Canonicalization Scheme form (RFC 8785) of one
+document to standard output and writes nothing, for hashing and signing,
+as the specification's canonical serialization does, so it excludes
+--check and --dry-run (exit 2). JCS sorts members, removes whitespace, and
+writes each number from its binary64 value, so 1.0 becomes 1, the same
+number. ob refuses a document that JCS cannot carry exactly (exit 3)
+rather than alter it: one with a number whose value that rendering would
+change, such as 1000000000000000128, or other input RFC 8785 does not
+accept, such as a number too large for binary64 or a noncharacter in a
+string.
 
 Arguments:
   <obi>...    The documents to format: paths, or - for standard input
@@ -1089,7 +1100,8 @@ Exit status:
        document or with --check or --dry-run; a file that does not
        exist; input that is not JSON
   3    refused: --canonical on a document JCS cannot carry exactly, or a
-       document that declares a version outside the 0.2 line
+       document that declares no OpenBindings version, or one outside
+       the 0.2 line
   With several documents, the most serious status wins: 2, then 3, then
   1, then 0.
   See 'ob help exit-codes'."####;

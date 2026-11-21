@@ -98,6 +98,8 @@ document read from -, turns prompts off, and only one argument may read
 standard input. An identical schema already under <name> is no change; a
 different one is refused. To change a schema, edit the document in your
 editor, then run ob validate; scripts use ob patch (see 'ob help obi').
+After adding a schema nothing else references yet, a hint gives an
+ob operation add command that uses it.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -141,8 +143,8 @@ Exit status:
        cannot be read
   3    refused: <name> already names a different schema, schemas is not
        an object, the result would break a rule, the file changed since
-       ob read it, or the document declares a version outside the 0.2
-       line; nothing was written
+       ob read it, or the document declares no OpenBindings version, or
+       one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) const DEPENDENCY: &str = r####"Add a dependency on an operation
@@ -166,7 +168,8 @@ At a terminal, ob asks for --operation when it is not given. --yes, or a
 document read from -, turns prompts off. An identical dependency already
 under <key> is no change; a different one is refused. To change, rename
 or remove a dependency, edit the document in your editor, then run
-ob validate; scripts use ob patch (see 'ob help obi').
+ob validate; scripts use ob patch (see 'ob help obi'). After adding one,
+a hint gives the ob compat command that checks a candidate for it.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -207,11 +210,12 @@ Examples:
 Exit status:
   0    added, or an identical dependency was already under <key>
   2    bad arguments, such as no --operation without a terminal;
-       --operation identifies no operation; <obi> is a URL or cannot be
-       read
+       --operation identifies no operation of this document (the hint
+       gives the ob operation add command that declares it); <obi> is a
+       URL or cannot be read
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different dependency, dependencies is not an
        object, the result would break a rule, the file changed since ob
-       read it, or the document declares a version outside the 0.2 line;
-       nothing was written
+       read it, or the document declares no OpenBindings version, or one
+       outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;

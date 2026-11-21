@@ -325,8 +325,9 @@ Exit status:
   3    refused: <key> names a different source and --replace was not
        given, this ob does not support the kind for check, the check
        needs context ob cannot ask for, a check that executes was not
-       confirmed, the result would break a rule, or the document declares
-       a version outside the 0.2 line; nothing was written
+       confirmed, the result would break a rule, or the document
+       declares no OpenBindings version, or one outside the 0.2 line;
+       nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_source_pull() -> Command {
@@ -617,9 +618,10 @@ Exit status:
   2    the arguments are wrong, such as -F json without --dry-run when
        <obi> is -; <obi> is a URL or cannot be read; or no source has
        the key <key>
-  3    refused: <new-key> is taken or breaks the name grammar, the result
-       would break another rule, or the document declares a version
-       outside the 0.2 line; nothing was written
+  3    refused: <new-key> is taken or breaks the name grammar, the
+       result would break another rule, or the document declares no
+       OpenBindings version, or one outside the 0.2 line; nothing was
+       written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_source_remove() -> Command {
@@ -689,7 +691,8 @@ Exit status:
   2    the arguments are wrong, such as -F json without --dry-run when
        <obi> is -; <obi> is a URL or cannot be read; or no source has
        the key <key>
-  3    refused: bindings name the source and --cascade was not given, the
-       result would break another rule, or the document declares a
-       version outside the 0.2 line; nothing was written
+  3    refused: bindings name the source and --cascade was not given,
+       the result would break another rule, or the document declares no
+       OpenBindings version, or one outside the 0.2 line; nothing was
+       written
   See 'ob help exit-codes'."####;
