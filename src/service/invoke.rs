@@ -612,9 +612,8 @@ impl Call<'_> {
                     quoted(self.binding.source_key())
                 )
                 .map_err(Error::output)?;
-                if challenge.is_some() {
-                    self.preflight_note(context.is_some())?;
-                    return Ok(Some(3));
+                if let Some(ch) = &challenge {
+                    return Err(self.unmet(ch, context.is_some()));
                 }
                 return Ok(Some(0));
             }
@@ -628,26 +627,38 @@ impl Call<'_> {
             None => "the object given on standard input".into(),
         })
     }
-    fn preflight_note(&self, provided: bool) -> Result<()> {
+    /// Why the binding cannot proceed: one sentence for invoke and
+    /// --preflight alike (STYLE S4), with the producer's message after it.
+    fn needs(&self, ch: &ContextChallenge, provided: bool) -> String {
         let source = text::visible(self.binding.source_key());
-        let reason = if provided {
-            "needs different context"
-        } else {
-            "needs context that is not stored"
-        };
-        writeln!(
-            io::stderr(),
-            "{} {reason} for {source}",
-            text::visible(self.binding.key())
-        )?;
-        if let Some(hint) = self.other_entry_hint(provided) {
-            writeln!(io::stderr(), "hint: {hint}")?;
-        }
-        let action = match self.provider.origin() {
+        let b = text::visible(self.binding.key());
+        let message = text::visible(
+            ch.message()
+                .as_str()
+                .unwrap_or("the binding requires context"),
+        );
+        match self.provider.origin() {
             id if id != "built-in" => format!(
-                "configure context for delegate {} and source {source}",
+                "delegate {} needs context for {source} to invoke {b}: {message}",
                 text::visible(id)
             ),
+            _ if provided => format!("{b} needs different context for {source}: {message}"),
+            _ => format!("{b} needs context that is not stored for {source}: {message}"),
+        }
+    }
+    /// What a delegate's context is configured with, which ob never supplies.
+    fn delegate_hint(&self, id: &str) -> String {
+        format!(
+            "configure context for delegate {} and source {}",
+            text::visible(id),
+            text::visible(self.binding.source_key())
+        )
+    }
+    /// --preflight's answer when the binding knows it will ask for context ob
+    /// cannot ask for: the challenge is printed above, so the hint points to it.
+    fn unmet(&self, ch: &ContextChallenge, provided: bool) -> Error {
+        let action = match self.provider.origin() {
+            id if id != "built-in" => self.delegate_hint(id),
             _ if let Some(given) = self.one_call() => {
                 format!("the schema above describes the object to supply; correct {given}")
             }
@@ -658,29 +669,14 @@ impl Call<'_> {
                 text::shell(self.binding.source_key())
             ),
         };
-        writeln!(io::stderr(), "hint: {action}")?;
-        Ok(())
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        err.hints.extend(self.other_entry_hint(provided));
+        err.hint(action)
     }
+    /// The call's answer when the binding asks for context ob cannot ask for.
     fn missing(&self, ch: &ContextChallenge, provided: bool) -> Error {
-        let source = text::visible(self.binding.source_key());
-        let b = text::visible(self.binding.key());
-        let message = text::visible(
-            ch.message()
-                .as_str()
-                .unwrap_or("the binding requires context"),
-        )
-        .into_owned();
-        let (reason, hint) = match self.provider.origin() {
-            id if id != "built-in" => (
-                format!(
-                    "delegate {} needs context for {source} to invoke {b}: {message}",
-                    text::visible(id)
-                ),
-                format!(
-                    "configure context for delegate {} and source {source}",
-                    text::visible(id)
-                ),
-            ),
+        let hint = match self.provider.origin() {
+            id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
                 let supply = match self.one_call() {
@@ -692,23 +688,14 @@ impl Call<'_> {
                         text::shell(self.binding.source_key())
                     ),
                 };
-                (
-                    if provided {
-                        format!("{b} needs different context for {source}: {message}")
-                    } else {
-                        format!("{b} needs context that is not stored for {source}: {message}")
-                    },
-                    format!(
-                        "{} --preflight prints what to supply; {supply}",
-                        self.opts.command(b_arg)
-                    ),
+                format!(
+                    "{} --preflight prints what to supply; {supply}",
+                    self.opts.command(b_arg)
                 )
             }
         };
-        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason);
-        if self.provider.origin() == "built-in" {
-            err.hints.extend(self.other_entry_hint(provided));
-        }
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        err.hints.extend(self.other_entry_hint(provided));
         err = err.hint(hint);
         err.data = Some(ch.value().value().clone());
         err

@@ -232,7 +232,7 @@ fn fetch_admission_redirects_and_original_bytes() {
 #[test]
 fn j22_preflight_context_storage_replacement_and_masking() {
     let d = Dir::new();
-    d.invoke(&["listTasks","--preflight"]).exact(3,&format!("{{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":{}}}\n",CHALLENGE.trim_end()),"listTasks.http needs context that is not stored for httpApi\nhint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n");
+    d.invoke(&["listTasks","--preflight"]).exact(3,&format!("{{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":{}}}\n",CHALLENGE.trim_end()),"error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n");
     d.invoke(&["listTasks"]).exact(3,"","using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke tasks.obi.json listTasks --preflight prints what to supply; ob context set tasks.obi.json httpApi - stores it\n");
     d.store();
     d.invoke(&["acme.tasks.listTasks", "--preflight"]).exact(
@@ -1362,7 +1362,7 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     assert_eq!(
         preflight.err,
         format!(
-            "listTasks.http needs context that is not stored for httpApi\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
+            "error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
         )
     );
     d.run(&["context", "show", "tasks.obi.json", "httpApi"], "").exact(
@@ -2170,7 +2170,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     assert_eq!(preflight.code, 3);
     assert_eq!(
         preflight.err,
-        "listTasks.http needs different context for httpApi\nhint: the schema above describes the object to supply; correct the object in ci-context.json\n"
+        "error: listTasks.http needs different context for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: the schema above describes the object to supply; correct the object in ci-context.json\n"
     );
     #[cfg(unix)]
     {
