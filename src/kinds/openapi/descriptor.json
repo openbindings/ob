@@ -29,6 +29,9 @@
             "type": "string",
             "format": "uri",
             "title": "Where the OpenAPI document is served",
+            "examples": [
+              "https://api.example.com/openapi.json"
+            ],
             "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$"
           }
         },
@@ -46,6 +49,9 @@
             "type": "string",
             "format": "uri",
             "title": "Where to fetch the OpenAPI document",
+            "examples": [
+              "https://api.example.com/openapi.json"
+            ],
             "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$"
           }
         },
@@ -69,7 +75,10 @@
             "properties": {
               "openapi": {
                 "type": "string",
-                "pattern": "^3\\.1\\.(0|[1-9][0-9]*)$"
+                "pattern": "^3\\.1\\.(0|[1-9][0-9]*)$",
+                "examples": [
+                  "3.1.0"
+                ]
               },
               "info": {
                 "type": "object",
@@ -128,7 +137,10 @@
       "target": {
         "type": "string",
         "title": "The operation in the document",
-        "description": "A JSON Pointer to the path item and method",
+        "description": "# and a JSON Pointer to the path item and method, such as #/paths/~1tasks~1{id}/get",
+        "examples": [
+          "#/paths/~1tasks~1{id}/get"
+        ],
         "pattern": "^#/paths/(~1([^/~]|~[01])*)/(get|put|post|delete|options|head|patch|trace)$"
       }
     },

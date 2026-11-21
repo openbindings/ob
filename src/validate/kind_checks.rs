@@ -1,11 +1,10 @@
 use super::*;
 use crate::kinds::Registry;
-use openbindings::{JsonRef, PreparedSchema, ValueOutcome};
-use openbindings_json_schema_evaluator::DefaultValidator;
+use openbindings::{JsonRef, ValueOutcome};
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
 use std::collections::HashMap;
 
-type Schema = Result<Option<PreparedSchema<DefaultValidator>>, &'static str>;
+type Schema = Result<Option<crate::kind_data::KindSchema>, &'static str>;
 struct Schemas {
     origin: Option<String>,
     source: Schema,

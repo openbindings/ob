@@ -160,6 +160,105 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
 }
 
 #[test]
+fn kind_data_failures_name_the_expected_form() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("tasks.obi.json");
+    std::fs::write(&doc, serde_json::to_string_pretty(&bound(&[])).unwrap()).unwrap();
+    let binding = |data: &str| {
+        let result = ob_at(
+            dir.path(),
+            &[
+                "binding",
+                "add",
+                "tasks.obi.json",
+                "op.httpApi",
+                "--operation",
+                "op",
+                "--source",
+                "httpApi",
+                "--data",
+                data,
+            ],
+        );
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let head = "error: example.openapi@1: binding data does not satisfy the kind's schema\n";
+    assert_eq!(
+        binding(r#"{"target":"/paths/~1tasks/get"}"#),
+        format!(
+            "{head}  at /target: the string does not match the pattern ^#/paths/(~1([^/~]|~[01])*)/(get|put|post|delete|options|head|patch|trace)$; for example #/paths/~1tasks~1{{id}}/get\n"
+        )
+    );
+    assert_eq!(
+        binding(r#"{"target":5}"#),
+        format!("{head}  at /target: 5 is not a string\n")
+    );
+    assert_eq!(
+        binding(r##"{"target":"#/paths/~1tasks/get","url":"x"}"##),
+        format!("{head}  at /url: the kind's schema has no member named \"url\"\n")
+    );
+    // Source data names the accepted forms, or explains the form aimed at.
+    let source = |data: &str| {
+        let result = ob_at(
+            dir.path(),
+            &[
+                "source",
+                "add",
+                "tasks.obi.json",
+                "other",
+                "--kind",
+                KIND,
+                "--data",
+                data,
+            ],
+        );
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let (head, hint) = (
+        "error: example.openapi@1: source data does not satisfy the kind's schema\n",
+        "hint: ob kind describe example.openapi@1 shows the source-data schema\n",
+    );
+    let forms = "origin (Reference the document at a URL), fetch (Embed the document fetched from a URL) or artifact (Embed a document you have)";
+    assert_eq!(
+        source(r#"{"url":"https://api.example.com/openapi.json"}"#),
+        format!(
+            "{head}  at /: the object is not exactly one of the accepted forms: {forms}\n{hint}"
+        )
+    );
+    assert_eq!(
+        source(r#""https://api.example.com/openapi.json""#),
+        format!(
+            "{head}  at /: the string is not exactly one of the accepted forms: {forms}\n{hint}"
+        )
+    );
+    assert_eq!(
+        source(r#"{"origin":"ftp://api.example.com/openapi.json"}"#),
+        format!(
+            "{head}  at /origin: the string does not match the pattern ^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$; for example https://api.example.com/openapi.json\n{hint}"
+        )
+    );
+    assert_eq!(
+        source(r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T"},"paths":{}}}"#),
+        format!("{head}  at /artifact/info: required property \"version\" is missing\n{hint}")
+    );
+    // ob validate --kinds words a finding the same way.
+    let mut v = bound(&["#/paths/~1tasks/get"]);
+    v["bindings"]["op0.httpApi"]["data"]["target"] = json!("/paths/~1tasks/get");
+    std::fs::write(&doc, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        report.contains(
+            ": example.openapi@1: binding data: the string does not match the pattern ^#/paths/"
+        ),
+        "{report}"
+    );
+}
+
+#[test]
 fn parser_and_help_cover_the_published_surface() {
     for args in [
         &["kind", "list", "--supports", "call"][..],
