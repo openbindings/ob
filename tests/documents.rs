@@ -401,23 +401,23 @@ fn j14_patch_checks_its_precondition_and_warns_only_on_a_new_example_failure() {
     d.run(&["patch", "tasks.obi.json", "-"], BUMP).expect(
         0,
         "",
-        "applied 1 change: replace /version (1 test held)\n",
+        "applied 1 change: 1 replace (1 test held)\n",
     );
     assert_eq!(d.get("tasks.obi.json"), TASKS.replacen("1.4.0", "1.5.0", 1));
     d.run(&["patch","tasks.obi.json","-"],BUMP).expect(1,"","error: test failed at /version: the document has \"1.5.0\", the patch expects \"1.4.0\"; nothing was written\n");
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","warning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\napplied 1 change: replace /operations/createTask/examples/basic/output\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","warning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\napplied 1 change: 1 replace\n");
     d.run(
         &["patch", "tasks.obi.json", "-"],
         r#"[{"op":"add","path":"/x-ok","value":true}]"#,
     )
-    .expect(0, "", "applied 1 change: add /x-ok\n");
+    .expect(0, "", "applied 1 change: 1 add\n");
 }
 
 #[test]
 fn j18_add_an_external_reference_without_fetching_it() {
     let d = Dir::new();
     d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/schemas/Task/properties/dueDate","value":{"$ref":"https://schemas.example.com/common/date.json"}}]"#)
-        .expect(0,"","applied 1 change: add /schemas/Task/properties/dueDate\n");
+        .expect(0,"","applied 1 change: 1 add\n");
     let r = d.run(
         &[
             "validate",
@@ -489,7 +489,7 @@ fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
         &["patch", "tasks.obi.json", "-"],
         r#"[{"op":"add","path":"/x-owner","value":"tasks-team"}]"#,
     )
-    .expect(0, "", "applied 1 change: add /x-owner\n");
+    .expect(0, "", "applied 1 change: 1 add\n");
     let r = d.run(&["show", "tasks.obi.json", "-F", "json"], "");
     r.code(0);
     assert_eq!(
@@ -870,7 +870,7 @@ fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
         .collect();
     assert_eq!(warnings.len(), 2, "{}", r.err());
     assert!(warnings.iter().all(|l| l.contains(": OBI-02: ")));
-    assert!(r.err().ends_with("applied 1 change: replace /x\n"));
+    assert!(r.err().ends_with("applied 1 change: 1 replace\n"));
     assert_ne!(d.get("draft.json"), original);
 }
 
@@ -1318,7 +1318,7 @@ fn patch_writes_through_a_symlinked_document() {
         &["patch", "link.json", "-"],
         r#"[{"op":"add","path":"/name","value":"N"}]"#,
     )
-    .expect(0, "", "applied 1 change: add /name\n");
+    .expect(0, "", "applied 1 change: 1 add\n");
     let link = fs::symlink_metadata(d.0.path().join("link.json")).unwrap();
     assert!(link.file_type().is_symlink(), "the link was replaced");
     assert!(d.get("real/doc.json").contains(r#""name""#));
@@ -1465,7 +1465,7 @@ fn the_patch_argument_takes_a_file_at_file_stdin_or_inline_json() {
         d.run(&["patch", "tasks.obi.json", patch], stdin).expect(
             0,
             "",
-            "applied 1 change: replace /version (1 test held)\n",
+            "applied 1 change: 1 replace (1 test held)\n",
         );
         assert!(d.get("tasks.obi.json").contains("\"version\": \"1.5.0\""));
     }

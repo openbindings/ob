@@ -17,7 +17,8 @@ use std::{
 pub(super) struct Changes<'a> {
     pub doc: Document,
     pub tests: usize,
-    mutations: Vec<(&'a str, &'a str)>,
+    /// The op of each operation that changed the document, in patch order.
+    mutations: Vec<&'a str>,
     /// Each operation that wrote over a different value where it added one,
     /// by its number, its op and its path: RFC 6902 lets an add replace a
     /// member, and tests nothing, so the patch may not have expected it.
@@ -33,22 +34,25 @@ impl Changes<'_> {
             )
         })
     }
+    /// One shape for one change or several (e2e2-contracts, e2e2-provider):
+    /// the count, then how many of each operation, `applied 1 change: 1
+    /// replace`, `applied 5 changes: 3 add, 2 replace`. The patch itself is
+    /// what --dry-run and -F json show.
     pub fn summary(&self) -> String {
-        let mut line = match self.mutations.as_slice() {
-            [(op, path)] => format!("applied 1 change: {op} {}", display_path(path)),
-            many => {
-                let mut counts = BTreeMap::new();
-                for (op, _) in many {
-                    *counts.entry(*op).or_insert(0) += 1;
-                }
-                let counts = counts
-                    .iter()
-                    .map(|(op, n)| format!("{n} {op}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("applied {} changes: {counts}", many.len())
-            }
-        };
+        let mut counts = BTreeMap::new();
+        for op in &self.mutations {
+            *counts.entry(*op).or_insert(0) += 1;
+        }
+        let counts = counts
+            .iter()
+            .map(|(op, n)| format!("{n} {op}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let n = self.mutations.len();
+        let mut line = format!(
+            "applied {n} change{}: {counts}",
+            if n == 1 { "" } else { "s" }
+        );
         if self.tests != 0 {
             line.push_str(&format!(
                 " ({} test{} held)",
@@ -180,7 +184,7 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                     // renamed where it stands, its bytes kept, as a binding
                     // key renamed with a patch is (e2e2-provider).
                     if batch.rename(from, path, n)? {
-                        changes.mutations.push((op, path));
+                        changes.mutations.push(op);
                         continue;
                     }
                     batch.remove(from, n)?;
@@ -199,7 +203,7 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                 ));
             }
         }
-        changes.mutations.push((op, path));
+        changes.mutations.push(op);
     }
     changes.doc = batch.finish()?.ok_or_else(|| {
         Error::refused("the patch removes the document root, so nothing was written")
