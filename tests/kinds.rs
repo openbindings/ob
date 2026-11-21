@@ -160,6 +160,131 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
 }
 
 #[test]
+fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
+    let registry = kinds::registry();
+    let provider = registry.get(KIND).unwrap();
+    let mut artifact: Value = serde_json::from_str(ARTIFACT).unwrap();
+    artifact["paths"]["/items/{n}"] = json!({"get":{"operationId":"item",
+        "parameters":[{"name":"n","in":"path","required":true,"schema":{"type":"number"}}],
+        "responses":{"200":{"description":"ok"}}}});
+    let source = json!({"artifact":artifact});
+    let check = |input: Option<Value>, target: &str| {
+        let mut v = original();
+        v["operations"]["op"] = input.map_or(json!({}), |i| json!({"input": i}));
+        v["schemas"] = json!({"Pet":{"type":"object"},"Name":{"$ref":"#/schemas/Text"},"Text":{"type":"string"}});
+        provider
+            .input_mismatch(
+                Some(&value(&source)),
+                &value(&json!({"target":target})),
+                value(&v).view(),
+                "op",
+            )
+            .map(|m| m.sentence("the target"))
+    };
+    let delete = "#/paths/~1tasks~1{id}/delete";
+    let lone = "the target takes a string as its input (the path parameter id itself), but operation op's input is";
+    for (input, declared) in [
+        (
+            json!({"type":"object","properties":{"id":{"type":"string"}}}),
+            "an object",
+        ),
+        (json!({"$ref":"#/schemas/Pet"}), "an object"),
+        (json!({"type":["integer","null"]}), "an integer or null"),
+    ] {
+        assert_eq!(
+            check(Some(input), delete),
+            Some(format!("{lone} {declared}, so no input satisfies both"))
+        );
+    }
+    // A shared type, an input that says no type, or none at all: nothing to
+    // say, as nothing is known to fail.
+    for input in [
+        Some(json!({"type":"string"})),
+        Some(json!({"$ref":"#/schemas/Name"})),
+        Some(json!({"type":["object","string"]})),
+        Some(json!({"anyOf":[{"type":"object"},{"type":"string"}]})),
+        Some(json!(true)),
+        None,
+    ] {
+        assert_eq!(check(input, delete), None);
+    }
+    assert_eq!(
+        check(Some(json!({"type":"integer"})), "#/paths/~1items~1{n}/get"),
+        None
+    );
+    assert_eq!(
+        check(Some(json!({"type":"string"})), "#/paths/~1tasks/post"),
+        Some("the target takes an object as its input (the request body itself), but operation op's input is a string, so no input satisfies both".into())
+    );
+    assert_eq!(
+        check(Some(json!({"type":"string"})), "#/paths/~1tasks/get"),
+        Some("the target takes an object as its input (with no members, or no input), but operation op's input is a string, so no input satisfies both".into())
+    );
+    // A document at a URL is not read for the check.
+    let mut v = original();
+    v["operations"]["op"] = json!({"input":{"type":"object"}});
+    assert_eq!(
+        provider.input_mismatch(
+            Some(&value(
+                &json!({"origin":"https://api.example.com/openapi.json"})
+            )),
+            &value(&json!({"target":delete})),
+            value(&v).view(),
+            "op",
+        ),
+        None
+    );
+
+    // ob binding add writes the binding and warns; ob validate --kinds warns
+    // in text and in its JSON report, and still exits 0.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("tasks.obi.json");
+    std::fs::write(&doc, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let result = ob_at(
+        dir.path(),
+        &[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "op.httpApi",
+            "--operation",
+            "op",
+            "--source",
+            "httpApi",
+            "--data",
+            r##"{"target":"#/paths/~1tasks~1{id}/delete"}"##,
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let warning = "the target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both";
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        format!(
+            "warning: {warning}; ob kind describe example.openapi@1 shows the input mapping\nadded binding op.httpApi\n"
+        )
+    );
+    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "warning: tasks.obi.json: binding op.httpApi's target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both; ob kind describe example.openapi@1 shows the input mapping\n"
+    );
+    let result = ob_at(
+        dir.path(),
+        &["validate", "tasks.obi.json", "--kinds", "-F", "json"],
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = &report["documents"][0]["kinds"][1];
+    assert_eq!(row["outcome"], "satisfies");
+    assert_eq!(row["warnings"][0]["message"], warning);
+    assert_eq!(
+        row["warnings"][0]["location"]["pointer"],
+        "/bindings/op.httpApi/data"
+    );
+    assert!(report["documents"][0]["kinds"][0].get("warnings").is_none());
+}
+
+#[test]
 fn kind_data_failures_name_the_expected_form() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let doc = dir.path().join("tasks.obi.json");

@@ -17,7 +17,8 @@ type Job<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub(super) fn provider() -> Provider {
     let api = Rc::new(OpenApi(http::Native::default(), source::Kept::default()));
-    let embedded = source::Embedded::default();
+    let embedded = Rc::new(source::Embedded::default());
+    let shared = embedded.clone();
     // A preview: how its operations take input, report error responses and
     // use credentials may change (the owner's ruling of 2026-11-20).
     Provider::new(KIND, "built-in", api.clone())
@@ -28,6 +29,47 @@ pub(super) fn provider() -> Provider {
         .with_binding_check(Rc::new(move |source, data| {
             binding_problem(&embedded, source, data)
         }))
+        .with_target_input(Rc::new(move |source, data| {
+            target_takes(&shared, source, data)
+        }))
+}
+
+/// What a binding's target takes as input, from the embedded document:
+/// the input mapping of section 2 of the kind document. None for a
+/// document at a URL, which is not read for it, or a target the kind
+/// cannot project.
+fn target_takes(
+    embedded: &source::Embedded,
+    source: Option<&JsonValue>,
+    data: &JsonValue,
+) -> Option<super::Takes> {
+    use projection::InputShape;
+    let (path, method) = invoke::address(Some(data)).ok()?;
+    let path = path.replace("~1", "/").replace("~0", "~");
+    let source = source?;
+    let artifact = source.get("artifact")?;
+    embedded.with(source, |doc| {
+        let d = projection::describe(&doc.operation(&path, method).ok()?).ok()?;
+        let input = projection::input_schema(&d, &mut Default::default()).ok()?;
+        // Projected schemas name components as #/schemas/Name.
+        let component = |r: &str| {
+            r.strip_prefix("#/schemas/")
+                .map(|name| format!("/components/schemas/{name}"))
+        };
+        let types = super::input::declared_types(input.view(), artifact, &component)?;
+        let what = match projection::shape(&d) {
+            InputShape::Path => format!("the path parameter {} itself", d.parameters[0].name()),
+            InputShape::Body => "the request body itself".to_owned(),
+            InputShape::Fields if d.parameters.is_empty() && d.request_body.is_none() => {
+                "with no members, or no input".to_owned()
+            }
+            InputShape::Fields if d.request_body.is_some() => {
+                "each parameter under its own name, and the body under body".to_owned()
+            }
+            InputShape::Fields => "each parameter under its own name".to_owned(),
+        };
+        Some(super::Takes { types, what })
+    })?
 }
 
 /// The binding-data rule the descriptor's schema cannot state: a binding

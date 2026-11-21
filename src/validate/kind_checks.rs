@@ -102,6 +102,7 @@ impl Checks {
             };
             let value = entry.get("data");
             let mut issues = Vec::new();
+            let mut warnings = Vec::new();
             let mut reason = None;
             match (schema, value) {
                 (Err(why), _) => reason = Some(*why),
@@ -114,16 +115,37 @@ impl Checks {
                     // The kind's rule beyond its schema, such as a target the
                     // source's embedded document must hold.
                     ValueOutcome::Satisfies => {
-                        if let Some(problem) = source_data.and_then(|source| {
-                            registry
-                                .get(&kind)?
-                                .binding_problem(source.as_ref(), &data.to_owned())
+                        let provider = registry.get(&kind);
+                        if let Some(problem) = source_data.as_ref().and_then(|source| {
+                            provider?.binding_problem(source.as_ref(), &data.to_owned())
                         }) {
                             let at = problem.at.parse::<openbindings::Pointer>().ok();
                             issues.push((
                                 at.and_then(|at| data.at_pointer(&at)).unwrap_or(data),
                                 problem.message,
                             ));
+                        } else if let Some(mismatch) = source_data.and_then(|source| {
+                            let operation = entry.get("operation")?.as_str()?;
+                            provider?.input_mismatch(
+                                source.as_ref(),
+                                &data.to_owned(),
+                                doc.document().value().view(),
+                                operation,
+                            )
+                        }) {
+                            // No call can succeed, but the data satisfies
+                            // the kind: a warning, as the kind's input
+                            // mapping may change.
+                            output.note(
+                                "warning",
+                                &text::visible(&format!(
+                                    "{}: {}; ob kind describe {} shows the input mapping",
+                                    loaded.name,
+                                    mismatch.sentence(&format!("binding {key}'s target")),
+                                    text::shell(&kind)
+                                )),
+                            )?;
+                            warnings.push((data, mismatch.sentence("the target")));
                         }
                     }
                     ValueOutcome::Fails { problems, .. } => {
@@ -171,6 +193,9 @@ impl Checks {
                 fields.push(("message", Json::string(message)));
             } else if issues.is_empty() {
                 fields.push(("outcome", Json::string("satisfies")));
+                if !warnings.is_empty() {
+                    fields.push(("warnings", located(loaded, warnings)));
+                }
             } else {
                 checks.failed += 1;
                 let problems = report_problems(loaded, output, part, &kind, issues)?;
@@ -227,6 +252,22 @@ fn keys<'a>(doc: &'a ConformantDocument, map: &str) -> impl Iterator<Item = &'a 
         .into_iter()
         .flatten()
         .filter_map(|m| m.name.as_str())
+}
+
+/// Each warning as a report row: where it is, and what it says.
+fn located(loaded: &Loaded, warnings: Vec<(JsonRef<'_>, String)>) -> Json {
+    Json::Array(
+        warnings
+            .into_iter()
+            .map(|(node, message)| {
+                let at = Place::new(&loaded.text, &node.location());
+                Json::Object(vec![
+                    ("location", location(&at)),
+                    ("message", Json::string(message)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 fn report_problems(
