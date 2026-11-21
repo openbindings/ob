@@ -20,60 +20,60 @@
     "ob validate": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "5ed676eb16d7e4e10343e3b877d81fd630fc509a898e06499dca85870e9437f2",
+      "pageSha256": "1ffbf22636267927b08fc20a87e04aab32ef0f9ba7163109e3eb5d96f949b970",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/validate-page.txt",
-      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
+      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob operation add": {
       "source": "HELP.md",
-      "pageSha256": "44db0e58233f76c955f90a785760c557730d739fcf0cc762b3cae357aa2c0379",
+      "pageSha256": "2e8ebbd35e007e8fe9ba2b8c53db8651f4ae4c6e73a9dadc17749538d24f43b5",
       "adopted": "2026-11-20",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob operation example add": {
       "source": "HELP.md",
-      "pageSha256": "46b3bc2530a7439994b549e8fb72cc5bf2ac5eb378b5521065f706e0f2efca5b",
+      "pageSha256": "76161389f3062cf50c3a6db0763523ec68b34ebeca6a4cdceded3e462f9bb8d1",
       "adopted": "2026-11-20",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob schema add": {
       "source": "2026-11-20 owner ruling for add commands",
       "adopted": "2026-11-20",
       "copy": "HELP.md",
-      "pageSha256": "116c467aeed121670470f516a52fc30ec53e34eaa2e903cb9994e97d31c21309",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
+      "pageSha256": "da21945e43e3ece0711c63c06cde248e314e85c2fd0aeb3f6ae9dbc1daf2609a",
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob dependency add": {
       "source": "2026-11-20 owner ruling for add commands",
       "adopted": "2026-11-20",
       "copy": "HELP.md",
-      "pageSha256": "01aba63fa6fc86c1dc3a51e9052192334dd27fc5d61134c7cba3d088fa69032c",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
+      "pageSha256": "65a20df91a5f0054920171b8d64e0ba78a0380b515922639cb10baeb2afaea4f",
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob diff": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "faaae516dd2b6f113a2f752194f616049bab1184004d52caa746fb4469ace764",
+      "pageSha256": "4e440a721a78f7652dc29c6f0dbdad0d21227d5a57088ffb874b989594a2bf3b",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/diff-page.txt",
-      "note": "Brought up to the draft after the compare review found the generated page described older behavior. One sentence is added to the --patch paragraph for the test operations --patch now emits (draft issue D3), pending the same sentence in the draft."
+      "note": "Brought up to the draft after the compare review found the generated page described older behavior. One sentence is added to the --patch paragraph for the test operations --patch now emits (draft issue D3), pending the same sentence in the draft. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob compat": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "97f8f5a0c2e6630b6730920f3b4cbc3cb7064fcff7732bfcabadd07ab3d6277f",
+      "pageSha256": "457aba361cda7fe73782e8c570325c0eee373721d299ee50d59c5d632d7640ea",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/compat-page.txt",
-      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
+      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob merge": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "841d8daa0ddc73b6578d103205ace12132b5c7a13000eb417e1ff9ce0f724b9f",
+      "pageSha256": "f2e3a2918a89ad494f198d30725b1b5da96496a5269e4b755711dbee1ce74c0d",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/merge-page.txt",
-      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
+      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     }
   }
 }
