@@ -43,7 +43,12 @@ pub(crate) struct AliasHint {
 impl Shown<'_> {
     /// `<document>:<line>:<column>: <rule>: <message> (at <pointer>)`.
     pub(crate) fn line(&self, document: &str) -> String {
-        let rule = self.finding.rule;
+        self.line_for(document, self.finding.rule)
+    }
+
+    /// The finding's line, naming `rule`: one rule, or several that report
+    /// the same thing at the same place.
+    fn line_for(&self, document: &str, rule: &str) -> String {
         let Some(place) = &self.place else {
             return format!("{document}: {rule}: {}", self.message);
         };
@@ -55,6 +60,53 @@ impl Shown<'_> {
             line.push_str(&format!(" (at {})", text::at(pointer)));
         }
         line
+    }
+}
+
+/// The lines for a document's findings, with the hint each carries. A run
+/// of findings that differ only in their rule, as when a document past an
+/// admission limit is inconclusive under every rule for one reason
+/// (e2e2-ci saw fourteen identical lines), is one line naming each rule:
+/// `OBI-01 to OBI-14` for consecutive rules. The JSON report keeps one
+/// finding per rule.
+pub(crate) fn lines<'a>(
+    shown: &'a [Shown<'a>],
+    document: &str,
+) -> Vec<(String, Option<&'a AliasHint>)> {
+    let same = |a: &Shown<'_>, b: &Shown<'_>| {
+        a.finding.status == b.finding.status
+            && a.finding.code == b.finding.code
+            && a.message == b.message
+            && a.hint.as_ref().map(|h| &h.message) == b.hint.as_ref().map(|h| &h.message)
+            && match (&a.place, &b.place) {
+                (Some(x), Some(y)) => x.offset == y.offset && x.pointer == y.pointer,
+                (None, None) => true,
+                _ => false,
+            }
+    };
+    shown
+        .chunk_by(|a, b| same(a, b))
+        .map(|run| {
+            let rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
+            (
+                run[0].line_for(document, &rule_list(&rules)),
+                run[0].hint.as_ref(),
+            )
+        })
+        .collect()
+}
+
+/// Rules as a list: a run of three or more consecutive rules as its ends.
+fn rule_list(rules: &[&str]) -> String {
+    let numbers: Option<Vec<u32>> = rules
+        .iter()
+        .map(|rule| rule.strip_prefix("OBI-")?.parse().ok())
+        .collect();
+    match numbers {
+        Some(n) if n.len() >= 3 && n.windows(2).all(|w| w[0].checked_add(1) == Some(w[1])) => {
+            format!("{} to {}", rules[0], rules[rules.len() - 1])
+        }
+        _ => rules.join(", "),
     }
 }
 

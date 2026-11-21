@@ -157,8 +157,9 @@ fn readable<'a>(
             "cannot read {} as a JSON object meeting OBI-01",
             text::visible(&loaded.name)
         );
-        for finding in findings::shown(loaded).iter().take(3) {
-            message.push_str(&format!("\n  {}", finding.line(&loaded.name)));
+        let shown = findings::shown(loaded);
+        for (line, _) in findings::lines(&shown, &loaded.name).into_iter().take(3) {
+            message.push_str(&format!("\n  {line}"));
         }
         return Err(trouble(format!("{message}\nhint: {hint}")));
     };

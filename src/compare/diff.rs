@@ -26,7 +26,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     } else {
         let changes = entries(changes);
         list(args, &left, &right, &changes)?;
-        compat_hint((before, &left.name), (after, &right.name), &changes)?;
+        compat_hint(
+            (before, &left.name),
+            (after, &right.name),
+            right_doc,
+            &changes,
+        )?;
     }
     Ok(if args.get_flag("exit-code") && differs {
         Status::No
@@ -92,19 +97,58 @@ fn reaches_callers(c: &Change) -> bool {
 /// diff reports differences, not whether they matter to callers. When one
 /// may, point to the check that answers that. compat takes the new document
 /// first and the old one as the shared contract, the reverse of diff's
-/// order, so the hint says which document serves which.
-fn compat_hint(before: (&str, &str), after: (&str, &str), changes: &[Change]) -> io::Result<()> {
+/// order, so the hint says which document serves which. compat checks an
+/// operation with neither bindings nor a dependency both ways unless told,
+/// and a new version serves the old one's callers as realized, so for such
+/// an operation the command says so (compat's page; e2e2-contracts found
+/// --check-as realized only there).
+fn compat_hint(
+    before: (&str, &str),
+    after: (&str, &str),
+    document: &Document,
+    changes: &[Change],
+) -> io::Result<()> {
     if !changes.iter().any(reaches_callers) {
         return Ok(());
     }
+    let check_as = if unbound(document, changes) {
+        " --check-as realized"
+    } else {
+        ""
+    };
     writeln!(
         io::stderr().lock(),
-        "hint: ob compat {} {} checks whether {} still serves the callers of {}",
+        "hint: ob compat {} {}{check_as} checks whether {} still serves the callers of {}",
         validate::operand(after.0, "<after>"),
         validate::operand(before.0, "<before>"),
         text::visible(after.1),
         text::visible(before.1)
     )
+}
+
+/// Whether a change compat would see reaches an operation of <after> that
+/// no binding and no dependency names, which --check-as decides how to
+/// check. A named schema may serve any operation.
+fn unbound(after: &Document, changes: &[Change]) -> bool {
+    let root = after.value().view();
+    let named: BTreeSet<&str> = ["bindings", "dependencies"]
+        .into_iter()
+        .filter_map(|map| root.get(map))
+        .flat_map(names)
+        .filter_map(|(_, entry)| entry.get("operation")?.as_str())
+        .collect();
+    let operations = root.get("operations");
+    let free = |key: &str| operations.and_then(|o| o.get(key)).is_some() && !named.contains(key);
+    changes
+        .iter()
+        .filter(|c| reaches_callers(c))
+        .any(|c| match (c.part, c.key.as_deref()) {
+            ("operation", Some(key)) => free(key),
+            _ => operations
+                .into_iter()
+                .flat_map(names)
+                .any(|(key, _)| free(key)),
+        })
 }
 
 /// A map added or removed whole is one patch operation, but the listing
