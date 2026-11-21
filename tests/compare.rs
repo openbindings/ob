@@ -1761,6 +1761,47 @@ verdict: incompatible (1 incompatible)
     );
 }
 
+/// PUBLISHED NAME is the name that identified the operation, as IDENTIFIED
+/// BY says how (e2e2-newcomer saw the shared contract's key beside "key"
+/// when the match was its alias), in that name's order.
+#[test]
+fn compat_shows_the_published_name_that_matched() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{"aliases":["aa"]},"adoptPet":{}})),
+        doc(json!({"adopt":{"aliases":["adoptPet"]},"zz":{"aliases":["aa"]},"gone":{}})),
+    );
+    let cmd = ["compat", "a", "b", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert_eq!(
+        stdout(&out),
+        "b: 3 operations, profile OB-2020-12
+
+PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
+aa               x           alias           realized     compatible
+adoptPet         adoptPet    key             realized     compatible
+gone             -           -               -            missing
+
+verdict: incompatible (2 compatible, 1 missing)
+"
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    let rows: Vec<_> = r["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["publishedName"].clone(), o["operation"].clone(), o["identifiedBy"].clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (json!("aa"), json!("x"), json!("alias")),
+            (json!("adoptPet"), json!("adoptPet"), json!("key")),
+            (json!("gone"), Value::Null, Value::Null),
+        ]
+    );
+}
+
 /// --dependency never answers no beside a compatible verdict without saying
 /// why (the newcomer user test), and shows an operation with no bindings.
 #[test]

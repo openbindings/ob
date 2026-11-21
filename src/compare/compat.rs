@@ -143,7 +143,7 @@ impl Entry {
     }
     fn columns(&self) -> [String; 5] {
         [
-            text::visible(&self.row.required).into(),
+            text::visible(&self.row.published).into(),
             text::visible(self.row.provided.as_deref().unwrap_or("-")).into(),
             self.identified().into(),
             if self.row.roles.is_empty() {
@@ -156,7 +156,7 @@ impl Entry {
     }
     fn json(&self) -> Json {
         let r = &self.row;
-        let mut object = vec![("publishedName", Json::string(&r.required))];
+        let mut object = vec![("publishedName", Json::string(&r.published))];
         if let Some(key) = &r.provided {
             object.extend([
                 ("operation", Json::string(key)),
@@ -266,7 +266,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         keys.insert(d.operation_key().to_owned());
     }
     let roles = Roles::new(&provided.doc, arg(args, "check-as"));
-    let rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
+    let mut rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
+    // In published-name order (section 5), now that a row shows the name
+    // that identified its operation (an alias of the shared contract's
+    // operation sorts under that alias).
+    rows.sort_by(|a, b| (&a.published, &a.provided).cmp(&(&b.published, &b.provided)));
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()

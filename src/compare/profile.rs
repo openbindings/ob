@@ -123,7 +123,12 @@ pub(super) struct Issue {
     pub role: Option<Role>,
 }
 pub(super) struct Row {
+    /// The shared contract operation's key.
     pub required: String,
+    /// The published name that identified `provided`: its key when that
+    /// is one of the shared contract operation's names, otherwise the first
+    /// of those names it carries as an alias; the key when it is missing.
+    pub published: String,
     pub provided: Option<String>,
     pub identified_by_key: bool,
     pub roles: Vec<Role>,
@@ -137,6 +142,7 @@ impl Row {
     fn new(required: &str, provided: Option<&str>) -> Self {
         Self {
             required: required.into(),
+            published: required.into(),
             provided: provided.map(str::to_owned),
             identified_by_key: false,
             roles: vec![],
@@ -268,13 +274,19 @@ pub(super) fn interface(
                 .expect("SDK required key"),
             candidate: provided.doc.operation(key).expect("SDK provided key"),
         };
-        row.identified_by_key = key == row.required
-            || pair
-                .target
-                .aliases()
-                .into_iter()
-                .flatten()
-                .any(|a| a == key);
+        // The target's published names, key first, as the SDK tries them.
+        let names: Vec<&str> = std::iter::once(pair.target.key())
+            .chain(pair.target.aliases().into_iter().flatten())
+            .collect();
+        row.identified_by_key = names.contains(&key);
+        if !row.identified_by_key {
+            let aliases: BTreeSet<&str> = pair.candidate.aliases().into_iter().flatten().collect();
+            if let Some(name) = names.iter().find(|name| aliases.contains(*name)) {
+                row.published = (*name).to_owned();
+            }
+        } else {
+            row.published = key.to_owned();
+        }
         row.roles.push(role);
         for (slot, res) in [("output", checked.output()), ("input", checked.input())] {
             if let Some(res) = res {
