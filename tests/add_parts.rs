@@ -623,6 +623,65 @@ fn help_routes_discover_both_commands_and_full_pages_match_the_manual() {
     }
 }
 
+/// Runs one shell command line from a help page in the workspace, with
+/// `ob` standing for the binary under test.
+fn run_help_line(w: &Workspace, line: &str) -> Output {
+    Command::new("sh")
+        .arg("-c")
+        .arg(format!("ob() {{ \"$OB_UNDER_TEST\" \"$@\"; }}; {line}"))
+        .env("OB_UNDER_TEST", env!("CARGO_BIN_EXE_ob"))
+        .env("OB_CONFIG_DIR", w.0.path().join("config"))
+        .current_dir(w.0.path())
+        .output()
+        .unwrap()
+}
+
+/// The root page's Start here steps and dependency add's first example
+/// work on a fresh document: the operation a dependency consumes is one
+/// the document declares, so the help declares it first (e2e2-provider,
+/// e2e2-newcomer). The source steps need a service and are left out.
+#[test]
+fn start_here_and_the_dependency_example_work_on_a_fresh_document() {
+    let w = Workspace::new(DOC);
+    let root = w.run(&["--help"], "", 0);
+    let start = stdout(&root)
+        .split("Start here:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .unwrap();
+    let steps: Vec<&str> = start
+        .lines()
+        .filter(|l| l.starts_with("  ob "))
+        .map(|l| l.trim().split("   ").next().unwrap())
+        .filter(|c| !c.starts_with("ob source ") && !c.starts_with("ob invoke "))
+        .collect();
+    assert!(steps.iter().any(|c| c.starts_with("ob dependency add")));
+    for step in &steps {
+        let out = run_help_line(&w, step);
+        assert!(out.status.success(), "{step}: {}", err(&out));
+    }
+    let page = stdout(&w.run(&["dependency", "add", "--help"], "", 0)).to_owned();
+    let first = page
+        .split("Examples:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .unwrap()
+        .replace("\\\n", " ");
+    let lines: Vec<&str> = first
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("ob "))
+        .collect();
+    assert_eq!(lines.len(), 2, "{first}");
+    fs::remove_file(w.0.path().join("tasks.obi.json")).unwrap();
+    w.run(&["init", "tasks.obi.json"], "", 0);
+    for line in lines {
+        let out = run_help_line(&w, line);
+        assert!(out.status.success(), "{line}: {}", err(&out));
+    }
+    w.run(&["validate", "tasks.obi.json"], "", 0);
+}
+
 #[test]
 fn a_schema_can_repair_an_existing_reference_or_add_a_finding_to_an_already_broken_rule() {
     let w = Workspace::new(

@@ -711,12 +711,10 @@
   {
     "source_path": "ob dependency add",
     "args": [
-      "dependency",
+      "operation",
       "add",
       "tasks.obi.json",
-      "assigneeNotifier",
-      "--operation",
-      "notifications.send"
+      "notifyAssignee"
     ]
   },
   {
@@ -727,7 +725,18 @@
       "tasks.obi.json",
       "assigneeNotifier",
       "--operation",
-      "notifications.send",
+      "notifyAssignee"
+    ]
+  },
+  {
+    "source_path": "ob dependency add",
+    "args": [
+      "dependency",
+      "add",
+      "tasks.obi.json",
+      "assigneeNotifier",
+      "--operation",
+      "notifyAssignee",
       "--kind",
       "example.openapi@1",
       "--description",

@@ -9,7 +9,7 @@ Usage: ob schema add [options] <obi> <name> [<schema>]
 
 Add a JSON Schema 2020-12, an object or a boolean, under <name> in
 schemas, where operations and other schemas reference it as
-{"$ref": "#/schemas/<name>"} (§5.5). The summary names the reference.
+{"$ref": "#/schemas/<name>"}. The summary names the reference.
 
 <schema> is JSON, @FILE, -, or a reference such as '#/schemas/Task',
 which writes {"$ref": "#/schemas/Task"}; quote a leading # for the
@@ -77,12 +77,12 @@ Add a dependency on an operation
 Usage: ob dependency add [options] <obi> <key>
 
 Add a dependency under <key> in dependencies: a point where the software
-the document describes consumes the operation --operation names, by its
-key or an alias, which ob writes as the key (§5.4).
+the document describes calls an operation. --operation names that
+operation, which must be one of this document's own, by its key or an
+alias; ob writes the key. Declare it first with ob operation add.
 
-The operation, in this document, supplies the input and output schemas
-of what the software sends and takes there; the dependency names no
-realization to serve it. Each --kind names one kind acceptable at the
+The operation supplies the input and output schemas of what the software
+sends and takes there; the dependency names no realization to serve it. Each --kind names one kind acceptable at the
 consumption point: a realization meets the dependency when its source's
 kind is one of them. With no --kind the field is left out, and every
 kind is acceptable. A dependency can come before the document has any
@@ -121,13 +121,14 @@ Options:
   -h, --help                  Print help (see a summary with '-h')
 
 Examples:
-  # Where the service calls the operation that notifies an assignee
+  # Declare the operation the service calls, then where it calls it
+  ob operation add tasks.obi.json notifyAssignee
   ob dependency add tasks.obi.json assigneeNotifier \
-      --operation notifications.send
+      --operation notifyAssignee
 
   # Acceptable only through an OpenAPI source, previewed as JSON
   ob dependency add tasks.obi.json assigneeNotifier \
-      --operation notifications.send --kind example.openapi@1 \
+      --operation notifyAssignee --kind example.openapi@1 \
       --description "Tells an assignee about a new task." --dry-run -F json
 
 Exit status:
