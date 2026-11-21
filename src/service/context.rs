@@ -364,6 +364,20 @@ fn stale(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> Optio
     let current = Key::new(&record.document, &record.source, kind, entry.get("data")).ok()?;
     Some(!current.same_entry(record))
 }
+/// A stored document as it is typed from here, where that can be told: a
+/// path under the current directory relative to it, as every other context
+/// command's messages name it; any other path absolute, and a URL as stored.
+/// JSON keeps the store's key, the absolute path.
+fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
+    if obi::is_url(document) {
+        return document.into();
+    }
+    let relative = std::env::current_dir().ok().and_then(|here| {
+        let rest = std::path::Path::new(document).strip_prefix(here).ok()?;
+        (!rest.as_os_str().is_empty()).then(|| rest.to_str().map(str::to_owned))?
+    });
+    relative.map_or(document.into(), Into::into)
+}
 fn list(store: &Store, json: bool) -> Result<u8> {
     let mut documents = HashMap::new();
     let mut rows = store.list(|record, c| {
@@ -402,7 +416,7 @@ fn list(store: &Store, json: bool) -> Result<u8> {
                 members.push_str(" (stale)");
             }
             table.push([
-                text::visible(&record.document).into_owned(),
+                text::visible(&as_typed(&record.document)).into_owned(),
                 text::visible(&record.source).into_owned(),
                 members,
             ]);
@@ -417,7 +431,7 @@ fn list(store: &Store, json: bool) -> Result<u8> {
         [] => None,
         [(record, ..)] => Some(format!(
             "ob context remove {} {} removes stale context, which no call uses",
-            text::shell(&record.document),
+            text::document_argument(&as_typed(&record.document)),
             text::shell(&record.source)
         )),
         _ => Some(

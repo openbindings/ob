@@ -242,15 +242,9 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     );
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
-    let absolute = d.path("tasks.obi.json");
-    let path = absolute.to_str().unwrap();
     d.run(&["context", "list"], "").exact(
         0,
-        &format!(
-            "{:w$}   SOURCE    MEMBERS\n{path}   httpApi   apiKey\n",
-            "DOCUMENT",
-            w = path.chars().count()
-        ),
+        "DOCUMENT         SOURCE    MEMBERS\ntasks.obi.json   httpApi   apiKey\n",
         "",
     );
     d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
@@ -1649,19 +1643,10 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
         ),
     )
     .unwrap();
-    let tasks = d.path("tasks.obi.json");
-    let other = d.path("other.obi.json");
-    let (tasks, other) = (tasks.to_str().unwrap(), other.to_str().unwrap());
-    let w = tasks.chars().count().max("https://api.example.com".len());
     d.run(&["context", "list"], "").exact(
         0,
-        &format!(
-            "{:w$}   SOURCE    MEMBERS\n{:w$}   httpApi   apiKey\n{:w$}   httpApi   apiKey (stale)\n{:w$}   httpApi   apiKey\n",
-            "DOCUMENT", other, tasks, "https://api.example.com"
-        ),
-        &format!(
-            "hint: ob context remove {tasks} httpApi removes stale context, which no call uses\n"
-        ),
+        "DOCUMENT                  SOURCE    MEMBERS\nother.obi.json            httpApi   apiKey\ntasks.obi.json            httpApi   apiKey (stale)\nhttps://api.example.com   httpApi   apiKey\n",
+        "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
     );
     let json = d.run(&["context", "list", "-F", "json"], "");
     let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
@@ -1679,7 +1664,11 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     );
     fs::remove_file(d.path("other.obi.json")).unwrap();
     let r = d.run(&["context", "list"], "");
-    assert!(r.out.contains("apiKey (stale)\n/"), "{}", r.out);
+    assert!(
+        r.out.contains("other.obi.json            httpApi   apiKey (stale)\n"),
+        "{}",
+        r.out
+    );
     assert_eq!(
         r.err,
         "hint: ob context remove <obi> <source> removes stale context, which no call uses\n"
