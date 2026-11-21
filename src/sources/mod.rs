@@ -115,6 +115,12 @@ impl Output {
     fn discard_out(&mut self) {
         self.0.retain(|(fd, _)| *fd == Fd::Err);
     }
+    /// What was written to standard output, and what to standard error,
+    /// each in its own order.
+    fn split(self) -> (Output, Output) {
+        let (out, err) = self.0.into_iter().partition(|(fd, _)| *fd == Fd::Out);
+        (Output(out), Output(err))
+    }
     fn append(&mut self, other: Output) {
         for (fd, bytes) in other.0 {
             // Stream writes coalesce runs of one descriptor.
@@ -316,18 +322,34 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
         .get("sources")
         .and_then(|v| v.get(key))
         .ok_or_else(|| {
-            let mut e = Error::usage(format!(
-                "no source named {} in {}",
-                json::quoted(key),
-                text::visible(obi::name(one(m, "obi")))
-            ));
-            if let Some(candidate) =
-                closest(key, entries(doc.value().view(), "sources").map(|(k, _)| k))
-            {
-                e = e.hint(format!("did you mean {}?", text::visible(candidate)));
-            }
-            e
+            let name = text::visible(obi::name(one(m, "obi")));
+            let keys: Vec<_> = entries(doc.value().view(), "sources")
+                .map(|(k, _)| k)
+                .collect();
+            unknown(
+                &format!("no source named {} in {name}", json::quoted(key)),
+                key,
+                &keys,
+                &format!("{name} has no sources"),
+            )
         })
+}
+/// A name that identifies nothing: a did-you-mean hint when one name is
+/// close; otherwise each name there is, in document order, as detail lines,
+/// as ob invoke lists operations; or, when there are none, `none`.
+fn unknown(message: &str, name: &str, names: &[&str], none: &str) -> Error {
+    if let Some(candidate) = closest(name, names.iter().copied()) {
+        return Error::usage(message).hint(format!("did you mean {}?", text::visible(candidate)));
+    }
+    if names.is_empty() {
+        return Error::usage(format!("{message}; {none}"));
+    }
+    let mut message = message.to_owned();
+    for name in names {
+        message.push_str("\n  ");
+        message.push_str(&text::visible(name));
+    }
+    Error::usage(message)
 }
 fn segment(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")

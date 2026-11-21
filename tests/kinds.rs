@@ -1441,8 +1441,8 @@ mod e2e {
             .output()
             .unwrap();
         // Nothing was sent: the kind's own code says so, and ob's invoke
-        // maps it to its network-failure status (the service seat's tests).
-        assert!(!out.status.success(), "{out:?}");
+        // maps it to its network-failure status, exit 2.
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
             format!(

@@ -13,6 +13,10 @@ binary, mode = sys.argv[1:]
 if mode == "choose":
     args = ["add", "doc", "api"]
     answers = [("Choose a kind:", "1"), ("Choose a form:", "1"), ("artifact (JSON):", "{}")]
+elif mode == "one":
+    # A menu with one choice says Enter takes it, and Enter does.
+    args = ["add", "doc", "one", "--kind", "split@1"]
+    answers = [("Choose a form: [1]", "")]
 elif mode == "race":
     args = ["add", "doc", "api", "--kind", "test@1", "--data", "null"]
     answers = [("Replace source api? [y/N]", "y")]
