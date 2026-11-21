@@ -30,8 +30,9 @@ fn service_driver() {
     }
     let id = command_id::CommandId::from_path(&path).unwrap();
     if let Err(msg) = syntax::validate(id, &matches, &cmd) {
-        eprintln!("error: {msg}");
-        std::process::exit(2);
+        // As ob prints it, with the hint that follows.
+        let status = crate::usage_error(syntax::refusal(&path, msg)).unwrap();
+        std::process::exit(i32::from(status));
     }
     std::process::exit(i32::from(
         service::run_using(id, &matches, kinds::registry)

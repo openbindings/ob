@@ -11,7 +11,7 @@
   },
   "intentionalDifferences": [
     "Domain commands refuse with exit 3, no document, store, network or process work.",
-    "Help pages are printed as drafted; clap parses the arguments and prints its own usage errors.",
+    "Help pages are printed as written; -h prints the summary cut from the page at run time, and usage errors are ob's own error: and hint: lines (STYLE S4), not the parser's.",
     "Singleton options reject repeated assignments instead of silent last-write.",
     "Stdin conflicts count only input sources, not literal dashes in descriptions or output paths.",
     "Argument grammar is checked; document, value and policy validation await handlers."
@@ -20,34 +20,36 @@
     "ob validate": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "a9b296993d8b7786311d0406c7f96576f42b31c2bf5465100465e0dd2b3b886d",
-      "adopted": "2026-11-16",
+      "pageSha256": "5ed676eb16d7e4e10343e3b877d81fd630fc509a898e06499dca85870e9437f2",
+      "adopted": "2026-11-20",
       "copy": "tests/fixtures/validate-page.txt",
-      "note": "Only this page was brought up to the draft; the other pages keep the hashes above."
+      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
     },
     "ob operation add": {
       "source": "HELP.md",
-      "pageSha256": "f38f365152a8d19a3e1459bb53707a0b3be765d2714ac405d3548a355a9f2f26",
+      "pageSha256": "44db0e58233f76c955f90a785760c557730d739fcf0cc762b3cae357aa2c0379",
       "adopted": "2026-11-20",
-      "note": "Owner's operation authoring ruling"
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
     },
     "ob operation example add": {
       "source": "HELP.md",
-      "pageSha256": "dd35ebac30efbbb6cfc2748b60d9e2ec35a95477a5de722c5a274946eb66d8a0",
+      "pageSha256": "46b3bc2530a7439994b549e8fb72cc5bf2ac5eb378b5521065f706e0f2efca5b",
       "adopted": "2026-11-20",
-      "note": "Owner's operation authoring ruling"
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
     },
     "ob schema add": {
       "source": "2026-11-20 owner ruling for add commands",
       "adopted": "2026-11-20",
       "copy": "HELP.md",
-      "pageSha256": "4320d3ab0fafb4923288e37db219a48e471741a6c5628ae1921f8e5bca11a496"
+      "pageSha256": "116c467aeed121670470f516a52fc30ec53e34eaa2e903cb9994e97d31c21309",
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
     },
     "ob dependency add": {
       "source": "2026-11-20 owner ruling for add commands",
       "adopted": "2026-11-20",
       "copy": "HELP.md",
-      "pageSha256": "b3bfd238aa853e5eabbce1eb0dab10c1df508687f39c3c34ee8d3388ac279d77"
+      "pageSha256": "01aba63fa6fc86c1dc3a51e9052192334dd27fc5d61134c7cba3d088fa69032c",
+      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows)."
     },
     "ob diff": {
       "source": "help/documents.md",
@@ -60,18 +62,18 @@
     "ob compat": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "cd013e6813a6ec96c8615d29b6d82401eed9ed31f24534096b39c862c68de3c6",
+      "pageSha256": "97f8f5a0c2e6630b6730920f3b4cbc3cb7064fcff7732bfcabadd07ab3d6277f",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/compat-page.txt",
-      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
+      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
     },
     "ob merge": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "f0578f22a84c5b417849e0910947fbb03f5848805168f95b230026a2017a4193",
+      "pageSha256": "841d8daa0ddc73b6578d103205ace12132b5c7a13000eb417e1ff9ce0f724b9f",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/merge-page.txt",
-      "note": "Brought up to the draft after the compare review found the generated page described older behavior."
+      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
     }
   }
 }

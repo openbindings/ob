@@ -88,15 +88,10 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         }
     }
     if stdin > 1 {
-        return usage("stdin (-) can supply only one input per command");
+        return usage("only one argument can read standard input (-)");
     }
-    if matches!(id, OperationAdd | OperationExampleAdd) && (stdin != 0 || on(m, "yes")) {
-        if !present(m, "key") {
-            return usage("<key> is required when prompting is disabled");
-        }
-        if id == OperationExampleAdd && !present(m, "operation") {
-            return usage("--operation is required when prompting is disabled");
-        }
+    if let Some(missing) = unprompted(id, m, stdin != 0) {
+        return Err(format!("{missing} is required without a terminal"));
     }
     if edits_document(id)
         && values(m, "obi").first() == Some(&"-")
@@ -199,6 +194,12 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         Invoke => {
+            if values(m, "timeout")
+                .first()
+                .is_some_and(|v| duration_nanos(v).is_ok_and(|n| n <= 0))
+            {
+                return usage("--timeout takes a positive duration, such as 30s");
+            }
             if let Some(value) = values(m, "context").first()
                 && !input_reference(value)
             {
@@ -231,6 +232,30 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
     Ok(())
 }
 
+/// The value an add command would ask for, when it cannot ask: `--yes`
+/// turns prompts off, and so does standard input read for a value (the
+/// add pages). Schema and dependency add also cannot ask when the
+/// document itself is read from `-`.
+fn unprompted(id: CommandId, m: &ArgMatches, reads_stdin: bool) -> Option<&'static str> {
+    use CommandId::*;
+    let yes = on(m, "yes");
+    let document_stdin = values(m, "obi").first() == Some(&"-");
+    match id {
+        OperationAdd | OperationExampleAdd if yes || reads_stdin => {
+            if !present(m, "key") {
+                Some("<key>")
+            } else if id == OperationExampleAdd && !present(m, "operation") {
+                Some("--operation")
+            } else {
+                None
+            }
+        }
+        SchemaAdd if (yes || document_stdin) && !present(m, "schema") => Some("<schema>"),
+        DependencyAdd if (yes || document_stdin) && !present(m, "operation") => Some("--operation"),
+        _ => None,
+    }
+}
+
 /// Recognize Go-style duration syntax retained by the designed --timeout flag.
 /// The string remains input to a future handler; no clock or timer is created.
 pub(crate) fn duration(value: &str) -> Result<String, String> {
@@ -238,7 +263,7 @@ pub(crate) fn duration(value: &str) -> Result<String, String> {
 }
 
 pub(crate) fn duration_nanos(value: &str) -> Result<i64, String> {
-    let invalid = || "use a duration such as 30s, 500ms, or 1m30s".to_owned();
+    let invalid = || "takes a duration, such as 30s, 500ms or 1m30s".to_owned();
     let negative = value.starts_with('-');
     let mut rest = value.strip_prefix(['+', '-']).unwrap_or(value);
     if rest == "0" {
@@ -306,4 +331,362 @@ pub(crate) fn duration_nanos(value: &str) -> Result<i64, String> {
     } else {
         total as i128
     } as i64)
+}
+
+/// A usage error, in ob's own lines (STYLE S4): the `error:` message and
+/// the `hint:` that follows it, if any.
+pub(crate) struct Usage {
+    pub(crate) message: String,
+    pub(crate) hint: Option<String>,
+}
+
+impl Usage {
+    fn new(message: impl Into<String>, hint: Option<String>) -> Self {
+        Usage {
+            message: message.into(),
+            hint,
+        }
+    }
+    fn syntax(message: impl Into<String>, path: &str) -> Self {
+        Usage::new(message, Some(syntax_hint(path)))
+    }
+}
+
+pub(crate) fn syntax_hint(path: &str) -> String {
+    format!("{path} --help shows the syntax")
+}
+
+/// A `validate` refusal of the command `path` names: a message that carries
+/// its own hint keeps it in place of the syntax hint.
+pub(crate) fn refusal(path: &str, message: String) -> Usage {
+    let (message, hint) = match message.split_once("\nhint: ") {
+        Some((message, hint)) => (message.to_owned(), hint.to_owned()),
+        None => (message, syntax_hint(path)),
+    };
+    Usage::new(message, Some(hint))
+}
+
+/// The command the words name, as far as they go: its path (`ob source
+/// pull`) and its definition. Options are skipped; the first word that
+/// names no subcommand ends the walk.
+pub(crate) fn command_named<'a, S: AsRef<str>>(
+    root: &'a Command,
+    words: &[S],
+) -> (String, &'a Command) {
+    let mut path = String::from("ob");
+    let mut current = root;
+    for word in words.iter().map(AsRef::as_ref) {
+        if word == "--" || current.get_subcommands().next().is_none() {
+            break;
+        }
+        if word.starts_with('-') {
+            continue;
+        }
+        let Some(sub) = current.find_subcommand(word) else {
+            break;
+        };
+        path.push(' ');
+        path.push_str(word);
+        current = sub;
+    }
+    (path, current)
+}
+
+/// A dash argument the parser would misread, said before it parses: a
+/// word such as a file named `-h.obi.json`, which it would take as the
+/// cluster `-h`, and a value that starts with `-` given after an option,
+/// which it would not take as the value. Negative numbers and `-` are
+/// values, and a short option's attached value (`-Fjson`) is its own.
+pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option<Usage> {
+    let (path, leaf) = command_named(root, words);
+    let mut wants_value: Option<String> = None;
+    for word in words.iter().map(AsRef::as_ref) {
+        if word == "--" {
+            break;
+        }
+        let dashed = word.len() > 1
+            && word.starts_with('-')
+            && !word[1..].starts_with(|c: char| c.is_ascii_digit());
+        if let Some(option) = wants_value.take() {
+            if dashed {
+                return Some(Usage::new(
+                    format!("{option} needs a value"),
+                    Some(format!(
+                        "write a value that starts with - as {option}=<value>"
+                    )),
+                ));
+            }
+            continue;
+        }
+        if let Some(name) = word.strip_prefix("--") {
+            if !name.contains('=') && long_takes_value(leaf, name) {
+                wants_value = Some(word.to_owned());
+            }
+            continue;
+        }
+        if !dashed {
+            continue;
+        }
+        let cluster = &word[1..];
+        let first = cluster.chars().next().unwrap_or_default();
+        if short_takes_value(leaf, first) {
+            if cluster.len() == 1 {
+                wants_value = long_of(leaf, first);
+            }
+            continue;
+        }
+        let letters = cluster.chars().all(|c| c.is_ascii_alphanumeric());
+        if cluster.len() == 1 || letters && first != 'h' {
+            continue;
+        }
+        return Some(unknown_option(&path, leaf, word));
+    }
+    None
+}
+
+fn long_of(command: &Command, short: char) -> Option<String> {
+    command
+        .get_arguments()
+        .find(|arg| arg.get_short() == Some(short))
+        .and_then(|arg| arg.get_long())
+        .map(|long| format!("--{long}"))
+}
+
+fn long_takes_value(command: &Command, name: &str) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| arg.get_long() == Some(name) && needs_value(arg))
+}
+
+fn short_takes_value(command: &Command, short: char) -> bool {
+    command
+        .get_arguments()
+        .any(|arg| arg.get_short() == Some(short) && needs_value(arg))
+}
+
+/// An option that takes the next word as its value: not a flag, and not
+/// one whose value follows `=` (`--examples=true`, `--apply=<entry>`).
+fn needs_value(arg: &clap::Arg) -> bool {
+    arg.get_action().takes_values()
+        && arg.get_num_args().is_none_or(|n| n.min_values() > 0)
+        && !arg.is_require_equals_set()
+}
+
+/// How an option is written in a message: its short form when it has one,
+/// as the pages and the draft write `-F`.
+fn option_name(command: &Command, display: &str) -> String {
+    let long = display
+        .trim_start_matches('-')
+        .split([' ', '=', '['])
+        .next()
+        .unwrap_or_default();
+    if !display.starts_with("--") {
+        return display.to_owned();
+    }
+    command
+        .get_arguments()
+        .find(|arg| arg.get_long() == Some(long))
+        .and_then(|arg| arg.get_short())
+        .map_or_else(|| format!("--{long}"), |short| format!("-{short}"))
+}
+
+/// Several things in prose: `a`, `a or b`, `a, b or c`.
+fn either(items: &[String], last: &str) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., final_item] => format!("{} {last} {final_item}", rest.join(", ")),
+    }
+}
+
+/// A suggestion that names something that exists, when the typed word is
+/// close to it: within a third of its length, or one swap of neighbours.
+fn close<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
+    crate::validate::suggest_key(word, names.iter().copied()).or_else(|| {
+        names.iter().copied().find(|name| {
+            let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), name.chars().collect());
+            a.len() == b.len() && {
+                let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
+            }
+        })
+    })
+}
+
+/// The parser's error, said in ob's words (STYLE S4).
+pub(crate) fn parser_error<S: AsRef<str>>(
+    root: &Command,
+    words: &[S],
+    error: &clap::Error,
+) -> Usage {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let (path, leaf) = command_named(root, words);
+    let string = |kind| match error.get(kind) {
+        Some(ContextValue::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let strings = |kind| match error.get(kind) {
+        Some(ContextValue::Strings(s)) => s.clone(),
+        Some(ContextValue::String(s)) => vec![s.clone()],
+        _ => Vec::new(),
+    };
+    let arg = string(ContextKind::InvalidArg).unwrap_or_default();
+    let in_help = path == "ob help" || path.starts_with("ob help ");
+    match error.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let word = string(ContextKind::InvalidSubcommand).unwrap_or_default();
+            unknown_command(&path, leaf, words, &word)
+        }
+        ErrorKind::UnknownArgument if in_help && !arg.starts_with('-') => {
+            unknown_command(&path, leaf, words, &arg)
+        }
+        ErrorKind::UnknownArgument if arg.starts_with('-') => {
+            unknown_option(&path, leaf, &typed_argument(words, &arg))
+        }
+        ErrorKind::UnknownArgument => Usage::syntax(
+            format!(
+                "{path} takes no further argument {}",
+                crate::json::quoted(&arg)
+            ),
+            &path,
+        ),
+        ErrorKind::InvalidValue => {
+            let name = option_name(leaf, &arg);
+            let valid = strings(ContextKind::ValidValue);
+            let bad = string(ContextKind::InvalidValue).unwrap_or_default();
+            let message = match (bad.is_empty(), valid.is_empty()) {
+                (true, true) => format!("{name} needs a value"),
+                (true, false) => format!("{name} needs a value: {}", either(&valid, "or")),
+                (false, _) => format!(
+                    "{name} takes {}, not {}",
+                    either(&valid, "or"),
+                    crate::json::quoted(&bad)
+                ),
+            };
+            Usage::syntax(message, &path)
+        }
+        ErrorKind::ValueValidation => {
+            let name = option_name(leaf, &arg);
+            let message = if name == "--timeout" {
+                format!("{name} {}", duration_nanos("").unwrap_err())
+            } else {
+                format!("{name} takes an integer, such as 10 or -5")
+            };
+            Usage::syntax(message, &path)
+        }
+        ErrorKind::MissingRequiredArgument => {
+            let missing = strings(ContextKind::InvalidArg);
+            Usage::syntax(format!("{path} needs {}", either(&missing, "and")), &path)
+        }
+        ErrorKind::ArgumentConflict => {
+            let name = option_name(leaf, &arg);
+            let prior = strings(ContextKind::PriorArg);
+            let message = match prior.first() {
+                Some(other) if *other != arg => {
+                    format!("{name} does not combine with {}", option_name(leaf, other))
+                }
+                _ => format!("{name} can be given only once"),
+            };
+            Usage::syntax(message, &path)
+        }
+        ErrorKind::NoEquals => {
+            let name = option_name(leaf, &arg);
+            Usage::syntax(
+                format!("{name} takes its value after =, as {name}=<value>"),
+                &path,
+            )
+        }
+        ErrorKind::InvalidUtf8 => Usage::syntax("an argument is not valid UTF-8", &path),
+        _ => Usage::syntax(fallback(error), &path),
+    }
+}
+
+/// Any other parser error: its first line, without the parser's layout.
+fn fallback(error: &clap::Error) -> String {
+    let rendered = error.render().to_string();
+    let line = rendered.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("error: ").unwrap_or(line);
+    crate::text::visible(&line.replace('\'', "")).into_owned()
+}
+
+/// A word that names no command: `ob has no <words> command` (spine,
+/// section 3), with a suggestion only when one is close.
+fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word: &str) -> Usage {
+    if path == "ob help" || path.starts_with("ob help ") {
+        let named: Vec<&str> = words
+            .iter()
+            .map(AsRef::as_ref)
+            .skip(1)
+            .take_while(|w| *w != "--")
+            .filter(|w| !w.starts_with('-'))
+            .collect();
+        return Usage::new(
+            format!(
+                "ob help has no topic or command named {}",
+                crate::json::quoted(&named.join(" "))
+            ),
+            Some("ob help lists them".to_owned()),
+        );
+    }
+    let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+    let hint = close(word, &names).map(|name| {
+        let group = path.strip_prefix("ob").unwrap_or(path).trim_start();
+        let suggested = if group.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{group} {name}")
+        };
+        format!("did you mean {suggested}?")
+    });
+    let group = &path["ob".len()..];
+    let shown = crate::text::visible(word);
+    Usage::new(format!("ob has no{group} {shown} command"), hint)
+}
+
+/// An option the command does not take: a mistyped option gets the one it
+/// is close to, `--json` gets `-F json`, and a word that looks like a file
+/// name gets the two ways to name a file that starts with `-`.
+fn unknown_option(path: &str, leaf: &Command, typed: &str) -> Usage {
+    let shown = crate::text::visible(typed);
+    let message = format!("{path} takes no {shown} option");
+    let has_format = leaf.get_arguments().any(|a| a.get_long() == Some("format"));
+    let longs: Vec<&str> = leaf.get_arguments().filter_map(|a| a.get_long()).collect();
+    let hint = if typed == "--json" && has_format {
+        "did you mean -F json?".to_owned()
+    } else if let Some(name) = typed
+        .strip_prefix("--")
+        .and_then(|name| close(name.split('=').next().unwrap_or(name), &longs))
+    {
+        format!("did you mean --{name}?")
+    } else if looks_like_a_file(typed) && leaf.get_positionals().next().is_some() {
+        format!(
+            "to name the file {shown}, write {} or put -- before it",
+            crate::text::document_argument(typed)
+        )
+    } else {
+        syntax_hint(path)
+    };
+    Usage::new(message, Some(hint))
+}
+
+fn looks_like_a_file(word: &str) -> bool {
+    word.contains(['.', '/'])
+}
+
+/// The argument as typed: the parser reports a long option without the
+/// value given to it after `=`.
+fn typed_argument<S: AsRef<str>>(words: &[S], reported: &str) -> String {
+    let Some(long) = reported.strip_prefix("--") else {
+        return reported.to_owned();
+    };
+    let long = long.split([' ', '=']).next().unwrap_or(long);
+    words
+        .iter()
+        .map(AsRef::as_ref)
+        .take_while(|w| *w != "--")
+        .find_map(|w| {
+            let name = w.strip_prefix("--")?.split('=').next()?;
+            (name == long).then(|| format!("--{name}"))
+        })
+        .unwrap_or_else(|| reported.to_owned())
 }

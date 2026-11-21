@@ -68,16 +68,6 @@
     ]
   },
   {
-    "source_path": "ob init",
-    "args": [
-      "init",
-      "tasks.obi.json",
-      "--name",
-      "Task Manager",
-      "--force"
-    ]
-  },
-  {
     "source_path": "ob show",
     "args": [
       "show",
@@ -148,17 +138,6 @@
     "args": [
       "validate",
       "tasks.obi.json",
-      "--operation",
-      "acme.tasks.listTasks",
-      "--output",
-      "@responses.json"
-    ]
-  },
-  {
-    "source_path": "ob validate",
-    "args": [
-      "validate",
-      "tasks.obi.json",
       "--examples"
     ]
   },
@@ -216,15 +195,6 @@
     "source_path": "ob compat",
     "args": [
       "compat",
-      "tasks.obi.json",
-      "https://acme.example.com/tasks.obi.json",
-      "-q"
-    ]
-  },
-  {
-    "source_path": "ob compat",
-    "args": [
-      "compat",
       "tasks-next.obi.json",
       "tasks.obi.json"
     ]
@@ -237,16 +207,6 @@
       "acme-tasks.obi.json",
       "--check-as",
       "realized"
-    ]
-  },
-  {
-    "source_path": "ob compat",
-    "args": [
-      "compat",
-      "https://api.example.com",
-      "acme-tasks.obi.json",
-      "-F",
-      "json"
     ]
   },
   {
@@ -295,28 +255,6 @@
   {
     "source_path": "ob merge",
     "args": [
-      "merge",
-      "tasks.obi.json",
-      "acme-tasks.obi.json",
-      "--check-as",
-      "realized",
-      "--dry-run"
-    ]
-  },
-  {
-    "source_path": "ob merge",
-    "args": [
-      "merge",
-      "tasks.obi.json",
-      "tasks-next.obi.json",
-      "--operation",
-      "archiveTask",
-      "--no-bindings"
-    ]
-  },
-  {
-    "source_path": "ob merge",
-    "args": [
       "init",
       "tasks.obi.json"
     ]
@@ -342,9 +280,7 @@
     "args": [
       "patch",
       "tasks.obi.json",
-      "changes.json",
-      "-F",
-      "json"
+      "-"
     ]
   },
   {
@@ -360,7 +296,7 @@
     "args": [
       "patch",
       "tasks.obi.json",
-      "deprecate-mcp.json",
+      "deprecate-binding.json",
       "--dry-run"
     ]
   },
@@ -379,14 +315,6 @@
       "patch",
       "tasks-staging.obi.json",
       "-"
-    ]
-  },
-  {
-    "source_path": "ob patch",
-    "args": [
-      "patch",
-      "-",
-      "changes.json"
     ]
   },
   {
@@ -419,13 +347,6 @@
       "fmt",
       "--canonical",
       "tasks.obi.json"
-    ]
-  },
-  {
-    "source_path": "ob fmt",
-    "args": [
-      "fmt",
-      "-"
     ]
   },
   {
@@ -531,24 +452,9 @@
       "--output",
       "true",
       "--examples",
-      "{\"ok\":{\"output\":\"pong\"}}",
+      "{\"ok\":{\"output\":true}}",
       "-F",
       "json"
-    ]
-  },
-  {
-    "source_path": "ob operation add",
-    "args": [
-      "binding",
-      "add",
-      "tasks.obi.json",
-      "ping.mcp",
-      "--operation",
-      "ping",
-      "--source",
-      "mcpServer",
-      "--data",
-      "{\"tool\":\"ping\"}"
     ]
   },
   {
@@ -574,7 +480,7 @@
       "example",
       "add",
       "tasks.obi.json",
-      "first",
+      "empty",
       "--operation",
       "listTasks",
       "--output",
@@ -627,19 +533,6 @@
       "completeTask",
       "finishTask",
       "--dry-run"
-    ]
-  },
-  {
-    "source_path": "ob operation rename",
-    "args": [
-      "operation",
-      "rename",
-      "tasks.obi.json",
-      "listTasks",
-      "findTasks",
-      "--dry-run",
-      "-F",
-      "json"
     ]
   },
   {
@@ -728,7 +621,7 @@
       "binding",
       "show",
       "tasks.obi.json",
-      "createTask.mcp",
+      "listTasks.http",
       "-F",
       "json"
     ]
@@ -739,11 +632,11 @@
       "binding",
       "add",
       "tasks.obi.json",
-      "createTask.mcp",
+      "archiveTask.http",
       "--operation",
-      "createTask",
+      "archiveTask",
       "--source",
-      "mcpServer"
+      "httpApi"
     ]
   },
   {
@@ -752,13 +645,13 @@
       "binding",
       "add",
       "tasks.obi.json",
-      "createTask.mcp",
+      "archiveTask.http",
       "--operation",
-      "createTask",
+      "archiveTask",
       "--source",
-      "mcpServer",
+      "httpApi",
       "--data",
-      "{\"tool\":\"create_task\"}"
+      "{\"target\":\"#/paths/~1tasks~1{id}~1archive/post\"}"
     ]
   },
   {
@@ -821,9 +714,9 @@
       "dependency",
       "add",
       "tasks.obi.json",
-      "queue",
+      "assigneeNotifier",
       "--operation",
-      "createTask"
+      "notifications.send"
     ]
   },
   {
@@ -832,26 +725,13 @@
       "dependency",
       "add",
       "tasks.obi.json",
-      "inbox",
+      "assigneeNotifier",
       "--operation",
-      "acme.tasks.listTasks",
+      "notifications.send",
       "--kind",
       "example.openapi@1",
-      "--kind",
-      "example.mcp@1",
       "--description",
-      "Inbox view"
-    ]
-  },
-  {
-    "source_path": "ob dependency add",
-    "args": [
-      "dependency",
-      "add",
-      "tasks.obi.json",
-      "audit",
-      "--operation",
-      "completeTask",
+      "Tells an assignee about a new task.",
       "--dry-run",
       "-F",
       "json"
@@ -1124,25 +1004,6 @@
       "source",
       "pull",
       "tasks.obi.json",
-      "httpApi"
-    ]
-  },
-  {
-    "source_path": "ob source pull",
-    "args": [
-      "source",
-      "pull",
-      "tasks.obi.json",
-      "httpApi",
-      "--apply"
-    ]
-  },
-  {
-    "source_path": "ob source pull",
-    "args": [
-      "source",
-      "pull",
-      "tasks.obi.json",
       "httpApi",
       "--apply=bindings/completeTask.http",
       "--apply=schemas/Task"
@@ -1173,16 +1034,7 @@
       "source",
       "pull",
       "tasks.obi.json",
-      "httpApi",
-      "--dry-run"
-    ]
-  },
-  {
-    "source_path": "ob source pull",
-    "args": [
-      "source",
-      "pull",
-      "tasks.obi.json",
+      "--dry-run",
       "-F",
       "json"
     ]
@@ -1203,8 +1055,8 @@
       "source",
       "rename",
       "tasks.obi.json",
-      "mcpServer",
-      "mcp",
+      "httpApi",
+      "restApi",
       "--dry-run"
     ]
   },
@@ -1214,7 +1066,7 @@
       "source",
       "remove",
       "tasks.obi.json",
-      "mcpServer"
+      "httpApi"
     ]
   },
   {
@@ -1223,7 +1075,7 @@
       "source",
       "remove",
       "tasks.obi.json",
-      "mcpServer",
+      "httpApi",
       "--cascade",
       "--dry-run"
     ]
@@ -1259,16 +1111,6 @@
     "args": [
       "invoke",
       "tasks.obi.json",
-      "completeTask",
-      "--input",
-      "{\"id\":\"t_1\"}"
-    ]
-  },
-  {
-    "source_path": "ob invoke",
-    "args": [
-      "invoke",
-      "tasks.obi.json",
       "createTask",
       "--binding",
       "createTask.http",
@@ -1280,19 +1122,8 @@
     "source_path": "ob invoke",
     "args": [
       "invoke",
-      "tasks.obi.json",
-      "acme.tasks.listTasks",
-      "--frames"
-    ]
-  },
-  {
-    "source_path": "ob invoke",
-    "args": [
-      "invoke",
       "https://api.example.com",
-      "completeTask",
-      "--input",
-      "{\"id\":\"t_1\"}",
+      "acme.tasks.listTasks",
       "--timeout",
       "30s"
     ]
@@ -1302,9 +1133,7 @@
     "args": [
       "invoke",
       "tasks.obi.json",
-      "createTask",
-      "--binding",
-      "createTask.mcp",
+      "listTasks",
       "--preflight"
     ]
   },
@@ -1316,6 +1145,15 @@
       "listTasks",
       "--context",
       "@ci-context.json"
+    ]
+  },
+  {
+    "source_path": "ob invoke",
+    "args": [
+      "invoke",
+      "tasks.obi.json",
+      "acme.tasks.listTasks",
+      "--frames"
     ]
   },
   {
@@ -1442,7 +1280,7 @@
     "args": [
       "kind",
       "describe",
-      "example.mcp@1",
+      "example.openapi@1",
       "-F",
       "json"
     ]
@@ -1647,14 +1485,6 @@
     "source_path": "ob describe",
     "args": [
       "describe"
-    ]
-  },
-  {
-    "source_path": "ob describe",
-    "args": [
-      "describe",
-      "-F",
-      "json"
     ]
   },
   {

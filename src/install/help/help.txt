@@ -21,11 +21,15 @@ Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
+  # The root help, which lists every command and topic
   ob help
+
+  # What an OBI contains, and which command does what
   ob help obi
+
+  # A command's full page, and its summary
   ob help source pull
   ob help source pull -h
-  ob help exit-codes
 
 Exit status:
   0    printed

@@ -39,6 +39,8 @@ The jobs, and the command for each:
                          from a shared contract
   add a source and
   pull what it offers    ob source add; ob source pull (--check in CI)
+  add parts by hand      ob operation add, ob operation example add,
+                         ob schema add, ob dependency add
   bind by hand           ob binding add
   edit                   your editor, then ob validate; ob patch in
                          scripts; ob operation, schema and source rename
@@ -48,6 +50,15 @@ The jobs, and the command for each:
                          beyond its input
   this installation      ob kind list and describe; ob delegate; ob
                          describe
+
+To change a part that exists, such as an operation's description or a
+binding's data, edit the document in your editor, then run ob validate
+to check the result. A script uses ob patch, which applies an RFC 6902
+patch under the same guard as every edit:
+
+  echo '[{"op":"replace","path":"/operations/createTask/description",
+         "value":"Create a task with a title."}]' |
+    ob patch tasks.obi.json -
 
 Each group's help (ob operation --help, ob source --help, and so on) says
 what that part is, in the specification's words.

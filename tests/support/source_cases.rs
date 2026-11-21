@@ -35,8 +35,9 @@ fn fixture_cli() {
         .find_subcommand(sub)
         .unwrap();
     if let Err(e) = syntax::validate(id, m, command) {
-        eprintln!("error: {e}");
-        std::process::exit(2);
+        // As ob prints it, with the hint that follows.
+        let status = crate::usage_error(syntax::refusal(&format!("ob source {sub}"), e)).unwrap();
+        std::process::exit(i32::from(status));
     }
     assert!(sources::handles(id));
     let mut output = sources::Output::default();

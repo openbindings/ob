@@ -490,7 +490,7 @@ fn stdin_document_has_one_owner_and_filters_document_or_preview() {
         &["schema", "add", "-", "X", "-"],
         "",
         2,
-        "only one input per command",
+        "only one argument can read standard input (-)",
     );
     assert_eq!(w.read(), DOC);
 }
@@ -506,25 +506,25 @@ fn missing_values_do_not_prompt_scripts_and_the_parser_rejects_unrelated_flags()
         w.refuse(&cmd, "true\ncreateTask\n", 2, flag);
         cmd.push("--yes");
         w.refuse(&cmd, "true\ncreateTask\n", 2, "required");
-        w.refuse(&[group, "add", "doc"], "", 2, "required");
+        w.refuse(&[group, "add", "doc"], "", 2, "add needs <");
         w.refuse(
             &[group, "add", "doc", key, "--replace"],
             "",
             2,
-            "unexpected",
+            "add takes no --replace option",
         );
         w.refuse(
             &[group, "add", "doc", key, "-F", "yaml"],
             "",
             2,
-            "invalid value",
+            "-F takes text or json, not \"yaml\"",
         );
     }
     w.refuse(
         &["dependency", "add", "doc", "cp", "--contract", "{}"],
         "",
         2,
-        "unexpected",
+        "takes no --contract option",
     );
 }
 
@@ -609,15 +609,12 @@ fn help_routes_discover_both_commands_and_full_pages_match_the_manual() {
         );
         assert!(manual.contains(&format!("```text\n{}```", stdout(&long))));
         assert!(long.stdout.len() > short.stdout.len());
+        // The summary is the page's cut: never its Arguments (choice 42).
+        assert!(!stdout(&short).contains("Arguments:"));
+        assert!(stdout(&long).contains("Arguments:"));
         for result in [short, long] {
             let page = stdout(&result);
-            for heading in [
-                "Usage:",
-                "Arguments:",
-                "Options:",
-                "Examples:",
-                "Exit status:",
-            ] {
+            for heading in ["Usage:", "Options:", "Examples:", "Exit status:"] {
                 assert!(page.contains(heading));
             }
             assert!(!page.contains("COMMAND SURFACE ONLY"));

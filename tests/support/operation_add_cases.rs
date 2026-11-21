@@ -543,7 +543,11 @@ fn rejects_two_stdin_readers_before_opening_any_input() {
     ] {
         let out = w.run(&args);
         status(&out, 2);
-        assert!(stderr(&out).contains("only one input"), "{}", stderr(&out));
+        assert!(
+            stderr(&out).contains("only one argument can read standard input"),
+            "{}",
+            stderr(&out)
+        );
     }
     let out = w.input(
         &[
@@ -627,7 +631,7 @@ fn scalar_values_secrets_and_invalid_arguments_do_not_write() {
         ),
         (
             vec!["operation", "add", DOC, "n", "-F", "archive"],
-            "--format",
+            "-F takes text or json, not \"archive\"",
         ),
         (vec!["operation", "add", DOC, "n", "--replace"], "--replace"),
         (
@@ -898,7 +902,7 @@ fn root_groups_and_both_help_forms_lead_to_the_published_pages() {
     for flag in ["-h", "--help"] {
         let group = w.run(&["operation", flag]);
         assert!(stdout(&group).contains("add       Add an operation"));
-        assert!(stdout(&group).contains("example   Add an example"));
+        assert!(stdout(&group).contains("example   Add examples to operations"));
         let group = w.run(&["operation", "example", flag]);
         assert!(stdout(&group).contains("add    Add an example"));
     }
@@ -914,16 +918,13 @@ fn root_groups_and_both_help_forms_lead_to_the_published_pages() {
             status(out, 0);
             assert!(out.stderr.is_empty());
             assert!(!stdout(out).contains("COMMAND SURFACE ONLY"));
-            for heading in [
-                "Usage:",
-                "Arguments:",
-                "Options:",
-                "Examples:",
-                "Exit status:",
-            ] {
+            for heading in ["Usage:", "Options:", "Examples:", "Exit status:"] {
                 assert!(stdout(out).contains(heading));
             }
         }
+        // The summary is the page's cut: never its Arguments (choice 42).
+        assert!(stdout(&page).contains("Arguments:"));
+        assert!(!stdout(&short).contains("Arguments:"));
         assert_eq!(page.stdout, named.stdout);
         assert!(short.stdout.len() < page.stdout.len());
         assert!(markdown.contains(&format!("```text\n{}\n```", stdout(&page).trim_end())));
@@ -959,9 +960,8 @@ fn help_examples_run_with_their_document_source_and_value_files() {
     for e in examples {
         status(&run(e), 0);
     }
-    let binding = report(&w.run(&["binding", "show", DOC, "ping.mcp", "-F", "json"]));
-    assert_eq!(binding["operation"], "ping");
-    assert_eq!(binding["source"], "mcpServer");
+    let ping = report(&w.run(&["operation", "show", DOC, "ping", "-F", "json"]));
+    assert_eq!(ping["examples"]["ok"]["output"], true);
     status(&w.run(&["validate", DOC]), 0);
 }
 

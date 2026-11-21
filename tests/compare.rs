@@ -635,7 +635,11 @@ fn summary_cut(page: &str) -> String {
         cut.push_str("\n\n");
         cut.push_str(lines[start..end].join("\n").trim_end());
     }
-    cut + "\n"
+    // The summary's help row points to the full page (choice 42).
+    cut.replace(
+        "Print help (see a summary with '-h')",
+        "Print help (see more with '--help')",
+    ) + "\n"
 }
 /// The pages are the draft's (help/documents.md, PROVENANCE.json): compat
 /// exits 1 when an incompatibility sits beside an indeterminate comparison

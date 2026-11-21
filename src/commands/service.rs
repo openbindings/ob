@@ -36,15 +36,17 @@ const PAGE_FETCH: &str = r####"Download a service's OBI
 
 Usage: ob fetch [options] <url>
 
-Download the OBI a service publishes and print it to standard output,
-byte for byte as served, or save it with -o. A bare origin such as
-https://api.example.com is looked up at /.well-known/openbindings (HTTP
-Discovery 0.1); any other URL is fetched as given. ob follows redirects.
+Download the OBI a service publishes and print it to standard output, byte
+for byte as served, or save it with -o (-o - is standard output). A bare
+origin such as https://api.example.com is looked up at
+/.well-known/openbindings (HTTP Discovery 0.1); any other URL is fetched
+as given. ob follows redirects, and gives up on a retrieval that has not
+finished within 30 seconds (exit 2).
 
 ob sends no credentials of its own: a URL that answers 401 or 403 is one
-ob cannot read (exit 2). Fetch such a document with a tool that can sign
-in and give ob the result on standard input, as every command that takes
-a document accepts it (curl -H 'Authorization: Bearer ...' URL | ob show -).
+ob cannot read (exit 2). Fetch such a document with a tool that holds the
+credential, and give ob the result as a file or on standard input, as
+every command that takes a document accepts it.
 
 ob saves any response that declares an OpenBindings version (§8.1),
 whatever the line: one that declares another line unchanged, with a
@@ -54,7 +56,10 @@ rules and pointing to ob validate. A response that is not JSON, or
 declares no version, is not saved.
 
 Commands that read a document, such as ob show and ob invoke, also take a
-URL and fetch it the same way; fetch is for keeping a copy.
+URL and fetch it the same way; fetch is for keeping a copy. To publish a
+document, serve it at /.well-known/openbindings on the service's origin,
+with the media type application/vnd.openbindings+json (§11); ob fetch,
+ob show and every other reader then find it from the origin alone.
 
 Arguments:
   <url>    An https:// or http:// URL, or a bare origin
@@ -65,8 +70,13 @@ Options:
   -h, --help          Print help (see a summary with '-h')
 
 Examples:
+  # Keep a copy of the OBI a service publishes
   ob fetch https://api.example.com -o tasks.obi.json
+
+  # Take a newer copy over the one you have
   ob fetch https://api.example.com -o tasks.obi.json --force
+
+  # A document at a URL of its own, read with jq
   ob fetch https://api.example.com/tasks.obi.json | jq '.operations | keys'
 
 Exit status:
@@ -79,12 +89,13 @@ Exit status:
        (it is not JSON, or names no version)
   3    refused, nothing saved: -o names an existing file and --force is
        not given
+  130  cancelled (Ctrl-C); nothing was saved
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_invoke() -> Command {
     leaf("invoke", "Call an operation", PAGE_INVOKE, "ob invoke [options] <obi> <operation>")
         .arg(positional("obi", "The document: a path, - for standard input, or a URL (ob help documents)", true, false))
-        .arg(positional("operation", "The operation's key or one of its aliases", true, false))
+        .arg(positional("operation", "The operation's key or one of its aliases; without it, ob lists the operations", false, false))
         .arg(repeated("input", "A value to write: JSON, @FILE, or - to stream from standard input (repeatable, in order)").value_name("value").allow_hyphen_values(true))
         .arg(repeated("binding", "Use this binding; repeat for an ordered list").value_name("key"))
         .arg(text("context", "Context for this call, a JSON object, in place of the stored context").value_name("@FILE|-"))
@@ -98,17 +109,17 @@ const PAGE_INVOKE: &str = r####"Call an operation
 Usage: ob invoke [options] <obi> <operation>
 
 Call an operation, named by its key or one of its aliases, through one of
-its bindings, from a conformant document (ob help documents). ob writes
-each --input value to the call and prints each output value, as one line
-of JSON, as it arrives. What the binding needs beyond the input comes
-from ob's context store, or from --context for this call alone.
---preflight calls nothing and prints what the binding knows it will ask
-for.
+its bindings: ob writes each --input value to the call and prints each
+output value, as one line of JSON, as it arrives. --preflight calls
+nothing and prints what the binding knows it will ask for. Given no
+operation, or a name close to none of its operations, ob lists them.
 
-An invocation is an exchange, whatever the operation's shape: ob opens it,
-writes your input values to it, prints each output value as it arrives,
-and finishes when the binding does. One value in and one out, a stream in,
-a stream out, or both at once all work the same way.
+The document must conform (ob help documents). What the binding needs
+beyond the input comes from ob's context store, or from --context for this
+call alone. An invocation is an exchange, whatever the operation's shape:
+ob opens it, writes your input values to it, prints each output value as
+it arrives, and finishes when the binding does. One value in and one out,
+a stream in, a stream out, or both at once all work the same way.
 
 Input: each --input writes, in order; then ob closes the input.
   --input VALUE   one value (JSON)
@@ -117,25 +128,37 @@ Input: each --input writes, in order; then ob closes the input.
                   arrives, until it ends (Ctrl-D at a terminal)
   no --input      nothing; ob closes the input at once
 
+A file given as @FILE is read for JSON before the call opens, so a
+value in it that is not JSON is bad input (exit 2) and nothing is sent;
+input from - is read as the call runs.
+
 Output: each output value, as one line of JSON, as it arrives. --frames
-prints every frame the invocation returns instead, one per line, exactly as
-the Operation Invoker interface defines them and with nothing added: each
-output, the binding closing its input early, and the final complete or error
-frame. A refusal ends with its error frame too; a CONTEXT_REQUIRED frame
-carries the challenge as its data, and the binding the call went through is
-on standard error, as for every call, so a script knows where to store the
-answer. Without --frames, an error's message, and any data it carries, go to
+prints every frame the invocation returns instead, one per line, exactly
+as the Operation Invoker interface defines them and with nothing added:
+each output, the binding closing its input early, and the final complete
+or error frame. A refusal ends with its error frame too; a
+CONTEXT_REQUIRED frame carries the challenge as its data, and the binding
+the call went through is on standard error, as for every call, so a script
+knows where to store the answer. Without --frames, an error's message, and
+any data it carries, go to standard error; with --frames, the error frame
+carries them on standard output, and the error: line still goes to
 standard error. The message ends with the error's code, which its error
 frame carries too: an interface's code where one defines the failure, such
-as CONTEXT_REQUIRED, and for ob's own refusals ob's own code for the class
-of refusal, as Exit status lists them: ERR_DOCUMENT_NON_CONFORMANT,
-ERR_DOCUMENT_UNDETERMINED, ERR_UNSUPPORTED_VERSION or ERR_EXTERNAL_SCHEMA.
+as the Operation Invoker's ERR_OPERATION_NOT_FOUND, ERR_BINDING_NOT_FOUND,
+ERR_BINDING_SELECTION_REQUIRED, ERR_OPERATION_VALIDATION_FAILED and
+ERR_CANCELLED, or the Binding Invoker's CONTEXT_REQUIRED and ERR_REFUSED;
+a kind's own code for a failure the kind defines; and for ob's own
+refusals ob's own code for the class of refusal:
+ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
+ERR_UNSUPPORTED_VERSION or ERR_EXTERNAL_SCHEMA.
 
 Choosing a binding: --binding names one; repeat it to give an ordered
 list, and ob uses the first one it can invoke (ob supports its source's
 kind for invoke), saying on standard error which one carried the call.
-A binding of another operation is refused, and so is a list with none ob
-can invoke; ob never falls back to a binding you did not name. Without
+The list is read before the call: when the call through the chosen
+binding fails, ob does not try the next one. A binding of another
+operation is refused, and so is a list with none ob can invoke; ob never
+falls back to a binding you did not name. Without
 --binding, ob uses the operation's only binding it can invoke; if there
 are several, it stops and lists them. Preference and deprecation are
 shown, never used to choose.
@@ -166,8 +189,14 @@ then fails for want of a schema. A hint gives the ob schema bundle
 command that embeds them; for a document given by URL, save a copy with
 ob fetch -o first.
 
---timeout gives the call a deadline: ob passes it to the binding where
-the binding takes one, and cancels the exchange if it has not finished.
+--timeout gives the call a deadline, which ob keeps itself: when it
+passes, ob cancels the exchange and the call ends with ERR_CANCELLED
+(exit 1; 4 with --preflight). It covers everything the call does,
+reading the document and asking delegates included, and it stops while
+ob waits for a person: an answer to a challenge, the confirmation of a
+call that executes, or a --context - pasted at a terminal. Without
+--timeout, ob sets no deadline for the call; reading a document by URL
+gives up after 30 seconds, and a kind may bound its own requests.
 
 Context: what a binding needs beyond the input, such as a credential,
 comes from ob's context store, under the binding's document and its
@@ -179,7 +208,9 @@ JSON Schema of the object to supply next time, as the context document
 published with the interfaces defines. At a terminal ob acquires it: it
 asks for each value the schema describes, or, for a property the schema
 annotates with oauth2, offers to sign in through your browser, and
-offers to store the answer for the source; then it makes the attempt
+offers to store the answer for the source, beside what is already stored
+for it: the members it acquired are added, and only those it asks for
+again are replaced, as the summary says; then it makes the attempt
 again. Otherwise ob stops (exit 3),
 prints the message, and gives the way to supply it: ob context set for
 the source, with the schema shown by this invoke with --preflight, or
@@ -229,7 +260,8 @@ and the hint are standard error, and the exit status is 3.
 Arguments:
   <obi>          The document: a path, - for standard input, or a URL
                  (ob help documents)
-  <operation>    The operation's key or one of its aliases
+  <operation>    The operation's key or one of its aliases; without it, ob
+                 lists the document's operations
 
 Options:
       --input <value>         A value to write: JSON, @FILE, or - to
@@ -248,14 +280,19 @@ Options:
   -h, --help                  Print help (see a summary with '-h')
 
 Examples:
-  ob invoke tasks.obi.json completeTask --input '{"id":"t_1"}'
+  # Call an operation through a binding, with one input value
   ob invoke tasks.obi.json createTask --binding createTask.http \
       --input '{"title":"Plan the release"}'
-  ob invoke tasks.obi.json acme.tasks.listTasks --frames
-  ob invoke https://api.example.com completeTask --input '{"id":"t_1"}' \
-      --timeout 30s
-  ob invoke tasks.obi.json createTask --binding createTask.mcp --preflight
+
+  # Call the operation a service publishes, by an alias, with a deadline
+  ob invoke https://api.example.com acme.tasks.listTasks --timeout 30s
+
+  # In CI: what the binding will ask for, then the call with a context file
+  ob invoke tasks.obi.json listTasks --preflight
   ob invoke tasks.obi.json listTasks --context @ci-context.json
+
+  # Every frame the invocation returns, for a script
+  ob invoke tasks.obi.json acme.tasks.listTasks --frames
 
 Exit status:
   0    the call completed; with --preflight, no requirement the binding
@@ -266,21 +303,16 @@ Exit status:
        passed (any of these may have taken effect); or no OBI is
        published at the origin given
   2    bad arguments (such as --frames with --preflight, or inline JSON
-       as --context), an operation name or binding key that identifies
-       nothing, a file that does not exist, or input ob cannot read
-  3    refused, with no effect. ob refused before sending: the document
-       does not conform (ERR_DOCUMENT_NON_CONFORMANT), its conformance is
-       undetermined (ERR_DOCUMENT_UNDETERMINED), or it declares another
-       OpenBindings line (ERR_UNSUPPORTED_VERSION); an input or output
-       schema references a schema the document does not contain
-       (ERR_EXTERNAL_SCHEMA); an inline input value failed or got no
-       verdict; a call that executes was not confirmed;
-       context the binding needs is missing and ob cannot ask for it; or
-       the operation has no binding ob can invoke, or several and none was
-       chosen. Or the binding answered CONTEXT_REQUIRED or ERR_REFUSED
-       (output printed before ERR_REFUSED stays printed). With --preflight,
-       also: a requirement the binding knows of is missing and ob cannot
-       ask for it, or its preflight answered ERR_REFUSED
+       as --context), no <operation> (ob lists the operations), an
+       operation name or binding key that identifies nothing, a file that
+       does not exist, or input ob cannot read; nothing was sent
+  3    refused, with no effect: ob refused before sending (the document
+       does not conform, an external schema, an inline input value that
+       failed, a call that executes not confirmed, missing context ob
+       cannot ask for, no binding ob can invoke, or several and none
+       chosen), or the binding answered CONTEXT_REQUIRED or ERR_REFUSED
+       (output printed before ERR_REFUSED stays printed); with
+       --preflight, also a requirement ob cannot ask for, or ERR_REFUSED
   4    with --preflight: the binding could not answer
   130  cancelled (Ctrl-C)
   See 'ob help exit-codes'."####;
@@ -446,12 +478,21 @@ of each object, with every value masked. -F json prints contexts, each
 with document, source and context, the object with each value shown as
 {"masked":true}. ob context show shows one.
 
+A record that no call would use is marked (stale): its document is
+gone or no longer has the source, or the source now has another kind or
+data. A hint gives the ob context remove command that removes it, and
+-F json gives each record stale, true or false (absent for a URL, which
+listing does not fetch, or a document ob cannot read).
+
 Options:
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Every stored context, its values masked
   ob context list
+
+  # Each document and source with stored context, for a script
   ob context list -F json | jq -r '.contexts[] | "\(.document) \(.source)"'
 
 Exit status:
@@ -504,7 +545,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # One stored context, its values masked
   ob context show tasks.obi.json httpApi
+
+  # Copy it to another document's source
   ob context show tasks.obi.json httpApi --reveal -F json \
       | jq .context > context.json
   ob context set staging.obi.json httpApi @context.json
@@ -549,6 +593,7 @@ Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
+  # Remove what is stored for one source
   ob context remove tasks.obi.json httpApi
 
 Exit status:
@@ -586,6 +631,11 @@ pulls it, invoke it with; ob delegate resolve shows which that is. These
 commands report what this installation can do with a kind; they never
 judge a document, which may use any kind.
 
+This ob has one kind built in, example.openapi@1, for OpenAPI 3.1
+documents and the HTTP APIs they describe. It is a preview: how its
+operations take input, report error responses and use credentials may
+change. Other kinds come through delegates (ob delegate --help).
+
 Commands:
   list        List the kinds this ob supports, and the operations for
               each
@@ -621,7 +671,8 @@ List each kind this ob supports: the operations it supports it for
 a delegate, given by its registration ID. A kind supported by more than
 one provider is listed once for each; ob delegate resolve says which one
 ob would use. A document can use any kind; this only says what this
-installation can do with one.
+installation can do with one. Built in, this ob supports
+example.openapi@1, a preview kind (ob kind --help).
 
 For a delegate, the list is what the delegate advertises (its Kind
 Descriptor's listKinds, with each kind's supports). When a delegate
@@ -640,8 +691,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Every kind this ob supports, and for what
   ob kind list
+
+  # Only the kinds ob source pull can pull
   ob kind list --supports pull
+
+  # The kinds ob can invoke, for a script
   ob kind list -F json | jq -r \
       --arg op openbindings.binding-invoker.invokeBinding \
       '.kinds[] | select(.supports | index($op)).kind'
@@ -684,13 +740,15 @@ that executes); then its source-data schema, and its binding-data
 schema. The schemas are what ob source add and ob binding add prompt
 from and check against; an agent fills them as it fills any JSON Schema.
 The kind is compared whole, so example.openapi@1 says nothing about
-example.openapi@2.
+example.openapi@2. The built-in example.openapi@1 is a preview, and its
+description says so.
 
 -F json prints the Kind Descriptor's describeKind result exactly as
 returned (kind, description, supports, check, pull and invoke, each with
 description and executes and present exactly when supports names its
 operation, sourceData, bindingData) with provider added: built-in, or
-the delegate's registration ID.
+the delegate's registration ID. For a kind nothing supports, it prints
+the kind with supports empty, and exits 1.
 
 Arguments:
   <kind>    The exact kind, such as example.openapi@1
@@ -700,8 +758,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # The built-in kind (a preview): what it reads, does and stores
   ob kind describe example.openapi@1
-  ob kind describe example.mcp@1 -F json | jq .sourceData
+
+  # Its source-data schema, which ob source add prompts from
+  ob kind describe example.openapi@1 -F json | jq .sourceData
+
+  # Its binding-data schema, which ob binding add prompts from
   ob kind describe example.openapi@1 -F json | jq .bindingData
 
 Exit status:
@@ -741,6 +804,17 @@ kinds, which answers ob kind list and ob kind describe and checks a
 source entry for ob source add; where several providers carry a kind,
 ob consults the descriptor of the one it would pull the kind with, or,
 where nothing pulls it, invoke it with.
+
+ob reaches a delegate by calling the operations its OBI declares,
+through bindings of a kind ob invokes built in, such as an HTTP API
+described under example.openapi@1; ob delegate add and set --obi warn
+when ob could never ask a delegate which kinds it supports. A command
+asks only the delegates it needs: ob invoke asks the ones registered for
+invoke, ob source pull the ones registered for pull, and commands that
+need a kind's descriptor (ob kind list and describe, ob source add, ob
+binding add, ob validate --kinds) ask both. Each question has 5 seconds:
+a delegate that has not answered by then is skipped as could not be
+asked, with a warning naming the cause, and ob goes on without it.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
 per-user config directory. OB_CONFIG_DIR points ob at another directory
@@ -850,7 +924,11 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # The jobs, their interfaces and their rule
   ob delegate jobs
+
+  # Before registering a tool for invoke (here a gRPC invoker, a
+  # delegate that provides a kind such as example.grpc@1): check its OBI
   ob delegate jobs -F json \
       | jq '.jobs[] | select(.id == "invoke") | .acceptedInterfaces[0]' \
       > invoke-job.obi.json
@@ -933,8 +1011,14 @@ Options:
   -h, --help                       Print help (see a summary with '-h')
 
 Examples:
+  # A gRPC invoker, a delegate that provides a kind such as
+  # example.grpc@1, preferred to built-in support
   ob delegate add grpc-invoker.obi.json --job invoke --preference invoke=10
+
+  # A tool a service publishes, for both jobs
   ob delegate add https://tools.example.com --job pull --job invoke
+
+  # A last resort, used only where nothing else supports the kind
   ob delegate add slow-grpc.obi.json --job invoke --preference invoke=-0.5
 
 Exit status:
@@ -1046,9 +1130,16 @@ Options:
   -h, --help                       Print help (see a summary with '-h')
 
 Examples:
+  # Prefer the delegate more strongly for invoke
   ob delegate set d_91c2 --preference invoke=20
+
+  # Register it for pull too
   ob delegate set d_91c2 --add-job pull
+
+  # Back to no preference for invoke
   ob delegate set d_91c2 --unset preference.invoke
+
+  # Take a newer copy of the delegate's OBI (a gRPC invoker here)
   ob delegate set d_91c2 --obi grpc-invoker.obi.json
 
 Exit status:
@@ -1095,7 +1186,10 @@ Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
+  # Remove one registration
   ob delegate remove d_7f3a
+
+  # Remove every delegate registered for invoke
   ob delegate list --job invoke -F json \
       | jq -r '.delegates[].id' | xargs -n1 ob delegate remove
 
@@ -1133,8 +1227,13 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Every registration
   ob delegate list
+
+  # The delegates registered for invoke
   ob delegate list --job invoke
+
+  # Each registration's preferences, for a script
   ob delegate list -F json | jq '.delegates[] | {id, jobPreferences}'
 
 Exit status:
@@ -1176,7 +1275,10 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # One registration
   ob delegate show d_91c2
+
+  # Save the copy of the delegate's OBI that ob keeps (a gRPC invoker)
   ob delegate show d_91c2 -F json \
       | jq .delegate.interface > grpc-invoker.obi.json
 
@@ -1248,7 +1350,11 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # Which provider ob would invoke example.grpc@1 with, a kind only a
+  # delegate provides
   ob delegate resolve --job invoke --kind example.grpc@1
+
+  # Whether a delegate outranks built-in support for the built-in kind
   ob delegate resolve --job pull --kind example.openapi@1 -F json
 
 Exit status:
@@ -1278,7 +1384,9 @@ or uses, each with its version (Operation Invoker, Binding Invoker,
 Source Puller, Kind Descriptor, the context document, Delegate Manager
 and Software Descriptor), the comparison profiles it claims, each with
 its version (OB-2020-12 0.1, which ob compat stamps on its reports), and
-the kinds it supports built in, with the operations for each.
+the kinds it supports built in, with the operations for each. A kind
+built in as a preview, in this build example.openapi@1, is listed as
+built in (preview), and carries preview: true in JSON (ob kind --help).
 
 The build fixes all of this, as the Software Descriptor requires: for a
 given build, describe's output is stable, so it leaves out support
@@ -1298,10 +1406,14 @@ Options:
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
+  # What this ob is and what it supports
   ob describe
+
+  # Its identity, for a build record
   ob describe -F json | jq '{name, version, repository}'
+
+  # The OpenBindings line and specification revision it applies
   ob describe -F json | jq .openbindings
-  ob describe -F json | jq .profiles
 
 Exit status:
   0    described
