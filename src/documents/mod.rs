@@ -8,7 +8,7 @@ pub(crate) use guard::{Guard, schema_reference};
 mod layout;
 #[cfg(test)]
 pub(crate) use layout::format;
-pub(crate) use layout::next_root_field;
+pub(crate) use layout::{next_operation_field, next_root_field};
 mod patch;
 mod show;
 mod write;

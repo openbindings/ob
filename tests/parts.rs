@@ -1930,3 +1930,24 @@ fn show_views_print_a_long_json_value_under_its_column() {
         "createTask.mcp2\n\nOperation   createTask\nSource      mcpServer (example.mcp@1)\nData        {\n              \"tool\": \"create_task\",\n              \"note\": \"a description long enough to pass one hundred characters in all of its row\"\n            }\n"
     );
 }
+
+// Round two (e2e-newcomer): rename --keep-alias gives an operation with no
+// aliases the array where ob fmt puts it, so the document stays formatted.
+#[test]
+fn keep_alias_writes_a_new_aliases_array_in_field_order() {
+    let w = Work::new();
+    let out = w.run(&[
+        "operation",
+        "rename",
+        "tasks.obi.json",
+        "completeTask",
+        "finishTask",
+        "--keep-alias",
+    ]);
+    status(&out, 0);
+    assert!(w.read("tasks.obi.json").contains(
+        "\"finishTask\": {\n      \"description\": \"Mark a task done.\",\n      \"aliases\": [\"completeTask\"],\n      \"input\": {"
+    ));
+    let out = w.run(&["fmt", "--check", "tasks.obi.json"]);
+    status(&out, 0);
+}
