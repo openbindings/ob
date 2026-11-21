@@ -110,7 +110,11 @@ pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>)
             }
             _ = deadline.passed() => {
                 control.cancel();
-                Err(deadline_error(opts.preflight))
+                Err(if deadline.reading.get() {
+                    fetch::deadline_while_reading(opts.doc)
+                } else {
+                    deadline_error(opts.preflight)
+                })
             }
             result = call(&opts, &deadline, kinds, &control) => result,
         }
@@ -123,12 +127,11 @@ async fn call(
     control: &CancellationToken,
 ) -> Result<u8> {
     let registry = kinds().await?;
-    let proof = conformant(opts.doc, deadline)
-        .await
-        .map_err(|e| match e.code.as_str() {
-            "ERR_CANCELLED" => deadline_error(opts.preflight),
-            _ => e,
-        })?;
+    // A deadline that passes now is a document ob could not read in time.
+    deadline.reading.set(true);
+    let proof = conformant(opts.doc, deadline).await;
+    deadline.reading.set(false);
+    let proof = proof?;
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         e.details = operation_keys(&proof);
@@ -154,6 +157,17 @@ async fn call(
     references::check(&op, opts.doc)?;
     execute(opts, op, &registry, control, deadline).await
 }
+/// The keys of the dependencies that consume the operation, in document order.
+fn consumers(op: &Operation) -> Vec<String> {
+    let root = op.document().document().value().view();
+    root.get("dependencies")
+        .and_then(|deps| deps.members())
+        .into_iter()
+        .flatten()
+        .filter(|m| m.value.get("operation").and_then(|o| o.as_str()) == Some(op.key()))
+        .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .collect()
+}
 /// Each operation's key, in document order, as detail lines.
 fn operation_keys(proof: &ConformantDocument) -> Vec<String> {
     let root = proof.document().value().view();
@@ -178,6 +192,9 @@ struct Deadline {
     holds: Cell<usize>,
     held_since: Cell<Option<Instant>>,
     changed: tokio::sync::Notify,
+    /// ob is reading the document: no call has opened, so a deadline that
+    /// passes now is a read failure, not a call that may have taken effect.
+    reading: Cell<bool>,
 }
 impl Deadline {
     fn new(duration: Option<Duration>) -> Self {
@@ -186,6 +203,7 @@ impl Deadline {
             holds: Cell::new(0),
             held_since: Cell::new(None),
             changed: tokio::sync::Notify::new(),
+            reading: Cell::new(false),
         }
     }
     /// What is left of the deadline, for a network read that takes one.
@@ -258,7 +276,7 @@ async fn execute(
         .for_invoke(binding.source().kind())
         .ok_or_else(|| {
             Error::new(
-                3,
+                NO_BINDING,
                 "ERR_BINDING_NOT_FOUND",
                 "the selected kind cannot invoke",
             )
@@ -312,12 +330,18 @@ async fn execute(
                 Some(challenge) => {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
-                None => return Err(terminal(&error, false, call.binding.key())),
+                None => return Err(terminal(&error, false, &call.binding)),
             },
         }
     }
 }
 
+/// The status of ERR_BINDING_NOT_FOUND, one for every case (STYLE S13): the
+/// operation has no binding ob can use, as named or as the document gives
+/// them, so ob could not do what was asked as given, like a name that
+/// identifies no operation (exit 2). Several to choose from
+/// (ERR_BINDING_SELECTION_REQUIRED) is a refusal instead (exit 3).
+const NO_BINDING: u8 = 2;
 fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code: &str) -> Error {
     let key = text::visible(op.key());
     let all = op.bindings();
@@ -327,7 +351,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         }
         if let Some(other) = op.document().binding(name) {
             return Error::new(
-                3,
+                NO_BINDING,
                 code,
                 format!(
                     "{} is a binding of {}, not of {key}",
@@ -337,7 +361,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             );
         }
         let mut err = Error::new(
-            2,
+            NO_BINDING,
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
@@ -348,14 +372,27 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         return err;
     }
     if code != "ERR_BINDING_SELECTION_REQUIRED" {
-        let message = if all.is_empty() {
+        let consumers = consumers(op);
+        let message = if all.is_empty() && !consumers.is_empty() {
+            // A dependency is where the described software calls the
+            // operation (§5.4), not a way for anyone to call it.
+            format!(
+                "{key} has no bindings; the document only consumes it, through {} {}",
+                if consumers.len() == 1 {
+                    "dependency"
+                } else {
+                    "dependencies"
+                },
+                consumers.join(", ")
+            )
+        } else if all.is_empty() {
             format!("{key} has no bindings")
         } else if opts.bindings.is_empty() {
             format!("{key} has no binding this ob can invoke")
         } else {
             format!("this ob cannot invoke any of the named bindings of {key}")
         };
-        let mut err = Error::new(3, code, message);
+        let mut err = Error::new(NO_BINDING, code, message);
         if !all.is_empty() {
             err.hints
                 .push("ob kind list shows the kinds this ob supports, and for what".into());
@@ -550,7 +587,7 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                Err(e) => return Err(terminal(&e, self.opts.preflight, self.binding.key())),
+                Err(e) => return Err(terminal(&e, self.opts.preflight, &self.binding)),
             };
             if let Some(ch) = &challenge
                 && prompt::interactive()
@@ -575,9 +612,8 @@ impl Call<'_> {
                     quoted(self.binding.source_key())
                 )
                 .map_err(Error::output)?;
-                if challenge.is_some() {
-                    self.preflight_note(context.is_some())?;
-                    return Ok(Some(3));
+                if let Some(ch) = &challenge {
+                    return Err(self.unmet(ch, context.is_some()));
                 }
                 return Ok(Some(0));
             }
@@ -591,26 +627,39 @@ impl Call<'_> {
             None => "the object given on standard input".into(),
         })
     }
-    fn preflight_note(&self, provided: bool) -> Result<()> {
+    /// Why the binding cannot proceed: one sentence for invoke and
+    /// --preflight alike (STYLE S4), with the producer's message after it.
+    fn needs(&self, ch: &ContextChallenge, provided: bool) -> String {
         let source = text::visible(self.binding.source_key());
-        let reason = if provided {
-            "needs different context"
-        } else {
-            "needs context that is not stored"
-        };
-        writeln!(
-            io::stderr(),
-            "{} {reason} for {source}",
-            text::visible(self.binding.key())
-        )?;
-        if let Some(hint) = self.other_entry_hint(provided) {
-            writeln!(io::stderr(), "hint: {hint}")?;
-        }
-        let action = match self.provider.origin() {
+        let b = text::visible(self.binding.key());
+        let message = text::visible(
+            ch.message()
+                .as_str()
+                .unwrap_or("the binding requires context"),
+        );
+        match self.provider.origin() {
             id if id != "built-in" => format!(
-                "configure context for delegate {} and source {source}",
+                "delegate {} needs context for {source} to invoke {b}: {message}",
                 text::visible(id)
             ),
+            _ if provided => format!("{b} needs different context for {source}: {message}"),
+            _ => format!("{b} needs context that is not stored for {source}: {message}"),
+        }
+    }
+    /// Where a delegate's context comes from: its own configuration, since
+    /// ob never sends a delegate context.
+    fn delegate_hint(&self, id: &str) -> String {
+        format!(
+            "configure context for delegate {} and source {}",
+            text::visible(id),
+            text::visible(self.binding.source_key())
+        )
+    }
+    /// --preflight's answer when the binding knows it will ask for context ob
+    /// cannot ask for: the challenge is printed above, so the hint points to it.
+    fn unmet(&self, ch: &ContextChallenge, provided: bool) -> Error {
+        let action = match self.provider.origin() {
+            id if id != "built-in" => self.delegate_hint(id),
             _ if let Some(given) = self.one_call() => {
                 format!("the schema above describes the object to supply; correct {given}")
             }
@@ -621,29 +670,14 @@ impl Call<'_> {
                 text::shell(self.binding.source_key())
             ),
         };
-        writeln!(io::stderr(), "hint: {action}")?;
-        Ok(())
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        err.hints.extend(self.other_entry_hint(provided));
+        err.hint(action)
     }
+    /// The call's answer when the binding asks for context ob cannot ask for.
     fn missing(&self, ch: &ContextChallenge, provided: bool) -> Error {
-        let source = text::visible(self.binding.source_key());
-        let b = text::visible(self.binding.key());
-        let message = text::visible(
-            ch.message()
-                .as_str()
-                .unwrap_or("the binding requires context"),
-        )
-        .into_owned();
-        let (reason, hint) = match self.provider.origin() {
-            id if id != "built-in" => (
-                format!(
-                    "delegate {} needs context for {source} to invoke {b}: {message}",
-                    text::visible(id)
-                ),
-                format!(
-                    "configure context for delegate {} and source {source}",
-                    text::visible(id)
-                ),
-            ),
+        let hint = match self.provider.origin() {
+            id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
                 let supply = match self.one_call() {
@@ -655,23 +689,14 @@ impl Call<'_> {
                         text::shell(self.binding.source_key())
                     ),
                 };
-                (
-                    if provided {
-                        format!("{b} needs different context for {source}: {message}")
-                    } else {
-                        format!("{b} needs context that is not stored for {source}: {message}")
-                    },
-                    format!(
-                        "{} --preflight prints what to supply; {supply}",
-                        self.opts.command(b_arg)
-                    ),
+                format!(
+                    "{} --preflight prints what to supply; {supply}",
+                    self.opts.command(b_arg)
                 )
             }
         };
-        let mut err = Error::new(3, "CONTEXT_REQUIRED", reason);
-        if self.provider.origin() == "built-in" {
-            err.hints.extend(self.other_entry_hint(provided));
-        }
+        let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        err.hints.extend(self.other_entry_hint(provided));
         err = err.hint(hint);
         err.data = Some(ch.value().value().clone());
         err
@@ -725,13 +750,22 @@ impl Call<'_> {
     }
 }
 
+/// The built-in kind's code for a call that could not connect, so sent
+/// nothing (docs/kinds/example.openapi@1.md). A kind's code means what that
+/// kind defines, so it is read with the kind.
+const UNREACHABLE: (&str, &str) = ("example.openapi@1", "example.openapi.unreachable");
 /// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
 /// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
-/// that may have taken effect. A message the kind carries as its data, a JSON
-/// string, follows ob's sentence after a colon; other data is shown below it.
-fn terminal(e: &InvocationError, preflight: bool, binding: &str) -> Error {
-    let b = text::visible(binding);
+/// that may have taken effect. A connection that could not be made is a
+/// network failure, as ob show and ob fetch report one (exit 2). A message
+/// the kind carries as its data, a JSON string, follows ob's sentence after a
+/// colon; other data is shown below it.
+fn terminal(e: &InvocationError, preflight: bool, binding: &Binding) -> Error {
+    let b = text::visible(binding.key());
     let (status, sentence) = match e.code() {
+        code if (binding.source().kind(), code) == UNREACHABLE => {
+            (2, format!("{b} could not reach its service"))
+        }
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (

@@ -89,6 +89,8 @@ pub(crate) struct Stored {
     pub kept: Vec<String>,
     /// Members stored before that now hold another value.
     pub replaced: Vec<String>,
+    /// Members the object adds to what was stored before.
+    pub added: Vec<String>,
     /// Members stored before that a whole new object no longer has.
     pub removed: Vec<String>,
     /// What was stored belonged to an earlier kind or data of the source,
@@ -287,6 +289,11 @@ impl Store {
         if let Some(base) = &base {
             let old = context::members(base);
             let given = context::members(value);
+            stored.added = given
+                .iter()
+                .filter(|(name, _)| !old.iter().any(|(n, _)| n == name))
+                .map(|(name, _)| name.clone())
+                .collect();
             for (name, old_value) in &old {
                 match given.iter().find(|(n, _)| n == name) {
                     Some((_, new))

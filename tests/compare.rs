@@ -197,6 +197,53 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
         serde_json::from_str::<Value>(&f.read("tasks-next.obi.json")).unwrap()
     );
 }
+/// For a change to an operation no binding or dependency names, diff's
+/// compat hint carries --check-as realized, as compat's page says a new
+/// version of an unbound contract is checked (e2e2-contracts found it only
+/// there); bound operations are checked as their use says (J10 above).
+#[test]
+fn diff_hint_checks_unbound_operations_as_realized() {
+    let f = Files::sample();
+    f.acme_next();
+    let out = f.run(
+        &["diff", "acme-tasks.obi.json", "acme-tasks-next.obi.json"],
+        0,
+    );
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat acme-tasks-next.obi.json acme-tasks.obi.json --check-as realized checks whether acme-tasks-next.obi.json still serves the callers of acme-tasks.obi.json\n"
+    );
+    // The command it gives decides what both ways cannot (J31).
+    f.run(
+        &[
+            "compat",
+            "acme-tasks-next.obi.json",
+            "acme-tasks.obi.json",
+            "--check-as",
+            "realized",
+        ],
+        4,
+    );
+    // A named schema may serve any operation: one unbound operation is enough.
+    let mut v1 = doc(json!({"get":{"output":{"$ref":"#/schemas/T"}},"put":{}}));
+    v1["schemas"] = json!({"T":{"type":"string"}});
+    v1["sources"] = json!({"s":{"kind":"k"}});
+    v1["bindings"] = json!({"get.s":{"operation":"get","source":"s"}});
+    let mut v2 = v1.clone();
+    v2["schemas"]["T"] = json!({"type":"number"});
+    f.two(v1.clone(), v2);
+    assert!(stderr(&f.run(&["diff", "a", "b"], 0)).contains(" b a --check-as realized checks"));
+    // Every operation bound: the hint is as before.
+    v1["bindings"]["put.s"] = json!({"operation":"put","source":"s"});
+    let mut v2 = v1.clone();
+    v2["schemas"]["T"] = json!({"type":"number"});
+    f.two(v1, v2);
+    assert_eq!(
+        stderr(&f.run(&["diff", "a", "b"], 0)),
+        "hint: ob compat b a checks whether b still serves the callers of a\n"
+    );
+}
+
 /// A carried patch applies to a copy that matches <before> where it
 /// replaces or removes, and fails, writing nothing, on one that diverged.
 #[test]
@@ -691,7 +738,7 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
     assert_eq!(ops[1]["issues"], json!([]));
     assert_eq!(ops[2]["verdict"], "incompatible");
     assert_eq!(ops[2]["issues"][0]["issue"], "comparison-error");
-    assert_eq!(ops[2]["issues"][1]["issue"], "input_incompatible");
+    assert_eq!(ops[2]["issues"][1]["issue"], "input-incompatible");
     f.two(
         doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
         doc(json!({"x":{"input":{"type":"string"}}})),
@@ -1183,8 +1230,8 @@ fn compat_schema_enumerates_issue_values() {
         values,
         &json!([
             "missing",
-            "input_incompatible",
-            "output_incompatible",
+            "input-incompatible",
+            "output-incompatible",
             "outside-profile",
             "unresolved",
             "comparison-error"
@@ -1556,7 +1603,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "v2", "v1"], 4);
     assert!(
         stdout(&out).contains(
-            "\n  input: the schemas differ in a way the profile does not decide, at /properties/consistent (checked as consumed)\n"
+            "\n  input: v2 allows the property \"consistent\", which v1 forbids with additionalProperties: false; the profile does not decide this, at /properties/consistent (checked as consumed)\n"
         ),
         "{}",
         stdout(&out)
@@ -1566,11 +1613,12 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
         "hint: ob compat v2 v1 --check-as realized checks unbound operations as realized only\n"
     );
     f.run(&["compat", "v2", "v1", "--check-as", "realized"], 0);
-    // An explicit --check-as is the user's choice: the other next step.
+    // An explicit --check-as is the user's choice: the other next step,
+    // which also serves two versions, where neither can change to match.
     let out = f.run(&["compat", "v1", "v2", "--check-as", "realized"], 4);
     assert_eq!(
         stderr(&out),
-        "hint: no verdict means the profile cannot compare these differences; make the schemas match there, or judge them by hand\n"
+        "hint: ob diff v2 v1 lists the differences to judge by hand\n"
     );
     let r = report(&f.run(&["compat", "v2", "v1", "-F", "json"], 4));
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "outside-profile");
@@ -1631,6 +1679,190 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
             assert!(!stdout(&out).contains(word), "{word}: {}", stdout(&out));
         }
     }
+}
+
+/// The JSON detail spells a nested position as the JSON Pointer the text
+/// gives (e2e2-contracts read `properties["x"]` beside `/properties/x`), and
+/// names a keyword the profile repeats as position and rule once.
+#[test]
+fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
+    let f = Files::new();
+    f.json(
+        "shared",
+        doc(json!({"put":{
+            "input":{"type":"object","properties":{"meta":{"type":"object"}}},
+            "output":{"type":"object","properties":{"at":{"type":"string"}}}}})),
+    );
+    f.json(
+        "mine",
+        doc(json!({"put":{
+            "input":{"type":"object","properties":{"meta":{"type":"object","additionalProperties":false}}},
+            "output":{"type":"object"}}})),
+    );
+    let cmd = ["compat", "mine", "shared", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert!(
+        stdout(&out).contains(
+            "\n  output: mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at\n  input: mine forbids additional properties, which shared allows, at /properties/meta\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(
+        r["operations"][0]["issues"],
+        json!([
+            {"issue":"output-incompatible","detail":"at /properties/at: type: candidate may produce \"array\" which target does not allow"},
+            {"issue":"input-incompatible","detail":"at /properties/meta: additionalProperties: candidate forbids but target allows"}
+        ])
+    );
+    // A position the profile does not decide: the slot, then the pointer.
+    f.json(
+        "open",
+        doc(json!({"put":{"input":{"type":"object","properties":{"meta":{"type":"object","propertyNames":{"maxLength":3}}}}}})),
+    );
+    let r = report(&f.run(
+        &[
+            "compat",
+            "open",
+            "shared",
+            "--check-as",
+            "realized",
+            "-F",
+            "json",
+        ],
+        4,
+    ));
+    assert_eq!(
+        r["operations"][0]["issues"][0]["detail"],
+        "input, at /properties/meta: outside-profile: differing position has no profile decision rule"
+    );
+}
+
+/// What about a property explains a difference there is named, also through
+/// a reference the SDK locates: a property one version requires and the
+/// other rules out with additionalProperties: false (e2e2-contracts, whose
+/// reverse check said only that the profile does not decide), a property
+/// one side leaves undeclared in an open object (e2e2-newcomer), and an
+/// outside keyword behind a reference. Nothing is named through a schema
+/// whose other keywords could change what holds there.
+#[test]
+fn compat_names_the_cause_of_a_difference_at_a_property() {
+    let f = Files::new();
+    let revoke = |properties: Value, required: Value| {
+        json!({"input":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+            "output":{"$ref":"#/schemas/Info"}})
+    };
+    let info = |properties: Value| json!({"Info":{"type":"object","properties":properties}});
+    let mut old =
+        doc(json!({"revoke": revoke(json!({"token":{"type":"string"}}), json!(["token"]))}));
+    old["schemas"] = info(json!({"token":{"type":"string"}}));
+    let mut new = doc(json!({"revoke": revoke(
+        json!({"token":{"type":"string"},"reason":{"type":"string"}}),
+        json!(["token", "reason"])
+    )}));
+    new["schemas"] = info(json!({"token":{"type":"string"},"issuer":{"type":"string"}}));
+    f.json("old", old.clone());
+    f.json("new", new.clone());
+    let cmd = ["compat", "old", "new", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert_eq!(
+        stdout(&out),
+        "new: 1 operation, profile OB-2020-12
+
+PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
+revoke           revoke      key             realized     incompatible
+  output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
+  input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
+
+verdict: incompatible (1 incompatible)
+"
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(
+        r["operations"][0]["issues"][1],
+        json!({"issue":"outside-profile","detail":"input, at /properties/reason: new requires the property \"reason\", which old forbids with additionalProperties: false"})
+    );
+    // The undecided input alone, with the next step for two versions.
+    old["schemas"] = new["schemas"].clone();
+    f.json("old", old.clone());
+    let out = f.run(&cmd, 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob diff new old lists the differences to judge by hand\n"
+    );
+    // An outside keyword behind a reference is named as at a literal one.
+    let mut pinned = old.clone();
+    pinned["operations"]["revoke"]["input"]["properties"]["token"] =
+        json!({"$ref":"#/schemas/Token"});
+    pinned["schemas"]["Token"] = json!({"type":"string","pattern":"^t_"});
+    f.json("pinned", pinned);
+    let out = f.run(&["compat", "old", "pinned", "--check-as", "realized"], 4);
+    assert!(
+        stdout(&out).contains("\n  input: pattern is outside the profile, at /properties/token\n"),
+        "{}",
+        stdout(&out)
+    );
+    // A reference beside another keyword could add to what holds: no cause
+    // is claimed through it, though the profile still decides.
+    old["schemas"] = json!({
+        "Info":{"$ref":"#/schemas/Base","type":"object"},
+        "Base":{"type":"object","properties":{"token":{"type":"string"}}}
+    });
+    f.json("old", old);
+    let out = f.run(&cmd, 1);
+    assert!(
+        stdout(&out).contains("\n  output: old may produce the type \"array\", which new does not allow, at /properties/issuer\n"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// PUBLISHED NAME is the name that identified the operation, as IDENTIFIED
+/// BY says how (e2e2-newcomer saw the shared contract's key beside "key"
+/// when the match was its alias), in that name's order.
+#[test]
+fn compat_shows_the_published_name_that_matched() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{"aliases":["aa"]},"adoptPet":{}})),
+        doc(json!({"adopt":{"aliases":["adoptPet"]},"zz":{"aliases":["aa"]},"gone":{}})),
+    );
+    let cmd = ["compat", "a", "b", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert_eq!(
+        stdout(&out),
+        "b: 3 operations, profile OB-2020-12
+
+PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
+aa               x           alias           realized     compatible
+adoptPet         adoptPet    key             realized     compatible
+gone             -           -               -            missing
+
+verdict: incompatible (2 compatible, 1 missing)
+"
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    let rows: Vec<_> = r["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            (
+                o["publishedName"].clone(),
+                o["operation"].clone(),
+                o["identifiedBy"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (json!("aa"), json!("x"), json!("alias")),
+            (json!("adoptPet"), json!("adoptPet"), json!("key")),
+            (json!("gone"), Value::Null, Value::Null),
+        ]
+    );
 }
 
 /// --dependency never answers no beside a compatible verdict without saying

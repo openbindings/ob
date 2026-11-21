@@ -60,10 +60,10 @@ fn read_context(arg: &str, label: &str) -> Result<Context> {
     }
     object(&data, label)
 }
-/// The entry stored context belongs to. Setting context for a source the
-/// document does not have yet points to ob source add, which takes it for
-/// the source it adds; a likely misspelling gets only its correction.
-fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
+/// The entry stored context belongs to. A source the document does not
+/// have gets its likely correction, or else the list of the sources it has,
+/// as an unknown operation gets the list of operations.
+fn key(doc: &str, source: &str) -> Result<Key> {
     document_name(doc)?;
     let loaded = load(doc).map_err(|mut e| {
         if e.status != 3 {
@@ -85,25 +85,28 @@ fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
         })?;
     let sources = root.value().get("sources");
     let entry = sources.and_then(|s| s.get(source)).ok_or_else(|| {
-        let names = sources
+        let names: Vec<_> = sources
             .and_then(JsonRef::members)
             .into_iter()
             .flatten()
-            .filter_map(|m| m.name.as_str());
+            .filter_map(|m| m.name.as_str())
+            .collect();
         let mut err = Error::usage(format!(
             "no source named {} in {}",
             quoted(source),
             text::visible(doc)
         ));
-        if let Some(name) = suggestion(source, names) {
+        if let Some(name) = suggestion(source, names.iter().copied()) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(name)));
-        } else if setting {
-            err.hints.push(format!(
-                "ob source add {} {} --context @FILE",
-                copyable(doc),
-                text::shell(source)
-            ));
+        } else if names.is_empty() {
+            err.message
+                .push_str(&format!("; {} has no sources", text::visible(doc)));
+        } else {
+            err.details = names
+                .iter()
+                .map(|name| text::visible(name).into_owned())
+                .collect();
         }
         err
     })?;
@@ -114,7 +117,7 @@ fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
     Key::new(doc, source, kind, entry.get("data"))
 }
 /// The summary of storing context (STYLE S7): what it changed, by member
-/// name, or "no change".
+/// name, beside what was stored for the entry before, or "no change".
 pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result<()> {
     if !stored.changed {
         writeln!(io::stderr(), "no change")?;
@@ -129,6 +132,7 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
     }
     for (verb, names) in [
         ("replaced", &stored.replaced),
+        ("added", &stored.added),
         ("kept", &stored.kept),
         ("removed", &stored.removed),
     ] {
@@ -196,7 +200,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     };
     match id {
         CommandId::ContextSet => {
-            let key = key(doc, source, true)?;
+            let key = key(doc, source)?;
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
@@ -206,7 +210,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             stored_message(&store.set(&key, &value)?, doc, source)?;
         }
         CommandId::ContextShow => {
-            let key = key(doc, source, false)?;
+            let key = key(doc, source)?;
             let value = match store.lookup(&key)? {
                 Lookup::Found(value) => value,
                 Lookup::OtherEntry => {
@@ -361,6 +365,20 @@ fn stale(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> Optio
     let current = Key::new(&record.document, &record.source, kind, entry.get("data")).ok()?;
     Some(!current.same_entry(record))
 }
+/// A stored document as it is typed from here, where that can be told: a
+/// path under the current directory relative to it, as every other context
+/// command's messages name it; any other path absolute, and a URL as stored.
+/// JSON keeps the store's key, the absolute path.
+fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
+    if obi::is_url(document) {
+        return document.into();
+    }
+    let relative = std::env::current_dir().ok().and_then(|here| {
+        let rest = std::path::Path::new(document).strip_prefix(here).ok()?;
+        rest.to_str().filter(|r| !r.is_empty()).map(str::to_owned)
+    });
+    relative.map_or(document.into(), Into::into)
+}
 fn list(store: &Store, json: bool) -> Result<u8> {
     let mut documents = HashMap::new();
     let mut rows = store.list(|record, c| {
@@ -399,7 +417,7 @@ fn list(store: &Store, json: bool) -> Result<u8> {
                 members.push_str(" (stale)");
             }
             table.push([
-                text::visible(&record.document).into_owned(),
+                text::visible(&as_typed(&record.document)).into_owned(),
                 text::visible(&record.source).into_owned(),
                 members,
             ]);
@@ -414,7 +432,7 @@ fn list(store: &Store, json: bool) -> Result<u8> {
         [] => None,
         [(record, ..)] => Some(format!(
             "ob context remove {} {} removes stale context, which no call uses",
-            text::shell(&record.document),
+            text::document_argument(&as_typed(&record.document)),
             text::shell(&record.source)
         )),
         _ => Some(

@@ -140,9 +140,9 @@ fn check_document(
     }
     let report = loaded.validation.report();
     let shown = findings::shown(&loaded);
-    for finding in &shown {
-        output.line(&finding.line(&loaded.name))?;
-        if let Some(hint) = &finding.hint {
+    for (line, hint) in findings::lines(&shown, &loaded.name) {
+        output.line(&line)?;
+        if let Some(hint) = hint {
             output.note("hint", &hint.message)?;
         }
     }

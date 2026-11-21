@@ -42,7 +42,9 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
     let served = read(name, timeout)
         .await
         .map_err(|failure| match failure.reason {
-            Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => timed_out(),
+            Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => {
+                deadline_while_reading(name)
+            }
             _ => Problem::from(failure).into(),
         })?;
     Ok(obi::Versioned {
@@ -56,9 +58,26 @@ async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Serv
     let limit = timeout.map_or(network::DEADLINE, |t| t.min(network::DEADLINE));
     network::document(&network::client()?, name, limit).await
 }
-/// The deadline passed while the document was being read.
+/// The deadline passed after the call opened: it may have taken effect.
 pub(super) fn timed_out() -> Error {
     Error::new(1, "ERR_CANCELLED", "the deadline for the call passed")
+}
+/// The deadline passed while ob was still reading the document, before any
+/// call opened: a read failure (STYLE S4), and nothing was sent.
+pub(super) fn deadline_while_reading(name: &str) -> Error {
+    Error::usage(format!(
+        "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
+        document_label(name)
+    ))
+}
+/// A document argument as a message names it (STYLE S3): a URL without its
+/// query or fragment, standard input as `<stdin>`.
+fn document_label(name: &str) -> std::borrow::Cow<'_, str> {
+    if obi::is_url(name) {
+        text::public_url(name)
+    } else {
+        text::visible(obi::name(name))
+    }
 }
 
 pub(super) fn unsupported(name: &str, version: &str) -> Error {
@@ -67,11 +86,7 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         "ERR_UNSUPPORTED_VERSION",
         format!(
             "{} declares OpenBindings {}, outside the 0.2 line this ob reads",
-            if obi::is_url(name) {
-                text::public_url(name)
-            } else {
-                text::visible(obi::name(name))
-            },
+            document_label(name),
             text::visible(version)
         ),
     )
@@ -172,11 +187,66 @@ fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<Option<String>> 
         })
         .filter(|label| !label.is_empty()))
 }
+/// The sources of the document at `path` whose stored context applies to it
+/// now and would not apply to `next` (ob help context: the record is for
+/// the source's exact entry), each with whether `next` still has the
+/// source. A file ob cannot read as a document, or a store it cannot read,
+/// has no context that applies to it.
+fn unapplied(path: &str, next: &openbindings::DocumentValidation) -> Vec<(String, bool)> {
+    let readable = |v: &openbindings::DocumentValidation| {
+        v.report().evidence.get("OBI-01") == Some(&openbindings::Evidence::Met)
+    };
+    let (Ok(old), Some(next)) = (
+        obi::Reader::default().read(path),
+        next.document().filter(|_| readable(next)),
+    ) else {
+        return vec![];
+    };
+    let (Some(old_root), Ok(store)) = (
+        old.validation
+            .document()
+            .filter(|_| readable(&old.validation)),
+        store::Store::configured(),
+    ) else {
+        return vec![];
+    };
+    let entry = |root: &openbindings::JsonValue, id: &str| {
+        let source = root.get("sources")?.get(id)?;
+        store::Key::new(path, id, source.get("kind")?.as_str()?, source.get("data")).ok()
+    };
+    let old_sources = old_root.value().get("sources");
+    let mut lost = vec![];
+    for member in old_sources
+        .and_then(openbindings::JsonRef::members)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = member.name.as_str() else {
+            continue;
+        };
+        let Some(key) = entry(old_root.value(), id) else {
+            continue;
+        };
+        if !matches!(store.lookup(&key), Ok(store::Lookup::Found(_))) {
+            continue;
+        }
+        match entry(next.value(), id) {
+            Some(now) if now.same_entry(&key) => {}
+            now => lost.push((id.to_owned(), now.is_some())),
+        }
+    }
+    lost
+}
 fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
     let mut labels: Vec<_> = summary(&d, &text::public_url(name), out)?
         .into_iter()
         .collect();
     if let Some(path) = out {
+        // Read before the copy it replaces is gone.
+        let lost = match &d.validation {
+            Ok(next) if force => unapplied(path, next),
+            _ => vec![],
+        };
         crate::storage::create(path, &d.bytes, force).map_err(|e| match e {
             crate::error::Error::Command(Status::Refused, _) if !force => exists(path),
             other => Error::from(other),
@@ -184,15 +254,52 @@ fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
         if let Some(endpoint) = d.endpoint {
             labels.push(format!("from {endpoint}"));
         }
-        let suffix = if labels.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", labels.join(", "))
-        };
-        crate::output::summary(
-            &mut io::stderr().lock(),
-            format_args!("wrote {}{suffix}", text::visible(path)),
-        )?;
+        let mut line = format!("wrote {}", text::visible(path));
+        if !labels.is_empty() {
+            line.push_str(&format!(" ({})", labels.join(", ")));
+        }
+        if !lost.is_empty() {
+            line.push_str(&format!(
+                "; stored context no longer applies to {} source{}: {}",
+                lost.len(),
+                if lost.len() == 1 { "" } else { "s" },
+                lost.iter()
+                    .map(|(id, _)| text::visible(id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        let mut err = io::stderr().lock();
+        crate::output::summary(&mut err, line)?;
+        for (id, kept) in &lost {
+            let (why, next) = if *kept {
+                (
+                    "the new copy gives the source another kind or data",
+                    format!(
+                        "ob context set {} {} - stores context for it again",
+                        copyable(path),
+                        text::shell(id)
+                    ),
+                )
+            } else {
+                (
+                    "the new copy has no such source",
+                    format!(
+                        "ob context remove {} {} removes it",
+                        copyable(path),
+                        text::shell(id)
+                    ),
+                )
+            };
+            crate::output::diagnostic(
+                &mut err,
+                "warning",
+                format_args!(
+                    "the context stored for source {} no longer applies, since {why}; {next}",
+                    text::visible(id)
+                ),
+            )?;
+        }
     } else {
         io::stdout()
             .lock()

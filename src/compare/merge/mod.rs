@@ -228,6 +228,7 @@ impl Merge<'_> {
             name: self.ours.name.clone(),
             argument: self.ours.argument.clone(),
             placeholder: self.ours.placeholder,
+            references: Default::default(),
         };
         edits
             .retained_with_bindings
@@ -758,9 +759,10 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
         "the merge {}, so nothing was written",
         effects.join(" and ")
     );
-    for f in findings::shown(&loaded) {
-        error.push_str(&format!("\n  {}", f.line(&loaded.name)));
-        if let Some(h) = f.hint {
+    let shown = findings::shown(&loaded);
+    for (line, hint) in findings::lines(&shown, &loaded.name) {
+        error.push_str(&format!("\n  {line}"));
+        if let Some(h) = hint {
             error.push_str(&format!("\nhint: {}", h.message));
         }
     }
