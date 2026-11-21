@@ -629,3 +629,35 @@ fn command_pages_use_plain_words_and_stay_short() {
         }
     }
 }
+
+/// The pages describe what the round-three service and compare seats
+/// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
+/// file's input values are checked before the call opens, an error
+/// frame carries no message of ob's, context set lists sources instead
+/// of hinting ob source add, compat's JSON detail starts at a JSON
+/// Pointer, and validate shares one line among rules.
+#[test]
+fn pages_describe_the_merged_service_and_compare_behaviour() {
+    let invoke = page_text(&["invoke"]);
+    let exit = invoke.split("Exit status:").nth(1).unwrap();
+    let (two, three) = (
+        exit.split("\n  3 ").next().unwrap(),
+        exit.split("\n  3 ").nth(1).unwrap(),
+    );
+    assert!(two.contains("no binding ob can invoke"));
+    assert!(two.contains("a service the binding could not reach"));
+    assert!(!three.contains("no binding ob can invoke"));
+    assert!(three.contains("an inline or file input\n       value that failed"));
+    assert!(invoke.contains("Inline values and a file's values are\nall checked before"));
+    assert!(invoke.contains("ob's\nmessage stays on standard error"));
+    assert!(invoke.contains("error: listTasks.http needs context that is not stored"));
+    let set = page_text(&["context", "set"]);
+    assert!(!set.contains("which the hint names"));
+    assert!(set.contains("lists the document's\nsources"));
+    let compat = page_text(&["compat"]);
+    assert!(!compat.contains("detail carries it verbatim"));
+    assert!(compat.contains("  at /properties/due: type: candidate does not allow \"array\""));
+    assert!(compat.contains("input-incompatible"));
+    assert!(page_text(&["validate"]).contains("such as OBI-01 to OBI-14"));
+    assert!(page_text(&["diff"]).contains("add --check-as realized"));
+}

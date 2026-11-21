@@ -250,13 +250,16 @@ Each finding is one line on standard output:
 
 <document> is the argument as given (<stdin> for standard input), so the
 findings of several documents stay apart; line and column count from 1,
-the column in characters, and <pointer> is a JSON Pointer to the place
-in the document. A text that is not JSON is non-conformant (OBI-01), not
-unreadable. A document that declares another line, or a prerelease, is
-refused, not judged: see 'ob help documents'. When an OBI-06 or OBI-08
-finding is a binding or dependency that names its operation by an alias,
-a hint follows it with the key: "hint: acme.tasks.listTasks is an alias
-of listTasks; bindings name operations by key".
+the column in characters, and <pointer> is a JSON Pointer to the place in
+the document. Findings that differ only in their rule share one line,
+which names the rules, such as OBI-01 to OBI-14; the count still counts
+each, and JSON keeps one finding per rule. A text that is not JSON is
+non-conformant (OBI-01), not unreadable. A document that declares another
+line, or a prerelease, is refused, not judged: see 'ob help documents'.
+When an OBI-06 or OBI-08 finding is a binding or dependency that names its
+operation by an alias, a hint follows it with the key: "hint:
+acme.tasks.listTasks is an alias of listTasks; bindings name operations by
+key".
 
 A last line for each document gives its result and the specification ob
 checked it against, such as:
@@ -299,12 +302,12 @@ no-verdict.
 Checking examples. --examples checks the examples of every operation of
 each document, or with --operation, of that one. An example claims that
 each value it gives satisfies the schema for its side; a value given as
-null is checked like any other. Each value is reported in the words
-above, labelled by operation, example and side. Where the operation
-states no schema for a side, the example makes no claim there: the value
-is listed as no-schema and does not affect the exit status. In JSON, a
-failing value's problem is located in the document by line, column and
-offset, with its pointer into the value.
+null is checked like any other. Each value is reported in the words above,
+labelled by operation, example and side. Where the operation states no
+schema for a side, the example makes no claim there: the value is listed
+as no-schema and does not affect the exit status. A failing value's
+problem is given at a JSON Pointer into the value; with -F json, its
+location also gives the document's line, column and offset.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind gives
@@ -450,7 +453,9 @@ changed. --patch still turns <before> into <after> exactly.
 ob diff reports differences only, not whether they matter to anyone who
 calls the operations. To check whether <after> still serves the callers
 of <before>, run ob compat <after> <before>, which treats <before> as the
-shared contract.
+shared contract; when a change reaches an operation of <after> that no
+binding or dependency names, add --check-as realized. When a change may
+matter to callers, a hint after the differences gives that command.
 
 --patch prints the differences as an RFC 6902 JSON Patch that turns
 <before> into <after>; ob patch applies it to this or another document.
@@ -528,7 +533,9 @@ comparison profile OB-2020-12. With --dependency, check instead whether
 A shared contract is a set of operations published for others to adopt,
 such as another OBI. Its operations' keys and aliases are published
 names: an operation of <obi> that carries one, as its key or as an
-alias, claims to correspond to the operation it names. Where several of
+alias, claims to correspond to the operation it names. The report's
+published name is the one that identified the operation: <obi>'s key
+when it is one of them, otherwise the alias it carries. Where several of
 <obi>'s operations carry names of one operation, each is checked and
 listed. Operations that carry no published name of the shared contract
 are not part of the check; --operation limits it to the shared
@@ -575,17 +582,23 @@ positions are compatible, whatever keywords they use). What the profile
 treats as an error rather than a verdict (a reference cycle, an external
 schema, which ob never fetches, or an allOf no value can satisfy) ob
 reports as error, apart from indeterminate, naming the cause; it counts
-as indeterminate does. Each incompatibility gives the profile's reason,
-prefixed by the keyword that decided it and, for a nested failure, the
-path to it, such as:
+as indeterminate does. The text says each difference in plain words,
+at the JSON Pointer where it was found, and names its cause where the
+documents give one, such as a property one side requires and the other
+forbids with additionalProperties: false.
 
-  required: candidate requires "extra" but target does not
+With -F json, each issue is missing, input-incompatible,
+output-incompatible, outside-profile, unresolved or comparison-error,
+and its detail gives the place first, as a JSON Pointer into the schema
+(none at its root), then the keyword that decided it and the profile's
+own words; an undecided comparison's detail starts with its side:
 
-The text output may say it in plain words; with -F json, the issue's
-detail carries it verbatim. A missing operation's JSON entry carries the
-two merge commands as remedies, each as command, the display string
-quoted for the shell, and argv, its arguments, ob first, with each
-placeholder, such as <operation>, an element of its own.
+  at /properties/due: type: candidate does not allow "array"
+
+A missing operation's JSON entry carries the two merge commands as
+remedies, each as command, the display string quoted for the shell, and
+argv, its arguments, ob first, with each placeholder, such as
+<operation>, an element of its own.
 
 --dependency checks a candidate for a dependency; <shared-contract> is
 then the document that declares the dependency, and <obi> the candidate,

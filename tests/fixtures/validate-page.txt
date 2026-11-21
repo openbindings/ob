@@ -21,13 +21,16 @@ Each finding is one line on standard output:
 
 <document> is the argument as given (<stdin> for standard input), so the
 findings of several documents stay apart; line and column count from 1,
-the column in characters, and <pointer> is a JSON Pointer to the place
-in the document. A text that is not JSON is non-conformant (OBI-01), not
-unreadable. A document that declares another line, or a prerelease, is
-refused, not judged: see 'ob help documents'. When an OBI-06 or OBI-08
-finding is a binding or dependency that names its operation by an alias,
-a hint follows it with the key: "hint: acme.tasks.listTasks is an alias
-of listTasks; bindings name operations by key".
+the column in characters, and <pointer> is a JSON Pointer to the place in
+the document. Findings that differ only in their rule share one line,
+which names the rules, such as OBI-01 to OBI-14; the count still counts
+each, and JSON keeps one finding per rule. A text that is not JSON is
+non-conformant (OBI-01), not unreadable. A document that declares another
+line, or a prerelease, is refused, not judged: see 'ob help documents'.
+When an OBI-06 or OBI-08 finding is a binding or dependency that names its
+operation by an alias, a hint follows it with the key: "hint:
+acme.tasks.listTasks is an alias of listTasks; bindings name operations by
+key".
 
 A last line for each document gives its result and the specification ob
 checked it against, such as:
@@ -70,12 +73,12 @@ no-verdict.
 Checking examples. --examples checks the examples of every operation of
 each document, or with --operation, of that one. An example claims that
 each value it gives satisfies the schema for its side; a value given as
-null is checked like any other. Each value is reported in the words
-above, labelled by operation, example and side. Where the operation
-states no schema for a side, the example makes no claim there: the value
-is listed as no-schema and does not affect the exit status. In JSON, a
-failing value's problem is located in the document by line, column and
-offset, with its pointer into the value.
+null is checked like any other. Each value is reported in the words above,
+labelled by operation, example and side. Where the operation states no
+schema for a side, the example makes no claim there: the value is listed
+as no-schema and does not affect the exit status. A failing value's
+problem is given at a JSON Pointer into the value; with -F json, its
+location also gives the document's line, column and offset.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind gives
