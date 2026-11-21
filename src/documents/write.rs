@@ -18,12 +18,76 @@ pub(crate) type Change = (String, Option<JsonValue>);
 pub(crate) fn write(doc: &Document, changes: &[Change]) -> Result<Document> {
     // A value that repeats a member name is written as given; the guard then
     // refuses the OBI-01 violation, naming where it is (R3).
+    let respelled: Vec<Option<JsonValue>> = changes
+        .iter()
+        .map(|(_, value)| value.as_ref().and_then(short_escapes))
+        .collect();
+    let owned: Vec<Change>;
+    let changes = if respelled.iter().any(Option::is_some) {
+        owned = changes
+            .iter()
+            .zip(respelled)
+            .map(|((path, value), new)| (path.clone(), new.or_else(|| value.clone())))
+            .collect();
+        &owned[..]
+    } else {
+        changes
+    };
     let style = Style::of(doc);
     let reflow = parts_in_layout(doc, changes, &style)?;
     let doc = remove(doc, changes)?;
     let doc = replace(&doc, changes, &style)?;
     let doc = insert(&doc, changes, &style)?;
     relayout(&doc, &reflow, &style)
+}
+
+/// `value` with each control character a string escapes as `\u0008`,
+/// `\u0009`, `\u000a`, `\u000c` or `\u000d` written `\b`, `\t`, `\n`, `\f`
+/// or `\r`, as RFC 8785 and ob's own strings write them, so a description a
+/// kind composed reads "List tasks\n\nReturns ..." in the document
+/// (e2e2-provider); `None` when it holds none. The value means the same, and
+/// every other token keeps its spelling.
+fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
+    let text = value.text();
+    if !text.contains("\\u00") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut quoted = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if quoted && c == '\\' {
+            let short = rest.get(1..6).and_then(|code| {
+                Some(match code.to_ascii_lowercase().as_str() {
+                    "u0008" => "\\b",
+                    "u0009" => "\\t",
+                    "u000a" => "\\n",
+                    "u000c" => "\\f",
+                    "u000d" => "\\r",
+                    _ => return None,
+                })
+            });
+            if let Some(short) = short {
+                out.push_str(short);
+                rest = &rest[6..];
+                changed = true;
+            } else {
+                // Any other escape, kept as written: the backslash and the
+                // character it escapes, so an escaped quote ends nothing.
+                let next = rest[1..].chars().next().map_or(0, char::len_utf8);
+                out.push_str(&rest[..1 + next]);
+                rest = &rest[1 + next..];
+            }
+            continue;
+        }
+        if c == '"' {
+            quoted = !quoted;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    changed.then(|| JsonValue::parse(out).ok()).flatten()
 }
 
 /// A document's own whitespace: the indentation of its first root member
@@ -370,5 +434,26 @@ impl<'a> Splices<'a> {
         bytes.extend_from_slice(&old[previous..]);
         Document::parse_owned_with_limits(bytes, self.doc.limits())
             .map_err(|e| Error::refused(format!("cannot admit the edited document: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_escapes_take_their_short_forms_and_nothing_else_changes() {
+        let respell = |text: &str| {
+            short_escapes(&JsonValue::parse(text).unwrap()).map(|v| v.text().to_owned())
+        };
+        assert_eq!(
+            respell(r#"{"d\u000a":"a\u000A\u000ab\u0009\u0008\u000c\u000D","n":1.50}"#).as_deref(),
+            Some(r#"{"d\n":"a\n\nb\t\b\f\r","n":1.50}"#)
+        );
+        // An escaped backslash before "u000a" is text, not an escape; other
+        // escapes keep their spelling.
+        assert_eq!(respell(r#"["\\u000a","\u0001\u0061\/\""]"#), None);
+        assert_eq!(respell(r#""\"\u000a""#).as_deref(), Some(r#""\"\n""#));
+        assert_eq!(respell("true"), None);
     }
 }

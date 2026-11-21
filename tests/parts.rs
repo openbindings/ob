@@ -1474,7 +1474,16 @@ fn unreadable_value_files_are_named() {
         status(&out, 2);
         assert_eq!(
             stderr(&out),
-            "error: cannot write dir/t.obi.json: permission denied\n"
+            "error: cannot write dir/t.obi.json: the directory dir is not writable, and ob replaces the file through a new one there\n"
+        );
+        // A new file in that directory is refused by the directory alone.
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o555)).unwrap();
+        let out = w.run(&["init", "dir/new.obi.json"]);
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o755)).unwrap();
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            "error: cannot write dir/new.obi.json: the directory dir is not writable\n"
         );
     }
 }
@@ -1574,7 +1583,7 @@ fn every_name_argument_and_schema_reference_suggests_a_close_name() {
         let err = stderr(&out);
         // The guard every edit command shares, in the draft's words (R3).
         assert!(
-            err.starts_with("error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  tasks.obi.json:"),
+            err.starts_with("error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  tasks.obi.json after the edit: OBI-12: "),
             "{err}"
         );
         match hint {
@@ -2004,4 +2013,66 @@ fn source_show_prints_long_data_under_its_column() {
     assert!(stdout(&out).contains(
         "Data       {\n             \"artifact\": {\n               \"openapi\": \"3.1.0\",\n               \"info\": { \"title\": \"Task Manager API\", \"version\": \"1.4.0\" },\n               \"paths\": { \"/tasks\": {} }\n             }\n           }\n"
     ), "{}", stdout(&out));
+}
+
+// Round three (e2e2-ci, e2e2-consumer): every name that identifies nothing
+// answers alike. A close name gets a suggestion; one close to nothing lists
+// what there is, as ob invoke lists operations, or, past twenty keys, names
+// the command that lists them.
+#[test]
+fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
+    let w = Work::new();
+    for (args, wanted) in [
+        (
+            vec!["binding", "show", "tasks.obi.json", "nope"],
+            "error: no binding named \"nope\" in tasks.obi.json\n  createTask.http\n  createTask.mcp\n  listTasks.http\n  completeTask.http\n",
+        ),
+        (
+            vec!["binding", "show", "tasks.obi.json", "listTasks.htp"],
+            "error: no binding named \"listTasks.htp\" in tasks.obi.json\nhint: did you mean listTasks.http?\n",
+        ),
+        (
+            vec!["dependency", "show", "tasks.obi.json", "zzz"],
+            "error: no dependency named \"zzz\" in tasks.obi.json\n  assigneeNotifier\n",
+        ),
+        (
+            vec!["operation", "show", "tasks.obi.json", "zzzz"],
+            "error: no operation named \"zzzz\" in tasks.obi.json\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+        ),
+        (
+            vec!["operation", "rename", "tasks.obi.json", "zzzz", "y"],
+            "error: no operation named \"zzzz\" in tasks.obi.json\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+        ),
+        (
+            vec![
+                "operation",
+                "show",
+                "tasks.obi.json",
+                "createTask",
+                "--example",
+                "zzzz",
+            ],
+            "error: createTask has no example named \"zzzz\"\n  basic\n",
+        ),
+        (
+            vec!["schema", "show", "tasks.obi.json", "Zzzzz"],
+            "error: no schema named \"Zzzzz\" in tasks.obi.json\n  Task\n  Problem\n",
+        ),
+    ] {
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(stderr(&out), wanted, "{args:?}");
+    }
+    let many: serde_json::Map<String, Value> =
+        (0..21).map(|i| (format!("op{i}"), json!({}))).collect();
+    w.write(
+        "many.obi.json",
+        &json!({"openbindings":"0.2.0","operations":many}).to_string(),
+    );
+    let out = w.run(&["operation", "show", "many.obi.json", "zzzzzz"]);
+    status(&out, 2);
+    assert_eq!(
+        stderr(&out),
+        "error: no operation named \"zzzzzz\" in many.obi.json\nhint: ob operation list many.obi.json lists them\n"
+    );
 }

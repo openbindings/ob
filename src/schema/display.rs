@@ -107,8 +107,9 @@ pub(super) fn list(loaded: &Loaded, doc: &Document, as_json: bool) -> Result<()>
             schemas.push(("schemas".to_owned(), vec![unreadable_text(loaded, map)]));
         }
     }
-    // An empty list is its header row alone, as every list prints it (STYLE S8).
-    table(&mut out, "NAME", &schemas)?;
+    // An empty list is its header row alone, as every list prints it; the
+    // header uses the report's word, key, as every part list does (STYLE S8).
+    table(&mut out, "KEY", &schemas)?;
     if !refs.uris.is_empty() {
         writeln!(out)?;
         let rows = refs

@@ -317,7 +317,10 @@ fn j10_patch_applies_the_five_diff_operations() {
 }
 
 /// A patch keeps a document in ob's layout, so `ob fmt --check` passes after
-/// it (ut-docs friction 2); a document in another layout keeps its bytes.
+/// it (ut-docs friction 2). In another layout, the document keeps the bytes
+/// the patch does not change, and what the patch writes is laid out as ob
+/// fmt lays it out, in the document's own indent unit (round three,
+/// e2e2-contracts: a 4-space document stays 4-space).
 #[test]
 fn patch_keeps_a_formatted_document_formatted() {
     let d = Dir::new();
@@ -335,9 +338,56 @@ fn patch_keeps_a_formatted_document_formatted() {
     let other = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {}\n}\n";
     d.put("other", other);
     d.run(&["patch", "other", "p"], "").code(0);
-    assert!(
-        d.get("other").starts_with(
-            "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\"createTask\":{"
+    assert_eq!(
+        d.get("other"),
+        r#"{
+    "openbindings": "0.2.0",
+    "operations": {
+        "createTask": {
+            "input": {
+                "type": "object",
+                "properties": { "title": { "type": "string" } },
+                "required": ["title"]
+            },
+            "output": { "type": "object" }
+        }
+    },
+    "x-owner": "team"
+}
+"#
+    );
+    // A replaced value and an inserted element follow the document too,
+    // whatever whitespace the patch file holds.
+    let revoke = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"revoke\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"token\"\n                ],\n                \"properties\": {\n                    \"token\": {\n                        \"type\": \"string\"\n                    }\n                }\n            }\n        }\n    }\n}\n";
+    d.put("revoke", revoke);
+    d.put(
+        "break.patch",
+        "[\n  {\n    \"op\": \"add\",\n    \"path\": \"/operations/revoke/input/properties/reason\",\n    \"value\": {\n      \"type\":   \"string\"\n    }\n  },\n  {\n    \"op\": \"add\",\n    \"path\": \"/operations/revoke/input/required/0\",\n    \"value\": \"reason\"\n  }\n]\n",
+    );
+    d.run(&["patch", "revoke", "break.patch"], "").code(0);
+    assert_eq!(
+        d.get("revoke"),
+        revoke
+            .replace(
+                "[\n                    \"token\"",
+                "[\n                    \"reason\",\n                    \"token\""
+            )
+            .replace(
+                "                    }\n                }",
+                "                    },\n                    \"reason\": { \"type\": \"string\" }\n                }"
+            )
+    );
+    d.put("revoke", revoke);
+    d.run(
+        &["patch", "revoke", "-"],
+        "[{\"op\": \"replace\", \"path\": \"/operations/revoke/input/required\",\n  \"value\": [\n\"token\",\n  \"reason\"]}]",
+    )
+    .code(0);
+    assert_eq!(
+        d.get("revoke"),
+        revoke.replace(
+            "[\n                    \"token\"\n                ]",
+            "[\"token\", \"reason\"]"
         )
     );
 }
@@ -351,23 +401,23 @@ fn j14_patch_checks_its_precondition_and_warns_only_on_a_new_example_failure() {
     d.run(&["patch", "tasks.obi.json", "-"], BUMP).expect(
         0,
         "",
-        "applied 1 change: replace /version (1 test held)\n",
+        "applied 1 change: 1 replace (1 test held)\n",
     );
     assert_eq!(d.get("tasks.obi.json"), TASKS.replacen("1.4.0", "1.5.0", 1));
     d.run(&["patch","tasks.obi.json","-"],BUMP).expect(1,"","error: test failed at /version: the document has \"1.5.0\", the patch expects \"1.4.0\"; nothing was written\n");
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","warning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\napplied 1 change: replace /operations/createTask/examples/basic/output\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","warning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\napplied 1 change: 1 replace\n");
     d.run(
         &["patch", "tasks.obi.json", "-"],
         r#"[{"op":"add","path":"/x-ok","value":true}]"#,
     )
-    .expect(0, "", "applied 1 change: add /x-ok\n");
+    .expect(0, "", "applied 1 change: 1 add\n");
 }
 
 #[test]
 fn j18_add_an_external_reference_without_fetching_it() {
     let d = Dir::new();
     d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/schemas/Task/properties/dueDate","value":{"$ref":"https://schemas.example.com/common/date.json"}}]"#)
-        .expect(0,"","applied 1 change: add /schemas/Task/properties/dueDate\n");
+        .expect(0,"","applied 1 change: 1 add\n");
     let r = d.run(
         &[
             "validate",
@@ -433,13 +483,13 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
 #[test]
 fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
     let d = Dir::new();
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json:122:3: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json after the patch: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
     assert_eq!(d.get("tasks.obi.json"), TASKS);
     d.run(
         &["patch", "tasks.obi.json", "-"],
         r#"[{"op":"add","path":"/x-owner","value":"tasks-team"}]"#,
     )
-    .expect(0, "", "applied 1 change: add /x-owner\n");
+    .expect(0, "", "applied 1 change: 1 add\n");
     let r = d.run(&["show", "tasks.obi.json", "-F", "json"], "");
     r.code(0);
     assert_eq!(
@@ -820,7 +870,7 @@ fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
         .collect();
     assert_eq!(warnings.len(), 2, "{}", r.err());
     assert!(warnings.iter().all(|l| l.contains(": OBI-02: ")));
-    assert!(r.err().ends_with("applied 1 change: replace /x\n"));
+    assert!(r.err().ends_with("applied 1 change: 1 replace\n"));
     assert_ne!(d.get("draft.json"), original);
 }
 
@@ -1268,7 +1318,7 @@ fn patch_writes_through_a_symlinked_document() {
         &["patch", "link.json", "-"],
         r#"[{"op":"add","path":"/name","value":"N"}]"#,
     )
-    .expect(0, "", "applied 1 change: add /name\n");
+    .expect(0, "", "applied 1 change: 1 add\n");
     let link = fs::symlink_metadata(d.0.path().join("link.json")).unwrap();
     assert!(link.file_type().is_symlink(), "the link was replaced");
     assert!(d.get("real/doc.json").contains(r#""name""#));
@@ -1415,7 +1465,7 @@ fn the_patch_argument_takes_a_file_at_file_stdin_or_inline_json() {
         d.run(&["patch", "tasks.obi.json", patch], stdin).expect(
             0,
             "",
-            "applied 1 change: replace /version (1 test held)\n",
+            "applied 1 change: 1 replace (1 test held)\n",
         );
         assert!(d.get("tasks.obi.json").contains("\"version\": \"1.5.0\""));
     }
@@ -1478,4 +1528,271 @@ fn an_add_that_replaces_a_different_value_warns() {
     );
     r.code(0);
     assert_eq!(r.err(), "no change\n");
+}
+
+// Round three (e2e2-newcomer's trust bug): a JSON file that declares no
+// OpenBindings version, such as a package.json, is not an OBI. No edit
+// writes into it and ob fmt does not reformat it: each refuses (exit 3) and
+// leaves its bytes as they were. A draft that declares a version is still
+// changed under the guard however many rules it breaks.
+#[test]
+fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
+    let d = Dir::new();
+    let package = "{\n    \"name\": \"x\",\n  \"version\":\"1.0.0\"}\n";
+    d.put("package.json", package);
+    let hint = "hint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n";
+    let refused = format!(
+        "error: package.json declares no OpenBindings version, so nothing was written\n{hint}"
+    );
+    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{}}}"#;
+    for args in [
+        vec!["operation", "add", "package.json", "foo"],
+        vec!["operation", "add", "package.json", "foo", "--dry-run"],
+        vec!["operation", "add", "package.json", "foo", "-F", "json"],
+        vec![
+            "operation",
+            "example",
+            "add",
+            "package.json",
+            "e",
+            "--operation",
+            "a",
+            "--input",
+            "1",
+        ],
+        vec!["operation", "rename", "package.json", "a", "b"],
+        vec!["operation", "remove", "package.json", "a"],
+        vec![
+            "binding",
+            "add",
+            "package.json",
+            "b",
+            "--operation",
+            "a",
+            "--source",
+            "s",
+        ],
+        vec!["dependency", "add", "package.json", "d", "--operation", "a"],
+        vec!["schema", "add", "package.json", "S", "{}"],
+        vec!["schema", "rename", "package.json", "S", "T"],
+        vec!["schema", "remove", "package.json", "S"],
+        vec!["schema", "bundle", "package.json"],
+        vec!["patch", "package.json", "[]"],
+        vec![
+            "patch",
+            "package.json",
+            r#"[{"op":"add","path":"/x","value":1}]"#,
+        ],
+        vec![
+            "source",
+            "add",
+            "package.json",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            api,
+        ],
+    ] {
+        d.run(&args, "").expect(3, "", &refused);
+        assert_eq!(d.get("package.json"), package, "{args:?}");
+    }
+    let unformatted = format!(
+        "error: package.json declares no OpenBindings version, so ob does not format it\n{hint}"
+    );
+    for flag in [
+        None,
+        Some("--check"),
+        Some("--dry-run"),
+        Some("--canonical"),
+    ] {
+        let args: Vec<_> = ["fmt", "package.json"].into_iter().chain(flag).collect();
+        d.run(&args, "").expect(3, "", &unformatted);
+        assert_eq!(d.get("package.json"), package);
+    }
+    // Standard input is named as findings name it; a member that is there
+    // but declares nothing gets the finding that says why.
+    d.run(&["operation", "add", "-", "foo"], package).expect(
+        3,
+        "",
+        &format!("error: <stdin> declares no OpenBindings version, so nothing was written\n{hint}"),
+    );
+    d.put("draft.json", r#"{"openbindings":"0.2","operations":{}}"#);
+    d.run(&["operation", "add", "draft.json", "foo"], "").expect(
+        3,
+        "",
+        &format!("error: draft.json declares no OpenBindings version, so nothing was written\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n{hint}"),
+    );
+    // JSON that is not an object is input ob cannot read, as every command
+    // reads it (R3).
+    d.put("array.json", "[1,2]\n");
+    let r = d.run(&["fmt", "array.json"], "");
+    r.code(2);
+    assert!(
+        r.err()
+            .starts_with("error: cannot read array.json as an OpenBindings document\n")
+    );
+    // In a batch, fmt goes on to the next document and the refusal sets the
+    // status (R8).
+    d.put("ok.obi.json", MIN);
+    let r = d.run(&["fmt", "package.json", "ok.obi.json"], "");
+    r.code(3);
+    assert_eq!(r.err(), format!("{unformatted}formatted ok.obi.json\n"));
+    // A draft that declares a version but breaks OBI-02 is still changed.
+    d.put("versioned.json", r#"{"openbindings":"0.2.0","name":"x"}"#);
+    let r = d.run(&["operation", "add", "versioned.json", "foo"], "");
+    r.code(0);
+    assert!(r.err().starts_with("added operation foo\n"), "{}", r.err());
+    d.run(&["fmt", "versioned.json"], "").code(0);
+}
+
+// Round three (e2e2-newcomer): a refused edit's result is never written, so
+// its findings cite no line of it. One located at a value the document holds
+// unchanged keeps that value's line and column in the file; one inside what
+// the edit wrote is placed in the result by its pointer alone.
+#[test]
+fn refused_edit_findings_cite_the_file_or_say_they_are_in_the_result() {
+    let d = Dir::new();
+    let doc = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {\n    \"a\": {}\n  },\n  \"sources\": {\"s\": {\"kind\": \"k@1\"}},\n  \"bindings\": {\n    \"a.s\": {\"operation\": \"a\", \"source\": \"s\"}\n  }\n}\n";
+    d.put("two.json", doc);
+    d.run(&["patch", "two.json", r#"[{"op":"remove","path":"/operations/a"}]"#], "").expect(
+        3,
+        "",
+        "error: the patch introduces a violation of OBI-06, a rule the document met, so nothing was written\n  two.json:8:26: OBI-06: \"a\" is not a key in operations (at /bindings/a.s/operation)\n",
+    );
+    // A one-line document an edit would lay out over several lines.
+    d.put("one.json", MIN);
+    d.run(&["schema", "add", "one.json", "X", r#"{"type":"strin"}"#], "").expect(
+        3,
+        "",
+        "error: the edit introduces a violation of OBI-10, a rule the document met, so nothing was written\n  one.json after the edit: OBI-10: the value of the type keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /schemas/X/type)\n",
+    );
+    d.run(&["operation", "add", "-", "b", "--input", r##"{"$ref":"#/schemas/Nope"}"##], MIN).expect(
+        3,
+        "",
+        "error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  <stdin> after the edit: OBI-12: \"#/schemas/Nope\" identifies no schema (at /operations/b/input/$ref)\n",
+    );
+    assert_eq!(d.get("two.json"), doc);
+    assert_eq!(d.get("one.json"), MIN);
+}
+
+// Round three: a value a patch moves or copies is the document's own text.
+// At the same depth, such as a binding moved to a new key, it stays as
+// written; at another depth it is laid out there as any insert is.
+#[test]
+fn a_moved_value_keeps_its_text_at_the_same_depth() {
+    let d = Dir::new();
+    let doc = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {}\n    },\n    \"sources\": {\n        \"s\": {\"kind\": \"k@1\"}\n    },\n    \"bindings\": {\n        \"a.s\": {\"operation\":\"a\",\"source\":\"s\"}\n    },\n    \"x-n\": {\n        \"deep\": {\"k\":[1,2]}\n    }\n}\n";
+    d.put("doc.json", doc);
+    d.run(
+        &["patch", "doc.json", "-"],
+        r#"[{"op":"move","from":"/bindings/a.s","path":"/bindings/a.http"},{"op":"copy","from":"/x-n/deep","path":"/x-k"}]"#,
+    )
+    .expect(0, "", "applied 2 changes: 1 copy, 1 move\n");
+    assert_eq!(
+        d.get("doc.json"),
+        doc.replace("\"a.s\": {\"operation\"", "\"a.http\": {\"operation\"")
+            .replace("    }\n}\n", "    },\n    \"x-k\": { \"k\": [1, 2] }\n}\n")
+    );
+}
+
+// Round three (e2e2-provider): a description ob writes uses \n, as RFC 8785
+// and ob fmt write a newline, never \u000a: one a kind composed from an
+// OpenAPI summary and description, and a value given on the command line.
+#[test]
+fn edits_write_newlines_in_strings_as_short_escapes() {
+    let d = Dir::new();
+    d.put("p.obi.json", MIN);
+    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","summary":"List tasks","description":"Returns every task.","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}}"#;
+    d.run(
+        &[
+            "source",
+            "add",
+            "p.obi.json",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            api,
+        ],
+        "",
+    )
+    .code(0);
+    d.run(&["source", "pull", "p.obi.json", "s"], "").code(0);
+    let doc = d.get("p.obi.json");
+    assert!(
+        doc.contains(r#""description": "List tasks\n\nReturns every task.""#),
+        "{doc}"
+    );
+    assert!(!doc.contains("\\u000a"), "{doc}");
+    d.run(
+        &[
+            "operation",
+            "add",
+            "p.obi.json",
+            "b",
+            "--input",
+            r#"{"description":"one\u000atwo\u0009\u0061"}"#,
+        ],
+        "",
+    )
+    .code(0);
+    assert!(
+        d.get("p.obi.json")
+            .contains(r#""input": { "description": "one\ntwo\t\u0061" }"#),
+        "{}",
+        d.get("p.obi.json")
+    );
+}
+
+// Round three (e2e2-ci): ob fmt --check lists one file a line, each name
+// escaped as validate escapes it, so a name holding a newline cannot read
+// as two files; a dry run's diff header escapes it too.
+#[cfg(unix)]
+#[test]
+fn fmt_check_and_dry_run_escape_a_file_name_holding_a_newline() {
+    let d = Dir::new();
+    d.put("a\nb.obi.json", PACKED);
+    let r = d.run(&["fmt", "--check", "a\nb.obi.json"], "");
+    r.code(1);
+    assert_eq!(r.out(), "a\\u000ab.obi.json\n");
+    let r = d.run(&["fmt", "--dry-run", "a\nb.obi.json"], "");
+    r.code(0);
+    assert!(
+        r.out()
+            .starts_with("--- a\\u000ab.obi.json\n+++ a\\u000ab.obi.json\n"),
+        "{}",
+        r.out()
+    );
+    let r = d.run(&["validate", "a\nb.obi.json"], "");
+    assert!(
+        r.out().starts_with("a\\u000ab.obi.json: conformant"),
+        "{}",
+        r.out()
+    );
+}
+
+// Round three (e2e2-ci): a limit the text exceeds is one fact the SDK
+// reports under every rule; ob cannot read the document (exit 2) and says
+// the fact once.
+#[test]
+fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
+    let d = Dir::new();
+    let values = vec!["0"; 1_000_001].join(",");
+    d.put(
+        "big.obi.json",
+        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x":[{values}]}}"#),
+    );
+    for args in [["fmt", "big.obi.json"], ["show", "big.obi.json"]] {
+        let r = d.run(&args, "");
+        r.code(2);
+        assert_eq!(
+            r.err(),
+            format!(
+                "error: cannot read big.obi.json as an OpenBindings document\n  big.obi.json:1:{}: OBI-01: the document exceeds the admission limit of 1000000 JSON nodes\nhint: ob validate big.obi.json lists the findings\n",
+                values.len() + 32
+            ),
+            "{args:?}"
+        );
+    }
 }

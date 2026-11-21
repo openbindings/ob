@@ -134,6 +134,9 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
     let argument = arg(m, "obi");
     let loaded = document::load(id, argument, editing)?;
     let parts = Parts::new(id, &loaded, argument, editing)?;
+    if editing {
+        crate::documents::require_version(&loaded, argument, "nothing was written")?;
+    }
     match id {
         OperationList | BindingList | DependencyList => list::run(&parts, id, m),
         OperationShow | BindingShow | DependencyShow => show::run(&parts, id, m),

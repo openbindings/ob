@@ -32,6 +32,7 @@ fn one(path: &str, several: bool, m: &ArgMatches) -> Result<Status> {
         .validation
         .document()
         .ok_or_else(|| unreadable_document(&loaded, path))?;
+    require_version(&loaded, path, "ob does not format it")?;
     if m.get_flag("canonical") {
         let rendered = canonical::render(doc.value(), &loaded)?;
         io::stdout().lock().write_all(rendered.as_bytes())?;
@@ -45,7 +46,9 @@ fn one(path: &str, several: bool, m: &ArgMatches) -> Result<Status> {
     if changed && dry {
         storage::diff(&loaded.name, before, &after)?;
     } else if changed && check {
-        writeln!(io::stdout().lock(), "{}", loaded.name)?;
+        // One file a line, its name escaped as validate escapes it, so a
+        // name holding a newline cannot read as two files (e2e2-ci).
+        writeln!(io::stdout().lock(), "{}", text::visible(&loaded.name))?;
     } else if !dry && !check && (changed || path == "-") {
         storage::write(path, after.as_bytes(), true)?;
     }

@@ -1124,8 +1124,9 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
         r.stderr
     );
     assert!(
-        r.stderr
-            .contains(", a rule the document met, so nothing was written\n  doc:")
+        r.stderr.contains(
+            ", a rule the document met, so nothing was written\n  doc after the edit: OBI-"
+        )
     );
     assert_eq!(s.doc(), d);
 }

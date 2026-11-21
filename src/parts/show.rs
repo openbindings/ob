@@ -1,6 +1,6 @@
 use super::*;
 use crate::json::quoted;
-use document::missing;
+use document::unknown;
 use std::fmt::Write as _;
 
 pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()> {
@@ -19,14 +19,21 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
                 .and_then(|e| e.get(name))
                 .map(|value| (name, value))
                 .ok_or_else(|| {
-                    missing(
+                    let keys: Vec<_> = members(v.get("examples")).map(|(k, _)| k).collect();
+                    unknown(
                         format!(
                             "{} has no example named {}",
                             text::visible(&key),
                             quoted(name)
                         ),
                         name,
-                        members(v.get("examples")).map(|(k, _)| k),
+                        keys.iter().copied(),
+                        &keys,
+                        &format!(
+                            "ob operation show {} {}",
+                            hint_document(parts.argument),
+                            text::shell(&key)
+                        ),
                     )
                 })
         })
