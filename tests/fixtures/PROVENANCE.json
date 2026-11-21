@@ -20,20 +20,20 @@
     "ob validate": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "1ffbf22636267927b08fc20a87e04aab32ef0f9ba7163109e3eb5d96f949b970",
+      "pageSha256": "c8c8460b977049f02b6461124ab2f98969bcd346ebd5d8505618c823f973861b",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/validate-page.txt",
       "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob operation add": {
       "source": "HELP.md",
-      "pageSha256": "2e8ebbd35e007e8fe9ba2b8c53db8651f4ae4c6e73a9dadc17749538d24f43b5",
+      "pageSha256": "f241cabddc4dea553944ad2dd51f779e95e8b98978573e43adad260dada82b29",
       "adopted": "2026-11-20",
       "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob operation example add": {
       "source": "HELP.md",
-      "pageSha256": "76161389f3062cf50c3a6db0763523ec68b34ebeca6a4cdceded3e462f9bb8d1",
+      "pageSha256": "4c4dc6a3534ac3a24045a75f38c3860f8af994a47dab4b126a0e5fb7b8e1b149",
       "adopted": "2026-11-20",
       "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
@@ -41,14 +41,14 @@
       "source": "2026-11-20 owner ruling for add commands",
       "adopted": "2026-11-20",
       "copy": "HELP.md",
-      "pageSha256": "da21945e43e3ece0711c63c06cde248e314e85c2fd0aeb3f6ae9dbc1daf2609a",
+      "pageSha256": "60f916b96fb08d5dfc8d01b44efd84a178d872b52489d822078c9be5370fb58c",
       "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob dependency add": {
       "source": "2026-11-20 owner ruling for add commands",
       "adopted": "2026-11-20",
       "copy": "HELP.md",
-      "pageSha256": "65a20df91a5f0054920171b8d64e0ba78a0380b515922639cb10baeb2afaea4f",
+      "pageSha256": "2dcfda8ab0896500761556f3191f8441f442f7a19a60c89509cac673f9467e97",
       "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
     },
     "ob diff": {

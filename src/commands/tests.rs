@@ -661,3 +661,47 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(page_text(&["validate"]).contains("such as OBI-01 to OBI-14"));
     assert!(page_text(&["diff"]).contains("add --check-as realized"));
 }
+
+/// The pages describe what the round-three safety, kinds and sources
+/// seats changed: edits and fmt refuse a file that declares no version,
+/// ob patch keeps the document's indent unit and tallies its summary,
+/// adds give one next-step hint, the built-in kind is marked a preview
+/// and binding add warns about input types, and source pull reports in
+/// one shape, fails --check on a conflict and moves context on rename.
+#[test]
+fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1;
+    assert!(documents.contains("refuse a file that\ndeclares no OpenBindings version"));
+    assert!(documents.contains("<doc> after the edit"));
+    assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
+    let patch = page_text(&["patch"]);
+    assert!(patch.contains("document's own indent unit"));
+    assert!(patch.contains("applied 3 changes: 2 add, 1 replace (1 test held)"));
+    for path in [
+        &["operation", "add"][..],
+        &["schema", "add"],
+        &["dependency", "add"],
+    ] {
+        let page = page_text(path);
+        assert!(page.contains("a hint gives"), "{path:?}");
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("declares no OpenBindings version"),
+            "{path:?}"
+        );
+    }
+    assert!(page_text(&["kind", "list"]).contains("listed as built in\n(preview)"));
+    assert!(page_text(&["kind", "describe"]).contains("(executes nothing on this machine)"));
+    assert!(page_text(&["binding", "add"]).contains("share no JSON type"));
+    let pull = page_text(&["source", "pull"]);
+    assert!(pull.contains("left out as a conflict"));
+    assert!(pull.contains("ob source pull - httpApi --check"));
+    assert!(!pull.contains("headed as --check heads its report"));
+    let rename = page_text(&["source", "rename"]);
+    assert!(rename.contains("contextMoved") && !rename.contains("contextRemoved"));
+    assert!(page_text(&["source", "add"]).contains("did-you-mean"));
+}

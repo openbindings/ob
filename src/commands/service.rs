@@ -333,9 +333,10 @@ whose key, kind or data changes starts with no stored context, and its
 kind asks again for what it needs. A document read from standard input
 has no key and so no stored context. A binding gets only the context
 stored for its own source's entry, whole; a kind reading a source for ob
-source add or ob source pull gets the same. ob source rename and ob
-source remove remove what was stored for the source, saying so, and ob
-source add --replace keeps it only when the kind and data are unchanged.
+source add or ob source pull gets the same. ob source rename moves what
+was stored for the source with it, ob source remove removes it, each
+saying so, and ob source add --replace keeps it only when the kind and
+data are unchanged.
 --context on ob invoke, ob source add and ob source pull gives one run
 its context in place of what is stored; the two never merge.
 

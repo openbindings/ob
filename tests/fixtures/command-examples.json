@@ -1041,11 +1041,24 @@
     "source_path": "ob source pull",
     "args": [
       "source",
+      "add",
+      "-",
+      "httpApi",
+      "--kind",
+      "example.openapi@1",
+      "--replace",
+      "--data",
+      "{\"fetch\":\"https://api.example.com/openapi.json\"}"
+    ]
+  },
+  {
+    "source_path": "ob source pull",
+    "args": [
+      "source",
       "pull",
-      "tasks.obi.json",
-      "--dry-run",
-      "-F",
-      "json"
+      "-",
+      "httpApi",
+      "--check"
     ]
   },
   {
