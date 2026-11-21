@@ -312,14 +312,16 @@ location also gives the document's line, column and offset.
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind gives
 for it (what ob kind describe shows), once the document conforms: the
-check ob source add and ob binding add make when they write an entry,
-for data edited since. The built-in kind also checks that each binding's
-target exists in a description its source embeds. Data that fails is a
-finding in the format above, with the kind in place of the rule and the
-problem at a JSON Pointer into the data; a kind that nothing this ob can
-ask describes gives that entry no verdict, and ob says so. A document
-that does not conform gets its findings and result as without --kinds,
-and its result line says its kind data was not checked.
+check ob source add and ob binding add make when they write an entry, for
+data edited since. The built-in kind also checks that each binding's
+target exists in a description its source embeds, and warns when the
+operation's input and what the target takes share no JSON type; a warning
+never changes the result, and in JSON it is in the binding's warnings.
+Data that fails is a finding in the format above, with the kind in place
+of the rule and the problem at a JSON Pointer into the data; a kind that
+nothing this ob can ask describes gives that entry no verdict, and ob says
+so. A document that does not conform gets its findings and result as
+without --kinds, and its result line says its kind data was not checked.
 
 Values and examples need a conformant document: a non-conformant one is
 refused (exit 3), and an undetermined one gets no verdict (exit 4). For

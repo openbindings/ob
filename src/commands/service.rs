@@ -661,7 +661,8 @@ a delegate, given by its registration ID. A kind supported by more than
 one provider is listed once for each; ob delegate resolve says which one
 ob would use. A document can use any kind; this only says what this
 installation can do with one. Built in, this ob supports
-example.openapi@1, a preview kind (ob kind --help).
+example.openapi@1, a preview kind (ob kind --help), listed as built in
+(preview).
 
 For a delegate, the list is what the delegate advertises: the kinds it
 lists, with each kind's supports. When a delegate cannot be asked,
@@ -669,8 +670,9 @@ ob lists the rest and prints a warning naming it. --supports limits the
 list to kinds supported for that operation.
 
 -F json prints kinds (kind, supports as the interfaces' operation keys,
-and provider: built-in or a delegate's registration ID) and unasked, the
-delegates that could not be asked (delegate, reason).
+provider: built-in or a delegate's registration ID, and preview: true
+for a preview kind) and unasked, the delegates that could not be asked
+(delegate, reason).
 
 Options:
       --supports <op>      Only kinds supported for this operation:
@@ -720,22 +722,28 @@ built-in support, or the delegate ob would pull the kind with, or, where
 nothing pulls it, invoke it with (ob delegate resolve shows which): a
 description of what the kind reads and how its bindings reach their
 targets, the operations the provider supports it for, and for each of them
-what it does, in one sentence, and whether it runs anything: its check
-(ob source add asks before a check that executes), its pull (ob source
-pull asks before a pull that executes) and a call under it (ob invoke asks
-before a call that executes); then its source-data schema, and its
-binding-data schema. The schemas are what ob source add and ob binding add
-prompt from and check against; an agent fills them as it fills any JSON
-Schema. The kind is compared whole, so example.openapi@1 says nothing
-about example.openapi@2. The built-in example.openapi@1 is a preview, and
-its description says so.
+what it does, in one sentence, ending (executes nothing on this machine)
+or (executes what its data names): its check (ob source add asks before a
+check that executes), its pull (ob source pull asks before a pull that
+executes) and a call under it (ob invoke asks before a call that
+executes); then its source-data schema, and its binding-data schema. The
+schemas are what ob source add and ob binding add prompt from and check
+against; an agent fills them as it fills any JSON Schema. The kind is
+compared whole, so example.openapi@1 says nothing about example.openapi@2.
+The built-in example.openapi@1 is a preview: its first line says (built
+in, preview), its description says what may change and gives, in
+paragraphs of their own, how an operation's input maps onto a request (a
+single path parameter is the input itself; several parameters and a body
+form one object) and how responses map onto its output (declared error
+statuses are outputs).
 
 -F json prints the provider's description exactly as returned (kind,
 description, supports, check, pull and invoke, each with description and
 executes and present exactly when supports names its operation,
 sourceData, bindingData) with provider added: built-in, or the delegate's
-registration ID. For a kind nothing supports, it prints the kind with
-supports empty, and exits 1.
+registration ID, and preview: true for a preview kind. For a kind nothing
+supports, it prints the kind with supports empty, and exits 1; the text
+error suggests a supported kind whose name is close.
 
 Arguments:
   <kind>    The exact kind, such as example.openapi@1
