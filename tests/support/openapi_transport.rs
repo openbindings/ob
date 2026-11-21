@@ -1351,14 +1351,102 @@ async fn response_failures_name_the_status_content_type_and_length() {
         let e = invoke(&api, list.clone(), &[]).await.unwrap_err();
         assert_eq!(said(&e), expected);
     }
+    // A body under a status declared without content is a response the
+    // operation does not declare: status trouble, as an undeclared status.
     api.0.reply(Reply::json(204, "unexpected"));
-    let complete = BindingRequest::new(doc, "completeTask.api");
+    let complete = BindingRequest::new(doc.clone(), "completeTask.api");
+    let e = invoke(&api, complete.clone(), &[r#""t_1""#])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair(
+            "example.openapi.status",
+            "The response from api.example.com:443 (HTTP 204) has a body, and the operation declares none for that status."
+        )
+    );
+    api.0.reply(Reply::json(204, r#"{"error":"already done"}"#));
     let e = invoke(&api, complete, &[r#""t_1""#]).await.unwrap_err();
     assert_eq!(
         said(&e),
         pair(
-            "example.openapi.http",
-            "The response from api.example.com:443 (HTTP 204) has a body, and the operation declares none for that status."
+            "example.openapi.status",
+            "The response from api.example.com:443 (HTTP 204) has a body, and the operation declares none for that status: already done."
+        )
+    );
+    // example.openapi.http is kept for an exchange that gave no complete
+    // response at all.
+    api.0.reply(Reply::failed("request dispatch failed"));
+    let list = BindingRequest::new(doc, "listTasks.api");
+    let e = invoke(&api, list, &[]).await.unwrap_err();
+    assert_eq!(said(&e).0, "example.openapi.http");
+}
+
+#[tokio::test]
+async fn a_401_or_403_the_operation_cannot_take_says_the_credentials_were_rejected() {
+    let api = api();
+    let mut s = spec();
+    s["components"]["securitySchemes"] = json!({"bearer":{"type":"http","scheme":"bearer"}});
+    s["paths"]["/me"] = json!({"get":{"operationId":"me","security":[{"bearer":[]}],
+        "responses":{
+            "200":{"description":"you","content":{"application/json":{}}},
+            "401":{"description":"not signed in"}}}});
+    let doc = pulled(&api, json!({"artifact":s})).await;
+    let me = BindingRequest::new(doc.clone(), "me.api")
+        .with_context(ctx(json!({"bearer":"tok-expired-1"})));
+    let at = "api.example.com:443";
+    for (reply, expected) in [
+        // Declared without content, answered with a body.
+        (
+            Reply::json(401, r#"{"message":"bearer token expired"}"#),
+            format!(
+                "{at} rejected the credentials (HTTP 401), with a body the operation does not declare: bearer token expired."
+            ),
+        ),
+        // Not declared at all.
+        (
+            Reply::json(
+                403,
+                r#"{"title":"Forbidden","detail":"needs the admin scope"}"#,
+            ),
+            format!(
+                "{at} rejected the credentials (HTTP 403), a status the operation does not declare: Forbidden: needs the admin scope."
+            ),
+        ),
+        // The quote is left out when it repeats the credential.
+        (
+            Reply::json(403, r#"{"message":"tok-expired-1 is revoked"}"#),
+            format!(
+                "{at} rejected the credentials (HTTP 403), a status the operation does not declare."
+            ),
+        ),
+    ] {
+        api.0.reply(reply);
+        let e = invoke(&api, me.clone(), &[]).await.unwrap_err();
+        assert_eq!(said(&e), pair("example.openapi.status", &expected));
+    }
+    // A call that carried no credentials was not rejected for them.
+    api.0
+        .reply(Reply::json(401, r#"{"error":"sign in first"}"#));
+    let list = BindingRequest::new(doc, "listTasks.api");
+    let e = invoke(&api, list, &[]).await.unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair(
+            "example.openapi.status",
+            &format!(
+                "{at} asked for credentials the call did not carry (HTTP 401), a status the operation does not declare: sign in first."
+            )
+        )
+    );
+    // Another undeclared status keeps its sentence.
+    api.0.reply(Reply::json(404, "{}"));
+    let e = invoke(&api, me, &[]).await.unwrap_err();
+    assert_eq!(
+        said(&e),
+        pair(
+            "example.openapi.status",
+            &format!("{at} answered HTTP 404, which the operation does not declare.")
         )
     );
 }

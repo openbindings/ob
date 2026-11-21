@@ -94,6 +94,12 @@ fn coded(code: &str, message: &str) -> openbindings_invocation::InvocationError 
 /// exactly when the operation request was not sent.
 const REFUSED: &str = "ERR_REFUSED";
 
+/// How every message about a connection that could not be made begins,
+/// then `host:port`: nothing was sent. It is stable, so a caller can tell
+/// an unreachable host from other refusals (section 4 of the kind
+/// document).
+const UNREACHABLE: &str = "Could not connect to";
+
 /// Where a request goes, as `host:port`, for messages: never the scheme's
 /// user information, path, query or fragment.
 fn authority(url: &str) -> String {

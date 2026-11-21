@@ -124,7 +124,7 @@ impl<T: Transport> OpenApi<T> {
                     "The HTTP transport cannot send the request for the OpenAPI document to {at} exactly as written."
                 ),
                 Gap::NoConnection => {
-                    format!("Could not connect to {at} to read the OpenAPI document.")
+                    format!("{UNREACHABLE} {at} to read the OpenAPI document.")
                 }
                 Gap::Timeout => {
                     format!("{at} did not send the OpenAPI document in time: {DEADLINES_IN_WORDS}.")
