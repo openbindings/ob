@@ -130,8 +130,9 @@ wiring: a dependency names no realization (spec §5.4). --dependency does
 not combine with --operation or --check-as.
 
 Both documents must conform: see 'ob help documents'. Each argument is a
-path, -, or a URL; at most one may be -. -q prints nothing and answers
-through the exit status alone.
+path, -, or a URL; at most one may be -. -q prints no report, warning or
+hint and answers through the exit status; an error that stops the check
+still prints its error: line.
 
 Arguments:
   <obi>                The document to check: a path, -, or a URL; with

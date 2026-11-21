@@ -303,24 +303,26 @@ no-verdict.
 
 Checking examples. --examples checks the examples of every operation of
 each document, or with --operation, of that one. An example claims that
-each value it gives satisfies the schema for its side (spec §5.1). A
-value given as null is a value, and is checked like any other. Each
-value is reported in the words above, labelled by operation, example
-and side. Where the operation states no schema for a side, the example
-makes no claim there: that value is listed as no-schema and does not
-affect the exit status.
+each value it gives satisfies the schema for its side (spec §5.1). A value
+given as null is a value, and is checked like any other. Each value is
+reported in the words above, labelled by operation, example and side.
+Where the operation states no schema for a side, the example makes no
+claim there: that value is listed as no-schema and does not affect the
+exit status. A failing value's problem is located in the document, by line
+and column (and in JSON by offset), with its pointer into the value.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind's
-descriptor gives for it (what ob kind describe shows), once the
-document conforms. No rule of the specification reads that data; this
-is the check ob source add and ob binding add make when they write an
-entry, for data edited since. Data that fails is a finding in the
-format above, with the kind in place of the rule and the problem at a
-JSON Pointer into the data; a kind that nothing this ob can ask
-describes gives that entry no verdict, and ob says so. A document that
-does not conform gets its findings and its result as without --kinds,
-and its result line says its kind data was not checked.
+descriptor gives for it (what ob kind describe shows), once the document
+conforms. No rule of the specification reads that data; this is the check
+ob source add and ob binding add make when they write an entry, for data
+edited since. The built-in kind also checks that each binding's target
+exists in a description its source embeds. Data that fails is a finding in
+the format above, with the kind in place of the rule and the problem at a
+JSON Pointer into the data; a kind that nothing this ob can ask describes
+gives that entry no verdict, and ob says so. A document that does not
+conform gets its findings and its result as without --kinds, and its
+result line says its kind data was not checked.
 
 Values and examples need a conformant document: a non-conformant one is
 refused (exit 3), and an undetermined one gets no verdict (exit 4). See
@@ -339,7 +341,8 @@ operation. The exit status is the most serious across the documents: 2,
 then 3, then 1, then 4, then 0, since a document that could not be read
 or was refused leaves the run incomplete.
 
--q prints nothing and answers through the exit status alone. -F json
+-q prints no report, warning or hint and answers through the exit
+status; an error that stops a check still prints its error: line. -F json
 prints the report as JSON (see 'ob help output'): one report whose
 documents array holds one entry per document, in the order given, even
 for one, so a script reads the same shape however many documents a glob
@@ -350,8 +353,8 @@ resource-unavailable, limit-exceeded, cancelled or evaluator-failure, a
 set the SDK may grow, so a script treats one it does not know as no
 verdict for a cause it cannot name), and code, the SDK's detail code,
 such as pattern-search-work-limit, evaluation-work-limit or
-semantic-analysis-memory-limit. With --kinds, each document's entry adds
-kinds, one result per source and binding.
+semantic-analysis-memory-limit. With --kinds, the entry of each document
+that conforms adds kinds, one result per source and binding.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with
@@ -658,8 +661,9 @@ wiring: a dependency names no realization (spec §5.4). --dependency does
 not combine with --operation or --check-as.
 
 Both documents must conform: see 'ob help documents'. Each argument is a
-path, -, or a URL; at most one may be -. -q prints nothing and answers
-through the exit status alone.
+path, -, or a URL; at most one may be -. -q prints no report, warning or
+hint and answers through the exit status; an error that stops the check
+still prints its error: line.
 
 Arguments:
   <obi>                The document to check: a path, -, or a URL; with
@@ -795,7 +799,9 @@ aliases and gains every identifier <from> gives it, its key and its
 aliases, except the kept key, so each name that identified it in either
 document still identifies it (spec §5.1). There is no option to replace
 the aliases instead: like git's -X theirs, --theirs settles only what
-conflicts, and dropping a name stays an edit of your own.
+conflicts, and dropping a name stays an edit of your own. The summary
+lists the fields of each replaced operation, binding or source that the
+entry taken from <from> does not have.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
@@ -931,10 +937,11 @@ const PAGE_PATCH: &str = r####"Apply a JSON Patch
 
 Usage: ob patch [options] <obi> <patch>
 
-Apply an RFC 6902 JSON Patch to a document. The patch is read from the
-file <patch>, or from standard input when <patch> is -. Its paths are
-JSON Pointers into the document (RFC 6901), such as
-/bindings/createTask.http/preference; a / inside a key is written ~1.
+Apply an RFC 6902 JSON Patch to a document. <patch> takes it as every
+value argument takes JSON: a file (a path, or @FILE), - for standard
+input, or the patch itself inline. Its paths are JSON Pointers into the
+document (RFC 6901), such as /bindings/createTask.http/preference; a /
+inside a key is written ~1.
 
 The patch applies whole or not at all. If any of its operations fails,
 nothing is written. A test operation that does not hold is a definite no
@@ -959,14 +966,15 @@ editor, then run ob validate to check the result.
 
 Like every edit, ob patch changes <obi> in place, keeping every byte the
 patch does not touch, or filters - to standard output (with <patch> then
-a file); --dry-run prints the change instead of writing it. With
+a file or inline); --dry-run prints the change instead of writing it. With
 -F json, the report holds the patch that would apply or was applied, and
 adds no summary members. A patch whose result is already true is "no
 change".
 
 Arguments:
   <obi>      The document to change: a path, or - for standard input
-  <patch>    The RFC 6902 patch: a file, or - for standard input
+  <patch>    The RFC 6902 patch: a path, @FILE, - for standard input, or
+             inline JSON
 
 Options:
       --dry-run            Write nothing; print the change
@@ -1064,10 +1072,10 @@ and exits 1 if any would. --dry-run writes nothing and prints each change
 as a unified diff. Together, --check --dry-run prints the diffs and exits
 1 if any file would change, as black --check --diff does. (fmt takes no
 -F: formatting changes no value, so a JSON Patch of it would always be
-empty.) Without --check, the summary on standard error says formatted
-<document> for each document it rewrote, and no change for one already in
-ob's layout, as every edit says. Give - as <obi> to format standard input
-to standard output; at most one <obi> may be -.
+empty.) Without --check, a summary on standard error says what happened to
+each document, as every edit does: formatted <document>, or no change,
+with the document's name before it when several are given. Give - as <obi>
+to format standard input to standard output; at most one <obi> may be -.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not

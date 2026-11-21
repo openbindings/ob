@@ -20,7 +20,7 @@
     "ob validate": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "864782b7871638e8ceaa95d3ff966cbdde65fd3c1ffadb2f6e73643c0f50b359",
+      "pageSha256": "5ed676eb16d7e4e10343e3b877d81fd630fc509a898e06499dca85870e9437f2",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/validate-page.txt",
       "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
@@ -62,7 +62,7 @@
     "ob compat": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "3e70abdde133018b5704ae988993d115b0c1e03376098a7f83a81a07007e11e0",
+      "pageSha256": "97f8f5a0c2e6630b6730920f3b4cbc3cb7064fcff7732bfcabadd07ab3d6277f",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/compat-page.txt",
       "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."
@@ -70,7 +70,7 @@
     "ob merge": {
       "source": "help/documents.md",
       "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "b38ff1f95312dfb798c05cb7214e36b501adbaf018e8e7a15e420bf02f9facb2",
+      "pageSha256": "841d8daa0ddc73b6578d103205ace12132b5c7a13000eb417e1ff9ce0f724b9f",
       "adopted": "2026-11-20",
       "copy": "tests/fixtures/compare/merge-page.txt",
       "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page."

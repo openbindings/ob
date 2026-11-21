@@ -273,10 +273,12 @@ Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
 a rule the document met, and warns about an example it makes fail (see
 'ob help documents'). --dry-run runs the check and prints the change
-instead of writing it, and removes no stored context. With -F json, the
+instead of writing it, and removes no stored context: it warns about
+the context the edit would remove. With -F json, the
 report adds the array added (the source's key), or replaced when a
-source was replaced; contextRemoved is true when stored context went
-with the replaced entry.
+source was replaced, and locations (where the entry is);
+contextRemoved is true when stored context went with the replaced
+entry, or, with --dry-run, would go.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
@@ -398,10 +400,12 @@ What pull writes, and what it leaves to you:
     so (reused); different, it leaves the item out as a conflict and says
     why, and you bind it by hand with ob binding add, adapting in binding
     data as the kind defines, or add it under another key. --add applies
-    only the additions it names, each by the key of its added binding as
-    the report shows it, with the operation and schemas that addition
-    needs; the rest are listed as what a pull would add. --add takes one
-    <key>.
+    only the additions it names, each by its added binding, as the
+    report labels it (bindings/<key>) or by its key, with the operation
+    and schemas that addition needs; the rest are listed as what a pull
+    would add. An addition brings what it needs and only that: a schema
+    the source offers only for a proposal comes with that proposal.
+    --add takes one <key>.
   - Changes are proposals: a binding the source still offers but would now
     write differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
@@ -427,6 +431,11 @@ What pull writes, and what it leaves to you:
     adds it, or realizes an operation it changes through a binding; the
     report names both sources. Pull one source with --apply=<entry> to
     choose.
+  - A conflict names the entry the document holds that it conflicts
+    with, and the remedy that fits: when a proposal of the same pull
+    writes that entry, applying it (--apply=<entry>), after which the
+    run pulls the source again and adds what the conflict held back;
+    otherwise ob binding add, or another key.
   - Removals are yours: a binding that nothing the puller read and would
     write corresponds to any more (unmatched) is listed and left; --prune
     removes unmatched bindings. ob never removes an operation; the hint
@@ -453,17 +462,20 @@ in full (exhaustive) and, if not, why. Pulling again changes nothing.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched. An item the source offers that the document does not
-bind is listed as what a pull would add and does not fail the check, so
-a document that binds part of a source passes. An unassessed entry gives
-no verdict (exit 4), and so, in a pull that is not complete, does an
+bind is listed as what a pull would add and does not fail the check, so a
+document that binds part of a source passes. An unassessed entry gives no
+verdict (exit 4), and so, in a pull that is not complete, does an
 unmatched entry; a stale entry still fails, and a definite failure
 anywhere in the run outranks no verdict. For a source embedded in the
 document, --check detects a document whose bindings no longer match what
 it holds; a job that wants to catch the API itself drifting re-adds the
-source from its description first. --dry-run shows what a pull would
-apply without writing it. --no-reuse leaves out every item that would
-bind to an existing operation; the report lists them as withheld, apart
-from the puller's own conflicts.
+source from its description first. A --check that finds nothing stale or
+unmatched says what it compared, in the kind's words: for an embedded
+description, that the document is the source and nothing is fetched.
+--dry-run shows what a pull would apply without writing it, headed as
+--check heads its report. --no-reuse leaves out every item that would bind
+to an existing operation; the report lists them as withheld, apart from
+the puller's own conflicts.
 
 A kind may need context to read a source, such as a token: ob uses what
 ob context set stored for the source's exact entry, its key, kind and
@@ -494,6 +506,7 @@ Source Puller's report exactly as returned (added, existing, each
 existing entry with its status, current, stale, unmatched or unassessed,
 omitted, exhaustive, limitation), with ob's own members beside it:
 appliedProposals, pruned, withheld, affected, contested,
+reportAfterApply (the report of the pull made again after --apply),
 droppedAnnotations (the annotations an applied schema proposal had no
 place for), and skipped with its reason for a source that was not
 pulled. With --check, nothing was applied and there is no patch.
@@ -591,7 +604,8 @@ document that name a source. Context stored for the source (ob context
 set) does not move: it was stored for the exact entry under the old key,
 so ob removes it, and the summary says so, as ob source remove does. The
 renamed source starts with no stored context, and its kind asks again
-when it next needs some. A dry run removes nothing.
+when it next needs some. A dry run removes nothing, and warns about the
+context the rename would remove.
 
 It refuses a <new-key> that another source already has, or one that does
 not match the name grammar (OBI-04).
@@ -663,7 +677,8 @@ Remove the source <key>. It refuses while bindings name the source, and
 lists them; --cascade removes those bindings too. Operations stay: one
 whose last binding is removed is no longer realized in this document.
 Context stored for the source (ob context set) is removed with it, and
-the summary says so; a dry run removes nothing.
+the summary says so; a dry run removes nothing, and warns about the
+context the removal would remove.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks

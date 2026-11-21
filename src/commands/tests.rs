@@ -540,3 +540,13 @@ fn start_here_commands_parse() {
     }
     assert!(count >= 8, "{count}");
 }
+
+/// invoke parses without an operation, so its handler can list the
+/// document's operations instead of the parser refusing (e2e-consumer).
+#[test]
+fn invoke_parses_without_an_operation() {
+    let (id, matches, command) = parsed(&["ob", "invoke", "tasks.obi.json"]);
+    assert_eq!(id, CommandId::Invoke);
+    assert!(matches.get_one::<String>("operation").is_none());
+    syntax::validate(id, &matches, &command).unwrap();
+}

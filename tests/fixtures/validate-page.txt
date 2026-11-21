@@ -74,24 +74,26 @@ no-verdict.
 
 Checking examples. --examples checks the examples of every operation of
 each document, or with --operation, of that one. An example claims that
-each value it gives satisfies the schema for its side (spec §5.1). A
-value given as null is a value, and is checked like any other. Each
-value is reported in the words above, labelled by operation, example
-and side. Where the operation states no schema for a side, the example
-makes no claim there: that value is listed as no-schema and does not
-affect the exit status.
+each value it gives satisfies the schema for its side (spec §5.1). A value
+given as null is a value, and is checked like any other. Each value is
+reported in the words above, labelled by operation, example and side.
+Where the operation states no schema for a side, the example makes no
+claim there: that value is listed as no-schema and does not affect the
+exit status. A failing value's problem is located in the document, by line
+and column (and in JSON by offset), with its pointer into the value.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind's
-descriptor gives for it (what ob kind describe shows), once the
-document conforms. No rule of the specification reads that data; this
-is the check ob source add and ob binding add make when they write an
-entry, for data edited since. Data that fails is a finding in the
-format above, with the kind in place of the rule and the problem at a
-JSON Pointer into the data; a kind that nothing this ob can ask
-describes gives that entry no verdict, and ob says so. A document that
-does not conform gets its findings and its result as without --kinds,
-and its result line says its kind data was not checked.
+descriptor gives for it (what ob kind describe shows), once the document
+conforms. No rule of the specification reads that data; this is the check
+ob source add and ob binding add make when they write an entry, for data
+edited since. The built-in kind also checks that each binding's target
+exists in a description its source embeds. Data that fails is a finding in
+the format above, with the kind in place of the rule and the problem at a
+JSON Pointer into the data; a kind that nothing this ob can ask describes
+gives that entry no verdict, and ob says so. A document that does not
+conform gets its findings and its result as without --kinds, and its
+result line says its kind data was not checked.
 
 Values and examples need a conformant document: a non-conformant one is
 refused (exit 3), and an undetermined one gets no verdict (exit 4). See
@@ -110,7 +112,8 @@ operation. The exit status is the most serious across the documents: 2,
 then 3, then 1, then 4, then 0, since a document that could not be read
 or was refused leaves the run incomplete.
 
--q prints nothing and answers through the exit status alone. -F json
+-q prints no report, warning or hint and answers through the exit
+status; an error that stops a check still prints its error: line. -F json
 prints the report as JSON (see 'ob help output'): one report whose
 documents array holds one entry per document, in the order given, even
 for one, so a script reads the same shape however many documents a glob
@@ -121,8 +124,8 @@ resource-unavailable, limit-exceeded, cancelled or evaluator-failure, a
 set the SDK may grow, so a script treats one it does not know as no
 verdict for a cause it cannot name), and code, the SDK's detail code,
 such as pattern-search-work-limit, evaluation-work-limit or
-semantic-analysis-memory-limit. With --kinds, each document's entry adds
-kinds, one result per source and binding.
+semantic-analysis-memory-limit. With --kinds, the entry of each document
+that conforms adds kinds, one result per source and binding.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with

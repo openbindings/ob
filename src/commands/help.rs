@@ -10,17 +10,15 @@ Start here:
   ob init tasks.obi.json --name "Task Manager"
                                             start a document (ob fetch gets
                                             a published one)
-  ob source add tasks.obi.json httpApi      add a source, such as an OpenAPI
-                                            description (the built-in kind
-                                            is a preview)
+  ob source add tasks.obi.json httpApi      add a source (the built-in OpenAPI
+                                            kind is a preview)
   ob source pull tasks.obi.json             pull its operations in
   ob operation add tasks.obi.json archiveTask
                                             add an operation by hand
   ob schema add tasks.obi.json TaskId '{"type":"string"}'
                                             name a reusable schema
   ob dependency add tasks.obi.json notifier --operation notifications.send
-                                            declare an operation the
-                                            software calls
+                                            declare an operation it calls
   ob show tasks.obi.json                    see what a document describes
   ob validate tasks.obi.json                check that it conforms
   ob invoke tasks.obi.json createTask --input '{"title":"Plan the release"}'

@@ -36,17 +36,17 @@ const PAGE_FETCH: &str = r####"Download a service's OBI
 
 Usage: ob fetch [options] <url>
 
-Download the OBI a service publishes and print it to standard output,
-byte for byte as served, or save it with -o. A bare origin such as
-https://api.example.com is looked up at /.well-known/openbindings (HTTP
-Discovery 0.1); any other URL is fetched as given. ob follows redirects,
-and gives up on a retrieval that has not finished within 30 seconds
-(exit 2).
+Download the OBI a service publishes and print it to standard output, byte
+for byte as served, or save it with -o (-o - is standard output). A bare
+origin such as https://api.example.com is looked up at
+/.well-known/openbindings (HTTP Discovery 0.1); any other URL is fetched
+as given. ob follows redirects, and gives up on a retrieval that has not
+finished within 30 seconds (exit 2).
 
 ob sends no credentials of its own: a URL that answers 401 or 403 is one
-ob cannot read (exit 2). Fetch such a document with a tool that can sign
-in and give ob the result on standard input, as every command that takes
-a document accepts it (curl -H 'Authorization: Bearer ...' URL | ob show -).
+ob cannot read (exit 2). Fetch such a document with a tool that holds the
+credential, and give ob the result as a file or on standard input, as
+every command that takes a document accepts it.
 
 ob saves any response that declares an OpenBindings version (§8.1),
 whatever the line: one that declares another line unchanged, with a
@@ -89,12 +89,13 @@ Exit status:
        (it is not JSON, or names no version)
   3    refused, nothing saved: -o names an existing file and --force is
        not given
+  130  cancelled (Ctrl-C); nothing was saved
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_invoke() -> Command {
     leaf("invoke", "Call an operation", PAGE_INVOKE, "ob invoke [options] <obi> <operation>")
         .arg(positional("obi", "The document: a path, - for standard input, or a URL (ob help documents)", true, false))
-        .arg(positional("operation", "The operation's key or one of its aliases", true, false))
+        .arg(positional("operation", "The operation's key or one of its aliases; without it, ob lists the operations", false, false))
         .arg(repeated("input", "A value to write: JSON, @FILE, or - to stream from standard input (repeatable, in order)").value_name("value").allow_hyphen_values(true))
         .arg(repeated("binding", "Use this binding; repeat for an ordered list").value_name("key"))
         .arg(text("context", "Context for this call, a JSON object, in place of the stored context").value_name("@FILE|-"))
@@ -110,7 +111,8 @@ Usage: ob invoke [options] <obi> <operation>
 Call an operation, named by its key or one of its aliases, through one of
 its bindings: ob writes each --input value to the call and prints each
 output value, as one line of JSON, as it arrives. --preflight calls
-nothing and prints what the binding knows it will ask for.
+nothing and prints what the binding knows it will ask for. Given no
+operation, or a name close to none of its operations, ob lists them.
 
 The document must conform (ob help documents). What the binding needs
 beyond the input comes from ob's context store, or from --context for this
@@ -125,6 +127,10 @@ Input: each --input writes, in order; then ob closes the input.
   --input -       each JSON value read from standard input, as it
                   arrives, until it ends (Ctrl-D at a terminal)
   no --input      nothing; ob closes the input at once
+
+A file given as @FILE is read for JSON before the call opens, so a
+value in it that is not JSON is bad input (exit 2) and nothing is sent;
+input from - is read as the call runs.
 
 Output: each output value, as one line of JSON, as it arrives. --frames
 prints every frame the invocation returns instead, one per line, exactly
@@ -202,7 +208,9 @@ JSON Schema of the object to supply next time, as the context document
 published with the interfaces defines. At a terminal ob acquires it: it
 asks for each value the schema describes, or, for a property the schema
 annotates with oauth2, offers to sign in through your browser, and
-offers to store the answer for the source; then it makes the attempt
+offers to store the answer for the source, beside what is already stored
+for it: the members it acquired are added, and only those it asks for
+again are replaced, as the summary says; then it makes the attempt
 again. Otherwise ob stops (exit 3),
 prints the message, and gives the way to supply it: ob context set for
 the source, with the schema shown by this invoke with --preflight, or
@@ -252,7 +260,8 @@ and the hint are standard error, and the exit status is 3.
 Arguments:
   <obi>          The document: a path, - for standard input, or a URL
                  (ob help documents)
-  <operation>    The operation's key or one of its aliases
+  <operation>    The operation's key or one of its aliases; without it, ob
+                 lists the document's operations
 
 Options:
       --input <value>         A value to write: JSON, @FILE, or - to
@@ -294,8 +303,9 @@ Exit status:
        passed (any of these may have taken effect); or no OBI is
        published at the origin given
   2    bad arguments (such as --frames with --preflight, or inline JSON
-       as --context), an operation name or binding key that identifies
-       nothing, a file that does not exist, or input ob cannot read
+       as --context), no <operation> (ob lists the operations), an
+       operation name or binding key that identifies nothing, a file that
+       does not exist, or input ob cannot read; nothing was sent
   3    refused, with no effect: ob refused before sending (the document
        does not conform, an external schema, an inline input value that
        failed, a call that executes not confirmed, missing context ob
@@ -467,6 +477,12 @@ List each document and source that has stored context, and the members
 of each object, with every value masked. -F json prints contexts, each
 with document, source and context, the object with each value shown as
 {"masked":true}. ob context show shows one.
+
+A record that no call would use is marked (stale): its document is
+gone or no longer has the source, or the source now has another kind or
+data. A hint gives the ob context remove command that removes it, and
+-F json gives each record stale, true or false (absent for a URL, which
+listing does not fetch, or a document ob cannot read).
 
 Options:
   -F, --format <format>    Output format: text or json [default: text]
@@ -724,13 +740,15 @@ that executes); then its source-data schema, and its binding-data
 schema. The schemas are what ob source add and ob binding add prompt
 from and check against; an agent fills them as it fills any JSON Schema.
 The kind is compared whole, so example.openapi@1 says nothing about
-example.openapi@2.
+example.openapi@2. The built-in example.openapi@1 is a preview, and its
+description says so.
 
 -F json prints the Kind Descriptor's describeKind result exactly as
 returned (kind, description, supports, check, pull and invoke, each with
 description and executes and present exactly when supports names its
 operation, sourceData, bindingData) with provider added: built-in, or
-the delegate's registration ID.
+the delegate's registration ID. For a kind nothing supports, it prints
+the kind with supports empty, and exits 1.
 
 Arguments:
   <kind>    The exact kind, such as example.openapi@1
@@ -1366,8 +1384,9 @@ or uses, each with its version (Operation Invoker, Binding Invoker,
 Source Puller, Kind Descriptor, the context document, Delegate Manager
 and Software Descriptor), the comparison profiles it claims, each with
 its version (OB-2020-12 0.1, which ob compat stamps on its reports), and
-the kinds it supports built in, with the operations for each: in this
-build, example.openapi@1, a preview kind (ob kind --help).
+the kinds it supports built in, with the operations for each. A kind
+built in as a preview, in this build example.openapi@1, is listed as
+built in (preview), and carries preview: true in JSON (ob kind --help).
 
 The build fixes all of this, as the Software Descriptor requires: for a
 given build, describe's output is stable, so it leaves out support

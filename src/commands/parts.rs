@@ -668,13 +668,16 @@ operation's bindings, which ob invoke shows and never chooses by.
 Add needs the kind's descriptor, built in or through a delegate (the
 one ob kind describe shows), for the schema it prompts from and checks
 the data against. Without one, --data is recorded unchecked, with a
-warning; or write the binding in your editor and run ob validate.
+warning; or write the binding in your editor and run ob validate. The
+built-in kind also refuses a target that the description its source
+embeds does not have.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
 a rule the document met, and warns about an example it makes fail (see
 'ob help documents'). --dry-run prints the change instead of writing it.
-With -F json, the report adds the array added (the binding's key).
+With -F json, the report adds the arrays added (the binding's key) and
+locations (where the new binding is).
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input

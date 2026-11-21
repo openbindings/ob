@@ -68,7 +68,9 @@ aliases and gains every identifier <from> gives it, its key and its
 aliases, except the kept key, so each name that identified it in either
 document still identifies it (spec §5.1). There is no option to replace
 the aliases instead: like git's -X theirs, --theirs settles only what
-conflicts, and dropping a name stays an edit of your own.
+conflicts, and dropping a name stays an edit of your own. The summary
+lists the fields of each replaced operation, binding or source that the
+entry taken from <from> does not have.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
