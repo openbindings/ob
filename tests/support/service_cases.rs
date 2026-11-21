@@ -1920,6 +1920,54 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
     ));
 }
+/// Replacing a copy with --force can leave stored context behind: a source
+/// whose kind or data changed, or that is gone, no longer finds it. ob says
+/// so in the summary, and warns with what to do, as source add --replace
+/// does; a source whose entry is unchanged keeps its context silently.
+#[test]
+fn fetch_force_says_when_stored_context_no_longer_applies() {
+    let d = Dir::new();
+    let fetch = |url: &str| d.run(&["fetch", url, "-o", "tasks.obi.json", "--force"], "");
+    let published = "https://api.example.com";
+    let store = || {
+        let r = d.run(
+            &["context", "set", "tasks.obi.json", "httpApi", "-"],
+            r#"{"apiKey":"fixture-key"}"#,
+        );
+        assert_eq!(r.code, 0, "{}", r.err);
+    };
+    // The entry the published copy has is unchanged: nothing to say.
+    store();
+    fetch(published).exact(
+        0,
+        "",
+        "wrote tasks.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings)\n",
+    );
+    d.invoke(&["listTasks"])
+        .exact(0, LIST, "using binding listTasks.http\n");
+    // The local copy's source has other data than the published one.
+    fs::write(
+        d.path("tasks.obi.json"),
+        TASKS.replace(
+            "https://api.example.com/openapi.json",
+            "https://api.example.com/v2/openapi.json",
+        ),
+    )
+    .unwrap();
+    store();
+    fetch(published).exact(
+        0,
+        "",
+        "wrote tasks.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings); stored context no longer applies to 1 source: httpApi\nwarning: the context stored for source httpApi no longer applies, since the new copy gives the source another kind or data; ob context set tasks.obi.json httpApi - stores context for it again\n",
+    );
+    // A copy without the source at all.
+    store();
+    fetch("https://contracts.example.com/acme/tasks-2.0.0.obi.json").exact(
+        0,
+        "",
+        "wrote tasks.obi.json (Acme Tasks 2.0.0); stored context no longer applies to 1 source: httpApi\nwarning: the context stored for source httpApi no longer applies, since the new copy has no such source; ob context remove tasks.obi.json httpApi removes it\n",
+    );
+}
 /// A deadline that passes while ob is still reading the document ends the
 /// command before any call opened: a read failure that says what was being
 /// read (exit 2, as fetch's timeout), never ERR_CANCELLED's possible effect.

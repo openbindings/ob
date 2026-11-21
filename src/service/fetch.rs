@@ -187,11 +187,64 @@ fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<Option<String>> 
         })
         .filter(|label| !label.is_empty()))
 }
+/// The sources of the document at `path` whose stored context applies to it
+/// now and would not apply to `next` (ob help context: the record is for
+/// the source's exact entry), each with whether `next` still has the
+/// source. A file ob cannot read as a document, or a store it cannot read,
+/// has no context that applies to it.
+fn unapplied(path: &str, next: &openbindings::DocumentValidation) -> Vec<(String, bool)> {
+    let readable = |v: &openbindings::DocumentValidation| {
+        v.report().evidence.get("OBI-01") == Some(&openbindings::Evidence::Met)
+    };
+    let (Ok(old), Some(next)) = (
+        obi::Reader::default().read(path),
+        next.document().filter(|_| readable(next)),
+    ) else {
+        return vec![];
+    };
+    let (Some(old_root), Ok(store)) = (
+        old.validation.document().filter(|_| readable(&old.validation)),
+        store::Store::configured(),
+    ) else {
+        return vec![];
+    };
+    let entry = |root: &openbindings::JsonValue, id: &str| {
+        let source = root.get("sources")?.get(id)?;
+        store::Key::new(path, id, source.get("kind")?.as_str()?, source.get("data")).ok()
+    };
+    let old_sources = old_root.value().get("sources");
+    let mut lost = vec![];
+    for member in old_sources
+        .and_then(openbindings::JsonRef::members)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = member.name.as_str() else {
+            continue;
+        };
+        let Some(key) = entry(old_root.value(), id) else {
+            continue;
+        };
+        if !matches!(store.lookup(&key), Ok(store::Lookup::Found(_))) {
+            continue;
+        }
+        match entry(next.value(), id) {
+            Some(now) if now.same_entry(&key) => {}
+            now => lost.push((id.to_owned(), now.is_some())),
+        }
+    }
+    lost
+}
 fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
     let mut labels: Vec<_> = summary(&d, &text::public_url(name), out)?
         .into_iter()
         .collect();
     if let Some(path) = out {
+        // Read before the copy it replaces is gone.
+        let lost = match &d.validation {
+            Ok(next) if force => unapplied(path, next),
+            _ => vec![],
+        };
         crate::storage::create(path, &d.bytes, force).map_err(|e| match e {
             crate::error::Error::Command(Status::Refused, _) if !force => exists(path),
             other => Error::from(other),
@@ -199,15 +252,52 @@ fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
         if let Some(endpoint) = d.endpoint {
             labels.push(format!("from {endpoint}"));
         }
-        let suffix = if labels.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", labels.join(", "))
-        };
-        crate::output::summary(
-            &mut io::stderr().lock(),
-            format_args!("wrote {}{suffix}", text::visible(path)),
-        )?;
+        let mut line = format!("wrote {}", text::visible(path));
+        if !labels.is_empty() {
+            line.push_str(&format!(" ({})", labels.join(", ")));
+        }
+        if !lost.is_empty() {
+            line.push_str(&format!(
+                "; stored context no longer applies to {} source{}: {}",
+                lost.len(),
+                if lost.len() == 1 { "" } else { "s" },
+                lost.iter()
+                    .map(|(id, _)| text::visible(id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        let mut err = io::stderr().lock();
+        crate::output::summary(&mut err, line)?;
+        for (id, kept) in &lost {
+            let (why, next) = if *kept {
+                (
+                    "the new copy gives the source another kind or data",
+                    format!(
+                        "ob context set {} {} - stores context for it again",
+                        copyable(path),
+                        text::shell(id)
+                    ),
+                )
+            } else {
+                (
+                    "the new copy has no such source",
+                    format!(
+                        "ob context remove {} {} removes it",
+                        copyable(path),
+                        text::shell(id)
+                    ),
+                )
+            };
+            crate::output::diagnostic(
+                &mut err,
+                "warning",
+                format_args!(
+                    "the context stored for source {} no longer applies, since {why}; {next}",
+                    text::visible(id)
+                ),
+            )?;
+        }
     } else {
         io::stdout()
             .lock()
