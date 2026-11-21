@@ -1479,3 +1479,119 @@ fn an_add_that_replaces_a_different_value_warns() {
     r.code(0);
     assert_eq!(r.err(), "no change\n");
 }
+
+// Round three (e2e2-newcomer's trust bug): a JSON file that declares no
+// OpenBindings version, such as a package.json, is not an OBI. No edit
+// writes into it and ob fmt does not reformat it: each refuses (exit 3) and
+// leaves its bytes as they were. A draft that declares a version is still
+// changed under the guard however many rules it breaks.
+#[test]
+fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
+    let d = Dir::new();
+    let package = "{\n    \"name\": \"x\",\n  \"version\":\"1.0.0\"}\n";
+    d.put("package.json", package);
+    let hint = "hint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n";
+    let refused = format!(
+        "error: package.json declares no OpenBindings version, so nothing was written\n{hint}"
+    );
+    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{}}}"#;
+    for args in [
+        vec!["operation", "add", "package.json", "foo"],
+        vec!["operation", "add", "package.json", "foo", "--dry-run"],
+        vec!["operation", "add", "package.json", "foo", "-F", "json"],
+        vec![
+            "operation",
+            "example",
+            "add",
+            "package.json",
+            "e",
+            "--operation",
+            "a",
+            "--input",
+            "1",
+        ],
+        vec!["operation", "rename", "package.json", "a", "b"],
+        vec!["operation", "remove", "package.json", "a"],
+        vec![
+            "binding",
+            "add",
+            "package.json",
+            "b",
+            "--operation",
+            "a",
+            "--source",
+            "s",
+        ],
+        vec!["dependency", "add", "package.json", "d", "--operation", "a"],
+        vec!["schema", "add", "package.json", "S", "{}"],
+        vec!["schema", "rename", "package.json", "S", "T"],
+        vec!["schema", "remove", "package.json", "S"],
+        vec!["schema", "bundle", "package.json"],
+        vec!["patch", "package.json", "[]"],
+        vec![
+            "patch",
+            "package.json",
+            r#"[{"op":"add","path":"/x","value":1}]"#,
+        ],
+        vec![
+            "source",
+            "add",
+            "package.json",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            api,
+        ],
+    ] {
+        d.run(&args, "").expect(3, "", &refused);
+        assert_eq!(d.get("package.json"), package, "{args:?}");
+    }
+    let unformatted = format!(
+        "error: package.json declares no OpenBindings version, so ob does not format it\n{hint}"
+    );
+    for flag in [
+        None,
+        Some("--check"),
+        Some("--dry-run"),
+        Some("--canonical"),
+    ] {
+        let args: Vec<_> = ["fmt", "package.json"].into_iter().chain(flag).collect();
+        d.run(&args, "").expect(3, "", &unformatted);
+        assert_eq!(d.get("package.json"), package);
+    }
+    // Standard input is named as findings name it; a member that is there
+    // but declares nothing gets the finding that says why.
+    d.run(&["operation", "add", "-", "foo"], package).expect(
+        3,
+        "",
+        &format!("error: <stdin> declares no OpenBindings version, so nothing was written\n{hint}"),
+    );
+    d.put("draft.json", r#"{"openbindings":"0.2","operations":{}}"#);
+    d.run(&["operation", "add", "draft.json", "foo"], "").expect(
+        3,
+        "",
+        &format!("error: draft.json declares no OpenBindings version, so nothing was written\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n{hint}"),
+    );
+    // JSON that is not an object is input ob cannot read, as every command
+    // reads it (R3).
+    d.put("array.json", "[1,2]\n");
+    let r = d.run(&["fmt", "array.json"], "");
+    r.code(2);
+    assert!(
+        r.err()
+            .starts_with("error: cannot read array.json as an OpenBindings document\n")
+    );
+    // In a batch, fmt goes on to the next document and the refusal sets the
+    // status (R8).
+    d.put("ok.obi.json", MIN);
+    let r = d.run(&["fmt", "package.json", "ok.obi.json"], "");
+    r.code(3);
+    assert_eq!(r.err(), format!("{unformatted}formatted ok.obi.json\n"));
+    // A draft that declares a version but breaks OBI-02 is still changed.
+    d.put("versioned.json", r#"{"openbindings":"0.2.0","name":"x"}"#);
+    let r = d.run(&["operation", "add", "versioned.json", "foo"], "");
+    r.code(0);
+    assert!(r.err().starts_with("added operation foo\n"), "{}", r.err());
+    d.run(&["fmt", "versioned.json"], "").code(0);
+}

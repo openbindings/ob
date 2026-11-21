@@ -443,7 +443,9 @@ fn name_errors_no_stdin_ambiguity_and_edit_urls() {
 
 #[test]
 fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
-    let draft = r##"{"operations":{},"schemas":{"Old":true,"Other":{"$id":"https://test.example/other","$ref":"#/schemas/Old"}}}"##;
+    // A draft that declares a version is edited under the guard, here one
+    // that breaks OBI-02 with a field the specification does not define.
+    let draft = r##"{"openbindings":"0.2.0","owner":1,"operations":{},"schemas":{"Old":true,"Other":{"$id":"https://test.example/other","$ref":"#/schemas/Old"}}}"##;
     let (out, err) = run(&["schema", "rename", "-", "Old", "New"], draft, 0);
     assert_eq!(out, draft.replace("\"Old\":true", "\"New\":true"));
     assert_eq!(err, "renamed schema Old to New; updated 0 references\n");
@@ -457,6 +459,21 @@ fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
         parse(&out)["patch"],
         json!([{"op":"remove","path":"/schemas/Old"}])
     );
+    // One that declares no version is not an OBI, so no edit touches it
+    // (e2e2-newcomer).
+    let undeclared = draft.replace(r#""openbindings":"0.2.0","#, "");
+    for args in [
+        vec!["schema", "rename", "-", "Old", "New"],
+        vec!["schema", "remove", "-", "Old", "--dry-run"],
+        vec!["schema", "bundle", "-"],
+    ] {
+        let (out, err) = run(&args, &undeclared, 3);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "error: <stdin> declares no OpenBindings version, so nothing was written\nhint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n"
+        );
+    }
 }
 
 #[test]
@@ -577,7 +594,7 @@ fn structured_reports_satisfy_their_published_schema() {
         (
             "remove",
             vec!["unused", "--dry-run"],
-            r#"{"schemas":{"unused":true}}"#,
+            r#"{"openbindings":"0.2.0","schemas":{"unused":true}}"#,
         ),
         ("bundle", vec!["--dry-run"], TASKS),
     ] {

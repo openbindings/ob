@@ -170,6 +170,69 @@ fn hint(path: &str) -> String {
         text::hint_document(path)
     )
 }
+
+/// Whether a text declares a version, by §8.1's test: an object with exactly
+/// one `openbindings` member, a string that is a SemVer version. One that
+/// declares a version outside the 0.2 line was refused when it was read (R2).
+fn declares_version(doc: &Document) -> bool {
+    let Some(members) = doc.value().view().members() else {
+        return false;
+    };
+    let mut declared = members.filter(|m| m.name.as_str() == Some("openbindings"));
+    match (declared.next(), declared.next()) {
+        (Some(member), None) => member.value.as_str().is_some_and(|version| {
+            openbindings::check_version(version) != openbindings::VersionDecision::Malformed
+        }),
+        _ => false,
+    }
+}
+
+/// The refusal of a document an edit or ob fmt would change though it
+/// declares no OpenBindings version (§8.1): a package.json or tsconfig.json
+/// is JSON, not an OBI, so ob writes no part into it and does not reformat
+/// it (e2e2-newcomer). A draft that declares a version is changed under the
+/// guard however many rules it breaks (R3). Text ob cannot parse is left to
+/// the caller's "cannot read", which shows where the JSON breaks; JSON that
+/// is not an object is input ob cannot read, as R3 says of every command
+/// (exit 2). `argument` is the document as given; `consequence` ends the
+/// sentence: `nothing was written`, `ob does not format it`.
+pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str) -> Result<()> {
+    let Some(doc) = input.validation.document() else {
+        return Ok(());
+    };
+    if doc.value().kind() != JsonKind::Object {
+        return Err(unreadable_document(input, argument));
+    }
+    if declares_version(doc) {
+        return Ok(());
+    }
+    let mut message = format!(
+        "{} declares no OpenBindings version, so {consequence}",
+        text::visible(&input.name)
+    );
+    // A member that is there but declares nothing: the finding of the rule
+    // it breaks says why, OBI-03 for its value, OBI-01 for a repeat.
+    let shown = findings::shown(input);
+    let at_member = |rule: &str| {
+        shown.iter().find(move |s| {
+            s.finding.rule == rule
+                && s.place
+                    .as_ref()
+                    .and_then(|p| p.pointer.as_ref())
+                    .and_then(|p| p.as_str())
+                    == Some("/openbindings")
+        })
+    };
+    if let Some(item) = at_member("OBI-03").or_else(|| at_member("OBI-01")) {
+        message.push_str("\n  ");
+        message.push_str(&item.line(&input.name));
+    }
+    message.push_str(&format!(
+        "\nhint: an OBI declares its version, such as \"openbindings\": \"{}\"; ob init <file> writes a new one",
+        openbindings::AUTHORING_VERSION
+    ));
+    Err(Error::refused(message))
+}
 fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
     if let Some(doc) = input.validation.document()
         && doc.value().view().kind() == JsonKind::Object

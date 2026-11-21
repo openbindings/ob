@@ -134,6 +134,9 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
     }
     let loaded = obi::Reader::default().read(path)?;
     let doc = readable(&loaded, path)?;
+    if !display {
+        crate::documents::require_version(&loaded, path, "nothing was written")?;
+    }
     if display {
         warn_draft(&loaded, path)?;
     }

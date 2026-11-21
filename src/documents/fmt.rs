@@ -32,6 +32,7 @@ fn one(path: &str, several: bool, m: &ArgMatches) -> Result<Status> {
         .validation
         .document()
         .ok_or_else(|| unreadable_document(&loaded, path))?;
+    require_version(&loaded, path, "ob does not format it")?;
     if m.get_flag("canonical") {
         let rendered = canonical::render(doc.value(), &loaded)?;
         io::stdout().lock().write_all(rendered.as_bytes())?;

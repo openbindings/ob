@@ -56,6 +56,14 @@ impl<'a> Guard<'a> {
     /// Judge `doc`, the edit of `before`. Ok holds the lines to print on
     /// standard error once the edit is written: each warning and its hints.
     pub(crate) fn check(&self, before: &Loaded, doc: &Document) -> Result<Vec<String>> {
+        // Every edit refuses a document that declares no version, whichever
+        // command composed the change (e2e2-newcomer).
+        let argument = if before.name == "<stdin>" {
+            "-"
+        } else {
+            &before.name
+        };
+        require_version(before, argument, "nothing was written")?;
         let validation = doc.validate().map_err(|refusal| {
             Error::refused(format!(
                 "the {} would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written (ERR_UNSUPPORTED_VERSION)\nhint: ob help documents says which versions this ob reads",
