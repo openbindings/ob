@@ -18,10 +18,17 @@
           "items": {
             "type": "string"
           }
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "$ref": "schema-common.json#/$defs/location"
+          }
         }
       },
       "required": [
-        "patch"
+        "patch",
+        "locations"
       ]
     }
   ],

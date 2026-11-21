@@ -6,24 +6,35 @@ use openbindings_context::Context;
 use std::{fs, io::Read};
 
 pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
-    let reader: Box<dyn Read> =
-        if arg == "-" {
-            Box::new(std::io::stdin())
-        } else if let Some(path) = arg.strip_prefix('@') {
-            Box::new(fs::File::open(path).map_err(|e| {
-                Error::usage(format!("cannot read {option} file: {}", obi::reason(&e)))
-            })?)
-        } else {
-            return JsonValue::parse(arg)
-                .map_err(|e| Error::usage(format!("{option} needs one JSON value: {e}")));
+    let not_json = |e: openbindings::InputError| Error::usage(format!("{option} is not JSON: {e}"));
+    let reader: Box<dyn Read> = if arg == "-" {
+        Box::new(std::io::stdin())
+    } else if let Some(path) = arg.strip_prefix('@') {
+        let unreadable = |e: std::io::Error| {
+            let file = text::visible(path);
+            Error::usage(if e.kind() == std::io::ErrorKind::NotFound {
+                format!("{option} file {file} does not exist")
+            } else {
+                format!("cannot read {option} file {file}: {}", obi::reason(&e))
+            })
         };
+        let mut file = fs::File::open(path).map_err(unreadable)?;
+        let limits = JsonLimits::default();
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(limits.max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        return JsonValue::parse_owned_with_limits(bytes, limits).map_err(not_json);
+    } else {
+        return JsonValue::parse(arg).map_err(not_json);
+    };
     let limits = JsonLimits::default();
     let mut bytes = Vec::new();
     reader
         .take(limits.max_bytes as u64 + 1)
         .read_to_end(&mut bytes)?;
-    JsonValue::parse_owned_with_limits(bytes, limits)
-        .map_err(|e| Error::usage(format!("{option} needs one JSON value: {e}")))
+    JsonValue::parse_owned_with_limits(bytes, limits).map_err(not_json)
 }
 pub(super) fn object(v: JsonValue) -> Result<Context> {
     Context::new(

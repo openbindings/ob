@@ -10,16 +10,29 @@ pub(super) struct Additions {
     pub chosen: BTreeSet<String>,
     blocked: BTreeSet<String>,
     staged: BTreeSet<String>,
+    /// What this pull wrote, as labels: not what another source of the run
+    /// had already added.
+    written: BTreeSet<String>,
     pub withheld: Vec<(String, String)>,
 }
 impl Additions {
     pub fn select(result: &PullResult, full: &Document, m: &ArgMatches) -> Result<Self> {
+        Self::build(result, full, m, false)
+    }
+    /// The additions of a pull run again once proposals that conflicts
+    /// waited on are applied: every one, when the run applies its additions,
+    /// and none when --add named the ones it wanted.
+    pub fn after_apply(result: &PullResult, full: &Document, m: &ArgMatches) -> Result<Self> {
+        Self::build(result, full, m, true)
+    }
+    fn build(result: &PullResult, full: &Document, m: &ArgMatches, after: bool) -> Result<Self> {
         let mut s = Self {
             values: vec![],
             edges: HashMap::new(),
             chosen: BTreeSet::new(),
             blocked: BTreeSet::new(),
             staged: BTreeSet::new(),
+            written: BTreeSet::new(),
             withheld: vec![],
         };
         let added = result.additions();
@@ -29,7 +42,7 @@ impl Additions {
             }
         }
         let report = result.report();
-        let selected = many(m, "add");
+        let selected = added_names(m);
         let mut found = BTreeSet::new();
         let mut roots = Vec::new();
         for row in report.added() {
@@ -45,28 +58,39 @@ impl Additions {
             if flag(m, "no-reuse") && row.reused() {
                 s.blocked.insert(id);
                 s.withheld.push((b, op));
-            } else if selected.is_empty() || selected.contains(&b.as_str()) {
+            } else if selected.is_empty() || (!after && selected.contains(&b.as_str())) {
                 roots.push(id);
             }
         }
-        if let Some(key) = selected.iter().find(|k| !found.contains(**k)) {
-            return Err(Error::usage(format!(
-                "no added binding named {}",
-                json::quoted(key)
-            )));
+        if let Some(key) = selected.iter().find(|k| !after && !found.contains(**k)) {
+            let offered: Vec<_> = report.added().map(|a| word(a.binding())).collect();
+            let mut e = Error::usage(format!("no added binding named {}", json::quoted(key)));
+            if let Some(candidate) = closest(key, offered.iter().map(String::as_str)) {
+                e = e.hint(format!("did you mean {}?", text::visible(candidate)));
+            }
+            return Err(e);
         }
         if flag(m, "check") {
             s.chosen.extend(roots);
-        } else if selected.is_empty() && s.blocked.is_empty() {
-            s.chosen.extend(s.values.iter().map(|(k, _)| k.clone()));
-        } else {
-            for (at, to) in references(full)? {
-                if let (Some(from), Some(target)) = (part(&at), part(&to)) {
-                    s.edges.entry(from).or_default().push(target);
-                }
-            }
-            s.include(roots)?;
+            return Ok(s);
         }
+        // An addition comes with what it needs, and only that: a schema the
+        // pull offers only for a proposal comes with the proposal (for_proposal).
+        let traced = match references(full) {
+            Ok(traced) => traced,
+            // Too large to trace: every addition, as a pull without names applies.
+            Err(_) if selected.is_empty() && s.blocked.is_empty() && !after => {
+                s.chosen.extend(s.values.iter().map(|(k, _)| k.clone()));
+                return Ok(s);
+            }
+            Err(e) => return Err(e),
+        };
+        for (at, to) in traced {
+            if let (Some(from), Some(target)) = (part(&at), part(&to)) {
+                s.edges.entry(from).or_default().push(target);
+            }
+        }
+        s.include(roots)?;
         Ok(s)
     }
     fn include(&mut self, mut queue: Vec<String>) -> Result<()> {
@@ -130,10 +154,19 @@ impl Additions {
             if let Some((map, _)) = id.split_once('/') {
                 maps.push(map.into());
             }
+            self.written.insert(id.clone());
             changes.push((pointer, Some(v.clone())));
         }
         plan.ensure_maps(maps)?;
         plan.batch(changes)
+    }
+    /// The schemas this pull wrote, as labels, in the kind's order.
+    pub fn schemas(&self) -> Vec<&str> {
+        self.values
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .filter(|k| k.starts_with("schemas/") && self.written.contains(*k))
+            .collect()
     }
     pub fn counts(&self) -> [usize; 3] {
         ["operations/", "schemas/", "bindings/"].map(|map| {
@@ -143,6 +176,14 @@ impl Additions {
                 .count()
         })
     }
+}
+/// The added bindings --add names, by key or by the label the report shows
+/// (`bindings/<key>`); a binding key holds no `/` (OBI-04).
+pub(super) fn added_names(m: &ArgMatches) -> Vec<&str> {
+    many(m, "add")
+        .into_iter()
+        .map(|k| k.strip_prefix("bindings/").unwrap_or(k))
+        .collect()
 }
 fn part(pointer: &str) -> Option<String> {
     let mut parts = pointer.strip_prefix('/')?.split('/');

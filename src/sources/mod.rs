@@ -190,12 +190,12 @@ fn dispatch(id: CommandId, m: &ArgMatches, registry: &Registry, io: &mut Output)
     let display = matches!(id, SourceList | SourceShow);
     let lower = arg.get(..8).unwrap_or(arg).to_ascii_lowercase();
     if !display && (lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(Error::usage("a URL cannot be edited; give a file or -"));
+        return Err(Error::usage("a URL cannot be edited; give a file or -").hint(syntax(id)));
     }
     let loaded = document::read(arg)?;
     let diagnosis = diagnosis(&loaded);
     if let Some(reason) = diagnosis {
-        let hint = format!("ob validate {} lists the findings", text::shell(arg));
+        let hint = format!("ob validate {} lists the findings", hint_document(arg));
         if id == SourcePull {
             let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
                 "ERR_DOCUMENT_UNDETERMINED"
@@ -235,8 +235,36 @@ fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
     );
     Err(Error::usage(line).hint(format!(
         "ob validate {} lists the findings",
-        text::shell(arg)
+        hint_document(arg)
     )))
+}
+/// The document as a copyable command names it: standard input's bytes
+/// cannot be read twice, so `-` becomes the argument's placeholder.
+fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
+    if argument == "-" {
+        "<obi>".into()
+    } else {
+        text::document_argument(argument)
+    }
+}
+/// The usage hint every source command's command-line errors end with.
+fn syntax(id: CommandId) -> String {
+    let name = match id {
+        CommandId::SourceList => "list",
+        CommandId::SourceShow => "show",
+        CommandId::SourceRename => "rename",
+        CommandId::SourceRemove => "remove",
+        CommandId::SourceAdd => "add",
+        _ => "pull",
+    };
+    format!("ob source {name} --help shows the syntax")
+}
+/// The closest of `names` to a name that identifies nothing, if close.
+fn closest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    names
+        .into_iter()
+        .filter(|k| k.len() <= 128 && name.len() <= 128 && strsim::levenshtein(k, name) <= 2)
+        .min_by_key(|k| strsim::levenshtein(k, name))
 }
 fn diagnosis(loaded: &Loaded) -> Option<String> {
     let report = loaded.validation.report();
@@ -302,12 +330,10 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
                 json::quoted(key),
                 text::visible(obi::name(one(m, "obi")))
             ));
-            if let Some(candidate) = entries(doc.value().view(), "sources")
-                .map(|(k, _)| k)
-                .filter(|k| k.len() <= 128 && key.len() <= 128 && strsim::levenshtein(k, key) <= 2)
-                .min_by_key(|k| strsim::levenshtein(k, key))
+            if let Some(candidate) =
+                closest(key, entries(doc.value().view(), "sources").map(|(k, _)| k))
             {
-                e = e.hint(format!("did you mean {}?", json::quoted(candidate)));
+                e = e.hint(format!("did you mean {}?", text::visible(candidate)));
             }
             e
         })

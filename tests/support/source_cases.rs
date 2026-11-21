@@ -221,7 +221,7 @@ fn j11_check_drift() {
     assert_eq!(
         r.stdout,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\n"
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\n"
         )
     );
     assert_eq!(
@@ -332,7 +332,7 @@ fn j16_partial_apply_all_and_repull() {
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
-            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  added       deleteTask, deleteTask.httpApi\napplied 1 operation and 1 binding; 2 proposals left as they are\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\napplied 1 operation and 1 binding; 2 proposals left as they are\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
         )
     );
     assert_eq!(
@@ -413,7 +413,11 @@ fn rename_and_remove_only_defined_references() {
         .code(0)
         .json();
     assert_eq!(r["applied"], false);
-    assert_eq!(r["updated"], json!(["/bindings/one/source"]));
+    // Locations, as every part edit reports them (STYLE S12).
+    assert_eq!(
+        r["updated"],
+        json!([{"pointer":"/bindings/one/source","line":8,"column":48,"offset":239}])
+    );
     assert_eq!(r["renamed"], json!(["old", "new"]));
     assert_eq!(
         r["patch"],
@@ -443,7 +447,8 @@ fn rename_and_remove_only_defined_references() {
         .cmd(&["remove", "doc", "new", "--cascade", "-F", "json"])
         .code(0)
         .json();
-    assert_eq!(j["cascaded"], json!(["/bindings/one"]));
+    assert_eq!(j["cascaded"][0]["pointer"], "/bindings/one");
+    assert_eq!(j["cascaded"][0]["line"], 8);
     assert_eq!(j["removed"], json!(["new"]));
     assert_eq!(j["applied"], true);
     assert!(s.doc()["operations"]["op"].is_object());
@@ -459,7 +464,8 @@ fn draft_shape_version_and_name_failures() {
         r#"{"title":"\ud800"}"#,
     ] {
         let r = s.stdin(&["list", "-"], raw).code(2);
-        assert!(r.stderr.contains("ob validate -"));
+        // Standard input cannot be read twice: the hint names its placeholder.
+        assert!(r.stderr.contains("ob validate <obi> lists the findings"));
     }
     s.stdin(&["list", "-"], r#"{"openbindings":"0.3.0"}"#)
         .code(3);
@@ -1032,6 +1038,7 @@ fn version_one_schemas_validate_each_report() {
     let s = Session::new();
     s.put("doc", EMPTY);
     let names = [
+        "schema-common",
         "source-edit",
         "source-list",
         "source-add",
@@ -1166,7 +1173,7 @@ fn document_urls_and_discovery_use_distinct_statuses() {
 fn pulled_entries_and_proposals_keep_the_document_layout() {
     let s = Session::new();
     let additions = json!({
-        "operations":{"new":{"input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}},
+        "operations":{"new":{"input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},"output":{"$ref":"#/schemas/S"}}},
         "schemas":{"S":{"type":"array","items":{"type":"string"}}},
         "bindings":{"new.s":{"operation":"new","source":"s","data":{"target":"x"}}}});
     let report = json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"target":"moved","n":1},"input":{"type":"string"}}}]});
@@ -1445,7 +1452,7 @@ fn add_refuses_a_taken_key_before_the_check() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: source \"s\" already exists\nhint: give --replace to replace it\n"
+        "error: source s already exists; give --replace to replace it\n"
     );
     s.cmd(&[
         "add",
@@ -1532,7 +1539,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     assert_eq!(
         merged,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     listTasks.http\n  would add   deleteTask, deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nhint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nhint: ob source pull tasks.obi.json httpApi applies the additions; --apply applies the proposals\n"
         )
     );
     s.put("draft.obi.json", DRAFT);
@@ -1563,11 +1570,348 @@ fn report_lines_name_entries_and_say_what_is_left() {
     s.put_result(report, json!({}));
     assert_eq!(
         s.cmd(&["pull", "doc", "s"]).code(0).stderr,
-        "pulled s (read in full)\n  unmatched   bindings/b: target removed (gone)\nhint: --prune removes unmatched bindings\nwarning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\n"
+        // Warnings, each with the hint that explains it, then next steps (STYLE S2).
+        "pulled s (read in full)\n  unmatched   bindings/b: target removed (gone)\nwarning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation op --source s binds it by hand\nhint: --prune removes unmatched bindings\n"
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation <operation> --source s binds a conflicting item by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "warning: s: conflict operations/op: different contract\nhint: ob binding add doc <binding> --operation op --source s binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+    );
+}
+
+// Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
+
+#[test]
+fn refusals_name_the_entry_and_the_remedy() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"x@1"},"t":{"kind":"x@1"}},"bindings":{"b":{"operation":"op","source":"s"},"c":{"operation":"op","source":"s"}}}).to_string();
+    s.put("doc", &doc);
+    // S4-12, S6-3: the remove refusal every part shares.
+    assert_eq!(
+        s.cmd(&["remove", "doc", "s"]).code(3).stderr,
+        "error: source s is still named by 2 bindings, so nothing was written\n  binding b (at /bindings/b/source)\n  binding c (at /bindings/c/source)\nhint: ob source remove doc s --cascade removes them too\n"
+    );
+    // S6-1: standard input cannot be read twice, so its placeholder.
+    assert_eq!(
+        s.stdin(&["remove", "-", "s"], &doc)
+            .code(3)
+            .stderr
+            .lines()
+            .last(),
+        Some("hint: ob source remove <obi> s --cascade removes them too")
+    );
+    // S3-2: a key the document holds, plain, and the consequence.
+    assert_eq!(
+        s.cmd(&["rename", "doc", "s", "t"]).code(3).stderr,
+        "error: t already names another source; nothing was written\n"
+    );
+    let r = s.cmd(&["rename", "doc", "s", "bad/key"]).code(3);
+    assert!(
+        r.stderr.starts_with("error: \"bad/key\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter"),
+        "{}",
+        r.stderr
+    );
+    // S3-3: a suggestion names something that exists, plain.
+    assert_eq!(
+        s.cmd(&["show", "doc", "ss"]).code(2).stderr,
+        "error: no source named \"ss\" in doc\nhint: did you mean s?\n"
+    );
+    assert_eq!(s.text("doc"), doc);
+    // S10: a dry run that changes nothing says so.
+    let r = s.cmd(&["rename", "doc", "s", "s", "--dry-run"]).code(0);
+    assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", "no change\n"));
+}
+
+#[test]
+fn add_errors_name_the_value_and_the_way_out() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    for (args, expected) in [
+        (
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--kind",
+                "test@1",
+                "--data",
+                "@nope.json",
+            ],
+            "error: --data file nope.json does not exist\n",
+        ),
+        (
+            vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
+            "error: --data is not JSON: expected a quoted object member name at byte 1\n",
+        ),
+        (
+            vec!["add", "doc", "x"],
+            "error: --kind is required without a terminal\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec!["add", "doc", "x", "--kind", "test@1"],
+            "error: --data is required without a terminal\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec!["add", "https://host/doc", "x", "--kind", "test@1"],
+            "error: a URL cannot be edited; give a file or -\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--kind",
+                "private@1",
+                "--data",
+                "null",
+                "--context",
+                "@nope.json",
+            ],
+            "error: --context file nope.json does not exist\n",
+        ),
+    ] {
+        assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
+    }
+    assert_eq!(s.text("doc"), EMPTY);
+}
+
+#[test]
+fn add_reports_the_entry_as_written_and_where() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let data =
+        r#"{"title":"a value long enough that the entry needs more than one line","n":1.50}"#;
+    let r = s
+        .cmd(&[
+            "add", "doc", "s", "--kind", "test@1", "--data", data, "-F", "json",
+        ])
+        .code(0);
+    // S12-5: every add reports where its entry is; S12-1: the patch holds
+    // the entry as the document now holds it, every token kept, laid out at
+    // its depth in the report.
+    assert_eq!(
+        r.json()["locations"],
+        json!([{"pointer":"/sources/s","line":5,"column":10,"offset":73}])
+    );
+    assert!(
+        r.stdout.contains("\"value\": {\n        \"kind\": \"test@1\",\n        \"data\": {\n          \"title\": \"a value long enough that the entry needs more than one line\",\n          \"n\": 1.50\n        }\n      }\n"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dry_run_says_what_stored_context_the_edit_would_remove() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "context");
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    let record = context_record(&s.path("config/contexts"));
+    let replace = [
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "{}",
+        "--replace",
+        "--context",
+        "@ctx",
+    ];
+    let dry = [&replace[..], &["--dry-run"]].concat();
+    let r = s.cmd(&dry).code(0);
+    assert!(
+        r.stderr.contains(
+            "warning: the context stored for source p would be removed; ob context show doc p shows it\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let j = s.cmd(&[&dry[..], &["-F", "json"]].concat()).code(0).json();
+    assert_eq!(
+        (j["applied"].clone(), j["contextRemoved"].clone()),
+        (json!(false), json!(true))
+    );
+    assert!(record.exists());
+    let r = s.cmd(&replace).code(0);
+    assert!(
+        r.stderr.ends_with("; removed stored context\n"),
+        "{}",
+        r.stderr
+    );
+    assert!(!record.exists());
+    // Nothing stored, nothing said.
+    let r = s.cmd(&dry).code(0);
+    assert!(!r.stderr.contains("would be removed"), "{}", r.stderr);
+}
+
+#[test]
+fn show_lays_out_data_too_long_for_one_line() {
+    let s = Session::new();
+    let long = "x".repeat(70);
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"artifact":{"title":long,"n":[1,2]}}}}}).to_string(),
+    );
+    assert_eq!(
+        s.cmd(&["show", "doc", "s"]).code(0).stdout,
+        format!(
+            "s\n\nKind       test@1\nData       {{\n             \"artifact\": {{\n               \"n\": [1, 2],\n               \"title\": \"{long}\"\n             }}\n           }}\nBindings   -\n"
+        )
+    );
+}
+
+#[test]
+fn source_list_names_each_operation_by_the_provider_ob_uses_for_it() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"split@1"}}})
+            .to_string(),
+    );
+    assert_eq!(
+        s.cmd(&["list", "doc"]).code(0).stdout,
+        "KEY   KIND      DESCRIPTION   BINDINGS   SUPPORTED FOR\ns     split@1   -             0          check, pull, invoke\n"
+    );
+    let j = s.cmd(&["list", "doc", "-F", "json"]).code(0).json();
+    let mut expected = serde_json::Map::new();
+    for (op, provider) in [
+        (openbindings_kind_description::CHECK_SOURCE, "built-in"),
+        (openbindings_source_pull::PULL_SOURCE, "built-in"),
+        (openbindings_invocation::INVOKE_BINDING, "d_split"),
+    ] {
+        expected.insert(op.into(), json!({ "provider": provider }));
+    }
+    assert_eq!(j["sources"][0]["supports"], Value::Object(expected));
+}
+
+fn proposal_only_doc() -> Value {
+    let additions = json!({"operations":{"new":{"output":{"$ref":"#/schemas/Public"}}},"schemas":{"Public":{"type":"string"},"Only":{"type":"integer"}},"bindings":{"b":{"operation":"new","source":"s"}}});
+    let report = json!({"added":[{"binding":"b","operation":"new"}],"exhaustive":true,"existing":[{"binding":"existing","status":"stale","change":"non-breaking","proposal":{"output":{"$ref":"#/schemas/Only"}}}]});
+    json!({"openbindings":"0.2.0","operations":{"old":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}},"bindings":{"existing":{"source":"s","operation":"old"}}})
+}
+
+#[test]
+fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
+    let s = Session::new();
+    let doc = proposal_only_doc().to_string();
+    s.put("doc", &doc);
+    // e2e-newcomer: a pull added a schema nothing referenced. Every addition
+    // it writes is named, schemas too.
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "pulled s (read in full)\n  stale       bindings/existing: proposes a new output for old  (proposal, non-breaking)\n  added       operations/new, bindings/b\n  added       schemas/Public\napplied 1 operation, 1 schema and 1 binding; 1 proposal left as it is\nhint: --apply applies every proposal, --apply=<entry> the named ones\n"
+    );
+    let schemas: Vec<_> = s.doc()["schemas"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(schemas, ["Public"]);
+    s.put("doc", &doc);
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/existing"])
+        .code(0);
+    assert!(
+        r.stderr.contains("  applied     bindings/existing\n")
+            && r.stderr
+                .contains("  added       schemas/Only, schemas/Public\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        s.doc()["operations"]["old"]["output"],
+        json!({"$ref":"#/schemas/Only"})
+    );
+}
+
+#[test]
+fn add_and_apply_take_the_labels_the_report_shows() {
+    let s = Session::new();
+    let doc = selective_doc().to_string();
+    s.put("doc", &doc);
+    s.cmd(&["pull", "doc", "s", "--add", "bindings/b"]).code(0);
+    assert_eq!(
+        s.doc()["bindings"],
+        json!({"b":{"operation":"new","source":"s"}})
+    );
+    s.put("doc", &doc);
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--add", "bx"]).code(2).stderr,
+        "error: no added binding named \"bx\"\nhint: did you mean b?\n"
+    );
+    s.put("doc", &proposal_only_doc().to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply=bindings/existin"])
+            .code(2)
+            .stderr,
+        "error: no proposal named \"bindings/existin\"\nhint: did you mean bindings/existing?\n"
+    );
+}
+
+#[test]
+fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}},
+            {"binding":"gone","status":"unmatched","message":"target removed","reasonCode":"g"}]}),
+        json!({}),
+    );
+    let mut d = s.doc();
+    d["bindings"]["gone"] = json!({"source":"s","operation":"op"});
+    s.put("doc", &d.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
+    // e2e-provider: nothing was pulled into the document, and the hints
+    // name the command to run, not this one again (STYLE S6).
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  stale       bindings/b: proposes new binding data  (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nnothing to add; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes unmatched bindings\n"
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--prune", "--dry-run"]).code(0);
+    assert!(
+        r.stderr.contains("  would prune bindings/gone\n"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn warnings_come_before_the_next_steps() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"breaking","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"output":{"type":"string"}}},
+        {"binding":"d","status":"unmatched","message":"gone","reasonCode":"g"}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":true},"op2":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"op"},"c":{"source":"s","operation":"op"},"x":{"source":"z","operation":"op"},"d":{"source":"s","operation":"op2"}}});
+    s.put("doc", &doc.to_string());
+    // STYLE S2-1: the warning, then the hints, the --prune hint last.
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
+        "pulled s (read in full)\n  applied     bindings/c\n  stale       bindings/b: proposes a new input for op  (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: --apply=bindings/b applies this breaking change to op\nhint: --prune removes unmatched bindings\n"
+    );
+}
+
+#[test]
+fn pull_reports_lay_out_the_role_report() {
+    let s = Session::new();
+    s.put("doc", &proposal_only_doc().to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1);
+    // STYLE S12-3: the role's report, every token kept, laid out as the
+    // report's own members are.
+    assert!(
+        r.stdout.contains("      \"report\": {\n        \"added\": [\n          {\n            \"binding\": \"b\",\n            \"operation\": \"new\"\n          }\n        ],\n        \"exhaustive\": true,"),
+        "{}",
+        r.stdout
     );
 }

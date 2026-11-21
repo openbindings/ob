@@ -24,37 +24,46 @@ impl Plan {
     /// written values follow the document's layout (documents::write).
     pub fn batch(&mut self, changes: Vec<Change>) -> Result<()> {
         let mut edits = Vec::new();
-        let mut patch = Vec::new();
+        let mut ops = Vec::new();
         for (path, value) in changes {
             let previous = self.doc.value().at(&path);
-            let mut fields = Vec::new();
             match value {
                 Some(v) => {
                     if previous.is_some_and(|old| old.to_owned().semantic_eq(&v) == Some(true)) {
                         continue;
                     }
-                    fields.push((
-                        "op",
-                        Json::string(if previous.is_some() { "replace" } else { "add" }),
+                    ops.push((
+                        if previous.is_some() { "replace" } else { "add" },
+                        path.clone(),
                     ));
-                    fields.push(("path", Json::string(&path)));
-                    fields.push(("value", Json::Exact(v.clone())));
                     edits.push((path, Some(v)));
                 }
                 None if previous.is_some() => {
-                    fields.push(("op", Json::string("remove")));
-                    fields.push(("path", Json::string(&path)));
+                    ops.push(("remove", path.clone()));
                     edits.push((path, None));
                 }
                 None => continue,
             }
-            patch.push(Json::Object(fields));
         }
         if edits.is_empty() {
             return Ok(());
         }
         self.doc = crate::documents::write(&self.doc, &edits)?;
-        self.patch.extend(patch);
+        // Each value as written, every token kept, laid out at its depth in
+        // the report (STYLE S12): the entry the document now holds, not the
+        // value as the kind serialised it.
+        for (op, path) in ops {
+            let mut fields = vec![("op", Json::string(op)), ("path", Json::string(&path))];
+            if op != "remove" {
+                let written = self
+                    .doc
+                    .value()
+                    .at(&path)
+                    .ok_or_else(|| Error::refuse("cannot locate the written entry"))?;
+                fields.push(("value", Json::Indented(written.to_owned())));
+            }
+            self.patch.push(Json::Object(fields));
+        }
         Ok(())
     }
     pub fn ensure_maps(&mut self, maps: impl IntoIterator<Item = String>) -> Result<()> {
@@ -132,6 +141,32 @@ pub(super) fn finish(
             writeln!(io.err(), "{line}")?;
         }
     }
+    if dry && path != "-" {
+        // A dry run removes nothing, but says what the edit would remove.
+        let mut would = false;
+        for key in &result.forgotten {
+            let source = loaded
+                .validation
+                .document()
+                .and_then(|d| d.value().get("sources"))
+                .and_then(|s| s.get(key));
+            if let Some(source) = source
+                && context::load(path, key, source)?.is_some()
+            {
+                would = true;
+                writeln!(
+                    io.err(),
+                    "warning: the context stored for source {} would be removed; ob context show {} {} shows it",
+                    text::visible(key),
+                    hint_document(path),
+                    text::shell(key)
+                )?;
+            }
+        }
+        if would {
+            result.fields.push(("contextRemoved", Json::Bool(true)));
+        }
+    }
     if !dry {
         if path == "-" {
             io.out().write_all(plan.doc.as_bytes())?;
@@ -151,6 +186,9 @@ pub(super) fn finish(
         if !result.summary.is_empty() {
             crate::output::summary(&mut io.err(), result.summary)?;
         }
+    } else if !changed && !result.summary.is_empty() {
+        // A dry run that changes nothing says so (STYLE S10).
+        crate::output::summary(&mut io.err(), "no change")?;
     }
     if one(m, "format") == "json" {
         let report = json::edit_report(
@@ -219,8 +257,12 @@ fn rename(old: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
         ));
     }
     if !openbindings::is_valid_name(new) {
-        return Err(Error::refuse(
-            "the new source key breaks the name grammar (OBI-04)",
+        return Err(Error::refuse(format!(
+            "{} breaks the name grammar (OBI-04); nothing was written",
+            json::quoted(new)
+        ))
+        .hint(
+            "a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens",
         ));
     }
     if plan
@@ -231,8 +273,8 @@ fn rename(old: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
         .is_some()
     {
         return Err(Error::refuse(format!(
-            "source {} already exists",
-            json::quoted(new)
+            "{} already names another source; nothing was written",
+            text::visible(new)
         )));
     }
     plan.rename(old, new)?;
@@ -250,7 +292,7 @@ fn rename(old: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
     let mut result = Finish::new(
         vec![
             ("renamed", strings([old, new])),
-            ("updated", strings(paths)),
+            ("updated", locations(&plan.doc, &paths)?),
         ],
         format!(
             "renamed source {} to {new}; updated {}",
@@ -268,26 +310,39 @@ fn remove(key: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
         .collect::<Vec<_>>()
         .join(", ");
     let cascade = flag(m, "cascade");
+    let entries: Vec<_> = bindings.iter().map(|k| label("bindings", k)).collect();
     if !cascade && !bindings.is_empty() {
-        return Err(Error::refuse(format!(
-            "source {} is named by {display}",
-            text::visible(key)
-        ))
-        .hint("give --cascade to remove those bindings too"));
+        let mut message = format!(
+            "source {} is still named by {}, so nothing was written",
+            text::visible(key),
+            count(bindings.len(), "binding")
+        );
+        for (binding, entry) in bindings.iter().zip(&entries) {
+            message.push_str(&format!(
+                "\n  binding {} (at {}/source)",
+                text::visible(binding),
+                text::visible(entry)
+            ));
+        }
+        return Err(Error::refuse(message).hint(format!(
+            "ob source remove {} {} --cascade removes them too",
+            hint_document(one(m, "obi")),
+            text::shell(key)
+        )));
     }
-    let locations: Vec<_> = bindings.iter().map(|k| label("bindings", k)).collect();
-    let mut edits: Vec<_> = locations.iter().map(|s| (s.clone(), None)).collect();
+    let removed = locations(&plan.doc, &entries)?;
+    let mut edits: Vec<_> = entries.iter().map(|s| (s.clone(), None)).collect();
     edits.push((label("sources", key), None));
     plan.batch(edits)?;
     let mut summary = format!("removed source {}", text::visible(key));
     let mut fields = vec![("removed", strings([key]))];
     if cascade {
-        fields.push(("cascaded", strings(&locations)));
+        fields.push(("cascaded", removed));
     }
-    if !locations.is_empty() {
+    if !entries.is_empty() {
         summary.push_str(&format!(
             "; cascaded {}: {display}",
-            count(locations.len(), "binding")
+            count(entries.len(), "binding")
         ));
     }
     let mut result = Finish::new(fields, summary);
@@ -296,4 +351,22 @@ fn remove(key: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
 }
 pub(super) fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+/// Report locations, as every part edit reports them, of entries in `doc`.
+pub(super) fn locations(doc: &Document, pointers: &[String]) -> Result<Json> {
+    pointers
+        .iter()
+        .map(|at| {
+            doc.value()
+                .at(at)
+                .map(|v| {
+                    crate::validate::location(&crate::findings::Place::new(
+                        doc.as_bytes(),
+                        &v.location(),
+                    ))
+                })
+                .ok_or_else(|| Error::refuse("cannot locate the edited entry"))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Json::Array)
 }

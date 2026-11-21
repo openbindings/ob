@@ -37,7 +37,10 @@ pub(super) fn run(
                 .is_none_or(|d| context::same(old.get("description"), Some(d.view())))
         {
             let result = Finish::new(
-                vec![("replaced", strings([] as [&str; 0]))],
+                vec![
+                    ("replaced", strings([] as [&str; 0])),
+                    ("locations", Json::Array(vec![])),
+                ],
                 "no change".into(),
             );
             edit::finish(loaded, m, Plan::new(doc), result, io)?;
@@ -65,8 +68,10 @@ pub(super) fn run(
     )
 }
 fn taken(key: &str) -> Error {
-    Error::refuse(format!("source {} already exists", json::quoted(key)))
-        .hint("give --replace to replace it")
+    Error::refuse(format!(
+        "source {} already exists; give --replace to replace it",
+        text::visible(key)
+    ))
 }
 fn proposed_data(
     kind: &str,
@@ -86,7 +91,8 @@ fn proposed_data(
             } else if prompt::terminal() {
                 prompt::data(&schema)?
             } else {
-                return Err(Error::usage("--data is required without a terminal"));
+                return Err(Error::usage("--data is required without a terminal")
+                    .hint(syntax(CommandId::SourceAdd)));
             };
             prompt::validate(kind, &schema, &value)?;
             Some(value)
@@ -145,11 +151,19 @@ fn write_checked(
     }
     let mut plan = Plan::new(doc);
     plan.ensure_maps(["sources".into()])?;
-    plan.batch(vec![(label("sources", key), Some(source.value().clone()))])?;
+    let entry = label("sources", key);
+    plan.batch(vec![(entry.clone(), Some(source.value().clone()))])?;
     let verb = if old.is_none() { "added" } else { "replaced" };
-    let keys = if identical { vec![] } else { vec![key] };
+    let (keys, written) = if identical {
+        (vec![], vec![])
+    } else {
+        (vec![key], vec![entry])
+    };
     let mut result = Finish::new(
-        vec![(verb, strings(keys))],
+        vec![
+            (verb, strings(keys)),
+            ("locations", edit::locations(&plan.doc, &written)?),
+        ],
         if identical {
             "no change".into()
         } else {
@@ -208,7 +222,8 @@ fn select<'a>(
         return registry.get(kind).ok_or_else(|| unsupported(kind, "check"));
     }
     if !prompt::terminal() {
-        return Err(Error::usage("--kind is required without a terminal"));
+        return Err(Error::usage("--kind is required without a terminal")
+            .hint(syntax(CommandId::SourceAdd)));
     }
     let mut providers = Vec::new();
     for p in registry.iter() {
@@ -260,7 +275,7 @@ fn checked(
                 let hint = if provider.origin() == "built-in" {
                     format!(
                         "ob source add {} {} --kind {} --context @FILE supplies context for this attempt",
-                        text::shell(one(m, "obi")),
+                        hint_document(one(m, "obi")),
                         text::shell(key),
                         text::shell(kind)
                     )

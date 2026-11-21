@@ -13,6 +13,9 @@ pub(crate) enum Json {
     /// An exact value whose lines are indented with the report, such as a
     /// fetched schema in a patch.
     Indented(openbindings::JsonValue),
+    /// An exact value laid out as the report lays out its own members, every
+    /// token kept as spelled, such as a role's report written on one line.
+    Laid(openbindings::JsonValue),
     Number(usize),
     String(String),
     Pointer(Pointer),
@@ -38,6 +41,7 @@ impl Json {
         match self {
             Self::Exact(value) => text.push_str(value.text()),
             Self::Indented(value) => indented(text, value.text(), depth),
+            Self::Laid(value) => laid(text, value.view(), depth),
             Self::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => text.push_str(&value.to_string()),
             Self::String(value) => text.push_str(&quoted(value)),
@@ -144,6 +148,75 @@ fn indented(text: &mut String, value: &str, depth: usize) {
             indent(text, depth);
             text.push_str(&line[common.map_or(0, str::len)..]);
         }
+    }
+}
+
+/// The report's layout for an exact value: one member or element of an
+/// object or array to a line, an array of scalars on one line, every token
+/// (member names included) as spelled. Walks with an explicit stack, so a
+/// deep value never deepens the call stack.
+fn laid(text: &mut String, value: openbindings::JsonRef<'_>, depth: usize) {
+    enum Step<'a> {
+        Value(openbindings::JsonRef<'a>, usize),
+        Text(String),
+    }
+    let scalar = |v: &openbindings::JsonRef<'_>| v.members().is_none() && v.elements().is_none();
+    let line = |depth: usize, rest: &str| {
+        let mut s = String::from("\n");
+        indent(&mut s, depth);
+        s.push_str(rest);
+        s
+    };
+    let mut stack = vec![Step::Value(value, depth)];
+    while let Some(step) = stack.pop() {
+        let (value, depth) = match step {
+            Step::Text(s) => {
+                text.push_str(&s);
+                continue;
+            }
+            Step::Value(value, depth) => (value, depth),
+        };
+        let mut steps = Vec::new();
+        if let Some(members) = value.members() {
+            let members: Vec<_> = members.collect();
+            if members.is_empty() {
+                text.push_str("{}");
+                continue;
+            }
+            text.push('{');
+            let last = members.len() - 1;
+            for (i, m) in members.into_iter().enumerate() {
+                steps.push(Step::Text(line(depth + 1, &format!("{}: ", m.name.text()))));
+                steps.push(Step::Value(m.value, depth + 1));
+                if i < last {
+                    steps.push(Step::Text(",".into()));
+                }
+            }
+            steps.push(Step::Text(line(depth, "}")));
+        } else if let Some(items) = value.elements() {
+            let items: Vec<_> = items.collect();
+            if items.iter().all(scalar) {
+                let words: Vec<_> = items.iter().map(|v| v.text()).collect();
+                text.push('[');
+                text.push_str(&words.join(", "));
+                text.push(']');
+                continue;
+            }
+            text.push('[');
+            let last = items.len() - 1;
+            for (i, item) in items.into_iter().enumerate() {
+                steps.push(Step::Text(line(depth + 1, "")));
+                steps.push(Step::Value(item, depth + 1));
+                if i < last {
+                    steps.push(Step::Text(",".into()));
+                }
+            }
+            steps.push(Step::Text(line(depth, "]")));
+        } else {
+            text.push_str(value.text());
+            continue;
+        }
+        stack.extend(steps.into_iter().rev());
     }
 }
 
@@ -327,6 +400,21 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "{\n  \"patch\": [\n    {\n      \"value\": {\n      \t\"a\": [1.50,\n      \t  \"\\u0062\"]\n\n      }\n    }\n  ],\n  \"one\": { \"b\":  2 }\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_compact_value_is_laid_out_like_the_report_with_its_tokens() {
+        let value = openbindings::JsonValue::parse(
+            r#"{"a":[],"\u0062":[1.50,"x"],"c":[{"d":{}},[2]],"e":{"f":null}}"#,
+        )
+        .unwrap();
+        let report = Json::Object(vec![("report", Json::Laid(value))]);
+        let mut out = Vec::new();
+        write(&mut out, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\n  \"report\": {\n    \"a\": [],\n    \"\\u0062\": [1.50, \"x\"],\n    \"c\": [\n      {\n        \"d\": {}\n      },\n      [2]\n    ],\n    \"e\": {\n      \"f\": null\n    }\n  }\n}\n"
         );
     }
 

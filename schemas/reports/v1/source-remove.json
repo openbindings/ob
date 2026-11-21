@@ -16,8 +16,7 @@
         "cascaded": {
           "type": "array",
           "items": {
-            "type": "string",
-            "pattern": "^(/([^~]|~[01])*)?$"
+            "$ref": "schema-common.json#/$defs/location"
           }
         }
       },

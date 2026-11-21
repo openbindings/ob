@@ -13,6 +13,8 @@ use std::{
 
 const V1: &str = include_str!("fixtures/sources/v1.json");
 const V2: &str = include_str!("fixtures/sources/v2.json");
+/// v1 with a search operation over a changed Task.
+const V3: &str = include_str!("fixtures/sources/v3.json");
 const BASE: &str = r#"{"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{}}"#;
 
 type Files = Arc<Mutex<HashMap<String, String>>>;
@@ -290,7 +292,7 @@ fn add_refuses_a_taken_key_before_the_check_sends_anything() {
     assert!(!server.hits().iter().any(|h| h.contains("probe=4")));
     assert_eq!(
         r.stderr,
-        "error: source \"httpApi\" already exists\nhint: give --replace to replace it\n"
+        "error: source httpApi already exists; give --replace to replace it\n"
     );
     assert_eq!(s.text("taken.json"), before);
     // The same entry as given is no change, and nothing is sent either.
@@ -416,4 +418,156 @@ fn pulling_two_sources_that_share_a_schema_converges() {
         admin["affected"],
         json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[]}])
     );
+}
+
+/// A formatted document holding httpApi with `description` embedded, pulled.
+fn embedded(s: &Session, file: &str, description: &str) {
+    s.put(file, BASE);
+    s.ob(&["fmt", file]).code(0);
+    let data = format!("{{\"artifact\":{description}}}");
+    s.ob_in(
+        &[
+            "source",
+            "add",
+            file,
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "-",
+        ],
+        &data,
+    )
+    .code(0);
+    s.ob(&["source", "pull", file, "httpApi"]).code(0);
+}
+fn replace_embedded(s: &Session, file: &str, description: &str) {
+    let data = format!("{{\"artifact\":{description}}}");
+    s.ob_in(
+        &[
+            "source",
+            "add",
+            file,
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "-",
+            "--replace",
+        ],
+        &data,
+    )
+    .code(0);
+}
+
+#[test]
+fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
+    let s = Session::new();
+    embedded(&s, "c.json", V1);
+    replace_embedded(&s, "c.json", V3);
+    // e2e-provider: the conflict is with schemas/Task, and applying its
+    // proposal is the remedy.
+    let r = s.ob(&["source", "pull", "c.json", "--check"]).code(1);
+    assert!(
+        r.stderr.contains("warning: httpApi: conflict operations/searchTasks with schemas/Task: ")
+            && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs, then adds it\n"),
+        "{}",
+        r.stderr
+    );
+    // One pull applies the proposal and then adds what waited on it; the
+    // conflict is not reported again.
+    let r = s
+        .ob(&[
+            "source",
+            "pull",
+            "c.json",
+            "httpApi",
+            "--apply=schemas/Task",
+        ])
+        .code(0);
+    assert!(!r.stderr.contains("conflict"), "{}", r.stderr);
+    assert!(
+        r.stderr.contains("  applied     schemas/Task\n  added       operations/searchTasks, bindings/searchTasks.httpApi\n"),
+        "{}",
+        r.stderr
+    );
+    let doc = s.json("c.json");
+    assert_eq!(
+        doc["bindings"]["searchTasks.httpApi"]["operation"],
+        "searchTasks"
+    );
+    assert!(
+        doc["schemas"]["Task"]["properties"]
+            .get("dueDate")
+            .is_some()
+    );
+    // Pulling again changes nothing.
+    assert_eq!(
+        s.ob(&["source", "pull", "c.json", "httpApi"])
+            .code(0)
+            .stderr,
+        "pulled httpApi: nothing to add; 5 bindings current\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"
+    );
+    // The report keeps the role's report for the document given, and the
+    // report of the pull run again after applying.
+    embedded(&s, "j.json", V1);
+    replace_embedded(&s, "j.json", V3);
+    let r = s
+        .ob(&[
+            "source",
+            "pull",
+            "j.json",
+            "httpApi",
+            "--apply",
+            "--dry-run",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    let report: Value = serde_json::from_str(&r.stdout).unwrap();
+    let pulled = &report["sources"][0];
+    assert_eq!(pulled["report"]["omitted"][0]["status"], "conflict");
+    assert_eq!(
+        pulled["reportAfterApply"]["added"],
+        json!([{"binding":"searchTasks.httpApi","operation":"searchTasks"}])
+    );
+}
+
+#[test]
+fn a_check_that_finds_nothing_says_what_it_compared() {
+    let s = Session::new();
+    embedded(&s, "e.json", V1);
+    // e2e-provider: an embedded description is compared with itself. The
+    // kind's own words say what its form reads, and the hint how to check
+    // a newer description without writing.
+    let r = s.ob(&["source", "pull", "e.json", "--check"]).code(0);
+    assert!(
+        r.stderr.ends_with("hint: httpApi holds its data in its kind's form: Embed a document you have (The document is the source. Nothing is fetched.)\nhint: to check it against another description, without writing:\n    ob source add - httpApi --kind example.openapi@1 --data <data> --replace < e.json | ob source pull - httpApi --check\n"),
+        "{}",
+        r.stderr
+    );
+    // That pipeline finds the drift the plain check could not.
+    let before = s.text("e.json");
+    let data = format!("{{\"artifact\":{V3}}}");
+    s.put("v3.data", &data);
+    let added = s.ob_in(
+        &[
+            "source",
+            "add",
+            "-",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "@v3.data",
+            "--replace",
+        ],
+        &before,
+    );
+    let r = s.ob_in(
+        &["source", "pull", "-", "httpApi", "--check"],
+        &added.code(0).stdout,
+    );
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert_eq!(s.text("e.json"), before);
 }
