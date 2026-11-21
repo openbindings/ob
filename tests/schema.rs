@@ -530,12 +530,12 @@ fn review_an_unfetchable_scheme_names_the_uri() {
 fn review_an_unreferenced_schema_uses_the_tables_empty_marker() {
     let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"A":true}}"#;
     let (out, _) = run(&["schema", "list", "-"], doc, 0);
-    assert_eq!(out, "NAME   REFERENCED AT\nA      -\n");
+    assert_eq!(out, "KEY   REFERENCED AT\nA     -\n");
     let (out, _) = run(&["schema", "show", "-", "A"], doc, 0);
     assert_eq!(out, "A\n\nReferenced at   none\n\ntrue\n");
     let empty = r#"{"openbindings":"0.2.0","operations":{}}"#;
     let (out, _) = run(&["schema", "list", "-"], empty, 0);
-    assert_eq!(out, "NAME   REFERENCED AT\n");
+    assert_eq!(out, "KEY   REFERENCED AT\n");
 }
 
 #[test]

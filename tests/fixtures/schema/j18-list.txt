@@ -1,4 +1,4 @@
-NAME      REFERENCED AT
+KEY       REFERENCED AT
 Task      /operations/createTask/output/anyOf/0/$ref
           /operations/listTasks/output/anyOf/0/items/$ref
           /operations/completeTask/output/anyOf/0/$ref
