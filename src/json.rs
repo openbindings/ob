@@ -23,6 +23,10 @@ pub(crate) enum Json {
     Object(Vec<(&'static str, Json)>),
     /// An object written on one line.
     Line(Vec<(&'static str, Json)>),
+    /// An object whose member names are known only at run time, such as a
+    /// stored context object's. Each name is its exact JSON string token,
+    /// quotes included, written as spelled.
+    Members(Vec<(String, Json)>),
 }
 
 impl Json {
@@ -84,8 +88,31 @@ impl Json {
                 }
                 text.push_str(" }");
             }
+            Self::Members(members) => members_block(text, depth, members),
         }
     }
+}
+
+/// `block` for an object whose names are exact tokens.
+fn members_block(text: &mut String, depth: usize, members: &[(String, Json)]) {
+    if members.is_empty() {
+        text.push_str("{}");
+        return;
+    }
+    text.push('{');
+    for (index, (name, value)) in members.iter().enumerate() {
+        text.push('\n');
+        indent(text, depth + 1);
+        text.push_str(name);
+        text.push_str(": ");
+        value.render(text, depth + 1);
+        if index + 1 < members.len() {
+            text.push(',');
+        }
+    }
+    text.push('\n');
+    indent(text, depth);
+    text.push('}');
 }
 
 fn block<'a>(
@@ -415,6 +442,26 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "{\n  \"report\": {\n    \"a\": [],\n    \"\\u0062\": [1.50, \"x\"],\n    \"c\": [\n      {\n        \"d\": {}\n      },\n      [2]\n    ],\n    \"e\": {\n      \"f\": null\n    }\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn members_named_at_run_time_keep_their_tokens() {
+        let report = Json::Object(vec![(
+            "context",
+            Json::Members(vec![
+                (
+                    r#""secr\u0065t""#.to_owned(),
+                    Json::Line(vec![("masked", Json::Bool(true))]),
+                ),
+                ("\"empty\"".to_owned(), Json::Members(vec![])),
+            ]),
+        )]);
+        let mut out = Vec::new();
+        write(&mut out, &report).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\n  \"context\": {\n    \"secr\\u0065t\": { \"masked\": true },\n    \"empty\": {}\n  }\n}\n"
         );
     }
 

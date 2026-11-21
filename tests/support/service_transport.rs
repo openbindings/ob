@@ -1,8 +1,9 @@
 //! In-process HTTP responses, including single hops through discovery redirects.
 use openbindings_http_discovery::{Header, HttpResponse, RequestError, ResponseBody};
 use std::{
-    future::{Ready, ready},
+    future::Future,
     io::{Cursor, Read},
+    pin::Pin,
 };
 
 pub(super) struct Body(Cursor<Vec<u8>>);
@@ -11,7 +12,12 @@ impl ResponseBody for Body {
         Ok(self.0.read(dst).unwrap())
     }
 }
-pub(super) fn request(url: String) -> Ready<Result<HttpResponse<Body>, RequestError>> {
+type Response = Pin<Box<dyn Future<Output = Result<HttpResponse<Body>, RequestError>>>>;
+pub(super) fn request(url: String) -> Response {
+    // A server that accepts the request and never answers.
+    if url == "https://test.example/hang" {
+        return Box::pin(std::future::pending());
+    }
     let mut headers = vec![];
     let generated;
     let (status, bytes): (u16, &[u8]) = match url.as_str() {
@@ -80,10 +86,11 @@ pub(super) fn request(url: String) -> Ready<Result<HttpResponse<Body>, RequestEr
         }
         _ => (404, b""),
     };
-    ready(Ok(HttpResponse {
+    let response = HttpResponse {
         final_url: Some(url),
         status,
         headers,
         body: Body(Cursor::new(bytes.to_vec())),
-    }))
+    };
+    Box::pin(std::future::ready(Ok(response)))
 }

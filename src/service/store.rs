@@ -53,6 +53,14 @@ impl Key {
             data: data.map(|v| v.text().into()),
         })
     }
+    /// Whether two keys name one entry: the same document and source, and
+    /// the same kind and data.
+    pub fn same_entry(&self, other: &Key) -> bool {
+        self.document == other.document
+            && self.source == other.source
+            && self.kind == other.kind
+            && same_data(self.data.as_deref(), other.data.as_deref())
+    }
     fn matches(&self, record: &Record) -> bool {
         self.document == record.document
             && self.source == record.source
@@ -72,6 +80,20 @@ fn same_data(a: Option<&str>, b: Option<&str>) -> bool {
         }
         _ => false,
     }
+}
+/// What storing changed, by member name, never by value.
+#[derive(Default)]
+pub(crate) struct Stored {
+    pub changed: bool,
+    /// Members stored before that a merge kept as they were.
+    pub kept: Vec<String>,
+    /// Members stored before that now hold another value.
+    pub replaced: Vec<String>,
+    /// Members stored before that a whole new object no longer has.
+    pub removed: Vec<String>,
+    /// What was stored belonged to an earlier kind or data of the source,
+    /// so none of it was kept.
+    pub earlier: bool,
 }
 /// What the store holds for a document and source.
 pub(crate) enum Lookup {
@@ -236,9 +258,51 @@ impl Store {
             None => Lookup::Absent,
         })
     }
-    pub fn set(&self, key: &Key, value: &Context) -> Result<bool> {
+    /// Store `value` as the whole object for the entry (ob context set).
+    pub fn set(&self, key: &Key, value: &Context) -> Result<Stored> {
         let _lock = self.lock(true)?;
-        self.set_locked(key, value)
+        self.store_locked(key, value, false)
+    }
+    /// Add `value`'s members to what is stored for the entry, replacing a
+    /// member it gives again and keeping the others: what a person answers
+    /// at a prompt is what that challenge asked for, not all the source needs.
+    pub fn merge(&self, key: &Key, value: &Context) -> Result<Stored> {
+        let _lock = self.lock(true)?;
+        self.store_locked(key, value, true)
+    }
+    fn store_locked(&self, key: &Key, value: &Context, merge: bool) -> Result<Stored> {
+        let mut stored = Stored::default();
+        let base = match self.read(&record_id(&key.document, &key.source))? {
+            Some(r) if key.matches(&r) => Some(r.context()?),
+            Some(_) => {
+                stored.earlier = true;
+                None
+            }
+            None => None,
+        };
+        let next = match (&base, merge) {
+            (Some(base), true) => context::merged(Some(base), value)?,
+            _ => value.clone(),
+        };
+        if let Some(base) = &base {
+            let old = context::members(base);
+            let given = context::members(value);
+            for (name, old_value) in &old {
+                match given.iter().find(|(n, _)| n == name) {
+                    Some((_, new))
+                        if (*old_value).to_owned().semantic_eq(&(*new).to_owned())
+                            != Some(true) =>
+                    {
+                        stored.replaced.push(name.clone());
+                    }
+                    Some(_) => {}
+                    None if merge => stored.kept.push(name.clone()),
+                    None => stored.removed.push(name.clone()),
+                }
+            }
+        }
+        stored.changed = self.set_locked(key, &next)?;
+        Ok(stored)
     }
     fn set_locked(&self, key: &Key, value: &Context) -> Result<bool> {
         let id = record_id(&key.document, &key.source);
@@ -304,10 +368,7 @@ impl Store {
 
     // Retain only the caller's projection while scanning. In particular, a
     // masked listing never collects every secret-bearing record in memory.
-    pub(super) fn list<T>(
-        &self,
-        mut project: impl FnMut(String, String, &Context) -> T,
-    ) -> Result<Vec<T>> {
+    pub(super) fn list<T>(&self, mut project: impl FnMut(Key, &Context) -> T) -> Result<Vec<T>> {
         let Some(_lock) = self.lock(false)? else {
             return Ok(vec![]);
         };
@@ -320,7 +381,13 @@ impl Store {
                 && let Some(r) = self.read(id)?
             {
                 let value = r.context()?;
-                entries.push(project(r.document, r.source, &value));
+                let key = Key {
+                    document: r.document,
+                    source: r.source,
+                    kind: r.kind,
+                    data: r.data,
+                };
+                entries.push(project(key, &value));
             }
         }
         Ok(entries)

@@ -65,6 +65,14 @@ fn region() -> ContextChallenge {
     ))
     .unwrap()
 }
+/// A challenge whose schema constrains its answers, one through a
+/// reference into the rest of the schema.
+fn pin() -> ContextChallenge {
+    ContextChallenge::try_from(output(
+        r##"{"message":"Unlock the device.","schema":{"$defs":{"pin":{"type":"string","minLength":4}},"type":"object","properties":{"pin":{"$ref":"#/$defs/pin","writeOnly":true},"count":{"type":"integer","minimum":1}},"required":["pin","count"]}}"##,
+    ))
+    .unwrap()
+}
 fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
@@ -127,6 +135,33 @@ impl BindingInvoker for Fixture {
                     };
                     io.send(region).await?;
                 }
+                "pin" => {
+                    let Some(count) = r
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.value().value().get("count").map(|v| v.to_owned()))
+                    else {
+                        return Err(InvocationError::challenge(pin()));
+                    };
+                    io.send(count).await?;
+                }
+                // A challenge whose schema names no properties: the whole
+                // object is asked for at once.
+                "whole" => {
+                    let Some(count) = r
+                        .context
+                        .as_ref()
+                        .map(|c| c.value().value().view().members().unwrap().count())
+                    else {
+                        return Err(InvocationError::challenge(
+                            ContextChallenge::try_from(output(
+                                r#"{"message":"Give the settings.","schema":{"type":"object","minProperties":1}}"#,
+                            ))
+                            .unwrap(),
+                        ));
+                    };
+                    io.send(output(&count.to_string())).await?;
+                }
                 "wait" => std::future::pending::<()>().await,
                 "wait-after-output" => {
                     io.send(output("1")).await?;
@@ -161,6 +196,26 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A kind's own code with its message as the data, as the
+                // built-in kind reports a request that did not complete.
+                "kind-failure" => {
+                    return Err(InvocationError::new(
+                        "fixture.http",
+                        Some(JsonValue::string("The request did not complete.").unwrap()),
+                    )
+                    .unwrap());
+                }
+                // The kind knows nothing was sent, so nothing took effect.
+                "refused-before-sending" => {
+                    return Err(InvocationError::new(
+                        "ERR_REFUSED",
+                        Some(
+                            JsonValue::string("The connection to api.test:443 was refused.")
+                                .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
                 "cancelled" => return Err(InvocationError::cancelled()),
                 "context-keys" => {
                     let keys: Vec<_> = r

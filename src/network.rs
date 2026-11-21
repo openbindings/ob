@@ -92,13 +92,10 @@ pub(crate) struct Failure {
 }
 #[derive(Debug)]
 pub(crate) enum Reason {
-    /// The URL answered 401 or 403. `place` names it as messages do; `asked`
-    /// is the URL ob requested first, as spelled, which a retry command repeats.
+    /// The URL answered 401 or 403. `place` names it as messages do.
     Gated {
         status: u16,
         place: String,
-        asked: String,
-        redirected: bool,
     },
     /// The origin's well-known path answered 404.
     NotPublished,
@@ -311,8 +308,6 @@ impl Hops {
             Reason::Gated {
                 status,
                 place: place.clone(),
-                asked: self.asked.clone(),
-                redirected: self.redirects > 0,
             },
             format!("{place} asks for sign-in ({status}), which ob does not supply"),
         )

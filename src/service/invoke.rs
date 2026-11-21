@@ -51,7 +51,7 @@ impl<'a> Options<'a> {
     fn command(&self, binding: Option<&str>) -> String {
         let mut cmd = format!(
             "ob invoke {} {}",
-            text::shell(self.doc),
+            copyable(self.doc),
             text::shell(self.operation)
         );
         if let Some(b) = binding {
@@ -78,10 +78,7 @@ async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocumen
             rules(&loaded.validation)
         ),
     )
-    .hint(format!(
-        "ob validate {} lists the findings",
-        text::shell(name)
-    )))
+    .hint(format!("ob validate {} lists the findings", copyable(name))))
 }
 /// `kinds` gives the registry the call selects from; asking delegates for it
 /// is part of what the deadline and Ctrl-C cover.
@@ -89,12 +86,15 @@ pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>)
     let opts = Options::new(m);
     let duration = m
         .get_one::<String>("timeout")
-        .map(|v| match crate::syntax::duration_nanos(v) {
-            Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
-            Ok(_) => Err(Error::usage(
-                "--timeout takes a positive duration, such as 30s",
-            )),
-            Err(e) => Err(Error::usage(e)),
+        .map(|v| {
+            match crate::syntax::duration_nanos(v) {
+                Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
+                Ok(_) => Err(Error::usage(
+                    "--timeout takes a positive duration, such as 30s",
+                )),
+                Err(e) => Err(Error::usage(e)),
+            }
+            .map_err(|e| e.hint("ob invoke --help shows the syntax"))
         })
         .transpose()?;
     let control = CancellationToken::new();
@@ -129,12 +129,40 @@ async fn call(
             "ERR_CANCELLED" => deadline_error(opts.preflight),
             _ => e,
         })?;
-    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| Error {
-        code: "ERR_OPERATION_NOT_FOUND".into(),
-        ..p.into()
+    if opts.operation.is_empty() {
+        let mut e = Error::usage("ob invoke needs <operation>");
+        e.details = operation_keys(&proof);
+        if e.details.is_empty() {
+            e.message.push_str(&format!(
+                "; {} has no operations",
+                text::visible(obi::name(opts.doc))
+            ));
+        }
+        return Err(e);
+    }
+    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| {
+        let mut e = Error {
+            code: "ERR_OPERATION_NOT_FOUND".into(),
+            ..p.into()
+        };
+        // With no close match, the error lists what there is to call.
+        if e.hints.is_empty() {
+            e.details = operation_keys(&proof);
+        }
+        e
     })?;
     references::check(&op, opts.doc)?;
     execute(opts, op, &registry, control, deadline).await
+}
+/// Each operation's key, in document order, as detail lines.
+fn operation_keys(proof: &ConformantDocument) -> Vec<String> {
+    let root = proof.document().value().view();
+    root.get("operations")
+        .and_then(|ops| ops.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .collect()
 }
 fn deadline_error(preflight: bool) -> Error {
     Error {
@@ -235,7 +263,7 @@ async fn execute(
                 "the selected kind cannot invoke",
             )
         })?;
-    let mut inputs = input::prepare(&opts.inputs, &op)?;
+    let mut inputs = input::prepare(&opts.inputs, &op).await?;
     let call = Call {
         opts,
         binding,
@@ -243,14 +271,14 @@ async fn execute(
         deadline,
         other_entry: Default::default(),
     };
-    if opts.bindings.len() > 1 {
+    if !opts.preflight {
+        // Every call names the binding that carries it, so a script knows
+        // where to store what it acquires; preflight names it in its value.
         writeln!(
             io::stderr(),
             "using binding {}",
             text::visible(call.binding.key())
         )?;
-    }
-    if !opts.preflight {
         call.confirm(control).await?;
     }
     let mut context = call.context().await?;
@@ -282,9 +310,9 @@ async fn execute(
             None => return Ok(0),
             Some(error) => match error.context_required() {
                 Some(challenge) => {
-                    context = Some(call.acquire(&challenge, context.is_some()).await?);
+                    context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
-                None => return Err(terminal(&error, false)),
+                None => return Err(terminal(&error, false, call.binding.key())),
             },
         }
     }
@@ -327,7 +355,12 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         } else {
             format!("this ob cannot invoke any of the named bindings of {key}")
         };
-        return Error::new(3, code, message);
+        let mut err = Error::new(3, code, message);
+        if !all.is_empty() {
+            err.hints
+                .push("ob kind list shows the kinds this ob supports, and for what".into());
+        }
+        return err;
     }
     let candidates: Vec<_> = all
         .iter()
@@ -416,7 +449,7 @@ impl Call<'_> {
         }
         if let Some(arg) = self.opts.context {
             let _pasting = (arg == "-" && prompt::interactive()).then(|| self.deadline.hold());
-            return context::supplied(arg).await.map(Some);
+            return context::supplied(arg, "--context").await.map(Some);
         }
         let Some(k) = self.key()? else {
             return Ok(None);
@@ -517,12 +550,12 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                Err(e) => return Err(terminal(&e, self.opts.preflight)),
+                Err(e) => return Err(terminal(&e, self.opts.preflight, self.binding.key())),
             };
             if let Some(ch) = &challenge
                 && prompt::interactive()
             {
-                *context = Some(self.acquire(ch, context.is_some()).await?);
+                *context = Some(self.acquire(ch, context.as_ref()).await?);
                 if !self.opts.preflight {
                     return Ok(None);
                 }
@@ -584,7 +617,7 @@ impl Call<'_> {
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ => format!(
                 "supply it with ob context set {} {} - (an object the schema above describes), or for one call with --context @FILE",
-                text::shell(self.opts.doc),
+                copyable(self.opts.doc),
                 text::shell(self.binding.source_key())
             ),
         };
@@ -618,7 +651,7 @@ impl Call<'_> {
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
                     None => format!(
                         "ob context set {} {} - stores it",
-                        text::shell(self.opts.doc),
+                        copyable(self.opts.doc),
                         text::shell(self.binding.source_key())
                     ),
                 };
@@ -643,9 +676,13 @@ impl Call<'_> {
         err.data = Some(ch.value().value().clone());
         err
     }
-    async fn acquire(&self, ch: &ContextChallenge, provided: bool) -> Result<Context> {
+    /// Acquire what the challenge asks for, at a terminal. The next attempt
+    /// carries the call's context with the answers added, and storing adds
+    /// them to what is stored for the source: each challenge asks only for
+    /// what its binding lacks.
+    async fn acquire(&self, ch: &ContextChallenge, context: Option<&Context>) -> Result<Context> {
         if !prompt::interactive() {
-            return Err(self.missing(ch, provided));
+            return Err(self.missing(ch, context.is_some()));
         }
         let _asking = self.deadline.hold();
         let reason = text::visible(
@@ -667,7 +704,7 @@ impl Call<'_> {
                 text::visible(self.binding.source_key())
             )?,
         }
-        let value = prompt::acquire(ch).await?;
+        let value = prompt::acquire(ch, self.binding.document()).await?;
         if let Some(key) = self.key()?
             && prompt::confirm(
                 &format!(
@@ -679,30 +716,42 @@ impl Call<'_> {
             .await?
         {
             context::stored_message(
-                store::Store::configured()?.set(&key, &value)?,
+                &store::Store::configured()?.merge(&key, &value)?,
                 self.opts.doc,
                 &key.source,
             )?;
         }
-        Ok(value)
+        context::merged(context, &value)
     }
 }
 
-fn terminal(e: &InvocationError, preflight: bool) -> Error {
-    let (status, message) = match e.code() {
-        "ERR_REFUSED" => (3, "the binding refused the call"),
+/// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
+/// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
+/// that may have taken effect. A message the kind carries as its data, a JSON
+/// string, follows ob's sentence after a colon; other data is shown below it.
+fn terminal(e: &InvocationError, preflight: bool, binding: &str) -> Error {
+    let b = text::visible(binding);
+    let (status, sentence) = match e.code() {
+        "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
+        "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
             if preflight { 4 } else { 1 },
-            "the binding cancelled the request",
+            format!("{b} cancelled the call"),
         ),
-        "CONTEXT_REQUIRED" => (3, "the binding requires context"),
-        _ if preflight => (4, "the binding could not answer preflight"),
-        "ERR_OPERATION_VALIDATION_FAILED" => (1, "a streamed value fails the operation schema"),
+        "CONTEXT_REQUIRED" => (3, format!("{b} requires context")),
+        _ if preflight => (4, format!("{b} could not answer preflight")),
+        "ERR_OPERATION_VALIDATION_FAILED" => {
+            (1, "a streamed value fails the operation's schema".into())
+        }
         "ERR_SCHEMA_UNRESOLVED" => (
             1,
-            "a streamed value gave no verdict against the operation schema",
+            "a streamed value gets no verdict against the operation's schema".into(),
         ),
-        _ => (1, "the call did not complete"),
+        _ => (1, format!("{b} did not complete")),
+    };
+    let message = match e.data().and_then(|d| d.view().as_str()) {
+        Some(relayed) => format!("{sentence}: {}", text::visible(relayed)),
+        None => sentence,
     };
     let mut error = Error::new(status, e.code(), message);
     error.data = e.data().cloned();
@@ -732,7 +781,8 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     control.cancel();
                     error.status = 1;
                     error.code = "ERR_CANCELLED".into();
-                    error.message.push_str("; ob cancelled the call");
+                    error.message
+                        .push_str("; ob cancelled the call, which may have taken effect");
                     error
                 })?;
                 done = true;
@@ -803,7 +853,7 @@ fn invalid_value(
         1,
         e.code(),
         format!(
-            "{side} value {n} {problem} the {side} schema of {}; the call may have taken effect",
+            "{side} {n} {problem} the {side} schema of {}; the call may have taken effect",
             text::visible(op.key())
         ),
     );
@@ -817,6 +867,54 @@ fn invalid_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With no operation named, ob reads the document and lists what it can
+    /// call. The parser still requires <operation>, so this relaxes it.
+    #[test]
+    fn invoke_without_an_operation_lists_the_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.obi.json");
+        let none = dir.path().join("none.obi.json");
+        std::fs::write(
+            &path,
+            include_str!("../../tests/fixtures/validate/tasks.obi.json"),
+        )
+        .unwrap();
+        std::fs::write(&none, r#"{"openbindings":"0.2.0","operations":{}}"#).unwrap();
+        let root = crate::commands::root()
+            .mut_subcommand("invoke", |c| c.mut_arg("operation", |a| a.required(false)));
+        for (doc, details, message) in [
+            (
+                &path,
+                vec![
+                    "createTask",
+                    "listTasks",
+                    "completeTask",
+                    "notifications.send",
+                ],
+                "ob invoke needs <operation>".to_owned(),
+            ),
+            (
+                &none,
+                vec![],
+                format!(
+                    "ob invoke needs <operation>; {} has no operations",
+                    none.display()
+                ),
+            ),
+        ] {
+            let matches = root
+                .clone()
+                .try_get_matches_from(["ob", "invoke", doc.to_str().unwrap()])
+                .unwrap();
+            let (_, invoke) = matches.subcommand().unwrap();
+            let error = run(invoke, async || Ok(Registry::default())).unwrap_err();
+            assert_eq!(
+                (error.status, error.message, error.details),
+                (2, message, details.into_iter().map(String::from).collect())
+            );
+        }
+    }
 
     /// --timeout bounds everything the command waits on: a delegate that
     /// never answers while ob builds the registry ends with the deadline.

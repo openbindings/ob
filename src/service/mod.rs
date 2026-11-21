@@ -114,9 +114,11 @@ impl Error {
         for detail in self.details {
             writeln!(err, "  {detail}")?;
         }
+        // A kind's message, a JSON string, is already in the error line.
         if !frames
             && self.code != "CONTEXT_REQUIRED"
             && let Some(value) = &self.data
+            && value.view().as_str().is_none()
         {
             writeln!(err, "  {}", carrier(value.text()))?;
         }
@@ -171,6 +173,16 @@ impl Error {
         } else {
             error.into()
         }
+    }
+}
+/// A document argument in a command ob prints for copying: standard input,
+/// which cannot be read twice, as its placeholder, and a path that starts
+/// with - spelled so it is not read as an option (STYLE S6).
+fn copyable(doc: &str) -> std::borrow::Cow<'_, str> {
+    if doc == "-" {
+        "<obi>".into()
+    } else {
+        text::document_argument(doc)
     }
 }
 fn arg<'a>(m: &'a ArgMatches, key: &str) -> &'a str {

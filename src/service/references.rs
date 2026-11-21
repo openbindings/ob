@@ -52,10 +52,10 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
     let hint = if obi::is_url(doc) {
         format!(
             "ob fetch {} -o <file>, then ob schema bundle <file> embeds it",
-            text::shell(doc)
+            copyable(doc)
         )
     } else {
-        format!("ob schema bundle {} embeds it", text::shell(doc))
+        format!("ob schema bundle {} embeds it", copyable(doc))
     };
     let mut e = Error::new(
         3,
