@@ -1695,3 +1695,52 @@ fn a_moved_value_keeps_its_text_at_the_same_depth() {
             .replace("    }\n}\n", "    },\n    \"x-k\": { \"k\": [1, 2] }\n}\n")
     );
 }
+
+// Round three (e2e2-provider): a description ob writes uses \n, as RFC 8785
+// and ob fmt write a newline, never \u000a: one a kind composed from an
+// OpenAPI summary and description, and a value given on the command line.
+#[test]
+fn edits_write_newlines_in_strings_as_short_escapes() {
+    let d = Dir::new();
+    d.put("p.obi.json", MIN);
+    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","summary":"List tasks","description":"Returns every task.","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"string"}}}}}}}}}}"#;
+    d.run(
+        &[
+            "source",
+            "add",
+            "p.obi.json",
+            "s",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            api,
+        ],
+        "",
+    )
+    .code(0);
+    d.run(&["source", "pull", "p.obi.json", "s"], "").code(0);
+    let doc = d.get("p.obi.json");
+    assert!(
+        doc.contains(r#""description": "List tasks\n\nReturns every task.""#),
+        "{doc}"
+    );
+    assert!(!doc.contains("\\u000a"), "{doc}");
+    d.run(
+        &[
+            "operation",
+            "add",
+            "p.obi.json",
+            "b",
+            "--input",
+            r#"{"description":"one\u000atwo\u0009\u0061"}"#,
+        ],
+        "",
+    )
+    .code(0);
+    assert!(
+        d.get("p.obi.json")
+            .contains(r#""input": { "description": "one\ntwo\t\u0061" }"#),
+        "{}",
+        d.get("p.obi.json")
+    );
+}
