@@ -75,6 +75,31 @@ impl Registry {
         self.select(kind, Provider::invoke_preference)
     }
 
+    /// A supported kind close to `kind`, which nothing supports, for a
+    /// did-you-mean: the same kind in another case or at another version,
+    /// its name without the namespace or version (`openapi` for
+    /// `example.openapi@1`), or a near spelling. Kinds are still compared
+    /// whole: a suggestion is never used in place of the kind given.
+    pub fn suggest(&self, kind: &str) -> Option<&str> {
+        let typed = kind.to_ascii_lowercase();
+        let unversioned = |k: &str| k.rsplit_once('@').map_or(k, |(name, _)| name).to_owned();
+        let close = |k: &str| {
+            let k = k.to_ascii_lowercase();
+            let name = unversioned(&k);
+            let short = name.rsplit_once('.').map_or(name.as_str(), |(_, s)| s);
+            let short_versioned = k.rsplit_once('.').map_or(k.as_str(), |(_, s)| s);
+            typed == k
+                || unversioned(&typed) == name
+                || typed == short
+                || typed == short_versioned
+                || (typed.len() <= 128 && k.len() <= 128 && strsim::levenshtein(&typed, &k) <= 2)
+        };
+        self.iter()
+            .filter(|p| self.answered(p))
+            .map(Provider::kind)
+            .find(|k| *k != kind && close(k))
+    }
+
     fn select(
         &self,
         kind: &str,

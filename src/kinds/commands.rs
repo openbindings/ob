@@ -273,6 +273,13 @@ async fn describe(
             "error",
             format_args!("nothing supports {}", visible(kind)),
         )?;
+        if let Some(close) = registry.suggest(kind) {
+            crate::output::diagnostic(
+                err,
+                "hint",
+                format_args!("did you mean {}?", visible(close)),
+            )?;
+        }
         Ok(Status::No)
     }
 }

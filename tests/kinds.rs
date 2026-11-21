@@ -44,18 +44,28 @@ fn j27_description_and_j29_builtin_table() {
         out(&["kind", "describe", KIND]),
         include_str!("fixtures/kinds/j27-describe.txt")
     );
-    for unknown in [
-        "example.grpc@1",
-        "Example.openapi@1",
-        "example.openapi@2",
-        "example.mcp@1",
+    // Kinds are compared whole. A kind close to a supported one gets a
+    // did-you-mean: another case or version, or the name alone.
+    for (unknown, hint) in [
+        ("example.grpc@1", ""),
+        ("example.mcp@1", ""),
+        (
+            "Example.openapi@1",
+            "hint: did you mean example.openapi@1?\n",
+        ),
+        (
+            "example.openapi@2",
+            "hint: did you mean example.openapi@1?\n",
+        ),
+        ("openapi", "hint: did you mean example.openapi@1?\n"),
+        ("example.openapi", "hint: did you mean example.openapi@1?\n"),
     ] {
         let result = ob(&["kind", "describe", unknown]);
         assert_eq!(result.status.code(), Some(1));
         assert!(result.stdout.is_empty());
         assert_eq!(
-            result.stderr,
-            format!("error: nothing supports {unknown}\n").as_bytes()
+            String::from_utf8(result.stderr).unwrap(),
+            format!("error: nothing supports {unknown}\n{hint}")
         );
     }
 }
