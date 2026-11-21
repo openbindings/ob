@@ -75,7 +75,7 @@ fn schema_add_then_show_and_validate_keeps_exact_tokens_and_gives_a_working_refe
     let added = w.run(&["schema", "add", "doc", "Task", value], "", 0);
     assert_eq!(
         err(&added),
-        "added schema Task (reference: #/schemas/Task)\n"
+        "added schema Task (reference: #/schemas/Task)\nhint: ob operation add doc <operation> --input '#/schemas/Task' uses it\n"
     );
     assert!(added.stdout.is_empty());
     w.run(&["schema", "add", "doc", "Result", "#/schemas/Task"], "", 0);
@@ -112,7 +112,10 @@ fn dependency_add_then_show_and_validate_resolves_alias_and_preserves_opaque_kin
         "",
         0,
     );
-    assert_eq!(err(&out), "added dependency queue\n");
+    assert_eq!(
+        err(&out),
+        "added dependency queue\nhint: ob compat <candidate> doc --dependency queue\n"
+    );
     assert!(out.stdout.is_empty());
     let stored = json_out(&w.run(&["dependency", "show", "doc", "queue", "-F", "json"], "", 0));
     assert_eq!(
@@ -908,4 +911,212 @@ fn oversized_layout_and_overdeep_value_are_clean_refusals() {
         2,
         "limit",
     );
+}
+
+// Round three's next-step policy (STYLE S6): an add that leaves a part
+// unused gives one hint naming what uses it, and none once something does.
+#[test]
+fn an_add_hints_the_one_next_step_its_part_still_needs() {
+    let w = Workspace::new(r#"{"openbindings":"0.2.0","operations":{}}"#);
+    let hint = |args: &[&str]| {
+        err(&w.run(args, "", 0))
+            .lines()
+            .filter(|line| line.starts_with("hint: "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // An operation nothing realizes takes a binding.
+    assert_eq!(
+        hint(&["operation", "add", "doc", "send"]),
+        "hint: ob binding add doc <binding-key> --operation send --source <source-key>"
+    );
+    // A dependency is checked against a service that could serve it.
+    assert_eq!(
+        hint(&[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "send"
+        ]),
+        "hint: ob compat <candidate> doc --dependency notifier"
+    );
+    // A schema nothing references is used by an operation's schema; once
+    // one references it, or only it references itself, it needs none.
+    assert_eq!(
+        hint(&[
+            "schema",
+            "add",
+            "doc",
+            "Tree",
+            r##"{"items":{"$ref":"#/schemas/Tree"}}"##
+        ]),
+        "hint: ob operation add doc <operation> --input '#/schemas/Tree' uses it"
+    );
+    w.write(
+        "doc",
+        r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"#/schemas/Q"}}},"dependencies":{"vet":{"operation":"vet.notify"}},"bindings":{"b.s":{"operation":"b","source":"s"}},"sources":{"s":{"kind":"k@1"}}}"##,
+    );
+    assert_eq!(hint(&["schema", "add", "doc", "Q", "{}"]), "");
+    // An operation a dependency already consumes, here by an alias, needs
+    // no binding, and one a binding already names needs nothing.
+    assert_eq!(
+        hint(&[
+            "operation",
+            "add",
+            "doc",
+            "notifyVet",
+            "--alias",
+            "vet.notify"
+        ]),
+        "hint: dependency vet consumes notifyVet, so it needs no binding unless this document serves it too"
+    );
+    assert_eq!(hint(&["operation", "add", "doc", "b"]), "");
+    // Neither a binding nor an example leaves anything to do; nor does an
+    // add already true.
+    assert_eq!(hint(&["operation", "add", "doc", "b"]), "");
+    assert_eq!(
+        hint(&[
+            "operation",
+            "example",
+            "add",
+            "doc",
+            "e",
+            "--operation",
+            "b",
+            "--input",
+            "1"
+        ]),
+        ""
+    );
+    assert_eq!(
+        hint(&[
+            "binding",
+            "add",
+            "doc",
+            "notifyVet.s",
+            "--operation",
+            "notifyVet",
+            "--source",
+            "s",
+            "--data",
+            "{}"
+        ]),
+        ""
+    );
+}
+
+// Round three (e2e2-provider, e2e2-newcomer): a dependency consumes an
+// operation its own document declares. A name close to none declared is
+// refused with that rule and the command that declares it; a close one is
+// a typo, suggested as every name is.
+#[test]
+fn a_dependency_on_an_undeclared_operation_says_to_declare_it_here() {
+    let w = Workspace::new(r#"{"openbindings":"0.2.0","operations":{"createTask":{}}}"#);
+    let out = w.run(
+        &[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "notifications.send",
+        ],
+        "",
+        2,
+    );
+    assert_eq!(
+        err(&out),
+        "error: no operation named \"notifications.send\" in doc; a dependency consumes an operation declared in the same document\nhint: ob operation add doc notifications.send declares it\n"
+    );
+    let out = w.run(
+        &[
+            "dependency",
+            "add",
+            "-",
+            "notifier",
+            "--operation",
+            "send it",
+        ],
+        r#"{"openbindings":"0.2.0","operations":{}}"#,
+        2,
+    );
+    assert!(
+        err(&out).ends_with("\nhint: ob operation add <obi> <operation> declares it\n"),
+        "{}",
+        err(&out)
+    );
+    let out = w.run(
+        &[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "createTsk",
+        ],
+        "",
+        2,
+    );
+    assert_eq!(
+        err(&out),
+        "error: no operation named \"createTsk\" in doc\nhint: did you mean createTask?\n"
+    );
+    // Declared first, it is consumed.
+    w.run(&["operation", "add", "doc", "notifications.send"], "", 0);
+    w.run(
+        &[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "notifications.send",
+        ],
+        "",
+        0,
+    );
+}
+
+// Round three (e2e2-newcomer): an operation add whose key or alias another
+// operation already has is refused before anything is written, naming whose
+// name it is, in the words rename uses; the guard's finding did not.
+#[test]
+fn an_added_name_another_operation_has_says_whose_it_is() {
+    let w = Workspace::new(
+        r#"{"openbindings":"0.2.0","operations":{"listTasks":{"aliases":["acme.tasks.listTasks"]}}}"#,
+    );
+    for (args, wanted) in [
+        (
+            vec!["operation", "add", "doc", "newOp", "--alias", "listTasks"],
+            "error: listTasks already names another operation (OBI-05); nothing was written\n",
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "doc",
+                "newOp",
+                "--alias",
+                "acme.tasks.listTasks",
+            ],
+            "error: acme.tasks.listTasks is already an alias of listTasks (OBI-05); nothing was written\n",
+        ),
+        (
+            vec!["operation", "add", "doc", "acme.tasks.listTasks"],
+            "error: acme.tasks.listTasks is already an alias of listTasks (OBI-05); nothing was written\n",
+        ),
+    ] {
+        let out = w.run(&args, "", 3);
+        assert_eq!(err(&out), wanted, "{args:?}");
+    }
+    // A draft that already breaks OBI-05 may take another such name, written
+    // with the guard's warning.
+    w.write(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["b"]},"b":{}}}"#,
+    );
+    let out = w.run(&["operation", "add", "doc", "c", "--alias", "a"], "", 0);
+    assert!(err(&out).starts_with("warning: doc:"), "{}", err(&out));
 }

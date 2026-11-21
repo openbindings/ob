@@ -134,6 +134,9 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
     }
     let loaded = obi::Reader::default().read(path)?;
     let doc = readable(&loaded, path)?;
+    if !display {
+        crate::documents::require_version(&loaded, path, "nothing was written")?;
+    }
     if display {
         warn_draft(&loaded, path)?;
     }
@@ -250,16 +253,36 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         quoted(key),
         text::visible(&loaded.name)
     ));
-    let keys = map
+    let keys: Vec<_> = map
         .and_then(|m| m.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| m.name.as_str());
-    if let Some(suggestion) = crate::validate::suggest_key(key, keys) {
+        .filter_map(|m| m.name.as_str())
+        .collect();
+    if let Some(suggestion) = crate::validate::suggest_key(key, keys.iter().copied()) {
         err = err.hint(format!("did you mean {}?", text::visible(suggestion)));
+    } else if keys.len() <= LISTED {
+        // What there is, as every unknown name says when none is close.
+        for key in keys {
+            err.message.push_str("\n  ");
+            err.message.push_str(&text::visible(key));
+        }
+    } else {
+        let argument = if loaded.name == "<stdin>" {
+            "-"
+        } else {
+            &loaded.name
+        };
+        err = err.hint(format!(
+            "ob schema list {} lists them",
+            text::hint_document(argument)
+        ));
     }
     Err(err)
 }
+
+/// Up to this many keys are listed when a name is close to none of them.
+const LISTED: usize = 20;
 
 fn schema_path(key: &str) -> String {
     format!("/schemas/{}", key.replace('~', "~0").replace('/', "~1"))
