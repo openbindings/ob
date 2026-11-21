@@ -172,10 +172,13 @@ fn boolean(name: &'static str, help: &'static str) -> Arg {
         .value_parser(clap::value_parser!(bool))
 }
 
+/// An integer in the range the specification gives a binding's preference
+/// and JSON can carry exactly: -(2^53 - 1) through 2^53 - 1.
 fn integer(name: &'static str, help: &'static str) -> Arg {
+    const SAFE: i64 = 9_007_199_254_740_991;
     text(name, help)
         .allow_negative_numbers(true)
-        .value_parser(clap::value_parser!(i64))
+        .value_parser(clap::value_parser!(i64).range(-SAFE..=SAFE))
 }
 
 fn duration(name: &'static str, help: &'static str) -> Arg {

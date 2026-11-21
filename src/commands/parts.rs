@@ -655,11 +655,13 @@ pull --dry-run shows the operation the source itself would offer.
 
 --operation names the operation by its key or an alias; the binding is
 written with the key, as bindings name operations (OBI-06). --idempotent
-claims that repeating a call through this binding adds no further
-intended effects; --idempotent=false claims it can; leaving it out claims
-nothing. --preference records the author's preference among the
-operation's bindings, which ob invoke shows and never chooses by.
---deprecated recommends migrating away.
+claims that repeating a call through this binding adds no further intended
+effects; --idempotent=false claims it can; leaving it out claims nothing.
+--preference records the author's preference among the operation's
+bindings, an integer from -9007199254740991 to 9007199254740991 as the
+specification defines it, which ob invoke shows and never chooses by; a
+delegate's preference (ob delegate add) is another setting, and may be any
+number. --deprecated recommends migrating away.
 
 Add needs the kind's descriptor, built in or through a delegate (the
 one ob kind describe shows), for the schema it prompts from and checks

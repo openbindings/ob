@@ -280,6 +280,24 @@ fn usage_errors_are_obs_own_lines() {
             vec!["operation", "rename", "x", "a", "b", "--dryrun"],
             "error: ob operation rename takes no --dryrun option\nhint: did you mean --dry-run?\n",
         ),
+        // A binding's preference is an integer the specification bounds
+        // to JSON's exact range (e2e2-newcomer: integer here, any number
+        // for a delegate, which the Delegate Manager defines).
+        (
+            vec![
+                "binding",
+                "add",
+                "x",
+                "b",
+                "--operation",
+                "o",
+                "--source",
+                "s",
+                "--preference",
+                "9007199254740992",
+            ],
+            "error: --preference takes an integer from -9007199254740991 to 9007199254740991\nhint: ob binding add --help shows the syntax\n",
+        ),
         (
             vec!["show", "--json", "x"],
             "error: ob show takes no --json option\nhint: did you mean -F json?\n",

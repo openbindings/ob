@@ -669,8 +669,11 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         }
         ErrorKind::ValueValidation => {
             let name = option_name(leaf, &arg);
+            let bad = string(ContextKind::InvalidValue).unwrap_or_default();
             let message = if name == "--timeout" {
                 format!("{name} {}", duration_nanos("").unwrap_err())
+            } else if bad.parse::<i128>().is_ok() {
+                format!("{name} takes an integer from -9007199254740991 to 9007199254740991")
             } else {
                 format!("{name} takes an integer, such as 10 or -5")
             };
