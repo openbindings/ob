@@ -60,10 +60,10 @@ fn read_context(arg: &str, label: &str) -> Result<Context> {
     }
     object(&data, label)
 }
-/// The entry stored context belongs to. Setting context for a source the
-/// document does not have yet points to ob source add, which takes it for
-/// the source it adds; a likely misspelling gets only its correction.
-fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
+/// The entry stored context belongs to. A source the document does not
+/// have gets its likely correction, or else the list of the sources it has,
+/// as an unknown operation gets the list of operations.
+fn key(doc: &str, source: &str) -> Result<Key> {
     document_name(doc)?;
     let loaded = load(doc).map_err(|mut e| {
         if e.status != 3 {
@@ -85,25 +85,28 @@ fn key(doc: &str, source: &str, setting: bool) -> Result<Key> {
         })?;
     let sources = root.value().get("sources");
     let entry = sources.and_then(|s| s.get(source)).ok_or_else(|| {
-        let names = sources
+        let names: Vec<_> = sources
             .and_then(JsonRef::members)
             .into_iter()
             .flatten()
-            .filter_map(|m| m.name.as_str());
+            .filter_map(|m| m.name.as_str())
+            .collect();
         let mut err = Error::usage(format!(
             "no source named {} in {}",
             quoted(source),
             text::visible(doc)
         ));
-        if let Some(name) = suggestion(source, names) {
+        if let Some(name) = suggestion(source, names.iter().copied()) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(name)));
-        } else if setting {
-            err.hints.push(format!(
-                "ob source add {} {} --context @FILE",
-                copyable(doc),
-                text::shell(source)
-            ));
+        } else if names.is_empty() {
+            err.message
+                .push_str(&format!("; {} has no sources", text::visible(doc)));
+        } else {
+            err.details = names
+                .iter()
+                .map(|name| text::visible(name).into_owned())
+                .collect();
         }
         err
     })?;
@@ -196,7 +199,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     };
     match id {
         CommandId::ContextSet => {
-            let key = key(doc, source, true)?;
+            let key = key(doc, source)?;
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
@@ -206,7 +209,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             stored_message(&store.set(&key, &value)?, doc, source)?;
         }
         CommandId::ContextShow => {
-            let key = key(doc, source, false)?;
+            let key = key(doc, source)?;
             let value = match store.lookup(&key)? {
                 Lookup::Found(value) => value,
                 Lookup::OtherEntry => {

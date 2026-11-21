@@ -2144,17 +2144,21 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
         "",
         "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
     );
-    set("tasks.obi.json", "billing").exact(
+    // A name close to none: the sources there are to store context for.
+    let unknown = "error: no source named \"billing\" in tasks.obi.json\n  httpApi\n  mcpServer\n";
+    set("tasks.obi.json", "billing").exact(2, "", unknown);
+    d.run(&["context", "show", "tasks.obi.json", "billing"], "")
+        .exact(2, "", unknown);
+    fs::write(
+        d.path("unbound.obi.json"),
+        r#"{"openbindings":"0.2.0","operations":{}}"#,
+    )
+    .unwrap();
+    set("unbound.obi.json", "billing").exact(
         2,
         "",
-        "error: no source named \"billing\" in tasks.obi.json\nhint: ob source add tasks.obi.json billing --context @FILE\n",
+        "error: no source named \"billing\" in unbound.obi.json; unbound.obi.json has no sources\n",
     );
-    d.run(&["context", "show", "tasks.obi.json", "billing"], "")
-        .exact(
-            2,
-            "",
-            "error: no source named \"billing\" in tasks.obi.json\n",
-        );
     d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
         2,
         "",
