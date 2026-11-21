@@ -22,7 +22,7 @@ pub(super) fn provider() -> Provider {
     // A preview: how its operations take input, report error responses and
     // use credentials may change (the owner's ruling of 2026-11-20).
     Provider::new(KIND, "built-in", api.clone())
-        .as_preview()
+        .marked_preview()
         .with_checker(api.clone())
         .with_puller(api.clone(), 0)
         .with_invoker(api, 0)

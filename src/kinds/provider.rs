@@ -105,7 +105,7 @@ impl Provider {
     /// Mark built-in support whose design may still change. ob says so
     /// wherever it lists or describes the kind.
     #[must_use]
-    pub(super) fn as_preview(mut self) -> Self {
+    pub(super) fn marked_preview(mut self) -> Self {
         self.preview = true;
         self
     }
