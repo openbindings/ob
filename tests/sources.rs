@@ -272,10 +272,12 @@ fn a_source_that_cannot_be_read_says_why() {
 
 #[test]
 #[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
-fn add_refuses_a_taken_key_before_the_check_sends_anything() {
+fn add_refuses_a_taken_key_unless_the_entry_is_identical() {
     let (s, server) = (Session::new(), Server::start());
     pulled(&s, &server, "taken.json");
     let before = s.text("taken.json");
+    // The kind's check, which runs nothing, says what entry the data stands
+    // for: another description is refused, and nothing is written.
     let data = json!({"fetch": server.url("/v2.json?probe=4")}).to_string();
     let r = s
         .ob(&[
@@ -289,12 +291,29 @@ fn add_refuses_a_taken_key_before_the_check_sends_anything() {
             &data,
         ])
         .code(3);
-    assert!(!server.hits().iter().any(|h| h.contains("probe=4")));
     assert_eq!(
         r.stderr,
         "error: source httpApi already exists; give --replace to replace it\n"
     );
     assert_eq!(s.text("taken.json"), before);
+    // e2e2-provider: the same command again is no change, though the
+    // stored entry embeds what the fetch read.
+    let fetch = json!({"fetch": server.url("/v1.json")}).to_string();
+    let add = [
+        "source",
+        "add",
+        "taken.json",
+        "fetched",
+        "--kind",
+        "example.openapi@1",
+        "--data",
+        &fetch,
+    ];
+    s.ob(&add).code(0);
+    let fetched = s.text("taken.json");
+    assert_eq!(s.ob(&add).code(0).stderr, "no change\n");
+    assert_eq!(s.text("taken.json"), fetched);
+    s.put("taken.json", &before);
     // The same entry as given is no change, and nothing is sent either.
     let stored = s.json("taken.json")["sources"]["httpApi"]["data"].to_string();
     let hits = server.hits().len();

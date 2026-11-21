@@ -277,9 +277,11 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
             r#"{"artifact":{}}"#,
         )
         .code(0);
+    // An add that leaves the document something to do names it: one hint
+    // (the next-step policy every add follows).
     assert_eq!(
         r.stderr,
-        "added source httpApi (example.openapi@1, Task Manager API 1.4.0, 12 KB)\n"
+        "added source httpApi (example.openapi@1, Task Manager API 1.4.0, 12 KB)\nhint: ob source pull tasks-new.obi.json httpApi pulls in what it offers\n"
     );
     // A first pull has the one shape every pull has: the source, each entry
     // it wrote, and a summary that counts them (e2e2-provider, e2e2-consumer).
@@ -311,7 +313,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         .code(0);
     assert_eq!(
         r.stderr,
-        "added source adminApi (example.openapi@1, Task Manager Admin API 2.0.0, 9 KB)\n"
+        "added source adminApi (example.openapi@1, Task Manager Admin API 2.0.0, 9 KB)\nhint: ob source pull tasks-new.obi.json adminApi pulls in what it offers\n"
     );
     assert_eq!(
         s.cmd(&["pull", file, "adminApi"]).code(0).stderr,
@@ -655,9 +657,11 @@ fn add_checked_data_confirmation_and_precision() {
         .code(0)
         .json();
     assert_eq!(j["replaced"], json!(["s"]));
+    // The description the author gave stays, since the kind derives none
+    // for the old data (e2e2-newcomer).
     assert_eq!(
         s.doc()["sources"]["s"],
-        json!({"kind":"test@1","data":null})
+        json!({"kind":"test@1","data":null,"description":"A"})
     );
     let r = s
         .cmd(&["add", "doc", "x", "--kind", "exec@1", "--data", "null"])
@@ -1492,7 +1496,8 @@ fn add_refuses_a_taken_key_before_the_check() {
     ])
     .code(0);
     let saved = s.text("doc");
-    // A check that ran would fail (exit 2); the refusal comes first.
+    // Other data is refused: a check that runs nothing is asked what entry
+    // the data stands for, and one that fails cannot show it identical.
     let r = s
         .cmd(&[
             "add",
@@ -1559,6 +1564,109 @@ fn add_refuses_a_taken_key_before_the_check() {
     .code(2);
 }
 
+#[test]
+fn re_adding_the_same_source_is_no_change_even_when_the_kind_rewrites_its_data() {
+    // e2e2-provider: data that fetches a description is stored as the
+    // description, so the same command again was refused, though the help
+    // says an identical source is no change.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let fetch = [
+        "add",
+        "doc",
+        "api",
+        "--kind",
+        "example.openapi@1",
+        "--data",
+        r#"{"fetch":"https://api.example.com/admin/openapi.json"}"#,
+    ];
+    s.cmd(&fetch).code(0);
+    let saved = s.text("doc");
+    let r = s.cmd(&fetch).code(0);
+    assert_eq!(r.stderr, "no change\n");
+    assert_eq!(s.text("doc"), saved);
+    // Data that stands for another entry is still refused, and nothing is
+    // written.
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "api",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            r#"{"artifact":{}}"#,
+        ])
+        .code(3);
+    assert_eq!(
+        r.stderr,
+        "error: source api already exists; give --replace to replace it\n"
+    );
+    assert_eq!(s.text("doc"), saved);
+}
+#[test]
+fn replace_keeps_a_description_the_author_wrote() {
+    // e2e2-newcomer: --replace reset a custom description to the kind's.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let add = |data: &str, extra: &[&str]| {
+        let mut args = vec![
+            "add",
+            "doc",
+            "api",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            data,
+            "--replace",
+        ];
+        args.extend(extra);
+        s.cmd(&args).code(0)
+    };
+    let artifact = r#"{"artifact":{}}"#;
+    let fetch = r#"{"fetch":"https://api.example.com/admin/openapi.json"}"#;
+    // The kind's own description gives way to the one it derives now.
+    add(artifact, &[]);
+    let r = add(fetch, &[]);
+    assert_eq!(
+        s.doc()["sources"]["api"]["description"],
+        "Task Manager Admin API 2.0.0",
+        "{}",
+        r.stderr
+    );
+    // One the author wrote stays, unless --description gives another.
+    add(artifact, &["--description", "Our tasks service"]);
+    let r = add(fetch, &[]);
+    assert_eq!(
+        s.doc()["sources"]["api"]["description"],
+        "Our tasks service",
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr
+            .starts_with("replaced source api (example.openapi@1, Our tasks service, 9 KB)\n")
+    );
+    add(artifact, &["--description", "Renamed"]);
+    assert_eq!(s.doc()["sources"]["api"]["description"], "Renamed");
+}
+#[test]
+fn a_kind_named_without_its_prefix_or_version_is_suggested() {
+    // e2e2-newcomer: --kind openapi gave no did-you-mean.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    for (typed, meant) in [("openapi", "example.openapi@1"), ("test@2", "test@1")] {
+        let r = s
+            .cmd(&["add", "doc", "api", "--kind", typed, "--data", "{}"])
+            .code(3);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "error: this ob does not support {typed} for check\nhint: did you mean {meant}?\n"
+            )
+        );
+    }
+}
 #[test]
 fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     // e2e2-provider: operation rename says binding keys keep the old name;
@@ -1881,7 +1989,7 @@ fn a_dry_run_says_what_stored_context_the_edit_would_remove() {
     assert!(record.exists());
     let r = s.cmd(&replace).code(0);
     assert!(
-        r.stderr.ends_with("; removed stored context\n"),
+        r.stderr.contains("; removed stored context\n"),
         "{}",
         r.stderr
     );
