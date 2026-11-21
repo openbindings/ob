@@ -75,7 +75,7 @@ fn schema_add_then_show_and_validate_keeps_exact_tokens_and_gives_a_working_refe
     let added = w.run(&["schema", "add", "doc", "Task", value], "", 0);
     assert_eq!(
         err(&added),
-        "added schema Task (reference: #/schemas/Task)\n"
+        "added schema Task (reference: #/schemas/Task)\nhint: ob operation add doc <operation> --input '#/schemas/Task' uses it\n"
     );
     assert!(added.stdout.is_empty());
     w.run(&["schema", "add", "doc", "Result", "#/schemas/Task"], "", 0);
@@ -112,7 +112,10 @@ fn dependency_add_then_show_and_validate_resolves_alias_and_preserves_opaque_kin
         "",
         0,
     );
-    assert_eq!(err(&out), "added dependency queue\n");
+    assert_eq!(
+        err(&out),
+        "added dependency queue\nhint: ob compat <candidate> doc --dependency queue\n"
+    );
     assert!(out.stdout.is_empty());
     let stored = json_out(&w.run(&["dependency", "show", "doc", "queue", "-F", "json"], "", 0));
     assert_eq!(
@@ -907,5 +910,99 @@ fn oversized_layout_and_overdeep_value_are_clean_refusals() {
         &overdeep,
         2,
         "limit",
+    );
+}
+
+// Round three's next-step policy (STYLE S6): an add that leaves a part
+// unused gives one hint naming what uses it, and none once something does.
+#[test]
+fn an_add_hints_the_one_next_step_its_part_still_needs() {
+    let w = Workspace::new(r#"{"openbindings":"0.2.0","operations":{}}"#);
+    let hint = |args: &[&str]| {
+        err(&w.run(args, "", 0))
+            .lines()
+            .filter(|line| line.starts_with("hint: "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // An operation nothing realizes takes a binding.
+    assert_eq!(
+        hint(&["operation", "add", "doc", "send"]),
+        "hint: ob binding add doc <binding-key> --operation send --source <source-key>"
+    );
+    // A dependency is checked against a service that could serve it.
+    assert_eq!(
+        hint(&[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "send"
+        ]),
+        "hint: ob compat <candidate> doc --dependency notifier"
+    );
+    // A schema nothing references is used by an operation's schema; once
+    // one references it, or only it references itself, it needs none.
+    assert_eq!(
+        hint(&[
+            "schema",
+            "add",
+            "doc",
+            "Tree",
+            r##"{"items":{"$ref":"#/schemas/Tree"}}"##
+        ]),
+        "hint: ob operation add doc <operation> --input '#/schemas/Tree' uses it"
+    );
+    w.write(
+        "doc",
+        r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"#/schemas/Q"}}},"dependencies":{"vet":{"operation":"vet.notify"}},"bindings":{"b.s":{"operation":"b","source":"s"}},"sources":{"s":{"kind":"k@1"}}}"##,
+    );
+    assert_eq!(hint(&["schema", "add", "doc", "Q", "{}"]), "");
+    // An operation a dependency already consumes, here by an alias, needs
+    // no binding, and one a binding already names needs nothing.
+    assert_eq!(
+        hint(&[
+            "operation",
+            "add",
+            "doc",
+            "notifyVet",
+            "--alias",
+            "vet.notify"
+        ]),
+        "hint: dependency vet consumes notifyVet, so it needs no binding unless this document serves it too"
+    );
+    assert_eq!(hint(&["operation", "add", "doc", "b"]), "");
+    // Neither a binding nor an example leaves anything to do; nor does an
+    // add already true.
+    assert_eq!(hint(&["operation", "add", "doc", "b"]), "");
+    assert_eq!(
+        hint(&[
+            "operation",
+            "example",
+            "add",
+            "doc",
+            "e",
+            "--operation",
+            "b",
+            "--input",
+            "1"
+        ]),
+        ""
+    );
+    assert_eq!(
+        hint(&[
+            "binding",
+            "add",
+            "doc",
+            "notifyVet.s",
+            "--operation",
+            "notifyVet",
+            "--source",
+            "s",
+            "--data",
+            "{}"
+        ]),
+        ""
     );
 }

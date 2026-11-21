@@ -33,5 +33,15 @@ pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
     }
     let value = JsonValue::parse(serde_json::Value::Object(fields).to_string())
         .map_err(|e| Error::usage(format!("cannot admit the dependency: {e}")))?;
-    add::entry(parts, "dependencies", "dependency", key, &value)
+    let mut change = add::entry(parts, "dependencies", "dependency", key, &value)?;
+    if !change.patch.is_empty() {
+        // The next step (STYLE S6), as ob dependency show words it: check
+        // whether a service can serve what the dependency consumes.
+        change.summary.push_str(&format!(
+            "\nhint: ob compat <candidate> {} --dependency {}",
+            hint_document(parts.argument),
+            text::shell(key)
+        ));
+    }
+    Ok(change)
 }
