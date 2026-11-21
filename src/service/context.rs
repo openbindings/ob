@@ -375,7 +375,7 @@ fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     }
     let relative = std::env::current_dir().ok().and_then(|here| {
         let rest = std::path::Path::new(document).strip_prefix(here).ok()?;
-        (!rest.as_os_str().is_empty()).then(|| rest.to_str().map(str::to_owned))?
+        rest.to_str().filter(|r| !r.is_empty()).map(str::to_owned)
     });
     relative.map_or(document.into(), Into::into)
 }

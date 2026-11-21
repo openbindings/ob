@@ -646,7 +646,8 @@ impl Call<'_> {
             _ => format!("{b} needs context that is not stored for {source}: {message}"),
         }
     }
-    /// What a delegate's context is configured with, which ob never supplies.
+    /// Where a delegate's context comes from: its own configuration, since
+    /// ob never sends a delegate context.
     fn delegate_hint(&self, id: &str) -> String {
         format!(
             "configure context for delegate {} and source {}",
