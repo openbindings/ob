@@ -94,7 +94,7 @@ impl<'a> Guard<'a> {
         let shown = findings::shown(after);
         let doc = after.validation.document();
         if !broken.is_empty() {
-            return Err(self.refusal(after, doc, &broken, &shown));
+            return Err(self.refusal(before, after, doc, &broken, &shown));
         }
         let earlier = findings::shown(before);
         let mut prior = HashMap::new();
@@ -129,6 +129,7 @@ impl<'a> Guard<'a> {
 
     fn refusal(
         &self,
+        before: &Loaded,
         after: &Loaded,
         doc: Option<&Document>,
         broken: &[(&str, Evidence)],
@@ -166,7 +167,7 @@ impl<'a> Guard<'a> {
             .filter(|s| unmet(s.finding.status) && broken.iter().any(|(r, _)| *r == s.finding.rule))
         {
             message.push_str("\n  ");
-            message.push_str(&self.line(item, &after.name));
+            message.push_str(&self.refused_line(item, before, after));
             for hint in hints(item, doc) {
                 message.push_str(&format!("\nhint: {hint}"));
             }
@@ -178,6 +179,64 @@ impl<'a> Guard<'a> {
         self.locate
             .and_then(|locate| locate(item))
             .unwrap_or_else(|| item.line(document))
+    }
+
+    /// A finding of a refused edit, whose result was never written: at its
+    /// line and column in the document as it is, where the value it
+    /// locates is there unchanged, such as a binding that names an
+    /// operation the patch removed; otherwise in the result, by pointer
+    /// alone, since no file holds the result's lines (e2e2-newcomer).
+    fn refused_line(&self, item: &findings::Shown<'_>, before: &Loaded, after: &Loaded) -> String {
+        if let Some(line) = self.locate.and_then(|locate| locate(item)) {
+            return line;
+        }
+        let Some(pointer) = item.place.as_ref().and_then(|p| p.pointer.as_ref()) else {
+            return item.line(&after.name);
+        };
+        let now = after
+            .validation
+            .document()
+            .and_then(|d| d.value().at_pointer(pointer));
+        let earlier = self.earlier_pointer(&pointer.to_string());
+        let was = before
+            .validation
+            .document()
+            .zip(earlier.parse::<openbindings::Pointer>().ok())
+            .and_then(|(d, p)| d.value().at_pointer(&p).map(|v| (v, p)));
+        if let (Some(now), Some((was, p))) = (now, was)
+            && now.text() == was.text()
+        {
+            let place = findings::Place::new(&before.text, &was.location());
+            return format!(
+                "{}:{}:{}: {}: {} (at {})",
+                before.name,
+                place.line,
+                place.column,
+                item.finding.rule,
+                item.message,
+                text::at(&p)
+            );
+        }
+        format!(
+            "{} after the {}: {}: {} (at {})",
+            after.name,
+            self.noun,
+            item.finding.rule,
+            item.message,
+            text::at(pointer)
+        )
+    }
+
+    /// Where a pointer of the edited document was before the edit, across
+    /// the part the edit renamed.
+    fn earlier_pointer(&self, pointer: &str) -> String {
+        if let Some((from, to)) = &self.renamed
+            && let Some(rest) = pointer.strip_prefix(to.as_str())
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            return format!("{from}{rest}");
+        }
+        pointer.to_owned()
     }
 
     /// A finding, by what it says and where; one from before the edit is

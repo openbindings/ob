@@ -433,7 +433,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
 #[test]
 fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
     let d = Dir::new();
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json:122:3: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json after the patch: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
     assert_eq!(d.get("tasks.obi.json"), TASKS);
     d.run(
         &["patch", "tasks.obi.json", "-"],
@@ -1594,4 +1594,34 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     r.code(0);
     assert!(r.err().starts_with("added operation foo\n"), "{}", r.err());
     d.run(&["fmt", "versioned.json"], "").code(0);
+}
+
+// Round three (e2e2-newcomer): a refused edit's result is never written, so
+// its findings cite no line of it. One located at a value the document holds
+// unchanged keeps that value's line and column in the file; one inside what
+// the edit wrote is placed in the result by its pointer alone.
+#[test]
+fn refused_edit_findings_cite_the_file_or_say_they_are_in_the_result() {
+    let d = Dir::new();
+    let doc = "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {\n    \"a\": {}\n  },\n  \"sources\": {\"s\": {\"kind\": \"k@1\"}},\n  \"bindings\": {\n    \"a.s\": {\"operation\": \"a\", \"source\": \"s\"}\n  }\n}\n";
+    d.put("two.json", doc);
+    d.run(&["patch", "two.json", r#"[{"op":"remove","path":"/operations/a"}]"#], "").expect(
+        3,
+        "",
+        "error: the patch introduces a violation of OBI-06, a rule the document met, so nothing was written\n  two.json:8:26: OBI-06: \"a\" is not a key in operations (at /bindings/a.s/operation)\n",
+    );
+    // A one-line document an edit would lay out over several lines.
+    d.put("one.json", MIN);
+    d.run(&["schema", "add", "one.json", "X", r#"{"type":"strin"}"#], "").expect(
+        3,
+        "",
+        "error: the edit introduces a violation of OBI-10, a rule the document met, so nothing was written\n  one.json after the edit: OBI-10: the value of the type keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /schemas/X/type)\n",
+    );
+    d.run(&["operation", "add", "-", "b", "--input", r##"{"$ref":"#/schemas/Nope"}"##], MIN).expect(
+        3,
+        "",
+        "error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  <stdin> after the edit: OBI-12: \"#/schemas/Nope\" identifies no schema (at /operations/b/input/$ref)\n",
+    );
+    assert_eq!(d.get("two.json"), doc);
+    assert_eq!(d.get("one.json"), MIN);
 }

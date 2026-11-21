@@ -1574,7 +1574,7 @@ fn every_name_argument_and_schema_reference_suggests_a_close_name() {
         let err = stderr(&out);
         // The guard every edit command shares, in the draft's words (R3).
         assert!(
-            err.starts_with("error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  tasks.obi.json:"),
+            err.starts_with("error: the edit introduces a violation of OBI-12, a rule the document met, so nothing was written\n  tasks.obi.json after the edit: OBI-12: "),
             "{err}"
         );
         match hint {
