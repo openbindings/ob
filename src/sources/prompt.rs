@@ -106,7 +106,19 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
             eprintln!("  {:width$}  {}", "", text::visible(description));
         }
     }
-    let answer = line(label, false)?;
+    // With one choice, Enter takes it, and the prompt says so.
+    let only = options.len() == 1;
+    let answer = line(
+        &if only {
+            format!("{label} [1]")
+        } else {
+            label.to_owned()
+        },
+        false,
+    )?;
+    if only && answer.trim().is_empty() {
+        return Ok(0);
+    }
     answer
         .parse::<usize>()
         .ok()

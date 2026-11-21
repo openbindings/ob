@@ -944,6 +944,18 @@ fn terminal_add_chooses_kind_and_fills_schema() {
 }
 #[cfg(unix)]
 #[test]
+fn a_prompt_with_one_choice_takes_enter() {
+    // e2e2-newcomer: Enter at a menu of one gave "choose a listed number".
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "one");
+    assert_eq!(
+        s.doc()["sources"]["one"],
+        json!({"kind":"split@1","data":null})
+    );
+}
+#[cfg(unix)]
+#[test]
 fn add_keeps_a_concurrent_edit_made_during_confirmation() {
     let s = Session::new();
     let initial = json!({"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"test@1","description":"old"}}});
