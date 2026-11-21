@@ -1006,3 +1006,75 @@ fn an_add_hints_the_one_next_step_its_part_still_needs() {
         ""
     );
 }
+
+// Round three (e2e2-provider, e2e2-newcomer): a dependency consumes an
+// operation its own document declares. A name close to none declared is
+// refused with that rule and the command that declares it; a close one is
+// a typo, suggested as every name is.
+#[test]
+fn a_dependency_on_an_undeclared_operation_says_to_declare_it_here() {
+    let w = Workspace::new(r#"{"openbindings":"0.2.0","operations":{"createTask":{}}}"#);
+    let out = w.run(
+        &[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "notifications.send",
+        ],
+        "",
+        2,
+    );
+    assert_eq!(
+        err(&out),
+        "error: no operation named \"notifications.send\" in doc; a dependency consumes an operation declared in the same document\nhint: ob operation add doc notifications.send declares it\n"
+    );
+    let out = w.run(
+        &[
+            "dependency",
+            "add",
+            "-",
+            "notifier",
+            "--operation",
+            "send it",
+        ],
+        r#"{"openbindings":"0.2.0","operations":{}}"#,
+        2,
+    );
+    assert!(
+        err(&out).ends_with("\nhint: ob operation add <obi> <operation> declares it\n"),
+        "{}",
+        err(&out)
+    );
+    let out = w.run(
+        &[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "createTsk",
+        ],
+        "",
+        2,
+    );
+    assert_eq!(
+        err(&out),
+        "error: no operation named \"createTsk\" in doc\nhint: did you mean createTask?\n"
+    );
+    // Declared first, it is consumed.
+    w.run(&["operation", "add", "doc", "notifications.send"], "", 0);
+    w.run(
+        &[
+            "dependency",
+            "add",
+            "doc",
+            "notifier",
+            "--operation",
+            "notifications.send",
+        ],
+        "",
+        0,
+    );
+}

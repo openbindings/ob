@@ -11,7 +11,7 @@ pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
         "--operation <name>",
         "Operation (key or alias)",
     )?;
-    let operation = parts.operation(&name)?;
+    let operation = consumed(parts, &name)?;
     let key = arg(m, "key");
     let mut fields = serde_json::Map::new();
     fields.insert("operation".into(), operation.into());
@@ -44,4 +44,29 @@ pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
         ));
     }
     Ok(change)
+}
+
+/// The operation a dependency consumes, which this document declares
+/// (§5.4). A name close to none it declares is most likely one to declare
+/// here first, so the refusal says so and gives the command
+/// (e2e2-provider, e2e2-newcomer); a close one is a typo, suggested as
+/// every name is.
+fn consumed(parts: &Parts<'_>, name: &str) -> Result<String> {
+    let names = parts
+        .entries("operations")
+        .flat_map(|(k, v)| std::iter::once(k).chain(strings(v, "aliases")));
+    if parts.identifying(name).next().is_some() || document::closest(name, names).is_some() {
+        return parts.operation(name);
+    }
+    let key = if openbindings::is_valid_name(name) {
+        text::shell(name).into_owned()
+    } else {
+        "<operation>".to_owned()
+    };
+    Err(Error::usage(format!(
+        "no operation named {} in {}; a dependency consumes an operation declared in the same document\nhint: ob operation add {} {key} declares it",
+        json::quoted(name),
+        text::visible(&parts.loaded.name),
+        hint_document(parts.argument)
+    )))
 }
