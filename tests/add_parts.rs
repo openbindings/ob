@@ -1078,3 +1078,45 @@ fn a_dependency_on_an_undeclared_operation_says_to_declare_it_here() {
         0,
     );
 }
+
+// Round three (e2e2-newcomer): an operation add whose key or alias another
+// operation already has is refused before anything is written, naming whose
+// name it is, in the words rename uses; the guard's finding did not.
+#[test]
+fn an_added_name_another_operation_has_says_whose_it_is() {
+    let w = Workspace::new(
+        r#"{"openbindings":"0.2.0","operations":{"listTasks":{"aliases":["acme.tasks.listTasks"]}}}"#,
+    );
+    for (args, wanted) in [
+        (
+            vec!["operation", "add", "doc", "newOp", "--alias", "listTasks"],
+            "error: listTasks already names another operation (OBI-05); nothing was written\n",
+        ),
+        (
+            vec![
+                "operation",
+                "add",
+                "doc",
+                "newOp",
+                "--alias",
+                "acme.tasks.listTasks",
+            ],
+            "error: acme.tasks.listTasks is already an alias of listTasks (OBI-05); nothing was written\n",
+        ),
+        (
+            vec!["operation", "add", "doc", "acme.tasks.listTasks"],
+            "error: acme.tasks.listTasks is already an alias of listTasks (OBI-05); nothing was written\n",
+        ),
+    ] {
+        let out = w.run(&args, "", 3);
+        assert_eq!(err(&out), wanted, "{args:?}");
+    }
+    // A draft that already breaks OBI-05 may take another such name, written
+    // with the guard's warning.
+    w.write(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["b"]},"b":{}}}"#,
+    );
+    let out = w.run(&["operation", "add", "doc", "c", "--alias", "a"], "", 0);
+    assert!(err(&out).starts_with("warning: doc:"), "{}", err(&out));
+}

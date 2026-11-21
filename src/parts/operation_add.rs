@@ -45,6 +45,7 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             fields.push((option, raw));
         }
     }
+    collisions(parts, &key, m)?;
     let mut change = add_entry(parts, &["operations"], &key, object(&fields)?, "operation")?;
     if !change.patch.is_empty()
         && let Some(hint) = next_step(parts, &change, &key, m)
@@ -52,6 +53,35 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         change.summary.push_str(&format!("\nhint: {hint}"));
     }
     Ok(change)
+}
+
+/// A new name another operation already has, refused before anything is
+/// written in the words rename uses, naming whose it is (e2e2-newcomer),
+/// where the guard would refuse it: in a document that meets OBI-05.
+fn collisions(parts: &Parts<'_>, key: &str, m: &ArgMatches) -> Result<()> {
+    if parts.loaded.validation.report().evidence.get("OBI-05") != Some(&openbindings::Evidence::Met)
+    {
+        return Ok(());
+    }
+    let aliases = m.get_many::<String>("alias").into_iter().flatten();
+    for name in std::iter::once(key).chain(aliases.map(String::as_str)) {
+        let Some(other) = parts.identifying(name).find(|other| *other != key) else {
+            continue;
+        };
+        return Err(Error::refused(if other == name {
+            format!(
+                "{} already names another operation (OBI-05); nothing was written",
+                text::visible(name)
+            )
+        } else {
+            format!(
+                "{} is already an alias of {} (OBI-05); nothing was written",
+                text::visible(name),
+                text::visible(other)
+            )
+        }));
+    }
+    Ok(())
 }
 
 /// The one next step after an operation is added (STYLE S6): a binding
