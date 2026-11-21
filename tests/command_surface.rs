@@ -21,6 +21,7 @@ fn help_and_version_work_without_a_document() {
         (vec!["help", "documents"], false),
         (vec!["help", "exit-codes"], false),
         (vec!["help", "output"], false),
+        (vec!["help", "interfaces"], false),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -40,7 +41,7 @@ fn help_and_version_work_without_a_document() {
     .unwrap();
     assert!(short.len() < long.len());
     assert!(short.contains("Exit status:") && long.contains("Exit status:"));
-    assert!(long.contains("Changes are proposals") && !short.contains("Changes are proposals"));
+    assert!(long.contains("  - Proposals: a binding") && !short.contains("  - Proposals:"));
     let output = ob().arg("--version").output().unwrap();
     assert!(output.status.success());
     assert!(
@@ -185,6 +186,29 @@ fn usage_errors_are_obs_own_lines() {
             vec!["shwo", "x"],
             "error: ob has no shwo command\nhint: did you mean show?\n",
         ),
+        // The start of exactly one name is close to it (e2e2-newcomer);
+        // the start of several names suggests none of them.
+        (
+            vec!["operation", "ad", "tasks.obi.json", "newOp"],
+            "error: ob has no operation ad command\nhint: did you mean operation add?\n",
+        ),
+        (
+            vec!["kind", "des", "example.openapi@1"],
+            "error: ob has no kind des command\nhint: did you mean kind describe?\n",
+        ),
+        (vec!["schema", "re"], "error: ob has no schema re command\n"),
+        (
+            vec!["validate", "tasks.obi.json", "--exam"],
+            "error: ob validate takes no --exam option\nhint: did you mean --examples?\n",
+        ),
+        (
+            vec!["help", "operation", "ad"],
+            "error: ob help has no topic or command named \"operation ad\"\nhint: did you mean help operation add?\n",
+        ),
+        (
+            vec!["help", "outptu"],
+            "error: ob help has no topic or command named \"outptu\"\nhint: did you mean help output?\n",
+        ),
         (
             vec!["completion", "tcsh"],
             "error: <shell> takes bash, zsh, fish or powershell, not \"tcsh\"\nhint: ob completion --help shows the syntax\n",
@@ -256,6 +280,24 @@ fn usage_errors_are_obs_own_lines() {
             vec!["operation", "rename", "x", "a", "b", "--dryrun"],
             "error: ob operation rename takes no --dryrun option\nhint: did you mean --dry-run?\n",
         ),
+        // A binding's preference is an integer the specification bounds
+        // to JSON's exact range (e2e2-newcomer: integer here, any number
+        // for a delegate, which the Delegate Manager defines).
+        (
+            vec![
+                "binding",
+                "add",
+                "x",
+                "b",
+                "--operation",
+                "o",
+                "--source",
+                "s",
+                "--preference",
+                "9007199254740992",
+            ],
+            "error: --preference takes an integer from -9007199254740991 to 9007199254740991\nhint: ob binding add --help shows the syntax\n",
+        ),
         (
             vec!["show", "--json", "x"],
             "error: ob show takes no --json option\nhint: did you mean -F json?\n",
@@ -311,4 +353,190 @@ fn a_file_named_like_an_option_is_an_error_never_help() {
     ]);
     assert_eq!(code, Some(2));
     assert!(!stderr.contains("option"), "{stderr}");
+}
+
+/// Runs ob in `dir` and returns its status, standard output and error.
+fn run_in(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = ob()
+        .args(args)
+        .current_dir(dir)
+        .env("OB_CONFIG_DIR", dir.join("config"))
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// The output, exit-codes and documents topics say what ob does
+/// (e2e2-ci, e2e2-provider, e2e2-newcomer): a failing run prints no
+/// result except validate's entries; positions and the root are counted
+/// as text and JSON count them; ob diff exits 0 when documents differ
+/// without --exit-code; a document over the limits cannot be read by a
+/// command that does not judge conformance.
+#[test]
+fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(path.join(name), text).unwrap();
+    write(
+        "a.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#,
+    );
+    write(
+        "b.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"}}}}"#,
+    );
+    let zeros = vec!["0"; 1_000_001].join(",");
+    write(
+        "big.obi.json",
+        &format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-big":[{zeros}]}}"#),
+    );
+
+    let (_, output, _) = run_in(path, &["help", "output"]);
+    assert!(!output.contains("result, and with -F json standard output is exactly one JSON value"));
+    for said in [
+        "A command that stops with an error: line prints no result, in text or\nin JSON",
+        "with -F json one for each document it\ncould not check, carrying the error",
+        "Otherwise, with -F json, standard output is exactly one JSON value.",
+        "the root of a document or value as /, where JSON\ngives the pointer \"\"",
+        "Text numbers the values of a run from 1 (input 1,\ninput 2); JSON gives their index from 0.",
+    ] {
+        assert!(output.contains(said), "{said}");
+    }
+    let (code, stdout, stderr) = run_in(path, &["show", "nofile.json", "-F", "json"]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    assert!(stderr.starts_with("error: "));
+    let (code, stdout, _) = run_in(
+        path,
+        &["validate", "nofile.json", "a.obi.json", "-F", "json"],
+    );
+    assert_eq!(code, Some(2));
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["documents"][0]["error"]["code"],
+        "ERR_DOCUMENT_UNREADABLE"
+    );
+    assert_eq!(report["documents"][1]["conclusion"], "conformant");
+    let (_, stdout, _) = run_in(
+        path,
+        &[
+            "validate",
+            "b.obi.json",
+            "--operation",
+            "a",
+            "--input",
+            "\"x\"",
+            "--input",
+            "1",
+            "-F",
+            "json",
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["documents"][0]["results"][1]["index"], 1);
+    assert_eq!(
+        report["documents"][0]["results"][1]["problems"][0]["location"]["pointer"],
+        ""
+    );
+    let (_, stdout, _) = run_in(
+        path,
+        &[
+            "validate",
+            "b.obi.json",
+            "--operation",
+            "a",
+            "--input",
+            "\"x\"",
+            "--input",
+            "1",
+        ],
+    );
+    assert!(
+        stdout.contains("input 2    fails\n             at /: "),
+        "{stdout}"
+    );
+
+    let (_, codes, _) = run_in(path, &["help", "exit-codes"]);
+    assert!(!codes.contains("Scripts written for diff or grep"));
+    assert!(codes.contains("ob diff,\nlike git diff, exits 0 when the documents differ; --exit-code makes it\nexit 1 then."));
+    assert_eq!(
+        run_in(path, &["diff", "a.obi.json", "b.obi.json"]).0,
+        Some(0)
+    );
+    assert_eq!(
+        run_in(path, &["diff", "a.obi.json", "b.obi.json", "--exit-code"]).0,
+        Some(1)
+    );
+
+    let (_, documents, _) = run_in(path, &["help", "documents"]);
+    assert!(!documents.contains("and other commands refuse it"));
+    assert!(documents.contains("and the others cannot read it\n(exit 2)."));
+    assert_eq!(run_in(path, &["validate", "big.obi.json", "-q"]).0, Some(4));
+    for args in [
+        vec!["show", "big.obi.json"],
+        vec!["fmt", "--check", "big.obi.json"],
+    ] {
+        let (code, _, stderr) = run_in(path, &args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.starts_with("error: cannot read big.obi.json"),
+            "{stderr}"
+        );
+    }
+}
+
+/// A name typed where the document goes, with the document after it,
+/// gets the command with the two in their places (e2e2-newcomer); a
+/// missing document with nothing to swap is the plain error.
+#[test]
+fn swapped_document_and_name_get_the_corrected_command() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    let document = r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#;
+    std::fs::write(path.join("m.obi.json"), document).unwrap();
+    for (args, hint) in [
+        (
+            vec!["operation", "add", "newOp", "m.obi.json"],
+            "ob operation add m.obi.json newOp",
+        ),
+        (
+            vec!["operation", "show", "-F", "json", "a", "m.obi.json"],
+            "ob operation show -F json m.obi.json a",
+        ),
+        (
+            vec!["schema", "add", "Id", "m.obi.json", r#"{"type":"string"}"#],
+            r#"ob schema add m.obi.json Id '{"type":"string"}'"#,
+        ),
+        (
+            vec!["invoke", "a", "m.obi.json", "--input", "{}"],
+            "ob invoke m.obi.json a --input '{}'",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_in(path, &args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}");
+        let name = args[if args[0] == "invoke" { 1 } else { 2 }];
+        let name = if name == "-F" { args[4] } else { name };
+        assert_eq!(
+            stderr,
+            format!("error: {name} does not exist\nhint: the document comes first: {hint}\n"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.join("m.obi.json")).unwrap(),
+        document
+    );
+    for args in [
+        vec!["operation", "add", "newOp", "absent.json"],
+        vec!["operation", "add", "absent.json", "newOp"],
+        vec!["compat", "absent.json", "m.obi.json"],
+    ] {
+        let (code, _, stderr) = run_in(path, &args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(!stderr.contains("hint:"), "{args:?}: {stderr}");
+    }
 }

@@ -65,9 +65,9 @@ pub(super) const OPERATION_HELP: &str = r##"Add an operation
 Usage: ob operation add [options] <obi> <key>
 
 Add an operation under <key> in operations: a named capability, with
-optional input and output schemas, aliases and examples (§5.1). The key
-alone adds an empty operation; ob binding add then gives it a
-realization through one of the document's sources.
+optional input and output schemas, aliases and examples. The key alone
+adds an empty operation; ob binding add then gives it a realization
+through one of the document's sources.
 
 <key> and each --alias follow the name grammar (OBI-04) and must not
 identify another operation (OBI-05); bindings and dependencies name the
@@ -86,6 +86,11 @@ input. An identical operation already under <key> is no change; a
 different one is refused. To change an operation that exists, such as
 its description or its aliases, edit the document in your editor, then
 run ob validate; scripts use ob patch (see 'ob help obi').
+
+After adding an operation no binding names yet, a hint gives the
+ob binding add command that realizes it; when a dependency already
+consumes it, the hint says it needs no binding unless this document
+serves it too.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -136,17 +141,17 @@ Exit status:
        file that does not exist; <obi> is a URL or cannot be read
   3    refused: <key> already names a different operation, operations is
        not an object, the result would break a rule, the file changed
-       since ob read it, or the document declares a version outside the
-       0.2 line; nothing was written
+       since ob read it, or the document declares no OpenBindings
+       version, or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."##;
 
 pub(super) const EXAMPLE_GROUP: &str = r#"Add examples to operations
 
 Usage: ob operation example <command> [options]
 
-An operation's examples are named samples of the values a caller sends
-it and receives from it (§5.1). ob operation show --example reads one,
-and ob validate --examples checks them.
+An operation's examples are named samples of the values a caller sends it
+and receives from it. ob operation show --example reads one, and
+ob validate --examples checks them.
 
 Commands:
   add    Add an example to an operation
@@ -161,8 +166,8 @@ pub(super) const EXAMPLE_HELP: &str = r#"Add an example to an operation
 Usage: ob operation example add [options] --operation <name> <obi> <key>
 
 Add an example under <key> to the examples of the operation --operation
-names, by its key or an alias: a named sample of the values a caller
-sends and receives, with an optional description (§5.1).
+names, by its key or an alias: a named sample of the values a caller sends
+and receives, with an optional description.
 
 Each of --input and --output is one value, as JSON, @FILE or -, which
 claims to satisfy the operation's schema for that side; a side left out
@@ -223,6 +228,6 @@ Exit status:
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different example, the examples are not an
        object, the result would break a rule, the file changed since ob
-       read it, or the document declares a version outside the 0.2 line;
-       nothing was written
+       read it, or the document declares no OpenBindings version, or one
+       outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."#;

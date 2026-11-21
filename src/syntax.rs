@@ -444,6 +444,93 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
     None
 }
 
+/// The arguments that name a document, which a name is never typed for.
+const DOCUMENT_ARGUMENTS: [&str; 7] = [
+    "obi",
+    "before",
+    "after",
+    "shared-contract",
+    "from",
+    "patch",
+    "delegate-obi",
+];
+
+/// The positional words of the command the words name, each with its
+/// place in `words`: what is left after the command's own words, the
+/// options and the values they take.
+fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut named = 0;
+    let mut value_next = false;
+    let mut rest = false;
+    for (at, word) in words.iter().map(AsRef::as_ref).enumerate() {
+        if rest {
+            found.push(at);
+        } else if value_next {
+            value_next = false;
+        } else if word == "--" {
+            rest = true;
+        } else if let Some(name) = word.strip_prefix("--") {
+            value_next = !name.contains('=') && long_takes_value(leaf, name);
+        } else if word.len() > 1 && word.starts_with('-') {
+            value_next = word.len() == 2
+                && word[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| short_takes_value(leaf, c));
+        } else if named < skip {
+            named += 1;
+        } else {
+            found.push(at);
+        }
+    }
+    found
+}
+
+/// A name typed where the document goes and the document typed after it,
+/// as in `ob operation add newOp tasks.obi.json`: the name names no file,
+/// and the word in the name's place is a file or a URL. ob says what the
+/// command would have said, that the first does not exist, and gives the
+/// command with the two in their places. `exists` and `is_file` ask the
+/// file system; the grammar itself opens nothing.
+pub(crate) fn swapped_document<S: AsRef<str>>(
+    root: &Command,
+    words: &[S],
+    exists: impl Fn(&str) -> bool,
+    is_file: impl Fn(&str) -> bool,
+) -> Option<Usage> {
+    let (path, leaf) = command_named(root, words);
+    let mut positionals = leaf.get_positionals();
+    let first = positionals.next()?;
+    let second = positionals.next()?;
+    if first.get_id() != "obi" || DOCUMENT_ARGUMENTS.contains(&second.get_id().as_str()) {
+        return None;
+    }
+    let places = positional_words(leaf, words, path.split(' ').count() - 1);
+    let (&at, &other) = (places.first()?, places.get(1)?);
+    let (name, document) = (words[at].as_ref(), words[other].as_ref());
+    let url = crate::obi::is_url;
+    if name == "-" || url(name) || exists(name) || document == "-" {
+        return None;
+    }
+    if !url(document) && !is_file(document) {
+        return None;
+    }
+    let mut corrected: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    corrected.swap(at, other);
+    let command: Vec<String> = corrected
+        .iter()
+        .map(|word| crate::text::shell(word).into_owned())
+        .collect();
+    Some(Usage::new(
+        format!("{} does not exist", crate::text::visible(name)),
+        Some(format!(
+            "the document comes first: ob {}",
+            command.join(" ")
+        )),
+    ))
+}
+
 fn long_of(command: &Command, short: char) -> Option<String> {
     command
         .get_arguments()
@@ -500,17 +587,32 @@ fn either(items: &[String], last: &str) -> String {
 }
 
 /// A suggestion that names something that exists, when the typed word is
-/// close to it: within a third of its length, or one swap of neighbours.
+/// close to it: within a third of its length, one swap of neighbours, or
+/// the start, two characters or more, of exactly one name (`ob operation
+/// ad` means add).
 fn close<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
-    crate::validate::suggest_key(word, names.iter().copied()).or_else(|| {
-        names.iter().copied().find(|name| {
-            let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), name.chars().collect());
-            a.len() == b.len() && {
-                let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-                matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
-            }
+    crate::validate::suggest_key(word, names.iter().copied())
+        .or_else(|| {
+            names.iter().copied().find(|name| {
+                let (a, b): (Vec<char>, Vec<char>) =
+                    (word.chars().collect(), name.chars().collect());
+                a.len() == b.len() && {
+                    let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                    matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
+                }
+            })
         })
-    })
+        .or_else(|| {
+            if word.chars().count() < 2 {
+                return None;
+            }
+            let mut starting = names
+                .iter()
+                .copied()
+                .filter(|name| name.len() > word.len() && name.starts_with(word));
+            let first = starting.next()?;
+            starting.next().is_none().then_some(first)
+        })
 }
 
 /// The parser's error, said in ob's words (STYLE S4).
@@ -567,8 +669,11 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         }
         ErrorKind::ValueValidation => {
             let name = option_name(leaf, &arg);
+            let bad = string(ContextKind::InvalidValue).unwrap_or_default();
             let message = if name == "--timeout" {
                 format!("{name} {}", duration_nanos("").unwrap_err())
+            } else if bad.parse::<i128>().is_ok() {
+                format!("{name} takes an integer from -9007199254740991 to 9007199254740991")
             } else {
                 format!("{name} takes an integer, such as 10 or -5")
             };
@@ -620,12 +725,17 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
             .take_while(|w| *w != "--")
             .filter(|w| !w.starts_with('-'))
             .collect();
+        let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+        let hint = match close(word, &names) {
+            Some(name) => format!("did you mean {} {name}?", path.trim_start_matches("ob ")),
+            None => "ob help lists them".to_owned(),
+        };
         return Usage::new(
             format!(
                 "ob help has no topic or command named {}",
                 crate::json::quoted(&named.join(" "))
             ),
-            Some("ob help lists them".to_owned()),
+            Some(hint),
         );
     }
     let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();

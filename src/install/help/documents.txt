@@ -33,8 +33,10 @@ on the user's network.
 
 Limits: ob admits a document, from a file, standard input or a URL, up
 to the SDK's default limits, 32 MiB and 1,000,000 JSON values, and
-reads no further: ob validate finds a larger document's conformance
-undetermined (exit 4), and other commands refuse it.
+reads no further. ob validate finds a larger document's conformance
+undetermined (exit 4); a command that needs a conformant document stops
+as it does for any undetermined one, and the others cannot read it
+(exit 2).
 
 Stored context lives in the OS keychain where there is one, otherwise in
 files under ob's per-user config directory, readable only by you. That
@@ -51,9 +53,15 @@ command refuses it (exit 3).
 
 Changing a document: commands that change one write it in place (or
 filter - to standard output), keep every byte they do not change, lay out
-what they insert as ob fmt does, in the document's own indentation, and
+what they insert as ob fmt does, in the document's own indent unit, and
 refuse to break a rule the document met (exit 3); a further violation of
-a rule it already breaks is written, with a warning. They warn, without
+a rule it already breaks is written, with a warning. A refusal's finding
+at a value the edit left as it was gives the file's line and column; one
+inside what the edit wrote reads <doc> after the edit (after the patch,
+for ob patch), with its pointer. They, and ob fmt, refuse a file that
+declares no OpenBindings version, such as a package.json (exit 3): ob
+changes OBIs only, and ob init writes a new one. A draft that declares a
+version may break any other rule and still be edited. They warn, without
 refusing, when they make an example fail that passed before, or add one
 that fails. They never replace a read-only file in place (exit 2);
 --force on ob init and ob fetch does. --dry-run prints the change
@@ -62,6 +70,10 @@ the RFC 6902 patch. An applied edit prints the same report after
 writing, except when it reads - (exit 2). ob fmt takes no -F:
 formatting changes no value. Each edit also prints a one-line summary
 of what changed on standard error, or no change.
+
+Names: a name that identifies no part of the document gets a did-you-mean
+when one is close; otherwise the commands that read and change parts list
+the document's keys of that part, up to 20, or give the list command.
 
 Conformance: commands that display a document answer from any document they
 can read and warn when it does not conform. Commands that rely on what a

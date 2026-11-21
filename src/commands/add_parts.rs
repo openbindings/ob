@@ -86,7 +86,7 @@ Usage: ob schema add [options] <obi> <name> [<schema>]
 
 Add a JSON Schema 2020-12, an object or a boolean, under <name> in
 schemas, where operations and other schemas reference it as
-{"$ref": "#/schemas/<name>"} (§5.5). The summary names the reference.
+{"$ref": "#/schemas/<name>"}. The summary names the reference.
 
 <schema> is JSON, @FILE, -, or a reference such as '#/schemas/Task',
 which writes {"$ref": "#/schemas/Task"}; quote a leading # for the
@@ -98,6 +98,8 @@ document read from -, turns prompts off, and only one argument may read
 standard input. An identical schema already under <name> is no change; a
 different one is refused. To change a schema, edit the document in your
 editor, then run ob validate; scripts use ob patch (see 'ob help obi').
+After adding a schema nothing else references yet, a hint gives an
+ob operation add command that uses it.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -141,8 +143,8 @@ Exit status:
        cannot be read
   3    refused: <name> already names a different schema, schemas is not
        an object, the result would break a rule, the file changed since
-       ob read it, or the document declares a version outside the 0.2
-       line; nothing was written
+       ob read it, or the document declares no OpenBindings version, or
+       one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) const DEPENDENCY: &str = r####"Add a dependency on an operation
@@ -150,12 +152,12 @@ pub(super) const DEPENDENCY: &str = r####"Add a dependency on an operation
 Usage: ob dependency add [options] <obi> <key>
 
 Add a dependency under <key> in dependencies: a point where the software
-the document describes consumes the operation --operation names, by its
-key or an alias, which ob writes as the key (§5.4).
+the document describes calls an operation. --operation names that
+operation, which must be one of this document's own, by its key or an
+alias; ob writes the key. Declare it first with ob operation add.
 
-The operation, in this document, supplies the input and output schemas
-of what the software sends and takes there; the dependency names no
-realization to serve it. Each --kind names one kind acceptable at the
+The operation supplies the input and output schemas of what the software
+sends and takes there; the dependency names no realization to serve it. Each --kind names one kind acceptable at the
 consumption point: a realization meets the dependency when its source's
 kind is one of them. With no --kind the field is left out, and every
 kind is acceptable. A dependency can come before the document has any
@@ -166,7 +168,8 @@ At a terminal, ob asks for --operation when it is not given. --yes, or a
 document read from -, turns prompts off. An identical dependency already
 under <key> is no change; a different one is refused. To change, rename
 or remove a dependency, edit the document in your editor, then run
-ob validate; scripts use ob patch (see 'ob help obi').
+ob validate; scripts use ob patch (see 'ob help obi'). After adding one,
+a hint gives the ob compat command that checks a candidate for it.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -194,23 +197,25 @@ Options:
   -h, --help                  Print help (see a summary with '-h')
 
 Examples:
-  # Where the service calls the operation that notifies an assignee
+  # Declare the operation the service calls, then where it calls it
+  ob operation add tasks.obi.json notifyAssignee
   ob dependency add tasks.obi.json assigneeNotifier \
-      --operation notifications.send
+      --operation notifyAssignee
 
   # Acceptable only through an OpenAPI source, previewed as JSON
   ob dependency add tasks.obi.json assigneeNotifier \
-      --operation notifications.send --kind example.openapi@1 \
+      --operation notifyAssignee --kind example.openapi@1 \
       --description "Tells an assignee about a new task." --dry-run -F json
 
 Exit status:
   0    added, or an identical dependency was already under <key>
   2    bad arguments, such as no --operation without a terminal;
-       --operation identifies no operation; <obi> is a URL or cannot be
-       read
+       --operation identifies no operation of this document (the hint
+       gives the ob operation add command that declares it); <obi> is a
+       URL or cannot be read
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different dependency, dependencies is not an
        object, the result would break a rule, the file changed since ob
-       read it, or the document declares a version outside the 0.2 line;
-       nothing was written
+       read it, or the document declares no OpenBindings version, or one
+       outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;

@@ -711,12 +711,10 @@
   {
     "source_path": "ob dependency add",
     "args": [
-      "dependency",
+      "operation",
       "add",
       "tasks.obi.json",
-      "assigneeNotifier",
-      "--operation",
-      "notifications.send"
+      "notifyAssignee"
     ]
   },
   {
@@ -727,7 +725,18 @@
       "tasks.obi.json",
       "assigneeNotifier",
       "--operation",
-      "notifications.send",
+      "notifyAssignee"
+    ]
+  },
+  {
+    "source_path": "ob dependency add",
+    "args": [
+      "dependency",
+      "add",
+      "tasks.obi.json",
+      "assigneeNotifier",
+      "--operation",
+      "notifyAssignee",
       "--kind",
       "example.openapi@1",
       "--description",
@@ -1032,11 +1041,24 @@
     "source_path": "ob source pull",
     "args": [
       "source",
+      "add",
+      "-",
+      "httpApi",
+      "--kind",
+      "example.openapi@1",
+      "--replace",
+      "--data",
+      "{\"fetch\":\"https://api.example.com/openapi.json\"}"
+    ]
+  },
+  {
+    "source_path": "ob source pull",
+    "args": [
+      "source",
       "pull",
-      "tasks.obi.json",
-      "--dry-run",
-      "-F",
-      "json"
+      "-",
+      "httpApi",
+      "--check"
     ]
   },
   {

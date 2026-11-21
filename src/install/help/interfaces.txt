@@ -1,0 +1,58 @@
+Interfaces: what ob follows, and the names it gives them
+
+ob follows the OpenBindings specification and the interfaces published
+with it. The command pages use ob's short words; this topic says where
+each one comes from, for anyone who writes a delegate, reads a JSON
+report closely, or checks ob against the specification. ob describe
+lists the version of each that this ob follows.
+
+  check      A kind's check of a source entry: the Kind Descriptor's
+             checkSource, which ob source add runs
+  pull       A kind's pull of a source: the Source Puller's pullSource,
+             which ob source pull runs. The pull report's words are the
+             Source Puller's: proposal, stale, unmatched, unassessed,
+             reused, omitted, conflict, exhaustive and complete pull
+  invoke     One call through one binding: the Binding Invoker's
+             invokeBinding and its preflight. CONTEXT_REQUIRED and
+             ERR_REFUSED are its codes
+  kinds      The Kind Descriptor's listKinds and describeKind: ob kind
+             list and ob kind describe, and the source-data and
+             binding-data schemas ob source add and ob binding add
+             prompt from
+  frames     A call of an operation, by key or alias, through one of its
+             bindings: the Operation Invoker, whose frames ob invoke
+             --frames prints and whose codes are ERR_OPERATION_NOT_FOUND,
+             ERR_BINDING_NOT_FOUND, ERR_BINDING_SELECTION_REQUIRED,
+             ERR_OPERATION_VALIDATION_FAILED, ERR_SCHEMA_UNRESOLVED and
+             ERR_CANCELLED
+  context    What a call needs beyond its input: the context document
+             published with the interfaces, which defines a challenge,
+             acquiring an answer and providing it (ob context)
+  jobs       The Delegate Manager's registrations (ob delegate). A
+             delegate for pull implements the Source Puller, and one for
+             invoke the Binding Invoker, each with the Kind Descriptor
+             for its kinds
+  describe   The Software Descriptor's describe: ob describe
+  compat     The Schema Comparison Profile OB-2020-12, which decides
+             whether two schemas are compatible: ob compat, and ob merge
+             where it checks before it writes
+
+ob's own codes, for refusals no interface defines, are
+ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
+ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA. A kind may define codes
+of its own, such as example.openapi.status.
+
+The specification's sections, for the words the pages use:
+
+  operations, keys, aliases, published names, examples   5.1
+  sources and kinds                                       5.2, 6
+  bindings: realized, idempotent, preference, deprecated  5.3
+  dependencies: consumed, kinds                           5.4
+  schemas: satisfies, fails, undefined                    5.5
+  references, $id and external schemas                    7
+  the openbindings version a document declares            8.1
+  the media type application/vnd.openbindings+json        11
+  extensions (x-)                                         12
+
+Discovery at /.well-known/openbindings, which ob fetch and every URL
+argument use for a bare origin, is the HTTP Discovery document's.

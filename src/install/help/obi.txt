@@ -61,4 +61,5 @@ patch under the same guard as every edit:
     ob patch tasks.obi.json -
 
 Each group's help (ob operation --help, ob source --help, and so on) says
-what that part is, in the specification's words.
+what that part is, in the specification's words; ob help interfaces says
+where those words come from.

@@ -219,6 +219,11 @@ fn run() -> io::Result<u8> {
     if let Err(message) = syntax::validate(id, leaf, definition) {
         return usage_error(syntax::refusal(&path, message));
     }
+    let on_disk = |path: &str| std::path::Path::new(path).exists();
+    let a_file = |path: &str| std::path::Path::new(path).is_file();
+    if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
+        return usage_error(usage);
+    }
     if let Some(command) = schema::Command::from_id(id) {
         return schema::run(command, leaf);
     }

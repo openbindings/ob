@@ -20,7 +20,9 @@ changed. --patch still turns <before> into <after> exactly.
 ob diff reports differences only, not whether they matter to anyone who
 calls the operations. To check whether <after> still serves the callers
 of <before>, run ob compat <after> <before>, which treats <before> as the
-shared contract.
+shared contract; when a change reaches an operation of <after> that no
+binding or dependency names, add --check-as realized. When a change may
+matter to callers, a hint after the differences gives that command.
 
 --patch prints the differences as an RFC 6902 JSON Patch that turns
 <before> into <after>; ob patch applies it to this or another document.

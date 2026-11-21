@@ -30,12 +30,11 @@ const PAGE_OPERATION: &str = r####"Read, add, rename, and remove operations
 Usage: ob operation <command> [options]
 
 An operation is a named, protocol-independent capability under a key in
-operations: what a service can do, with optional input and output
-schemas that govern the values a caller sends it and receives from it
-(§3, §5.1). Its key and its aliases are its identifiers, and a name
-identifies the operation when it equals one of them (§5.1). Bindings
-declare realizations of an operation (§5.3), and dependencies name
-points where the software described consumes one (§5.4).
+operations: what a service can do, with optional input and output schemas
+that govern the values a caller sends it and receives from it. Its key and
+its aliases are its identifiers, and a name identifies the operation when
+it equals one of them. Bindings declare realizations of an operation, and
+dependencies name points where the software described consumes one.
 
 Commands here read operations, add one (ob operation add) or an example
 of one (ob operation example add), and rename or remove one while
@@ -157,17 +156,16 @@ const PAGE_OPERATION_SHOW: &str = r####"Show one operation, named by its key or 
 Usage: ob operation show [options] <obi> <name>
 
 Show the operation that <name> identifies, by its key or any of its
-aliases (§5.1): its description, identifiers, input and output schemas,
-examples, bindings and dependencies. --example shows one of its examples
-alone.
+aliases: its description, identifiers, input and output schemas, examples,
+bindings and dependencies. --example shows one of its examples alone.
 
 The text shows:
 
   - its key, description and tags, and whether it is deprecated;
   - its aliases, the other names that identify it, such as the published
     names it carries. Carrying a shared contract's published name claims
-    correspondence with that contract's operation (§5.1); ob compat
-    checks such claims;
+    correspondence with that contract's operation; ob compat checks such
+    claims;
   - its input schema and output schema, with references shown as
     written, or that none is stated;
   - its examples, each with the input and output values it gives, which
@@ -249,12 +247,11 @@ const PAGE_OPERATION_RENAME: &str = r####"Change an operation's key and every re
 Usage: ob operation rename [options] <obi> <key> <new-key>
 
 Change the key of the operation <key> to <new-key>, and update every
-reference to it in the document: the operation field of each binding
-and dependency that names it, and each same-document reference in the
-document resource that points into the operation, however it is
-spelled, such as {"$ref": "#/operations/createTask/input"} (§7.3).
---keep-alias also keeps the old key as an alias, so it still identifies
-the operation.
+reference to it in the document: the operation field of each binding and
+dependency that names it, and each same-document reference in the document
+resource that points into the operation, however it is spelled, such as
+{"$ref": "#/operations/createTask/input"}. --keep-alias also keeps the old
+key as an alias, so it still identifies the operation.
 
 Its other fields stay as they are, and so do its aliases unless
 --keep-alias adds one: a plain rename only renames. ob changes only the
@@ -327,8 +324,8 @@ Exit status:
        identifies no operation
   3    refused: <key> is an alias or identifies two operations,
        <new-key> is taken or breaks the name grammar, the result would
-       break another rule, or the document declares a version outside the
-       0.2 line; nothing was written
+       break another rule, or the document declares no OpenBindings
+       version, or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'.
 "####;
 
@@ -419,9 +416,9 @@ Exit status:
        identifies no operation
   3    refused: <key> is an alias or identifies two operations, bindings
        or dependencies name it and --cascade was not given, a reference
-       points into it or to an $id declared in it, the result would break
-       another rule, or the document declares a version outside the 0.2
-       line; nothing was written
+       points into it or to an $id declared in it, the result would
+       break another rule, or the document declares no OpenBindings
+       version, or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_binding() -> Command {
@@ -441,15 +438,15 @@ const PAGE_BINDING: &str = r####"Read bindings, and add one by hand
 Usage: ob binding <command> [options]
 
 A binding declares a realization of an operation through a source, under a
-key in bindings (§3, §5.3). It names the operation and the source by their
-keys (OBI-06, OBI-07). Where a binding names its operation by an alias,
+key in bindings. It names the operation and the source by their keys
+(OBI-06, OBI-07). Where a binding names its operation by an alias,
 ob validate gives a hint with the key, and in a document that meets
 OBI-06, an edit that makes that change is refused with the same hint. Its
-data is read under the source's kind, which defines what the data holds:
-a pointer into an API description, a method name, an adaptation of
-values, or nothing, where the source alone identifies the realization
-(§5.3, §6). Its idempotent field is an author claim, and its preference
-and deprecated fields are author signals (§5.3).
+data is read under the source's kind, which defines what the data holds: a
+pointer into an API description, a method name, an adaptation of values,
+or nothing, where the source alone identifies the realization. Its
+idempotent field is an author claim, and its preference and deprecated
+fields are author signals.
 
 ob source pull writes most bindings, with their operations. ob binding
 add writes one by hand, in the form the source's kind describes, for an
@@ -501,10 +498,10 @@ signals about it: its idempotent claim, its preference, and whether it is
 deprecated. A binding whose source is not in the document shows no kind.
 
 The idempotent claim is shown as stated: true, false, or absent, which
-claims neither (§5.3). Preference and deprecation are author signals: a
-higher preference states a stronger author preference among one
-operation's bindings, and deprecated recommends migrating away (§5.3).
-ob invoke shows them but does not choose a binding by them.
+claims neither. Preference and deprecation are author signals: a higher
+preference states a stronger author preference among one operation's
+bindings, and deprecated recommends migrating away. ob invoke shows them
+but does not choose a binding by them.
 
 --operation lists only the bindings of the operation a name identifies,
 given as its key or any alias. A binding that names the operation by one
@@ -583,7 +580,7 @@ names and that source's kind, its data, its idempotent claim, its
 preference, whether it is deprecated, and its description.
 
 Data is shown exactly as stored. Its meaning is read under the source's
-kind, which this command does not consult (§5.3, §6).
+kind, which this command does not consult.
 
 -F json prints the binding as stored, every value spelled exactly, and
 nothing else.
@@ -637,16 +634,15 @@ through the source --source names, with data in the form the source's
 kind describes: from --data, or at a terminal from your answers to the
 kind's binding-data schema.
 
-ob asks the Kind Descriptor for the kind's binding-data
-schema (what ob kind describe shows) and fills it: from --data, or at a
-terminal from what you enter for the schema's members. The data is what
-the kind reads to carry out the operation: which target, and any
-adaptation between the operation's input and output schemas and that
-target, as the kind defines. ob records it as given; the claim that the
-declared realization carries out the operation is yours, as for any
-binding (§5.3). A kind whose bindings carry no data has no binding-data
-schema: the binding is written without data, and --data is a usage
-error for it; --data null is the JSON value null.
+ob asks the kind for its binding-data schema (what ob kind describe shows)
+and fills it: from --data, or at a terminal from what you enter for the
+schema's members. The data is what the kind reads to carry out the
+operation: which target, and any adaptation between the operation's input
+and output schemas and that target, as the kind defines. ob records it as
+given; the claim that the declared realization carries out the operation
+is yours, as for any binding. A kind whose bindings carry no data has no
+binding-data schema: the binding is written without data, and --data is a
+usage error for it; --data null is the JSON value null.
 
 This is how a source realizes an operation you already have, including
 one that ob source pull left out as a conflict because the source offers
@@ -659,18 +655,22 @@ pull --dry-run shows the operation the source itself would offer.
 
 --operation names the operation by its key or an alias; the binding is
 written with the key, as bindings name operations (OBI-06). --idempotent
-claims that repeating a call through this binding adds no further
-intended effects; --idempotent=false claims it can; leaving it out claims
-nothing. --preference records the author's preference among the
-operation's bindings, which ob invoke shows and never chooses by.
---deprecated recommends migrating away.
+claims that repeating a call through this binding adds no further intended
+effects; --idempotent=false claims it can; leaving it out claims nothing.
+--preference records the author's preference among the operation's
+bindings, an integer from -9007199254740991 to 9007199254740991 as the
+specification defines it, which ob invoke shows and never chooses by; a
+delegate's preference (ob delegate add) is another setting, and may be any
+number. --deprecated recommends migrating away.
 
 Add needs the kind's descriptor, built in or through a delegate (the
 one ob kind describe shows), for the schema it prompts from and checks
 the data against. Without one, --data is recorded unchecked, with a
 warning; or write the binding in your editor and run ob validate. The
 built-in kind also refuses a target that the description its source
-embeds does not have.
+embeds does not have, and warns, without refusing, when the operation's
+input and what the target takes share no JSON type, such as an object
+input for a target whose single path parameter is the input itself.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks
@@ -726,8 +726,8 @@ Exit status:
        --operation identifies no operation; or --source names no source
   3    refused: --operation identifies two operations (OBI-05), <key>
        already names a different binding, the result would break a rule,
-       or the document declares a version outside the 0.2 line; nothing
-       was written
+       or the document declares no OpenBindings version, or one outside
+       the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_dependency() -> Command {
@@ -748,13 +748,12 @@ Usage: ob dependency <command> [options]
 
 A dependency is a named point where the software the document describes
 consumes a realization of an operation, under a key in dependencies; the
-key identifies the consumption point (§3, §5.4). It names the operation
-by its key (OBI-08), and may limit the kinds acceptable there with
-kinds, an any-of constraint. It names no realization to serve it, not
-even one of the document's own bindings (§5.4). Where a dependency names its
-operation by an alias, ob validate gives a hint with the key, and in a
-document that meets OBI-08, an edit that makes that change is refused
-with the same hint.
+key identifies the consumption point. It names the operation by its key
+(OBI-08), and may limit the kinds acceptable there with kinds, an any-of
+constraint. It names no realization to serve it, not even one of the
+document's own bindings. Where a dependency names its operation by an
+alias, ob validate gives a hint with the key, and in a document that meets
+OBI-08, an edit that makes that change is refused with the same hint.
 
 To check a candidate for a dependency, such as the OBI of a service whose
 bindings might serve it, run:
@@ -807,9 +806,8 @@ List each dependency in document order: its key, which identifies the
 consumption point, the operation it consumes, and its kinds constraint.
 
 The kinds constraint is an any-of constraint: a binding meets it when its
-source's kind is the same as one of those listed (§5.4). A dependency
-without kinds places no constraint on kind, and is shown as accepting
-every kind.
+source's kind is the same as one of those listed. A dependency without
+kinds places no constraint on kind, and is shown as accepting every kind.
 
 With -F json, the report's dependencies array lists the same facts in
 document order. A member copied from the document keeps its presence:
@@ -874,13 +872,13 @@ Show the dependency under <key>, the consumption point that key
 identifies: the operation it consumes, its kinds constraint, and its
 description.
 
-Declaring a dependency claims that the software the document describes sends
-only input values that satisfy the operation's input schema, and takes any
-output value that satisfies its output schema (§5.4); ob operation show
-shows those schemas. The kinds constraint is an any-of constraint: a binding
-meets it when its source's kind is one of those listed. Without kinds, the
-dependency places no constraint on kind. A dependency names no realization
-to serve it, so none is shown.
+Declaring a dependency claims that the software the document describes
+sends only input values that satisfy the operation's input schema, and
+takes any output value that satisfies its output schema; ob operation show
+shows those schemas. The kinds constraint is an any-of constraint: a
+binding meets it when its source's kind is one of those listed. Without
+kinds, the dependency places no constraint on kind. A dependency names no
+realization to serve it, so none is shown.
 
 Then ob prints a hint with the command that checks a candidate for the
 dependency, such as the OBI of a service that might serve it, leaving
@@ -938,11 +936,12 @@ const PAGE_SCHEMA: &str = r####"Read, add, rename, remove, and bundle schemas
 Usage: ob schema <command> [options]
 
 The schemas map holds named JSON Schemas, which operations and other
-schemas reference, as in {"$ref": "#/schemas/Task"} (§5.5). Every schema
-the document contains is read as JSON Schema 2020-12, and its references
-resolve as §7 defines. An external schema is one a reference in the
-document identifies, once resolved (against the enclosing $id, inside a
-schema that declares one), that the document does not contain.
+schemas reference, as in {"$ref": "#/schemas/Task"}. Every schema the
+document contains is read as JSON Schema 2020-12, and its references
+resolve as the specification defines. An external schema is one a
+reference in the document identifies, once resolved (against the enclosing
+$id, inside a schema that declares one), that the document does not
+contain.
 
 Commands here read schemas, add one under a name, rename or remove one
 while accounting for every reference to it, and bundle external schemas
@@ -988,11 +987,11 @@ one, and every reference to it: each $ref or $dynamicRef that identifies
 the schema or a schema inside it, by JSON Pointer, plain name or $id,
 shown with the reference's location.
 
-Then it lists the external schemas: the resources that references identify,
-once resolved against any enclosing $id and taken without their fragment,
-that no schema the document contains declares as its $id. Each is shown with
-the references to it. Resolving one needs that schema from outside the
-document (§7.4). No check fetches it; ob schema bundle embeds it.
+Then it lists the external schemas: the resources that references
+identify, once resolved against any enclosing $id and taken without their
+fragment, that no schema the document contains declares as its $id. Each
+is shown with the references to it. Resolving one needs that schema from
+outside the document. No check fetches it; ob schema bundle embeds it.
 
 With -F json, the report holds a schemas array in document order and an
 external array. A member copied from the document keeps its presence:
@@ -1122,16 +1121,15 @@ every same-document reference to it in the document resource: each $ref
 and $dynamicRef whose JSON Pointer reaches the schema or a schema inside
 it, such as #/schemas/Task or #/schemas/Task/properties/id. That includes
 spellings that identify it once percent-decoded, such as
-#%2Fschemas%2FTask (§7.3). An updated reference keeps its spelling except
-for the name.
+#%2Fschemas%2FTask. An updated reference keeps its spelling except for the
+name.
 
 References inside a schema that declares $id are untouched: they resolve
-against that schema's own base, not against the document (§7.2, §7.4).
-References through the schema's $id, or through a plain name it declares,
-do not contain its key and keep working. Other documents reach a schema
-only through an $id, which the rename does not change (§7.5). The
-schema's own members, examples, descriptions and extension fields are
-left alone.
+against that schema's own base, not against the document. References
+through the schema's $id, or through a plain name it declares, do not
+contain its key and keep working. Other documents reach a schema only
+through an $id, which the rename does not change. The schema's own
+members, examples, descriptions and extension fields are left alone.
 
 It refuses a <new-key> that another schema already has, or one that does
 not match the name grammar (OBI-04).
@@ -1168,9 +1166,10 @@ Exit status:
   2    the arguments are wrong, such as -F json without --dry-run when
        <obi> is -; <obi> is a URL or cannot be read; or no schema has
        the key <key>
-  3    refused: <new-key> is taken or breaks the name grammar, the result
-       would break another rule, or the document declares a version
-       outside the 0.2 line; nothing was written
+  3    refused: <new-key> is taken or breaks the name grammar, the
+       result would break another rule, or the document declares no
+       OpenBindings version, or one outside the 0.2 line; nothing was
+       written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_schema_remove() -> Command {
@@ -1239,8 +1238,8 @@ Exit status:
        <obi> is -; <obi> is a URL or cannot be read; or no schema has
        the key <key>
   3    refused: something references the schema, the result would break
-       another rule, or the document declares a version outside the 0.2
-       line; nothing was written
+       another rule, or the document declares no OpenBindings version,
+       or one outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_schema_bundle() -> Command {
@@ -1271,12 +1270,12 @@ const PAGE_SCHEMA_BUNDLE: &str = r####"Embed the external schemas the document r
 Usage: ob schema bundle [options] <obi> [<uri>...]
 
 Fetch each external schema the document references (resolved against any
-enclosing $id), by its URI without the fragment, and embed it under schemas
-with that URI as its $id. References do not change: references to the URI
-now resolve to the embedded copy, as JSON Schema's bundling defines (§7.2,
-§7.4), so the document no longer needs that schema from outside. External
-schemas that a copy references in turn are bundled too. Given <uri>
-arguments, it bundles only those, and what they reference in turn.
+enclosing $id), by its URI without the fragment, and embed it under
+schemas with that URI as its $id. References do not change: references to
+the URI now resolve to the embedded copy, as JSON Schema's bundling
+defines, so the document no longer needs that schema from outside.
+External schemas that a copy references in turn are bundled too. Given
+<uri> arguments, it bundles only those, and what they reference in turn.
 
 This is the one command that fetches external schemas, and it embeds
 what it fetches. Checks never fetch one, so bundling is what lets them
@@ -1348,7 +1347,7 @@ Exit status:
   3    refused: a fetched schema declares another $id or $schema, more
        than 100 schemas to fetch, a reference with a fragment to a URI
        that redirected, the result would break another rule, or the
-       document declares a version outside the 0.2 line; nothing was
-       written
+       document declares no OpenBindings version, or one outside the 0.2
+       line; nothing was written
   130  cancelled; nothing was written
   See 'ob help exit-codes'."####;

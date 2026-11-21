@@ -550,3 +550,158 @@ fn invoke_parses_without_an_operation() {
     assert!(matches.get_one::<String>("operation").is_none());
     syntax::validate(id, &matches, &command).unwrap();
 }
+
+/// validate's page shows its result line and explains the revision in it
+/// (e2e2-newcomer), with the release and revision this build applies.
+#[test]
+fn validate_page_explains_the_revision_this_build_applies() {
+    let page = page_text(&["validate"]);
+    let line = format!(
+        "  tasks.obi.json: conformant (OpenBindings {}, {})",
+        openbindings::APPLIED_SPEC_RELEASE,
+        &openbindings::APPLIED_SPEC_REVISION[..7]
+    );
+    let at = page.find(&line).unwrap_or_else(|| panic!("{line}"));
+    let after = &page[at..];
+    assert!(after.contains(&format!(
+        "{} the\nrevision of its text that this ob applies",
+        &openbindings::APPLIED_SPEC_REVISION[..7]
+    )));
+    // The first mention of the result line is where it is explained.
+    assert!(!page[..at].contains("revision"), "{}", &page[..at]);
+}
+
+fn page_text(path: &[&str]) -> String {
+    let mut command = root();
+    for name in path {
+        command = command.find_subcommand(name).unwrap().clone();
+    }
+    command
+        .disable_help_subcommand(true)
+        .render_long_help()
+        .to_string()
+}
+
+/// Command pages are CLI-shaped (e2e2-newcomer): no section numbers and
+/// no interface operation names outside ob help interfaces, and the
+/// pages for the delegate jobs and ob describe, whose subject the
+/// interfaces are; and no page of 180 lines or more.
+#[test]
+fn command_pages_use_plain_words_and_stay_short() {
+    fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path.starts_with("ob help") {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            out.push((path.clone(), page.render_long_help().to_string()));
+            walk(sub, &path, out);
+        }
+    }
+    let mut pages = vec![("ob".to_owned(), ROOT_HELP.to_owned())];
+    walk(&root(), "ob", &mut pages);
+    let jargon = [
+        "§",
+        "checkSource",
+        "pullSource",
+        "describeKind",
+        "listKinds",
+        "Kind Descriptor's",
+        "Source Puller's",
+        "Binding Invoker's",
+        "Operation Invoker's",
+    ];
+    for (path, page) in &pages {
+        let about_interfaces = path.starts_with("ob delegate") || path == "ob describe";
+        for word in jargon {
+            assert!(
+                about_interfaces || !page.contains(word),
+                "{path} says {word}"
+            );
+        }
+        let lines = page.lines().count();
+        assert!(lines < 180, "{path}: {lines} lines");
+    }
+    for (topic, text) in TOPICS {
+        if topic != "interfaces" {
+            assert!(!text.contains('§'), "ob help {topic}");
+        }
+    }
+}
+
+/// The pages describe what the round-three service and compare seats
+/// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
+/// file's input values are checked before the call opens, an error
+/// frame carries no message of ob's, context set lists sources instead
+/// of hinting ob source add, compat's JSON detail starts at a JSON
+/// Pointer, and validate shares one line among rules.
+#[test]
+fn pages_describe_the_merged_service_and_compare_behaviour() {
+    let invoke = page_text(&["invoke"]);
+    let exit = invoke.split("Exit status:").nth(1).unwrap();
+    let (two, three) = (
+        exit.split("\n  3 ").next().unwrap(),
+        exit.split("\n  3 ").nth(1).unwrap(),
+    );
+    assert!(two.contains("no binding ob can invoke"));
+    assert!(two.contains("a service the binding could not reach"));
+    assert!(!three.contains("no binding ob can invoke"));
+    assert!(three.contains("an inline or file input\n       value that failed"));
+    assert!(invoke.contains("Inline values and a file's values are\nall checked before"));
+    assert!(invoke.contains("ob's\nmessage stays on standard error"));
+    assert!(invoke.contains("error: listTasks.http needs context that is not stored"));
+    let set = page_text(&["context", "set"]);
+    assert!(!set.contains("which the hint names"));
+    assert!(set.contains("lists the document's\nsources"));
+    let compat = page_text(&["compat"]);
+    assert!(!compat.contains("detail carries it verbatim"));
+    assert!(compat.contains("  at /properties/due: type: candidate does not allow \"array\""));
+    assert!(compat.contains("input-incompatible"));
+    assert!(page_text(&["validate"]).contains("such as OBI-01 to OBI-14"));
+    assert!(page_text(&["diff"]).contains("add --check-as realized"));
+}
+
+/// The pages describe what the round-three safety, kinds and sources
+/// seats changed: edits and fmt refuse a file that declares no version,
+/// ob patch keeps the document's indent unit and tallies its summary,
+/// adds give one next-step hint, the built-in kind is marked a preview
+/// and binding add warns about input types, and source pull reports in
+/// one shape, fails --check on a conflict and moves context on rename.
+#[test]
+fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1;
+    assert!(documents.contains("refuse a file that\ndeclares no OpenBindings version"));
+    assert!(documents.contains("<doc> after the edit"));
+    assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
+    let patch = page_text(&["patch"]);
+    assert!(patch.contains("document's own indent unit"));
+    assert!(patch.contains("applied 3 changes: 2 add, 1 replace (1 test held)"));
+    for path in [
+        &["operation", "add"][..],
+        &["schema", "add"],
+        &["dependency", "add"],
+    ] {
+        let page = page_text(path);
+        assert!(page.contains("a hint gives"), "{path:?}");
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("declares no OpenBindings version"),
+            "{path:?}"
+        );
+    }
+    assert!(page_text(&["kind", "list"]).contains("listed as built in\n(preview)"));
+    assert!(page_text(&["kind", "describe"]).contains("(executes nothing on this machine)"));
+    assert!(page_text(&["binding", "add"]).contains("share no JSON type"));
+    let pull = page_text(&["source", "pull"]);
+    assert!(pull.contains("left out as a conflict"));
+    assert!(pull.contains("ob source pull - httpApi --check"));
+    assert!(!pull.contains("headed as --check heads its report"));
+    let rename = page_text(&["source", "rename"]);
+    assert!(rename.contains("contextMoved") && !rename.contains("contextRemoved"));
+    assert!(page_text(&["source", "add"]).contains("did-you-mean"));
+}

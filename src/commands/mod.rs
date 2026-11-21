@@ -22,11 +22,12 @@ pub(crate) fn page_summary(command: &Command) -> String {
 
 use clap::{Arg, ArgAction, Command, ValueHint};
 
-const TOPICS: [(&str, &str); 4] = [
+const TOPICS: [(&str, &str); 5] = [
     ("obi", include_str!("../install/help/obi.txt")),
     ("documents", include_str!("../install/help/documents.txt")),
     ("exit-codes", include_str!("../install/help/exit-codes.txt")),
     ("output", include_str!("../install/help/output.txt")),
+    ("interfaces", include_str!("../install/help/interfaces.txt")),
 ];
 
 pub(crate) fn topic(name: &str) -> Option<&'static str> {
@@ -171,10 +172,13 @@ fn boolean(name: &'static str, help: &'static str) -> Arg {
         .value_parser(clap::value_parser!(bool))
 }
 
+/// An integer in the range the specification gives a binding's preference
+/// and JSON can carry exactly: -(2^53 - 1) through 2^53 - 1.
 fn integer(name: &'static str, help: &'static str) -> Arg {
+    const SAFE: i64 = 9_007_199_254_740_991;
     text(name, help)
         .allow_negative_numbers(true)
-        .value_parser(clap::value_parser!(i64))
+        .value_parser(clap::value_parser!(i64).range(-SAFE..=SAFE))
 }
 
 fn duration(name: &'static str, help: &'static str) -> Arg {
