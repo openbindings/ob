@@ -645,7 +645,7 @@ hint: ob help documents says which versions this ob reads
         "deep.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)\n"
     ));
     assert!(run.stdout.starts_with(
-        "deep.obi.json:1:10049: OBI-01: the document nests containers deeper than the 10000 levels admitted\n"
+        "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests containers deeper than the 10000 levels admitted\n"
     ));
     // In JSON, a document not checked keeps its place with its error.
     let run = dir.run(&["validate", "missing.obi.json", "v03.obi.json", "-F", "json"]);
@@ -660,6 +660,46 @@ hint: ob help documents says which versions this ob reads
     );
     assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
     assert_eq!(run.code, 2);
+}
+
+/// A document past an admission limit is inconclusive under every rule for
+/// one reason: one line names the rules, not fourteen identical lines
+/// (e2e2-ci). The count and the JSON keep one finding per rule.
+#[test]
+fn one_cause_under_every_rule_is_one_line() {
+    let dir = Dir::new();
+    dir.write("deep.obi.json", too_deep());
+    let wide = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{}},"x-wide":[{}0]}}"#,
+        "0,".repeat(1_000_000)
+    );
+    dir.write("wide.obi.json", wide);
+    let run = dir.run(&["validate", "deep.obi.json", "wide.obi.json"]);
+    assert_eq!(
+        run.stdout,
+        "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests containers deeper than the 10000 levels admitted
+deep.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)
+wide.obi.json:1:2000038: OBI-01 to OBI-14: the document exceeds the admission limit of 1000000 JSON nodes
+wide.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)
+"
+    );
+    assert_eq!(run.code, 4);
+    let json = dir.run(&["validate", "wide.obi.json", "-F", "json"]).json();
+    let findings = json["documents"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 14);
+    assert!(findings.iter().all(|f| f["code"] == "node-limit"));
+    // Findings that differ in more than their rule stay apart (J5).
+    let run = dir.run(&["validate", "draft.obi.json"]);
+    assert_eq!(run.stdout.lines().count(), 5, "{}", run.stdout);
+    // So do the findings diff gives for a document it cannot read.
+    let run = dir.run(&["diff", "deep.obi.json", "tasks.obi.json"]);
+    assert_eq!(
+        run.stderr,
+        "error: cannot read deep.obi.json as a JSON object meeting OBI-01
+  deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests containers deeper than the 10000 levels admitted
+hint: ob validate deep.obi.json lists the findings
+"
+    );
 }
 
 #[test]
