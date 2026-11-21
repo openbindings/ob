@@ -215,7 +215,13 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         )
     )?;
     if let Some(data) = source.get("data") {
-        writeln!(io.out(), "Data       {}", text::compact(data.text()))?;
+        // As every show view shows a JSON value (STYLE S9): compact on its
+        // row when short, otherwise laid out under the value column.
+        writeln!(
+            io.out(),
+            "Data       {}",
+            crate::documents::show_value(data, 11, 11)
+        )?;
     }
     let bindings = names(doc, "bindings", "source", key)
         .into_iter()

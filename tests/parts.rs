@@ -1987,3 +1987,21 @@ fn every_edit_refuses_a_url_in_one_sentence() {
         );
     }
 }
+
+// Round two (STYLE S9): source show prints embedded data as every show view
+// prints a JSON value, not as one long line (e2e-newcomer, e2e-consumer).
+#[test]
+fn source_show_prints_long_data_under_its_column() {
+    let w = Work::new();
+    let data = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"Task Manager API","version":"1.4.0"},"paths":{"/tasks":{}}}}"#;
+    let doc = SAMPLE.replace(
+        r#""data": { "url": "https://api.example.com/mcp" }"#,
+        &format!(r#""data": {data}"#),
+    );
+    w.write("embedded.obi.json", &doc);
+    let out = w.run(&["source", "show", "embedded.obi.json", "mcpServer"]);
+    status(&out, 0);
+    assert!(stdout(&out).contains(
+        "Data       {\n             \"artifact\": {\n               \"openapi\": \"3.1.0\",\n               \"info\": { \"title\": \"Task Manager API\", \"version\": \"1.4.0\" },\n               \"paths\": { \"/tasks\": {} }\n             }\n           }\n"
+    ), "{}", stdout(&out));
+}
