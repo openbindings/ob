@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::process::{Command, Output};
 
 const KIND: &str = "example.openapi@1";
-const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in\n";
+const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in (preview)\n";
 const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
 fn ob(args: &[&str]) -> Output {
@@ -44,18 +44,28 @@ fn j27_description_and_j29_builtin_table() {
         out(&["kind", "describe", KIND]),
         include_str!("fixtures/kinds/j27-describe.txt")
     );
-    for unknown in [
-        "example.grpc@1",
-        "Example.openapi@1",
-        "example.openapi@2",
-        "example.mcp@1",
+    // Kinds are compared whole. A kind close to a supported one gets a
+    // did-you-mean: another case or version, or the name alone.
+    for (unknown, hint) in [
+        ("example.grpc@1", ""),
+        ("example.mcp@1", ""),
+        (
+            "Example.openapi@1",
+            "hint: did you mean example.openapi@1?\n",
+        ),
+        (
+            "example.openapi@2",
+            "hint: did you mean example.openapi@1?\n",
+        ),
+        ("openapi", "hint: did you mean example.openapi@1?\n"),
+        ("example.openapi", "hint: did you mean example.openapi@1?\n"),
     ] {
         let result = ob(&["kind", "describe", unknown]);
         assert_eq!(result.status.code(), Some(1));
         assert!(result.stdout.is_empty());
         assert_eq!(
-            result.stderr,
-            format!("error: nothing supports {unknown}\n").as_bytes()
+            String::from_utf8(result.stderr).unwrap(),
+            format!("error: nothing supports {unknown}\n{hint}")
         );
     }
 }
@@ -160,6 +170,230 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
 }
 
 #[test]
+fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
+    let registry = kinds::registry();
+    let provider = registry.get(KIND).unwrap();
+    let mut artifact: Value = serde_json::from_str(ARTIFACT).unwrap();
+    artifact["paths"]["/items/{n}"] = json!({"get":{"operationId":"item",
+        "parameters":[{"name":"n","in":"path","required":true,"schema":{"type":"number"}}],
+        "responses":{"200":{"description":"ok"}}}});
+    let source = json!({"artifact":artifact});
+    let check = |input: Option<Value>, target: &str| {
+        let mut v = original();
+        v["operations"]["op"] = input.map_or(json!({}), |i| json!({"input": i}));
+        v["schemas"] = json!({"Pet":{"type":"object"},"Name":{"$ref":"#/schemas/Text"},"Text":{"type":"string"}});
+        provider
+            .input_mismatch(
+                Some(&value(&source)),
+                &value(&json!({"target":target})),
+                value(&v).view(),
+                "op",
+            )
+            .map(|m| m.sentence("the target"))
+    };
+    let delete = "#/paths/~1tasks~1{id}/delete";
+    let lone = "the target takes a string as its input (the path parameter id itself), but operation op's input is";
+    for (input, declared) in [
+        (
+            json!({"type":"object","properties":{"id":{"type":"string"}}}),
+            "an object",
+        ),
+        (json!({"$ref":"#/schemas/Pet"}), "an object"),
+        (json!({"type":["integer","null"]}), "an integer or null"),
+    ] {
+        assert_eq!(
+            check(Some(input), delete),
+            Some(format!("{lone} {declared}, so no input satisfies both"))
+        );
+    }
+    // A shared type, an input that says no type, or none at all: nothing to
+    // say, as nothing is known to fail.
+    for input in [
+        Some(json!({"type":"string"})),
+        Some(json!({"$ref":"#/schemas/Name"})),
+        Some(json!({"type":["object","string"]})),
+        Some(json!({"anyOf":[{"type":"object"},{"type":"string"}]})),
+        Some(json!(true)),
+        None,
+    ] {
+        assert_eq!(check(input, delete), None);
+    }
+    assert_eq!(
+        check(Some(json!({"type":"integer"})), "#/paths/~1items~1{n}/get"),
+        None
+    );
+    assert_eq!(
+        check(Some(json!({"type":"string"})), "#/paths/~1tasks/post"),
+        Some("the target takes an object as its input (the request body itself), but operation op's input is a string, so no input satisfies both".into())
+    );
+    assert_eq!(
+        check(Some(json!({"type":"string"})), "#/paths/~1tasks/get"),
+        Some("the target takes an object as its input (with no members, or no input), but operation op's input is a string, so no input satisfies both".into())
+    );
+    // A document at a URL is not read for the check.
+    let mut v = original();
+    v["operations"]["op"] = json!({"input":{"type":"object"}});
+    assert_eq!(
+        provider.input_mismatch(
+            Some(&value(
+                &json!({"origin":"https://api.example.com/openapi.json"})
+            )),
+            &value(&json!({"target":delete})),
+            value(&v).view(),
+            "op",
+        ),
+        None
+    );
+
+    // ob binding add writes the binding and warns; ob validate --kinds warns
+    // in text and in its JSON report, and still exits 0.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("tasks.obi.json");
+    std::fs::write(&doc, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let result = ob_at(
+        dir.path(),
+        &[
+            "binding",
+            "add",
+            "tasks.obi.json",
+            "op.httpApi",
+            "--operation",
+            "op",
+            "--source",
+            "httpApi",
+            "--data",
+            r##"{"target":"#/paths/~1tasks~1{id}/delete"}"##,
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let warning = "the target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both";
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        format!(
+            "warning: {warning}; ob kind describe example.openapi@1 shows the input mapping\nadded binding op.httpApi\n"
+        )
+    );
+    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "warning: tasks.obi.json: binding op.httpApi's target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both; ob kind describe example.openapi@1 shows the input mapping\n"
+    );
+    let result = ob_at(
+        dir.path(),
+        &["validate", "tasks.obi.json", "--kinds", "-F", "json"],
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = &report["documents"][0]["kinds"][1];
+    assert_eq!(row["outcome"], "satisfies");
+    assert_eq!(row["warnings"][0]["message"], warning);
+    assert_eq!(
+        row["warnings"][0]["location"]["pointer"],
+        "/bindings/op.httpApi/data"
+    );
+    assert!(report["documents"][0]["kinds"][0].get("warnings").is_none());
+}
+
+#[test]
+fn kind_data_failures_name_the_expected_form() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("tasks.obi.json");
+    std::fs::write(&doc, serde_json::to_string_pretty(&bound(&[])).unwrap()).unwrap();
+    let binding = |data: &str| {
+        let result = ob_at(
+            dir.path(),
+            &[
+                "binding",
+                "add",
+                "tasks.obi.json",
+                "op.httpApi",
+                "--operation",
+                "op",
+                "--source",
+                "httpApi",
+                "--data",
+                data,
+            ],
+        );
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let head = "error: example.openapi@1: binding data does not satisfy the kind's schema\n";
+    assert_eq!(
+        binding(r#"{"target":"/paths/~1tasks/get"}"#),
+        format!(
+            "{head}  at /target: the string does not match the pattern ^#/paths/(~1([^/~]|~[01])*)/(get|put|post|delete|options|head|patch|trace)$; for example #/paths/~1tasks~1{{id}}/get\n"
+        )
+    );
+    assert_eq!(
+        binding(r#"{"target":5}"#),
+        format!("{head}  at /target: 5 is not a string\n")
+    );
+    assert_eq!(
+        binding(r##"{"target":"#/paths/~1tasks/get","url":"x"}"##),
+        format!("{head}  at /url: the kind's schema has no member named \"url\"\n")
+    );
+    // Source data names the accepted forms, or explains the form aimed at.
+    let source = |data: &str| {
+        let result = ob_at(
+            dir.path(),
+            &[
+                "source",
+                "add",
+                "tasks.obi.json",
+                "other",
+                "--kind",
+                KIND,
+                "--data",
+                data,
+            ],
+        );
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let (head, hint) = (
+        "error: example.openapi@1: source data does not satisfy the kind's schema\n",
+        "hint: ob kind describe example.openapi@1 shows the source-data schema\n",
+    );
+    let forms = "origin (Reference the document at a URL), fetch (Embed the document fetched from a URL) or artifact (Embed a document you have)";
+    assert_eq!(
+        source(r#"{"url":"https://api.example.com/openapi.json"}"#),
+        format!(
+            "{head}  at /: the object is not exactly one of the accepted forms: {forms}\n{hint}"
+        )
+    );
+    assert_eq!(
+        source(r#""https://api.example.com/openapi.json""#),
+        format!(
+            "{head}  at /: the string is not exactly one of the accepted forms: {forms}\n{hint}"
+        )
+    );
+    assert_eq!(
+        source(r#"{"origin":"ftp://api.example.com/openapi.json"}"#),
+        format!(
+            "{head}  at /origin: the string does not match the pattern ^[Hh][Tt][Tt][Pp][Ss]?://[^/#?@\\s]+([/?][^#\\s]*)?$; for example https://api.example.com/openapi.json\n{hint}"
+        )
+    );
+    assert_eq!(
+        source(r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T"},"paths":{}}}"#),
+        format!("{head}  at /artifact/info: required property \"version\" is missing\n{hint}")
+    );
+    // ob validate --kinds words a finding the same way.
+    let mut v = bound(&["#/paths/~1tasks/get"]);
+    v["bindings"]["op0.httpApi"]["data"]["target"] = json!("/paths/~1tasks/get");
+    std::fs::write(&doc, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        report.contains(
+            ": example.openapi@1: binding data: the string does not match the pattern ^#/paths/"
+        ),
+        "{report}"
+    );
+}
+
+#[test]
 fn parser_and_help_cover_the_published_surface() {
     for args in [
         &["kind", "list", "--supports", "call"][..],
@@ -191,9 +425,7 @@ fn parser_and_help_cover_the_published_surface() {
 #[test]
 fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
     let description = out(&["kind", "describe", KIND]);
-    assert!(description.starts_with(
-        "example.openapi@1 (built in)\nAn OpenAPI 3.1 document and the HTTP API it describes, supported here as a\npreview:"
-    ));
+    assert!(description.starts_with("example.openapi@1 (built in, preview)\n"));
     let report: Value =
         serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
     assert!(
@@ -202,6 +434,13 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
             .unwrap()
             .contains("supported here as a preview")
     );
+    assert_eq!(report["preview"], true);
+    // kind list marks it as ob describe does, in text and in JSON.
+    assert!(out(&["kind", "list"]).contains("   built in (preview)\n"));
+    let list: Value = serde_json::from_str(&out(&["kind", "list", "-F", "json"])).unwrap();
+    assert_eq!(list["kinds"][0]["preview"], true);
+    let describe: Value = serde_json::from_str(&out(&["describe", "-F", "json"])).unwrap();
+    assert_eq!(describe["kinds"], list["kinds"]);
     // A definite no carries its fact in JSON too, as validate's does.
     let result = ob(&["kind", "describe", "example.grpc@1", "-F", "json"]);
     assert_eq!(result.status.code(), Some(1));
@@ -210,6 +449,29 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
         "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": []\n}\n"
     );
     assert_eq!(result.stderr, b"error: nothing supports example.grpc@1\n");
+}
+
+#[test]
+fn kind_describe_teaches_the_input_and_output_mapping() {
+    let text = out(&["kind", "describe", KIND]);
+    for paragraph in [
+        "\n\nInput: an operation with a request body and no parameters takes the body\nitself. One with a single path parameter and no body takes that parameter's\nvalue itself, such as \"t_1\" for /tasks/{id}, not an object. Any other takes\none object, with each parameter under its own name and the body under body;\none with neither takes an empty object or no input.\n\n",
+        "\n\nOutput: the body of each response the operation declares, error statuses\nincluded, so a declared 404 body is the call's output and the call succeeds.\nA status the operation does not declare, or a body where it declares none,\nfails the call.\n\n",
+    ] {
+        assert!(text.contains(paragraph), "{text}");
+    }
+    // What a call does is disclosed without reading as a contradiction: it
+    // sends a request, and executes nothing on this machine.
+    assert!(
+        text.contains("(executes nothing on\n           this machine)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("does not execute"), "{text}");
+    let report: Value =
+        serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    let description = report["description"].as_str().unwrap();
+    assert!(description.contains("\n\nInput: an operation with a request body"));
+    assert!(description.contains("\n\nOutput: the body of each response"));
 }
 
 #[tokio::test]
@@ -236,6 +498,10 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         Some(json!("built-in"))
     );
     assert_eq!(
+        reported.as_object_mut().unwrap().remove("preview"),
+        Some(json!(true))
+    );
+    assert_eq!(
         reported,
         serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
     );
@@ -246,7 +512,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         serde_json::from_str(&out(&["kind", "list", "--supports", "pull", "-F", "json"])).unwrap();
     assert_eq!(
         list,
-        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in"}],"unasked":[]})
+        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[]})
     );
 }
 
@@ -1149,7 +1415,7 @@ mod e2e {
 
     #[tokio::test]
     #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
-    async fn a_call_that_cannot_connect_names_the_host_and_ob_exits_as_refused() {
+    async fn a_call_that_cannot_connect_names_the_host_under_the_unreachable_code() {
         // A port nothing listens on: bind it, then let it go.
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1174,13 +1440,13 @@ mod e2e {
             .env("OB_CONFIG_DIR", dir.path().join("config"))
             .output()
             .unwrap();
-        // Nothing was sent, so the call was refused (exit 3), not a call
-        // that may have taken effect (exit 1).
-        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        // Nothing was sent: the kind's own code says so, and ob's invoke
+        // maps it to its network-failure status (the service seat's tests).
+        assert!(!out.status.success(), "{out:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
             format!(
-                "{{\"kind\":\"error\",\"error\":{{\"code\":\"ERR_REFUSED\",\"data\":\"Could not connect to 127.0.0.1:{port}, so the request was not sent.\"}}}}\n"
+                "{{\"kind\":\"error\",\"error\":{{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to 127.0.0.1:{port}, so the request was not sent.\"}}}}\n"
             )
         );
         // The same for the document read of a live source, through check.

@@ -248,7 +248,7 @@ pub(super) fn offer(d: &Description) -> Result<Offer> {
     Ok(offer)
 }
 
-fn input_schema(d: &Description, needs: &mut BTreeSet<String>) -> Result<JsonValue> {
+pub(super) fn input_schema(d: &Description, needs: &mut BTreeSet<String>) -> Result<JsonValue> {
     let media = request_media(d)?;
     let mut properties = Fields::new();
     let mut required = Vec::new();

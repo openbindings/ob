@@ -83,9 +83,10 @@ const UNREAD: [&str; 3] = [HTTP.0, ACQUISITION.0, REDIRECTED.0];
 
 /// A failure of this kind before the operation request was sent, as
 /// Binding Invoker's `ERR_REFUSED` with the same message: the call had no
-/// effect. Other codes pass unchanged.
+/// effect. An unreachable host keeps its own code, which says as much;
+/// other codes pass unchanged.
 fn unsent(e: InvocationError) -> InvocationError {
-    if !e.code().starts_with("example.openapi.") {
+    if !e.code().starts_with("example.openapi.") || e.code() == UNREACHABLE.0 {
         return e;
     }
     let data = e.data().cloned();
@@ -159,7 +160,8 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
     ) -> Self::Invoke<'_> {
         Box::pin(async move {
             let attempt = Attempt::default();
-            let prepared = self.ready(&req, &mut io, &attempt).await.map_err(unsent)?;
+            let (prepared, credentialed) =
+                self.ready(&req, &mut io, &attempt).await.map_err(unsent)?;
             if control.is_cancelled() {
                 return Err(InvocationError::cancelled());
             }
@@ -178,7 +180,7 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
                 })?;
             let withheld = withheld(&req, &prepared);
             let withheld = withheld.iter().map(String::as_str).collect::<Vec<_>>();
-            if let Some(value) = decode(&prepared, &outcome, &withheld)? {
+            if let Some(value) = decode(&prepared, &outcome, &withheld, credentialed)? {
                 io.send(value).await?;
             }
             Ok(())
@@ -187,15 +189,17 @@ impl<T: Transport> BindingInvoker for OpenApi<T> {
 }
 
 impl<T: Transport> OpenApi<T> {
-    /// The operation request, ready to send: everything before it is sent.
+    /// The operation request, ready to send: everything before it is sent,
+    /// and whether it carries credentials.
     async fn ready(
         &self,
         req: &BindingRequest,
         io: &mut ProviderIo,
         attempt: &Attempt,
-    ) -> Invoke<PreparedRequest> {
+    ) -> Invoke<(PreparedRequest, bool)> {
         let (op, d, security) = self.resolve(req, Read::Take).await?;
         let mut request = op.request().server(0).cancellation(attempt.0.clone());
+        let mut credentialed = false;
         let destination = match security {
             Security::Missing(c) => return Err(InvocationError::challenge(c)),
             Security::Outside(origin) => return Err(context::outside(&origin)),
@@ -209,6 +213,7 @@ impl<T: Transport> OpenApi<T> {
                 }
                 for (scheme, value) in credentials {
                     request = request.credential(scheme, value);
+                    credentialed = true;
                 }
                 destination
             }
@@ -234,7 +239,7 @@ impl<T: Transport> OpenApi<T> {
                 context::elsewhere().map_or_else(Problem::invocation, InvocationError::challenge)
             });
         }
-        Ok(prepared)
+        Ok((prepared, credentialed))
     }
 }
 
@@ -406,19 +411,38 @@ fn prepare(
     })
 }
 
+/// A complete response the operation does not declare: a status it does
+/// not declare, or a body under a status it declares without content.
 const STATUS: Problem = Problem(
     "example.openapi.status",
-    "The API returned an undeclared HTTP status.",
+    "The API returned a response the operation does not declare.",
 );
 const MEDIA: Problem = Problem(
     "example.openapi.media",
     "The response content type is not a declared media type this implementation can decode.",
 );
+/// A body where the operation declares none for the status: status trouble,
+/// like an undeclared status, since the response is not one it declares.
+const UNDECLARED_BODY: Problem = Problem(STATUS.0, "The response has an undeclared body.");
+
+/// Who answered, and how, for a status the operation cannot take as
+/// declared. A 401 or 403 is the API turning down the credentials, or
+/// asking for some when the call carried none.
+fn answered(at: &str, status: u16, credentialed: bool) -> Option<String> {
+    match (status, credentialed) {
+        (401 | 403, true) => Some(format!("{at} rejected the credentials (HTTP {status})")),
+        (401 | 403, false) => Some(format!(
+            "{at} asked for credentials the call did not carry (HTTP {status})"
+        )),
+        _ => None,
+    }
+}
 
 fn decode(
     req: &PreparedRequest,
     outcome: &Outcome,
     withheld: &[&str],
+    credentialed: bool,
 ) -> Invoke<Option<JsonValue>> {
     let at = authority(req.target());
     let status = outcome.status();
@@ -433,7 +457,7 @@ fn decode(
             Gap::NotSent => format!(
                 "The HTTP transport cannot send the request to {at} exactly as prepared, so it was not sent."
             ),
-            Gap::NoConnection => format!("Could not connect to {at}, so the request was not sent."),
+            Gap::NoConnection => format!("{CONNECT} {at}, so the request was not sent."),
             Gap::Timeout => format!("{at} did not answer in time: {DEADLINES_IN_WORDS}."),
             Gap::Failed => format!("The exchange with {at} failed before a response arrived."),
             Gap::TooLarge => format!("{} exceeds the 4 MiB limit.", response()),
@@ -444,24 +468,32 @@ fn decode(
             ),
         };
         return Err(match gap {
+            Gap::NoConnection => UNREACHABLE.detailed(&message),
             _ if !gap.sent() => coded(REFUSED, &message),
             Gap::TooLarge => RESPONSE_TOO_LARGE.detailed(&message),
             _ => HTTP.detailed(&message),
         });
     }
     let status = status.ok_or_else(|| HTTP.invocation())?;
+    let problem = || {
+        excerpt(outcome, withheld)
+            .map(|words| format!(": {words}"))
+            .unwrap_or_default()
+    };
+    let credentials = answered(&at, status, credentialed);
     let Some((_, decl)) = req.response_declaration(status) else {
         return Err(if (300..400).contains(&status) {
             REDIRECTED.detailed(&format!(
                 "{at} redirected the call (HTTP {status}), and this kind does not follow redirects."
             ))
         } else {
-            let problem = excerpt(outcome, withheld)
-                .map(|words| format!(": {words}"))
-                .unwrap_or_default();
-            STATUS.detailed(&format!(
-                "{at} answered HTTP {status}, which the operation does not declare{problem}."
-            ))
+            let problem = problem();
+            STATUS.detailed(&match credentials {
+                Some(who) => format!("{who}, a status the operation does not declare{problem}."),
+                None => format!(
+                    "{at} answered HTTP {status}, which the operation does not declare{problem}."
+                ),
+            })
         });
     };
     decoded(outcome, &decl).map_err(|p| {
@@ -478,19 +510,23 @@ fn decode(
                 if length == 1 { "byte" } else { "bytes" }
             ),
             UNDECLARED_BODY => {
-                format!("{response} has a body, and the operation declares none for that status.")
+                let problem = problem();
+                match &credentials {
+                    Some(who) => {
+                        format!("{who}, with a body the operation does not declare{problem}.")
+                    }
+                    None => format!(
+                        "{response} has a body, and the operation declares none for that status{problem}."
+                    ),
+                }
             }
             RESPONSE_TOO_LARGE => format!("{response} exceeds the 4 MiB limit."),
             RESPONSE_TOO_DEEP => format!("{response} nests values more than 64 levels deep."),
             p => format!("{response}: {}", p.1),
         };
-        let p = if p == UNDECLARED_BODY { HTTP } else { p };
         p.detailed(&message)
     })
 }
-
-/// A body where the operation declares none: reported under HTTP's code.
-const UNDECLARED_BODY: Problem = Problem(HTTP.0, "The response has an undeclared body.");
 
 fn decoded(
     outcome: &Outcome,

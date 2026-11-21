@@ -278,7 +278,7 @@ fn problem(problem: &ValueProblem, value: &JsonValue) -> Problem {
 
 /// The problem in plain words, from the SDK's code and facts; `None` keeps
 /// the SDK's message. Only numbers, booleans and null are repeated back.
-fn explanation(problem: &ValueProblem, at: JsonRef<'_>) -> Option<String> {
+pub(crate) fn explanation(problem: &ValueProblem, at: JsonRef<'_>) -> Option<String> {
     let it = match at.kind() {
         JsonKind::Number | JsonKind::Boolean | JsonKind::Null => at.text().to_owned(),
         JsonKind::String => "the string".to_owned(),

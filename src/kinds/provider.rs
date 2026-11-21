@@ -23,6 +23,7 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 type BindingCheck = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<BindingProblem>>;
+type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 
 /// Binding data that breaks a rule of its kind the descriptor's schema
 /// cannot state, such as a target its source's document does not hold.
@@ -46,6 +47,8 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingCheck>,
+    target_input: Option<TargetInput>,
+    preview: bool,
 }
 
 pub trait ProviderError {
@@ -94,7 +97,23 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            target_input: None,
+            preview: false,
         }
+    }
+
+    /// Mark built-in support whose design may still change. ob says so
+    /// wherever it lists or describes the kind.
+    #[must_use]
+    pub(super) fn marked_preview(mut self) -> Self {
+        self.preview = true;
+        self
+    }
+
+    /// Whether this is built-in support marked as a preview. A delegate's
+    /// provider never is: no interface carries the mark.
+    pub fn preview(&self) -> bool {
+        self.preview
     }
 
     /// Attach the check of a built-in kind's binding data against its
@@ -116,6 +135,29 @@ impl Provider {
         self.binding_check
             .as_ref()
             .and_then(|check| check(source_data, data))
+    }
+
+    /// Attach what a built-in kind's binding target takes as input, given
+    /// the data of the binding's source. No interface carries it either.
+    #[must_use]
+    pub(super) fn with_target_input(mut self, takes: TargetInput) -> Self {
+        self.target_input = Some(takes);
+        self
+    }
+
+    /// The operation's declared input against what the binding's target
+    /// takes, when the provider can say what that is without reading
+    /// anything: a mismatch means no call can succeed, since no input
+    /// satisfies both. None when they share a type or either does not say.
+    pub fn input_mismatch(
+        &self,
+        source_data: Option<&JsonValue>,
+        data: &JsonValue,
+        document: openbindings::JsonRef<'_>,
+        operation: &str,
+    ) -> Option<super::InputMismatch> {
+        let takes = self.target_input.as_ref()?(source_data, data)?;
+        super::input::mismatch(takes, document, operation)
     }
 
     #[must_use]

@@ -38,6 +38,7 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
         kind,
         entry.get("data").map(|d| d.to_owned()).as_ref(),
         m.get_one::<String>("data").map(String::as_str),
+        (parts.root(), &operation),
         warnings,
     )?;
     let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
@@ -199,6 +200,7 @@ fn binding_data(
     kind: &str,
     source_data: Option<&JsonValue>,
     arg: Option<&str>,
+    (document, operation): (JsonRef<'_>, &str),
     warnings: &mut impl Write,
 ) -> Result<Option<JsonValue>> {
     #[cfg(test)]
@@ -268,6 +270,16 @@ fn binding_data(
             problem.at,
             text::visible(&problem.message)
         )));
+    }
+    // A target that takes nothing the operation's input admits: written,
+    // since the kind's input mapping may change, but no call can succeed.
+    if let Some(mismatch) = provider.input_mismatch(source_data, &data, document, operation) {
+        writeln!(
+            warnings,
+            "warning: {}; ob kind describe {} shows the input mapping",
+            text::visible(&mismatch.sentence("the target")),
+            text::shell(kind)
+        )?;
     }
     Ok(Some(data))
 }
