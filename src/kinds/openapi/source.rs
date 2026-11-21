@@ -124,7 +124,7 @@ impl<T: Transport> OpenApi<T> {
                     "The HTTP transport cannot send the request for the OpenAPI document to {at} exactly as written."
                 ),
                 Gap::NoConnection => {
-                    format!("Could not connect to {at} to read the OpenAPI document.")
+                    format!("{CONNECT} {at} to read the OpenAPI document.")
                 }
                 Gap::Timeout => {
                     format!("{at} did not send the OpenAPI document in time: {DEADLINES_IN_WORDS}.")
@@ -140,10 +140,10 @@ impl<T: Transport> OpenApi<T> {
                     "{at} sent the OpenAPI document with a content coding, which this kind does not decode."
                 ),
             };
-            let code = if gap == Gap::TooLarge {
-                DOCUMENT_TOO_LARGE
-            } else {
-                HTTP
+            let code = match gap {
+                Gap::TooLarge => DOCUMENT_TOO_LARGE,
+                Gap::NoConnection => UNREACHABLE,
+                _ => HTTP,
             };
             return Err(Operational(code, message));
         }
