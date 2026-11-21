@@ -217,6 +217,29 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
     assert_eq!(result.stderr, b"error: nothing supports example.grpc@1\n");
 }
 
+#[test]
+fn kind_describe_teaches_the_input_and_output_mapping() {
+    let text = out(&["kind", "describe", KIND]);
+    for paragraph in [
+        "\n\nInput: an operation with a request body and no parameters takes the body\nitself. One with a single path parameter and no body takes that parameter's\nvalue itself, such as \"t_1\" for /tasks/{id}, not an object. Any other takes\none object, with each parameter under its own name and the body under body;\none with neither takes an empty object or no input.\n\n",
+        "\n\nOutput: the body of each response the operation declares, error statuses\nincluded, so a declared 404 body is the call's output and the call succeeds.\nA status the operation does not declare, or a body where it declares none,\nfails the call.\n\n",
+    ] {
+        assert!(text.contains(paragraph), "{text}");
+    }
+    // What a call does is disclosed without reading as a contradiction: it
+    // sends a request, and executes nothing on this machine.
+    assert!(
+        text.contains("(executes nothing on\n           this machine)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("does not execute"), "{text}");
+    let report: Value =
+        serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    let description = report["description"].as_str().unwrap();
+    assert!(description.contains("\n\nInput: an operation with a request body"));
+    assert!(description.contains("\n\nOutput: the body of each response"));
+}
+
 #[tokio::test]
 async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     let registry = kinds::registry();

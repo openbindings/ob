@@ -17,7 +17,7 @@ struct Bridge {
 }
 impl Bridge {
     fn data(&self) -> serde_json::Value {
-        let mut r = json!({"kind":self.kind,"description":"Bridge example.","supports":[INVOKE_BINDING],
+        let mut r = json!({"kind":self.kind,"description":"Bridge example.\r\n\r\nIt takes\nany string.","supports":[INVOKE_BINDING],
         "invoke":{"description":"contacts the bridge","executes":false},"bindingData":{"type":"string"},"x-revision":23});
         if self.pull {
             r["supports"] = json!([PULL_SOURCE, INVOKE_BINDING]);
@@ -219,6 +219,25 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
         serde_json::from_slice::<serde_json::Value>(&out).unwrap()["provider"],
         "d_pull"
     );
+}
+
+#[tokio::test]
+async fn a_description_keeps_its_paragraphs_and_execution_reads_plainly() {
+    let mut reg = kinds::registry();
+    add(&mut reg, "example.bridge@1", "d_91c2", 0, Some(0), false);
+    let mut out = Vec::new();
+    describe(&reg, "example.bridge@1", false, &mut out, &mut Vec::new())
+        .await
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.starts_with(
+            "example.bridge@1 (delegate d_91c2)\nBridge example.\n\nIt takes any string.\n\nSupports   pull, invoke\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("\nPull       reads the bridge (executes what its data names)\n"));
+    assert!(text.contains("\nInvoke     contacts the bridge (executes nothing on this machine)\n"));
 }
 
 #[test]

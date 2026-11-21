@@ -379,6 +379,19 @@ fn wrap(w: &mut impl Write, label: &str, words: &str) -> io::Result<()> {
     writeln!(w, "{line}")
 }
 
+/// The paragraphs of a description: runs of lines between blank lines,
+/// each joined into one line.
+fn paragraphs(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .collect::<Vec<_>>()
+        .split(|line| line.trim().is_empty())
+        .filter(|lines| !lines.is_empty())
+        .map(|lines| lines.join(" "))
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
 fn show_description(
     out: &mut impl Write,
     d: &KindDescription,
@@ -392,11 +405,15 @@ fn show_description(
         origin(id),
         if preview { ", preview" } else { "" }
     )?;
-    wrap(
-        out,
-        "",
-        &visible(d.description().as_str().unwrap_or_default()),
-    )?;
+    // A blank line in the description separates paragraphs, as the
+    // built-in kind's input and output mapping does.
+    let description = d.description().as_str().unwrap_or_default().to_owned();
+    for (i, paragraph) in paragraphs(&description).enumerate() {
+        if i > 0 {
+            writeln!(out)?;
+        }
+        wrap(out, "", &visible(&paragraph))?;
+    }
     let supports = d
         .supports()
         .filter_map(|s| s.as_str().map(str::to_owned))
@@ -414,6 +431,9 @@ fn show_description(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             let executes = v.get("executes").and_then(|v| v.as_bool()) == Some(true);
+            // What executes means (the Kind Descriptor): running something
+            // the data names. Said so, a call that sends a request does not
+            // read as contradicting "does not execute".
             wrap(
                 out,
                 &format!("{label:<11}"),
@@ -421,9 +441,9 @@ fn show_description(
                     "{} ({})",
                     visible(description),
                     if executes {
-                        "executes"
+                        "executes what its data names"
                     } else {
-                        "does not execute"
+                        "executes nothing on this machine"
                     }
                 ),
             )?;

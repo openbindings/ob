@@ -1,21 +1,34 @@
 example.openapi@1 (built in, preview)
 An OpenAPI 3.1 document and the HTTP API it describes, supported here as a
 preview: how its operations take input, report error responses and use
-credentials may change. Each operation in the document becomes an operation;
-its request body and parameters become the input, its declared responses the
-output; the binding's data points at the path item and method. An embedded
+credentials may change. Each operation in the document becomes an operation,
+and a binding's data points at its path item and method. An embedded
 document is the source: nothing is re-fetched for it.
+
+Input: an operation with a request body and no parameters takes the body
+itself. One with a single path parameter and no body takes that parameter's
+value itself, such as "t_1" for /tasks/{id}, not an object. Any other takes
+one object, with each parameter under its own name and the body under body;
+one with neither takes an empty object or no input.
+
+Output: the body of each response the operation declares, error statuses
+included, so a declared 404 body is the call's output and the call succeeds.
+A status the operation does not declare, or a body where it declares none,
+fails the call.
+
 Specification: https://openbindings.com/kinds/openapi-3.1
 
 Supports   check, pull, invoke
 Check      fetches the OpenAPI document when asked to embed it, or confirms
-           it is served at origin; sends no other request (does not execute)
+           it is served at origin; sends no other request (executes nothing
+           on this machine)
 Pull       reads the embedded document, or fetches the one at origin;
-           sends no other request (does not execute)
+           sends no other request (executes nothing on this machine)
 Invoke     sends the HTTP request the binding's path item and method
            describe to the document's first server; a document at origin is
-           read afresh for each call, which must stay on that origin unless
-           context names the API origin (does not execute)
+           read afresh for each call, and the request then goes only to that
+           origin unless context names the API origin (executes nothing on
+           this machine)
 
 Source data (one of)
   Reference the document at a URL         origin: uri
