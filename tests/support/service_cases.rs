@@ -1525,9 +1525,10 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     );
 }
 /// Storing at a prompt adds what was acquired to what is stored, saying which
-/// members it kept or replaced and never their values; a record for an
-/// earlier entry of the source is replaced whole. ob context set stores the
-/// whole object it is given and says which members that removed.
+/// members it added, kept or replaced and never their values; a record for
+/// an earlier entry of the source is replaced whole. ob context set stores
+/// the whole object it is given and says which members that added and
+/// removed.
 #[cfg(unix)]
 #[test]
 fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
@@ -1549,7 +1550,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] y\nstored context for echo s; kept 1 member: apiKey\n",
+        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
     );
     assert_eq!(
         reveal(&d),
@@ -1563,7 +1564,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     .exact(
         0,
         "",
-        "stored context for echo s; removed 2 members: apiKey, region\n",
+        "stored context for echo s; added 2 members: extra, pin; removed 2 members: apiKey, region\n",
     );
     let r = terminal(
         &d,
@@ -1577,7 +1578,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
     assert!(
         r.err
-            .ends_with("stored context for echo s; replaced 1 member: pin; kept 1 member: extra\n")
+            .ends_with("stored context for echo s; replaced 1 member: pin; added 1 member: count; kept 1 member: extra\n")
     );
     assert!(!r.err.contains("private"));
     assert_eq!(

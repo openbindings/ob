@@ -117,7 +117,7 @@ fn key(doc: &str, source: &str) -> Result<Key> {
     Key::new(doc, source, kind, entry.get("data"))
 }
 /// The summary of storing context (STYLE S7): what it changed, by member
-/// name, or "no change".
+/// name, beside what was stored for the entry before, or "no change".
 pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result<()> {
     if !stored.changed {
         writeln!(io::stderr(), "no change")?;
@@ -132,6 +132,7 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
     }
     for (verb, names) in [
         ("replaced", &stored.replaced),
+        ("added", &stored.added),
         ("kept", &stored.kept),
         ("removed", &stored.removed),
     ] {
