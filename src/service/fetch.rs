@@ -203,7 +203,9 @@ fn unapplied(path: &str, next: &openbindings::DocumentValidation) -> Vec<(String
         return vec![];
     };
     let (Some(old_root), Ok(store)) = (
-        old.validation.document().filter(|_| readable(&old.validation)),
+        old.validation
+            .document()
+            .filter(|_| readable(&old.validation)),
         store::Store::configured(),
     ) else {
         return vec![];

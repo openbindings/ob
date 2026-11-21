@@ -1701,7 +1701,8 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     fs::remove_file(d.path("other.obi.json")).unwrap();
     let r = d.run(&["context", "list"], "");
     assert!(
-        r.out.contains("other.obi.json            httpApi   apiKey (stale)\n"),
+        r.out
+            .contains("other.obi.json            httpApi   apiKey (stale)\n"),
         "{}",
         r.out
     );
