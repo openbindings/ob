@@ -317,7 +317,10 @@ fn j10_patch_applies_the_five_diff_operations() {
 }
 
 /// A patch keeps a document in ob's layout, so `ob fmt --check` passes after
-/// it (ut-docs friction 2); a document in another layout keeps its bytes.
+/// it (ut-docs friction 2). In another layout, the document keeps the bytes
+/// the patch does not change, and what the patch writes is laid out as ob
+/// fmt lays it out, in the document's own indent unit (round three,
+/// e2e2-contracts: a 4-space document stays 4-space).
 #[test]
 fn patch_keeps_a_formatted_document_formatted() {
     let d = Dir::new();
@@ -335,9 +338,56 @@ fn patch_keeps_a_formatted_document_formatted() {
     let other = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {}\n}\n";
     d.put("other", other);
     d.run(&["patch", "other", "p"], "").code(0);
-    assert!(
-        d.get("other").starts_with(
-            "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\"createTask\":{"
+    assert_eq!(
+        d.get("other"),
+        r#"{
+    "openbindings": "0.2.0",
+    "operations": {
+        "createTask": {
+            "input": {
+                "type": "object",
+                "properties": { "title": { "type": "string" } },
+                "required": ["title"]
+            },
+            "output": { "type": "object" }
+        }
+    },
+    "x-owner": "team"
+}
+"#
+    );
+    // A replaced value and an inserted element follow the document too,
+    // whatever whitespace the patch file holds.
+    let revoke = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"revoke\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"token\"\n                ],\n                \"properties\": {\n                    \"token\": {\n                        \"type\": \"string\"\n                    }\n                }\n            }\n        }\n    }\n}\n";
+    d.put("revoke", revoke);
+    d.put(
+        "break.patch",
+        "[\n  {\n    \"op\": \"add\",\n    \"path\": \"/operations/revoke/input/properties/reason\",\n    \"value\": {\n      \"type\":   \"string\"\n    }\n  },\n  {\n    \"op\": \"add\",\n    \"path\": \"/operations/revoke/input/required/0\",\n    \"value\": \"reason\"\n  }\n]\n",
+    );
+    d.run(&["patch", "revoke", "break.patch"], "").code(0);
+    assert_eq!(
+        d.get("revoke"),
+        revoke
+            .replace(
+                "[\n                    \"token\"",
+                "[\n                    \"reason\",\n                    \"token\""
+            )
+            .replace(
+                "                    }\n                }",
+                "                    },\n                    \"reason\": { \"type\": \"string\" }\n                }"
+            )
+    );
+    d.put("revoke", revoke);
+    d.run(
+        &["patch", "revoke", "-"],
+        "[{\"op\": \"replace\", \"path\": \"/operations/revoke/input/required\",\n  \"value\": [\n\"token\",\n  \"reason\"]}]",
+    )
+    .code(0);
+    assert_eq!(
+        d.get("revoke"),
+        revoke.replace(
+            "[\n                    \"token\"\n                ]",
+            "[\"token\", \"reason\"]"
         )
     );
 }
@@ -1624,4 +1674,24 @@ fn refused_edit_findings_cite_the_file_or_say_they_are_in_the_result() {
     );
     assert_eq!(d.get("two.json"), doc);
     assert_eq!(d.get("one.json"), MIN);
+}
+
+// Round three: a value a patch moves or copies is the document's own text.
+// At the same depth, such as a binding moved to a new key, it stays as
+// written; at another depth it is laid out there as any insert is.
+#[test]
+fn a_moved_value_keeps_its_text_at_the_same_depth() {
+    let d = Dir::new();
+    let doc = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {}\n    },\n    \"sources\": {\n        \"s\": {\"kind\": \"k@1\"}\n    },\n    \"bindings\": {\n        \"a.s\": {\"operation\":\"a\",\"source\":\"s\"}\n    },\n    \"x-n\": {\n        \"deep\": {\"k\":[1,2]}\n    }\n}\n";
+    d.put("doc.json", doc);
+    d.run(
+        &["patch", "doc.json", "-"],
+        r#"[{"op":"move","from":"/bindings/a.s","path":"/bindings/a.http"},{"op":"copy","from":"/x-n/deep","path":"/x-k"}]"#,
+    )
+    .expect(0, "", "applied 2 changes: 1 copy, 1 move\n");
+    assert_eq!(
+        d.get("doc.json"),
+        doc.replace("\"a.s\": {\"operation\"", "\"a.http\": {\"operation\"")
+            .replace("    }\n}\n", "    },\n    \"x-k\": { \"k\": [1, 2] }\n}\n")
+    );
 }

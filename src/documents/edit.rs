@@ -6,7 +6,7 @@
 //! one per operation. An operation that reads, encloses or reshapes the value
 //! a waiting splice changes settles the batch first, so every operation
 //! still applies to the result of the ones before it.
-use super::{Error, Result};
+use super::{Error, Result, Style, layout};
 use crate::{exit::Status, json::quoted, text};
 use openbindings::{Document, JsonKind, JsonLimits, JsonRef, JsonValue, Pointer};
 use std::{
@@ -176,9 +176,19 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                     {
                         return Err(invalid(n, "cannot move a value inside itself"));
                     }
+                    // A member moved to a new name in the same object is
+                    // renamed where it stands, its bytes kept, as a binding
+                    // key renamed with a patch is (e2e2-provider).
+                    if batch.rename(from, path, n)? {
+                        changes.mutations.push((op, path));
+                        continue;
+                    }
                     batch.remove(from, n)?;
                 }
-                if batch.add(path, value.view(), n)? {
+                // The document's own text of a value moved or copied to
+                // the same depth stays as it is; elsewhere it is laid out.
+                let keep = from.matches('/').count() == path.matches('/').count();
+                if batch.add_value(path, value.view(), keep, n)? {
                     changes.replaced.push((n, op, path));
                 }
             }
@@ -219,11 +229,15 @@ struct Batch {
     /// At least the snapshot's length with every waiting change applied: a
     /// removal counts only its value until it is planned.
     length: usize,
+    /// The document's indent unit and line ending, which every value the
+    /// patch writes is laid out in.
+    style: Style,
 }
 
 impl Batch {
     fn new(doc: Document) -> Self {
         Self {
+            style: Style::of(&doc),
             length: doc.as_bytes().len(),
             doc: Some(doc),
             splices: Vec::new(),
@@ -319,8 +333,45 @@ impl Batch {
     }
 
     fn replace(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<()> {
-        let range = span(existing(self.at(path, n)?, path, n)?);
-        self.splice(path, range, v.text().to_owned(), n)
+        self.replace_value(path, v, false, n)
+    }
+
+    /// Replace the value at `path` with `v`, laid out as ob fmt lays it out
+    /// there unless `keep` says to keep its text.
+    fn replace_value(&mut self, path: &str, v: JsonRef<'_>, keep: bool, n: usize) -> Result<()> {
+        let doc = existing(self.at(path, n)?, path, n)?;
+        let range = span(doc);
+        let source = current(&self.doc, n)?.as_bytes();
+        let text = if keep {
+            v.text().to_owned()
+        } else {
+            let comma = source[range.end..]
+                .iter()
+                .find(|c| !c.is_ascii_whitespace())
+                == Some(&b',');
+            self.lay(v, path, column_at(source, range.start), comma)
+        };
+        self.splice(path, range, text, n)
+    }
+
+    /// `v` as ob fmt lays it out at `path`, its first line starting at
+    /// `column`, in the document's own indent unit and line ending: inserts
+    /// follow the document, not the patch's own whitespace (e2e2-contracts).
+    /// A value whose layout would pass the SDK's byte limit, such as one
+    /// nested thousands deep, keeps its text, and the result's admission
+    /// decides it.
+    fn lay(&self, v: JsonRef<'_>, path: &str, column: usize, comma: bool) -> String {
+        let segments: Vec<String> = path.split('/').skip(1).map(decode).collect();
+        let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+        layout::fragment_in(
+            v,
+            &segments,
+            column,
+            comma,
+            &self.style.indent,
+            self.style.newline,
+        )
+        .unwrap_or_else(|_| v.text().to_owned())
     }
 
     fn remove(&mut self, path: &str, n: usize) -> Result<()> {
@@ -360,15 +411,56 @@ impl Batch {
         self.splice(parent_path, range, String::new(), n)
     }
 
-    /// Add `v` at `path`; true when that replaced a different value there.
+    /// Rename the member at `from` to the last token of `path` where it
+    /// stands, when both name members of one object and `path` names none
+    /// yet; false, changing nothing, otherwise.
+    fn rename(&mut self, from: &str, path: &str, n: usize) -> Result<bool> {
+        let (Some((parent_path, _)), Some((same, token))) =
+            (from.rsplit_once('/'), path.rsplit_once('/'))
+        else {
+            return Ok(false);
+        };
+        if parent_path != same {
+            return Ok(false);
+        }
+        if self.removed.contains_key(parent_path) || self.grown.contains(parent_path) {
+            self.settle()?;
+        }
+        self.reach(from)?;
+        self.reach(path)?;
+        let doc = current(&self.doc, n)?;
+        let parent = existing(doc, parent_path, n)?;
+        if parent.kind() != JsonKind::Object || lookup(doc, path, n)?.is_some() {
+            return Ok(false);
+        }
+        let value = existing(doc, from, n)?.location().byte_offset;
+        let name = parent
+            .members()
+            .into_iter()
+            .flatten()
+            .find(|m| m.value.location().byte_offset == value)
+            .map(|m| span(m.name))
+            .expect("the member at an existing pointer");
+        self.splice(parent_path, name, quoted(&decode(token)), n)?;
+        Ok(true)
+    }
+
+    /// Add `v`, a value the patch supplies, at `path`; true when that
+    /// replaced a different value there.
     fn add(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<bool> {
+        self.add_value(path, v, false, n)
+    }
+
+    /// Add `v` at `path`, laid out as ob fmt lays it out there unless `keep`
+    /// says to keep its text; true when that replaced a different value.
+    fn add_value(&mut self, path: &str, v: JsonRef<'_>, keep: bool, n: usize) -> Result<bool> {
         if path.is_empty() {
             let Some(doc) = self.view(path)? else {
                 self.doc = Some(Document::from_json(v.to_owned()));
                 return Ok(false);
             };
             let different = differs(doc.value().view(), v);
-            self.replace(path, v, n)?;
+            self.replace_value(path, v, keep, n)?;
             return Ok(different);
         }
         let (parent_path, token) = path.rsplit_once('/').expect("nonempty valid pointer");
@@ -376,33 +468,89 @@ impl Batch {
             self.settle()?;
         }
         self.reach(path)?;
+        let kind = existing(current(&self.doc, n)?, parent_path, n)?.kind();
+        match kind {
+            JsonKind::Object => {
+                let doc = current(&self.doc, n)?;
+                if let Some(old) = lookup(doc, path, n)? {
+                    let different = differs(old, v);
+                    self.replace_value(path, v, keep, n)?;
+                    return Ok(different);
+                }
+                // An object that was empty took its first member in this
+                // batch, laid out with it: add the next one to the result.
+                if self.grown.contains(parent_path)
+                    && existing(doc, parent_path, n)?.is_empty() == Some(true)
+                {
+                    self.settle()?;
+                }
+            }
+            // An insertion renumbers the elements after it.
+            JsonKind::Array => self.reach(parent_path)?,
+            _ => return Err(invalid(n, "the target parent is not an object or an array")),
+        }
         let doc = current(&self.doc, n)?;
         let parent = existing(doc, parent_path, n)?;
-        let (scope, at, text) = match parent.kind() {
-            JsonKind::Object if let Some(old) = lookup(doc, path, n)? => {
-                let different = differs(old, v);
-                self.replace(path, v, n)?;
-                return Ok(different);
+        let source = doc.as_bytes();
+        let lay = |v: JsonRef<'_>, at: &str, column: usize, comma: bool| {
+            if keep {
+                v.text().to_owned()
+            } else {
+                self.lay(v, at, column, comma)
             }
-            JsonKind::Object => {
-                let grown = !self.grown.insert(parent_path.to_owned());
-                let (at, text) = insert(parent, None, Some(&decode(token)), v, grown);
-                (path, at, text)
-            }
-            JsonKind::Array => {
-                // An insertion renumbers the elements after it.
-                self.reach(parent_path)?;
-                let doc = current(&self.doc, n)?;
-                let parent = existing(doc, parent_path, n)?;
-                let i = index(token, parent.len().unwrap_or(0), n)?;
-                let (at, text) = insert(parent, parent.element(i), None, v, false);
-                (parent_path, at, text)
-            }
-            _ => return Err(invalid(n, "the target parent is not an object or an array")),
         };
-        self.splice(scope, at..at, text, n)?;
+        let (scope, range, text) = if kind == JsonKind::Object {
+            let key = decode(token);
+            if parent.is_empty() == Some(true) {
+                // The object and its first member, laid out together.
+                let whole = JsonValue::parse(format!("{{{}:{}}}", quoted(&key), v.text()))
+                    .map_err(|e| invalid(n, &format!("cannot compose the value: {e}")))?;
+                let all = span(parent);
+                let comma =
+                    source[all.end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
+                let text = lay(
+                    whole.view(),
+                    parent_path,
+                    column_at(source, all.start),
+                    comma,
+                );
+                (path, all, text)
+            } else {
+                let (at, text) = insert(source, parent, None, Some(&key), &|column| {
+                    lay(v, path, column, false)
+                });
+                (path, at..at, text)
+            }
+        } else {
+            let i = index(token, parent.len().unwrap_or(0), n)?;
+            let before = parent.element(i);
+            let (at, text) = if parent.is_empty() == Some(true) {
+                let all = inside(parent);
+                (all.start, lay(v, path, column_at(source, all.start), false))
+            } else {
+                insert(source, parent, before, None, &|column| {
+                    lay(v, path, column, before.is_some())
+                })
+            };
+            (parent_path, at..at, text)
+        };
+        if kind == JsonKind::Object {
+            self.grown.insert(parent_path.to_owned());
+        }
+        self.splice(scope, range, text, n)?;
         Ok(false)
     }
+}
+
+/// The column, in characters from 0, where byte `offset` of `source` stands.
+fn column_at(source: &[u8], offset: usize) -> usize {
+    let start = source[..offset]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    String::from_utf8_lossy(&source[start..offset])
+        .chars()
+        .count()
 }
 
 /// Whether a value an add replaces is not the one it adds.
@@ -542,14 +690,15 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
 }
 /// Where a new member or element goes and its text. New siblings inherit
 /// local separators; one before an indexed array element is an insertion,
-/// which Document::set deliberately does not offer. Only the parent's own
-/// text is read.
+/// which Document::set deliberately does not offer. `value` lays the value
+/// out from the column it starts in. Only the parent's own text is read,
+/// and the document's bytes for that column.
 fn insert(
+    source_bytes: &[u8],
     parent: JsonRef<'_>,
     before: Option<JsonRef<'_>>,
     key: Option<&str>,
-    v: JsonRef<'_>,
-    grown: bool,
+    value: &dyn Fn(usize) -> String,
 ) -> (usize, String) {
     let base = parent.location().byte_offset;
     let source = parent.text();
@@ -572,7 +721,7 @@ fn insert(
     let mut inserted = String::new();
     let offset = match before {
         Some(item) => at(item),
-        None if parent.is_empty() == Some(false) => {
+        None => {
             inserted.push(',');
             inserted.push_str(gap);
             // Only JSON whitespace follows the last member or element.
@@ -580,12 +729,6 @@ fn insert(
                 .trim_end_matches([' ', '\t', '\n', '\r'])
                 .len()
         }
-        // An object that was empty and already gained a member in this batch.
-        None if grown => {
-            inserted.push(',');
-            1
-        }
-        None => 1,
     };
     if let Some(key) = key {
         inserted.push_str(&quoted(key));
@@ -595,7 +738,11 @@ fn insert(
             .map_or(":", |m| &source[after(m.name)..at(m.value)]);
         inserted.push_str(colon);
     }
-    inserted.push_str(v.text());
+    let column = match inserted.rsplit_once('\n') {
+        Some((_, tail)) => tail.chars().count(),
+        None => column_at(source_bytes, base + offset) + inserted.chars().count(),
+    };
+    inserted.push_str(&value(column));
     if before.is_some() {
         inserted.push(',');
         inserted.push_str(gap);
