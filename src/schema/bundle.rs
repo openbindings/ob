@@ -229,13 +229,7 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
     };
     let Some(id) = value.get("$id") else {
         let doc = Document::from_json(value);
-        let identified = insert(
-            &doc,
-            doc.value().view(),
-            "$id",
-            &json::quoted(served),
-            Position::AfterDialect,
-        )?;
+        let identified = insert(&doc, doc.value().view(), "$id", &json::quoted(served))?;
         return Ok((identified.value().clone(), served.to_owned()));
     };
     let id = id.as_str().ok_or_else(invalid_id)?;
@@ -397,14 +391,15 @@ struct Named {
     note: String,
 }
 
+/// Embed `value` under `key` through the writer every edit shares
+/// (documents::write): the schema is written in ob's layout for its place,
+/// every token as fetched, and a missing schemas map goes where ob's field
+/// order puts it, so a formatted document stays formatted (e2e-newcomer).
 fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
     if change.doc.value().get("schemas").is_none() {
-        change.doc = insert(
+        change.doc = crate::documents::write(
             &change.doc,
-            change.doc.value().view(),
-            "schemas",
-            "{}",
-            Position::Last,
+            &[("/schemas".to_owned(), Some(empty_object()))],
         )?;
         change.patch.push(Json::Object(vec![
             ("op", Json::string("add")),
@@ -412,12 +407,17 @@ fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
             ("value", Json::Object(vec![])),
         ]));
     }
-    let map = change
+    if change
         .doc
         .value()
         .get("schemas")
-        .ok_or_else(|| Error::refused("cannot locate the schemas map"))?;
-    change.doc = insert(&change.doc, map, key, value.text(), Position::Last)?;
+        .is_none_or(|map| map.members().is_none())
+    {
+        return Err(Error::refused(
+            "cannot embed a schema: schemas is not an object",
+        ));
+    }
+    change.doc = crate::documents::write(&change.doc, &[(schema_path(key), Some(value.clone()))])?;
     change.patch.push(Json::Object(vec![
         ("op", Json::string("add")),
         ("path", Json::string(schema_path(key))),
@@ -426,29 +426,16 @@ fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
     Ok(())
 }
 
-enum Position {
-    Last,
-    AfterDialect,
-}
-
-/// Insert next to a sibling, leaving every existing token in place. Match
-/// the object's line convention and indent each line of the supplied value.
-fn insert(
-    doc: &Document,
-    map: JsonRef<'_>,
-    key: &str,
-    value: &str,
-    position: Position,
-) -> Result<Document> {
+/// Insert a member after the schema's `$schema`, or first, leaving every
+/// existing token in place. Match the object's line convention and indent
+/// each line of the supplied value.
+fn insert(doc: &Document, map: JsonRef<'_>, key: &str, value: &str) -> Result<Document> {
     let members = map
         .members()
         .ok_or_else(|| Error::refused("cannot embed a schema: schemas is not an object"))?;
-    let sibling = match position {
-        Position::Last => members.last(),
-        Position::AfterDialect => members
-            .into_iter()
-            .find(|m| m.name.as_str() == Some("$schema")),
-    };
+    let sibling = members
+        .into_iter()
+        .find(|m| m.name.as_str() == Some("$schema"));
     let first = map.members().and_then(|mut m| m.next());
     let src = std::str::from_utf8(doc.as_bytes())
         .map_err(|_| Error::trouble("cannot read schema text"))?;

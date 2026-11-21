@@ -491,9 +491,17 @@ fn a_redirected_schema_keeps_the_served_base_behind_an_alias() {
             )
         );
         let at = |p: &str| change.doc.value().at(p).unwrap().text().to_owned();
+        // The alias is written in ob's layout, as every embedded schema is.
+        let alias = JsonValue::parse(format!(r#"{{"$id":"{MOVED}","$ref":"{SERVED}"}}"#)).unwrap();
         assert_eq!(
-            at("/schemas/x"),
-            format!(r#"{{"$id":"{MOVED}","$ref":"{SERVED}"}}"#)
+            change
+                .doc
+                .value()
+                .at("/schemas/x")
+                .unwrap()
+                .to_owned()
+                .semantic_eq(&alias),
+            Some(true)
         );
         assert_eq!(at("/schemas/x-2/$id"), format!("\"{SERVED}\""));
         assert!(guard::check(&before, &change).unwrap().is_empty());
@@ -712,4 +720,27 @@ fn a_key_differing_only_in_case_from_one_the_document_has_is_not_created() {
     let schemas = change.doc.value().get("schemas").unwrap();
     assert!(schemas.get("priority").is_none());
     assert!(schemas.get("priority-2").is_some());
+}
+
+// Round two (e2e-newcomer): an embedded schema is written in ob's layout for
+// its place, every token as fetched, so a formatted document stays formatted.
+#[test]
+fn an_embedded_schema_keeps_a_formatted_document_formatted() {
+    let original = include_str!("../../../tests/fixtures/validate/tasks.obi.json").replace(
+        "\"done\": { \"type\": \"boolean\" }",
+        &format!("\"done\": {{ \"type\": \"boolean\" }},\n        \"dueDate\": {{ \"$ref\": \"{DATE}\" }}"),
+    );
+    let before = load(&original);
+    let doc = before.validation.document().unwrap();
+    assert_eq!(crate::documents::format(doc).unwrap(), original);
+    let change = plan(doc, "tasks.obi.json", &[], |uri| {
+        at(
+            uri,
+            format!(r#"{{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"{DATE}","type":"string","format":"date","x-n":1.0e1}}"#),
+        )
+    })
+    .unwrap();
+    let written = std::str::from_utf8(change.doc.as_bytes()).unwrap();
+    assert_eq!(crate::documents::format(&change.doc).unwrap(), written);
+    assert!(written.contains("\"format\": \"date\",\n      \"x-n\": 1.0e1\n"));
 }
