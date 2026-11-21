@@ -1451,3 +1451,28 @@ fn patch_reports_lay_the_patch_out_as_other_edit_reports_do() {
         r.out()
     );
 }
+
+// Round two (e2e-contracts): an add over a member that holds a different
+// value replaces it, as RFC 6902 says, and tests nothing; ob patch writes it
+// and warns, naming the operation. An add of the value already there is quiet.
+#[test]
+fn an_add_that_replaces_a_different_value_warns() {
+    let d = Dir::new();
+    let patch = r#"[{"op":"add","path":"/version","value":"2.0.0"},{"op":"add","path":"/name","value":"Task Manager"},{"op":"add","path":"/x-new","value":1}]"#;
+    d.run(&["patch", "tasks.obi.json", patch], "").expect(
+        0,
+        "",
+        "warning: the add in patch operation 1 replaced a different value at /version; a test operation before it requires the value the patch expects\napplied 3 changes: 3 add\n",
+    );
+    assert!(d.get("tasks.obi.json").contains("\"version\": \"2.0.0\""));
+    let r = d.run(
+        &[
+            "patch",
+            "tasks.obi.json",
+            r#"[{"op":"add","path":"/version","value":"2.0.0"}]"#,
+        ],
+        "",
+    );
+    r.code(0);
+    assert_eq!(r.err(), "no change\n");
+}

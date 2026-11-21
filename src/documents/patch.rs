@@ -22,8 +22,9 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         && original.value().semantic_eq(changes.doc.value()) != Some(true);
     let doc = if changed { &changes.doc } else { original };
     if changed {
+        let lines = guard::Guard::patch().check(&before, doc)?;
         let mut err = io::stderr().lock();
-        for line in guard::Guard::patch().check(&before, doc)? {
+        for line in changes.warnings().chain(lines) {
             writeln!(err, "{line}")?;
         }
     }
