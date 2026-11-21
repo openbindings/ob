@@ -33,8 +33,10 @@ on the user's network.
 
 Limits: ob admits a document, from a file, standard input or a URL, up
 to the SDK's default limits, 32 MiB and 1,000,000 JSON values, and
-reads no further: ob validate finds a larger document's conformance
-undetermined (exit 4), and other commands refuse it.
+reads no further. ob validate finds a larger document's conformance
+undetermined (exit 4); a command that needs a conformant document stops
+as it does for any undetermined one, and the others cannot read it
+(exit 2).
 
 Stored context lives in the OS keychain where there is one, otherwise in
 files under ob's per-user config directory, readable only by you. That

@@ -312,3 +312,136 @@ fn a_file_named_like_an_option_is_an_error_never_help() {
     assert_eq!(code, Some(2));
     assert!(!stderr.contains("option"), "{stderr}");
 }
+
+/// Runs ob in `dir` and returns its status, standard output and error.
+fn run_in(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = ob()
+        .args(args)
+        .current_dir(dir)
+        .env("OB_CONFIG_DIR", dir.join("config"))
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// The output, exit-codes and documents topics say what ob does
+/// (e2e2-ci, e2e2-provider, e2e2-newcomer): a failing run prints no
+/// result except validate's entries; positions and the root are counted
+/// as text and JSON count them; ob diff exits 0 when documents differ
+/// without --exit-code; a document over the limits cannot be read by a
+/// command that does not judge conformance.
+#[test]
+fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    let write = |name: &str, text: &str| std::fs::write(path.join(name), text).unwrap();
+    write(
+        "a.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#,
+    );
+    write(
+        "b.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"type":"string"}}}}"#,
+    );
+    let zeros = vec!["0"; 1_000_001].join(",");
+    write(
+        "big.obi.json",
+        &format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-big":[{zeros}]}}"#),
+    );
+
+    let (_, output, _) = run_in(path, &["help", "output"]);
+    assert!(!output.contains("result, and with -F json standard output is exactly one JSON value"));
+    for said in [
+        "A command that stops with an error: line prints no result, in text or\nin JSON",
+        "with -F json one for each document it\ncould not check, carrying the error",
+        "Otherwise, with -F json, standard output is exactly one JSON value.",
+        "the root of a document or value as /, where JSON\ngives the pointer \"\"",
+        "Text numbers the values of a run from 1 (input 1,\ninput 2); JSON gives their index from 0.",
+    ] {
+        assert!(output.contains(said), "{said}");
+    }
+    let (code, stdout, stderr) = run_in(path, &["show", "nofile.json", "-F", "json"]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    assert!(stderr.starts_with("error: "));
+    let (code, stdout, _) = run_in(
+        path,
+        &["validate", "nofile.json", "a.obi.json", "-F", "json"],
+    );
+    assert_eq!(code, Some(2));
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        report["documents"][0]["error"]["code"],
+        "ERR_DOCUMENT_UNREADABLE"
+    );
+    assert_eq!(report["documents"][1]["conclusion"], "conformant");
+    let (_, stdout, _) = run_in(
+        path,
+        &[
+            "validate",
+            "b.obi.json",
+            "--operation",
+            "a",
+            "--input",
+            "\"x\"",
+            "--input",
+            "1",
+            "-F",
+            "json",
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["documents"][0]["results"][1]["index"], 1);
+    assert_eq!(
+        report["documents"][0]["results"][1]["problems"][0]["location"]["pointer"],
+        ""
+    );
+    let (_, stdout, _) = run_in(
+        path,
+        &[
+            "validate",
+            "b.obi.json",
+            "--operation",
+            "a",
+            "--input",
+            "\"x\"",
+            "--input",
+            "1",
+        ],
+    );
+    assert!(
+        stdout.contains("input 2    fails\n             at /: "),
+        "{stdout}"
+    );
+
+    let (_, codes, _) = run_in(path, &["help", "exit-codes"]);
+    assert!(!codes.contains("Scripts written for diff or grep"));
+    assert!(codes.contains("ob diff,\nlike git diff, exits 0 when the documents differ; --exit-code makes it\nexit 1 then."));
+    assert_eq!(
+        run_in(path, &["diff", "a.obi.json", "b.obi.json"]).0,
+        Some(0)
+    );
+    assert_eq!(
+        run_in(path, &["diff", "a.obi.json", "b.obi.json", "--exit-code"]).0,
+        Some(1)
+    );
+
+    let (_, documents, _) = run_in(path, &["help", "documents"]);
+    assert!(!documents.contains("and other commands refuse it"));
+    assert!(documents.contains("and the others cannot read it\n(exit 2)."));
+    assert_eq!(run_in(path, &["validate", "big.obi.json", "-q"]).0, Some(4));
+    for args in [
+        vec!["show", "big.obi.json"],
+        vec!["fmt", "--check", "big.obi.json"],
+    ] {
+        let (code, _, stderr) = run_in(path, &args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.starts_with("error: cannot read big.obi.json"),
+            "{stderr}"
+        );
+    }
+}
