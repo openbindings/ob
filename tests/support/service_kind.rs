@@ -216,6 +216,34 @@ impl BindingInvoker for Fixture {
                     )
                     .unwrap());
                 }
+                // Challenges whose schema names members by title: an object
+                // of one member with a title, as the built-in kind sends, and
+                // a member with a title and description of its own.
+                "titled" | "titled-members" => {
+                    let Some(context) = &r.context else {
+                        let schema = if mode == "titled" {
+                            r#"{"type":"object","title":"Access token","properties":{"bearerAuth":{"type":"string","writeOnly":true}},"required":["bearerAuth"]}"#
+                        } else {
+                            r#"{"type":"object","title":"Sign in","properties":{"token":{"type":"string","writeOnly":true,"title":"Personal token","description":"The token alone, without the Bearer prefix."},"region":{"type":"string"}},"required":["token","region"]}"#
+                        };
+                        return Err(InvocationError::challenge(
+                            ContextChallenge::try_from(output(&format!(
+                                r#"{{"message":"Sign in to the service.","schema":{schema}}}"#
+                            )))
+                            .unwrap(),
+                        ));
+                    };
+                    let keys: Vec<_> = context
+                        .value()
+                        .value()
+                        .view()
+                        .members()
+                        .unwrap()
+                        .map(|m| m.name.as_str().unwrap())
+                        .collect();
+                    io.send(output(&serde_json::to_string(&keys).unwrap()))
+                        .await?;
+                }
                 // The built-in kind's code for a connection that could not
                 // be made, so nothing was sent.
                 "unreachable" => {

@@ -154,6 +154,12 @@ pub(super) async fn acquire(
             }
         }
     };
+    // An object of one member that has a title names that member: the
+    // branch a person chose, such as "Access token".
+    let props: Vec<_> = props.collect();
+    let sole = (props.len() == 1)
+        .then(|| schema.get("title").and_then(JsonRef::as_str))
+        .flatten();
     let mut json = String::from("{");
     for prop in props {
         let name = prop.name.as_str().unwrap_or_else(|| prop.name.text());
@@ -163,7 +169,8 @@ pub(super) async fn acquire(
             .is_some_and(|mut items| items.any(|v| v.as_string() == prop.name.as_string()));
         let place = format!("{at}/properties/{}", token(name));
         let check = |value: &str| answers.problems(&place, value, document);
-        if let Some(answer) = property(name, prop.value, required, check).await? {
+        let title = prop.value.get("title").and_then(JsonRef::as_str).or(sole);
+        if let Some(answer) = property(name, title, prop.value, required, check).await? {
             if json.len() > 1 {
                 json.push(',');
             }
@@ -239,20 +246,23 @@ fn fragment(pointer: &str) -> String {
     }
     out
 }
+/// Ask for one member's value. The prompt names it as its schema does, by
+/// its title, with the member's name and its description, which is where a
+/// producer says how to obtain the value and what form it takes (context
+/// document); with no title, by the member's name.
 async fn property(
     name: &str,
+    title: Option<&str>,
     spec: JsonRef<'_>,
     required: bool,
     check: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>> {
+    let shown = text::visible(title.unwrap_or(name));
     if let Some(ann) = spec
         .get("oauth2")
         .filter(|v| v.kind() == openbindings::JsonKind::Object)
         && confirm(
-            &format!(
-                "Sign in through your browser for {}? [y/N] ",
-                text::visible(name)
-            ),
+            &format!("Sign in through your browser for {shown}? [y/N] "),
             false,
         )
         .await?
@@ -272,15 +282,21 @@ async fn property(
     // A writeOnly value is a secret (context, Security): it is typed without
     // echo. Any other value is shown as it is typed, so a typo can be seen.
     let secret = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
-    let note = match (text::visible(desc), secret) {
-        (desc, true) if desc.is_empty() => " (not echoed)".to_owned(),
-        (desc, true) => format!(" ({desc}; not echoed)"),
-        (desc, false) if desc.is_empty() => String::new(),
-        (desc, false) => format!(" ({desc})"),
+    let notes: Vec<_> = [
+        title.map(|_| text::visible(name)),
+        Some(text::visible(desc)).filter(|d| !d.is_empty()),
+        secret.then_some("not echoed".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let note = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join("; "))
     };
     // An echoed answer follows the prompt on its line; a hidden one ends it.
     let space = if secret { "" } else { " " };
-    let shown = text::visible(name);
     let types: Vec<&str> = match spec.get("type") {
         Some(t) if t.as_str().is_some() => t.as_str().into_iter().collect(),
         Some(t) => t

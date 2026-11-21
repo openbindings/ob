@@ -443,7 +443,7 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  apiKey (Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  API key (apiKey; Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
 }
@@ -456,7 +456,7 @@ fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
         &["invoke", "tasks.obi.json", "listTasks", "--preflight"],
         &[
             ("> ", "1"),
-            ("browser for accessToken? [y/N] ", "n"),
+            ("browser for Access token? [y/N] ", "n"),
             ("not echoed):", "private-fixture-token"),
             ("[Y/n] ", "n"),
         ],
@@ -1262,7 +1262,7 @@ fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  apiKey (Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  API key (apiKey; Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
 }
 
 #[cfg(unix)]
@@ -1433,6 +1433,41 @@ fn only_a_write_only_value_is_typed_without_echo() {
         0,
         "\"eu-west\"\n",
         "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\n",
+    );
+}
+/// A prompt names a member as its schema does: by the member's title, or
+/// the title of an object that has only that member, as the built-in kind's
+/// challenge has, with the member's name and its description beside it, so
+/// a producer's word on the value's form (no Bearer prefix) is shown.
+#[cfg(unix)]
+#[test]
+fn a_prompt_names_a_member_by_its_schema_title() {
+    let d = Dir::new();
+    d.echo("titled", "fixture.echo", "");
+    terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("not echoed):", "private-fixture"), ("[Y/n] ", "n")],
+    )
+    .exact(
+        0,
+        "[\"bearerAuth\"]\n",
+        "using binding b\nb needs context: Sign in to the service.\n  Access token (bearerAuth; not echoed):\nStore this for s in the context store? [Y/n] n\n",
+    );
+    d.echo("titled-members", "fixture.echo", "");
+    terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-fixture"),
+            ("region: ", "eu"),
+            ("[Y/n] ", "n"),
+        ],
+    )
+    .exact(
+        0,
+        "[\"token\",\"region\"]\n",
+        "using binding b\nb needs context: Sign in to the service.\n  Personal token (token; The token alone, without the Bearer prefix; not echoed):\n  region: eu\nStore this for s in the context store? [Y/n] n\n",
     );
 }
 /// An answer that fails the schema its challenge gives it, here an empty or
