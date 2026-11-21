@@ -245,7 +245,22 @@ fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
 
 fn unreadable_document(input: &Loaded, path: &str) -> Error {
     let mut message = format!("cannot read {} as an OpenBindings document", input.name);
-    for item in findings::shown(input).iter().take(3) {
+    // A limit the text exceeds is one fact the SDK reports under every
+    // rule: show each place and message once (e2e2-ci).
+    let shown = findings::shown(input);
+    let mut seen = Vec::new();
+    for item in shown
+        .iter()
+        .filter(|item| {
+            let fact = (item.place.as_ref().map(|p| p.offset), item.message.as_str());
+            let new = !seen.contains(&fact);
+            if new {
+                seen.push(fact);
+            }
+            new
+        })
+        .take(3)
+    {
         message.push_str("\n  ");
         message.push_str(&item.line(&input.name));
     }

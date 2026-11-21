@@ -1771,3 +1771,28 @@ fn fmt_check_and_dry_run_escape_a_file_name_holding_a_newline() {
         r.out()
     );
 }
+
+// Round three (e2e2-ci): a limit the text exceeds is one fact the SDK
+// reports under every rule; ob cannot read the document (exit 2) and says
+// the fact once.
+#[test]
+fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
+    let d = Dir::new();
+    let values = vec!["0"; 1_000_001].join(",");
+    d.put(
+        "big.obi.json",
+        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x":[{values}]}}"#),
+    );
+    for args in [["fmt", "big.obi.json"], ["show", "big.obi.json"]] {
+        let r = d.run(&args, "");
+        r.code(2);
+        assert_eq!(
+            r.err(),
+            format!(
+                "error: cannot read big.obi.json as an OpenBindings document\n  big.obi.json:1:{}: OBI-01: the document exceeds the admission limit of 1000000 JSON nodes\nhint: ob validate big.obi.json lists the findings\n",
+                values.len() + 32
+            ),
+            "{args:?}"
+        );
+    }
+}
