@@ -1951,3 +1951,39 @@ fn keep_alias_writes_a_new_aliases_array_in_field_order() {
     let out = w.run(&["fmt", "--check", "tasks.obi.json"]);
     status(&out, 0);
 }
+
+// Round two (STYLE S4): an edit given a URL says so in one sentence, with
+// the syntax hint, in every edit command.
+#[test]
+fn every_edit_refuses_a_url_in_one_sentence() {
+    let w = Work::new();
+    for (args, command) in [
+        (
+            vec!["operation", "add", "https://example.invalid/a", "k"],
+            "ob operation add",
+        ),
+        (
+            vec!["operation", "remove", "https://example.invalid/a", "k"],
+            "ob operation remove",
+        ),
+        (
+            vec!["schema", "rename", "https://example.invalid/a", "A", "B"],
+            "ob schema rename",
+        ),
+        (
+            vec!["schema", "bundle", "https://example.invalid/a"],
+            "ob schema bundle",
+        ),
+        (vec!["patch", "https://example.invalid/a", "[]"], "ob patch"),
+    ] {
+        let out = w.run(&args);
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            format!(
+                "error: the document to change must be a path or -\nhint: {command} --help shows the syntax\n"
+            ),
+            "{args:?}"
+        );
+    }
+}

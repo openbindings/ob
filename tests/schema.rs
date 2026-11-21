@@ -424,7 +424,11 @@ fn name_errors_no_stdin_ambiguity_and_edit_urls() {
         assert!(run(&args, "", 2).0.is_empty());
         args.truncate(args.len() - 2);
         args[2] = "https://127.0.0.1/test";
-        assert!(run(&args, "", 2).1.contains("file path or -"));
+        assert!(
+            run(&args, "", 2)
+                .1
+                .starts_with("error: the document to change must be a path or -\nhint: ob schema ")
+        );
     }
     assert!(
         run(

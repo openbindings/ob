@@ -6,9 +6,17 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-pub(super) fn load(argument: &str, editing: bool) -> Result<Loaded> {
+pub(super) fn load(
+    command: crate::command_id::CommandId,
+    argument: &str,
+    editing: bool,
+) -> Result<Loaded> {
     if editing && obi::is_url(argument) {
-        return Err(Error::usage("a document to change must be a path or -"));
+        // One sentence for one situation, as patch and the schema edits say it.
+        return Err(Error::usage(format!(
+            "the document to change must be a path or -\nhint: {} --help shows the syntax",
+            command.path()
+        )));
     }
     Ok(obi::Reader::default().read(argument)?)
 }

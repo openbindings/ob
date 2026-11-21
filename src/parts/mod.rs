@@ -132,7 +132,7 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
             | BindingAdd
     );
     let argument = arg(m, "obi");
-    let loaded = document::load(argument, editing)?;
+    let loaded = document::load(id, argument, editing)?;
     let parts = Parts::new(id, &loaded, argument, editing)?;
     match id {
         OperationList | BindingList | DependencyList => list::run(&parts, id, m),

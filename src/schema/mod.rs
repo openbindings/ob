@@ -124,9 +124,13 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
     let json = arg("format") == "json";
     let display = matches!(command, Command::Show | Command::List);
     if obi::is_url(path) && !display {
-        return Err(Error::trouble(
-            "a schema edit takes a file path or - for standard input, not a URL",
-        ));
+        let verb = match command {
+            Command::Rename => "rename",
+            Command::Remove => "remove",
+            _ => "bundle",
+        };
+        return Err(Error::trouble("the document to change must be a path or -")
+            .hint(format!("ob schema {verb} --help shows the syntax")));
     }
     let loaded = obi::Reader::default().read(path)?;
     let doc = readable(&loaded, path)?;
