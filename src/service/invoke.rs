@@ -157,6 +157,17 @@ async fn call(
     references::check(&op, opts.doc)?;
     execute(opts, op, &registry, control, deadline).await
 }
+/// The keys of the dependencies that consume the operation, in document order.
+fn consumers(op: &Operation) -> Vec<String> {
+    let root = op.document().document().value().view();
+    root.get("dependencies")
+        .and_then(|deps| deps.members())
+        .into_iter()
+        .flatten()
+        .filter(|m| m.value.get("operation").and_then(|o| o.as_str()) == Some(op.key()))
+        .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .collect()
+}
 /// Each operation's key, in document order, as detail lines.
 fn operation_keys(proof: &ConformantDocument) -> Vec<String> {
     let root = proof.document().value().view();
@@ -265,7 +276,7 @@ async fn execute(
         .for_invoke(binding.source().kind())
         .ok_or_else(|| {
             Error::new(
-                3,
+                NO_BINDING,
                 "ERR_BINDING_NOT_FOUND",
                 "the selected kind cannot invoke",
             )
@@ -325,6 +336,12 @@ async fn execute(
     }
 }
 
+/// The status of ERR_BINDING_NOT_FOUND, one for every case (STYLE S13): the
+/// operation has no binding ob can use, as named or as the document gives
+/// them, so ob could not do what was asked as given, like a name that
+/// identifies no operation (exit 2). Several to choose from
+/// (ERR_BINDING_SELECTION_REQUIRED) is a refusal instead (exit 3).
+const NO_BINDING: u8 = 2;
 fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code: &str) -> Error {
     let key = text::visible(op.key());
     let all = op.bindings();
@@ -334,7 +351,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         }
         if let Some(other) = op.document().binding(name) {
             return Error::new(
-                3,
+                NO_BINDING,
                 code,
                 format!(
                     "{} is a binding of {}, not of {key}",
@@ -344,7 +361,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             );
         }
         let mut err = Error::new(
-            2,
+            NO_BINDING,
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
@@ -355,14 +372,27 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         return err;
     }
     if code != "ERR_BINDING_SELECTION_REQUIRED" {
-        let message = if all.is_empty() {
+        let consumers = consumers(op);
+        let message = if all.is_empty() && !consumers.is_empty() {
+            // A dependency is where the described software calls the
+            // operation (§5.4), not a way for anyone to call it.
+            format!(
+                "{key} has no bindings; the document only consumes it, through {} {}",
+                if consumers.len() == 1 {
+                    "dependency"
+                } else {
+                    "dependencies"
+                },
+                consumers.join(", ")
+            )
+        } else if all.is_empty() {
             format!("{key} has no bindings")
         } else if opts.bindings.is_empty() {
             format!("{key} has no binding this ob can invoke")
         } else {
             format!("this ob cannot invoke any of the named bindings of {key}")
         };
-        let mut err = Error::new(3, code, message);
+        let mut err = Error::new(NO_BINDING, code, message);
         if !all.is_empty() {
             err.hints
                 .push("ob kind list shows the kinds this ob supports, and for what".into());

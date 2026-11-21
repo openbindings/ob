@@ -665,7 +665,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
         "--binding",
         "listTasks.http",
     ]);
-    assert_eq!(invalid.code, 3);
+    assert_eq!(invalid.code, 2);
     assert!(invalid.err.contains("ERR_BINDING_NOT_FOUND"));
     let unknown = d.invoke(&[
         "createTask",
@@ -696,7 +696,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
         "using binding createTask.http\n",
     );
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
-        3,
+        2,
         "",
         "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind list shows the kinds this ob supports, and for what\n",
     );
@@ -1920,6 +1920,42 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
     ));
 }
+/// ERR_BINDING_NOT_FOUND has one status however it arises (STYLE S13): a
+/// name that identifies no binding of the operation, a binding of another
+/// operation, none ob can invoke, or none at all, which for an operation the
+/// document only consumes says so (§5.4).
+#[test]
+fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
+    let d = Dir::new();
+    d.invoke(&["notifications.send"]).exact(
+        2,
+        "",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+    );
+    d.invoke(&["notifications.send", "--frames"]).exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_BINDING_NOT_FOUND\"}}\n",
+        "error: notifications.send has no bindings; the document only consumes it, through dependency assigneeNotifier (ERR_BINDING_NOT_FOUND)\n",
+    );
+    fs::write(
+        d.path("unbound.obi.json"),
+        r#"{"openbindings":"0.2.0","operations":{"ping":{}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "unbound.obi.json", "ping"], "").exact(
+        2,
+        "",
+        "error: ping has no bindings (ERR_BINDING_NOT_FOUND)\n",
+    );
+    for args in [
+        &["createTask", "--binding", "listTasks.http"][..],
+        &["createTask", "--binding", "nope"],
+    ] {
+        let r = d.invoke(args);
+        assert_eq!(r.code, 2, "{}", r.err);
+        assert!(r.err.contains("(ERR_BINDING_NOT_FOUND)"), "{}", r.err);
+    }
+}
 /// A connection the built-in kind could not make sent nothing: ob reports it
 /// as the network failure it is, with the status ob show and ob fetch give
 /// one (exit 2), never as a refusal. The code means this only under the
@@ -2120,7 +2156,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
             "error: no source named \"billing\" in tasks.obi.json\n",
         );
     d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
-        3,
+        2,
         "",
         "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\n",
     );
