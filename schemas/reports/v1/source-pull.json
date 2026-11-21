@@ -110,6 +110,42 @@
                       ]
                     }
                   },
+                  "compatibility": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "operation": {
+                          "type": "string"
+                        },
+                        "checkedAs": {
+                          "type": "array",
+                          "items": {
+                            "enum": [
+                              "realized",
+                              "consumed"
+                            ]
+                          }
+                        },
+                        "verdict": {
+                          "enum": [
+                            "compatible",
+                            "incompatible",
+                            "indeterminate"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "operation",
+                        "checkedAs",
+                        "verdict"
+                      ]
+                    }
+                  },
                   "droppedAnnotations": {
                     "type": "array",
                     "items": {
@@ -145,6 +181,7 @@
                   "withheld",
                   "affected",
                   "contested",
+                  "compatibility",
                   "droppedAnnotations"
                 ]
               },

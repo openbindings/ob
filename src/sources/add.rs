@@ -23,11 +23,16 @@ pub(super) fn run(
     let data = proposed_data(provider.kind(), desc.source_data(), arg(m, "data"))?;
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
-    // the key is refused before the check sends anything (R8). The entry as
-    // given decides: the same kind, data and description is no change.
+    // the key is replaced by nothing: an identical one is no change, and any
+    // other is refused. The same kind, data and description as given is
+    // identical without asking the kind. Otherwise the kind's check says
+    // what entry the data stands for (data that fetches a document is
+    // stored as the document), and only a check that runs nothing is asked:
+    // for one that executes, the refusal comes first, so nothing runs for
+    // an entry that will be refused.
+    let quiet = old.is_some() && !flag(m, "replace") && !prompt::terminal();
     if let Some(old) = old
-        && !flag(m, "replace")
-        && !prompt::terminal()
+        && quiet
     {
         let description = arg(m, "description").map(string).transpose()?;
         if old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
@@ -46,7 +51,9 @@ pub(super) fn run(
             edit::finish(loaded, m, Plan::new(doc), result, io)?;
             return Ok(Status::Done);
         }
-        return Err(taken(key));
+        if check.executes() {
+            return Err(taken(key));
+        }
     }
     let ctx = check_context(m, provider, old, data.as_ref())?;
     prompt::consent(
@@ -57,14 +64,101 @@ pub(super) fn run(
             .unwrap_or("the source check executes"),
         flag(m, "yes"),
     )?;
-    let (checked, acquired) = checked(provider, &rt, data, ctx, m)?;
+    let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
+        // A check that could not say what the data stands for cannot show
+        // the entry identical; the key stays taken.
+        if quiet && e.status != Status::Cancelled {
+            taken(key)
+        } else {
+            e
+        }
+    })?;
+    let kept = old.and_then(|old| custom_description(old, &checked, provider, &rt, m));
     write_checked(
         loaded,
         doc,
         m,
-        checked,
+        Checked {
+            source: checked,
+            description: kept,
+        },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
+    )
+}
+/// A checked entry, and the description an author wrote for the entry it
+/// replaces, kept in place of the kind's.
+struct Checked {
+    source: CheckedSource,
+    description: Option<String>,
+}
+/// The description of the replaced entry, when the author wrote it: one the
+/// kind did not derive from that entry's data. Without --description, a
+/// replace keeps it; a description the kind derived gives way to the one
+/// it derives now. ob asks the kind for the old data's description, quietly
+/// and only for a check that runs nothing, under the same kind; when that
+/// cannot be told, the kind's new description stands, as --description's
+/// help says.
+fn custom_description(
+    old: JsonRef<'_>,
+    checked: &CheckedSource,
+    provider: &Provider,
+    rt: &tokio::runtime::Runtime,
+    m: &ArgMatches,
+) -> Option<String> {
+    if arg(m, "description").is_some() {
+        return None;
+    }
+    let written = old.get("description")?.as_str()?;
+    let new = checked.value().value().view();
+    let derived_now = new.get("description").and_then(JsonRef::as_str);
+    if derived_now == Some(written) || old.get("kind")?.as_str()? != provider.kind() {
+        return None;
+    }
+    let derived_then = if context::same(old.get("data"), new.get("data")) {
+        derived_now.map(str::to_owned)
+    } else {
+        derived(old, provider, rt, m)?
+    };
+    (derived_then.as_deref() != Some(written)).then(|| written.to_owned())
+}
+/// The description the kind derives for an entry's data, asked without a
+/// prompt: Some(None) when it derives none, None when it cannot be told.
+fn derived(
+    old: JsonRef<'_>,
+    provider: &Provider,
+    rt: &tokio::runtime::Runtime,
+    m: &ArgMatches,
+) -> Option<Option<String>> {
+    let description = describe(provider, rt).ok()?;
+    if description.check()?.executes() {
+        return None;
+    }
+    let ctx = if provider.origin() == "built-in" {
+        context::load(one(m, "obi"), one(m, "key"), old).ok()?
+    } else {
+        None
+    };
+    let request =
+        CheckSourceRequest::new(provider.kind(), old.get("data").map(JsonRef::to_owned), ctx)
+            .ok()?;
+    let answer = crate::install::answer::Answer::check(provider.origin(), &request, None).ok()?;
+    let source = rt
+        .block_on(crate::install::answer::run(
+            answer,
+            provider
+                .descriptor()
+                .check_source(request, CancellationToken::new()),
+        ))
+        .ok()?;
+    Some(
+        source
+            .value()
+            .value()
+            .view()
+            .get("description")
+            .and_then(JsonRef::as_str)
+            .map(str::to_owned),
     )
 }
 fn taken(key: &str) -> Error {
@@ -125,7 +219,7 @@ fn write_checked(
     loaded: &Loaded,
     doc: &Document,
     m: &ArgMatches,
-    checked: CheckedSource,
+    checked: Checked,
     acquired: Option<Context>,
     io: &mut Output,
 ) -> Result<Status> {
@@ -135,8 +229,8 @@ fn write_checked(
         .value()
         .get("sources")
         .and_then(|sources| sources.get(key));
-    let mut source = Document::from_json(checked.value().value().clone());
-    if let Some(desc) = arg(m, "description") {
+    let mut source = Document::from_json(checked.source.value().value().clone());
+    if let Some(desc) = arg(m, "description").or(checked.description.as_deref()) {
         source = source
             .set("/description", &string(desc)?)
             .map_err(|e| Error::usage(e.to_string()))?;
@@ -183,6 +277,20 @@ fn write_checked(
     {
         result.stored.extend(acquired.map(|c| (key.into(), c)));
     }
+    // The document gains a source and nothing it offers: one hint names the
+    // next step (STYLE S6, the next-step policy every add follows).
+    if !identical {
+        result.hints.push(format!(
+            "ob source pull {} {} {}",
+            hint_document(path),
+            text::shell(key),
+            if verb == "added" {
+                "pulls in what it offers"
+            } else {
+                "brings in what changed"
+            }
+        ));
+    }
     edit::finish(loaded, m, plan, result, io)?;
     Ok(Status::Done)
 }
@@ -219,7 +327,17 @@ fn select<'a>(
     rt: &tokio::runtime::Runtime,
 ) -> Result<&'a Provider> {
     if let Some(kind) = arg(m, "kind") {
-        return registry.get(kind).ok_or_else(|| unsupported(kind, "check"));
+        return registry.get(kind).ok_or_else(|| {
+            let kinds: Vec<_> = registry.iter().map(|p| p.kind()).collect();
+            match similar_kind(kind, &kinds) {
+                Some(similar) => Error::refuse(format!(
+                    "this ob does not support {} for check",
+                    text::visible(kind)
+                ))
+                .hint(format!("did you mean {}?", text::visible(similar))),
+                None => unsupported(kind, "check"),
+            }
+        });
     }
     if !prompt::terminal() {
         return Err(Error::usage("--kind is required without a terminal")
@@ -240,6 +358,22 @@ fn select<'a>(
     }
     let names = providers.iter().map(|p| p.kind()).collect::<Vec<_>>();
     Ok(providers[prompt::choose(&names, "Choose a kind:")?])
+}
+/// The one kind a typed kind most likely means: one within two edits, or
+/// the only one whose name, without its version and any dotted prefix, is
+/// what was typed (`openapi` for `example.openapi@1`).
+fn similar_kind<'a>(typed: &str, kinds: &[&'a str]) -> Option<&'a str> {
+    let bare = |k: &str| k.split('@').next().unwrap_or(k).to_owned();
+    let name = |k: &str| bare(k).rsplit('.').next().unwrap_or_default().to_owned();
+    closest(typed, kinds.iter().copied()).or_else(|| {
+        let typed = bare(typed);
+        let mut found = kinds
+            .iter()
+            .copied()
+            .filter(|k| bare(k) == typed || name(k) == typed);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    })
 }
 fn checked(
     provider: &Provider,

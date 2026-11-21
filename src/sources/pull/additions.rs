@@ -70,12 +70,9 @@ impl Additions {
             }
             return Err(e);
         }
-        if flag(m, "check") {
-            s.chosen.extend(roots);
-            return Ok(s);
-        }
         // An addition comes with what it needs, and only that: a schema the
         // pull offers only for a proposal comes with the proposal (for_proposal).
+        // A check traces it too, so its report names what a pull would add.
         let traced = match references(full) {
             Ok(traced) => traced,
             // Too large to trace: every addition, as a pull without names applies.
@@ -160,21 +157,31 @@ impl Additions {
         plan.ensure_maps(maps)?;
         plan.batch(changes)
     }
-    /// The schemas this pull wrote, as labels, in the kind's order.
-    pub fn schemas(&self) -> Vec<&str> {
+    /// The schemas this pull wrote, as labels, in the kind's order; for a
+    /// check, which writes nothing, the ones a pull would write.
+    pub fn schemas(&self, check: bool) -> Vec<&str> {
         self.values
             .iter()
             .map(|(k, _)| k.as_str())
-            .filter(|k| k.starts_with("schemas/") && self.written.contains(*k))
+            .filter(|k| k.starts_with("schemas/") && self.counted(k, check))
             .collect()
     }
-    pub fn counts(&self) -> [usize; 3] {
+    /// What this pull wrote, or for a check would write, as counts of
+    /// operations, schemas and bindings.
+    pub fn counts(&self, check: bool) -> [usize; 3] {
         ["operations/", "schemas/", "bindings/"].map(|map| {
             self.values
                 .iter()
-                .filter(|(k, _)| k.starts_with(map) && self.chosen.contains(k))
+                .filter(|(k, _)| k.starts_with(map) && self.counted(k, check))
                 .count()
         })
+    }
+    fn counted(&self, label: &str, check: bool) -> bool {
+        if check {
+            self.chosen.contains(label)
+        } else {
+            self.written.contains(label)
+        }
     }
 }
 /// The added bindings --add names, by key or by the label the report shows

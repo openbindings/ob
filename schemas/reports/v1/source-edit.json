@@ -81,6 +81,9 @@
     },
     "contextRemoved": {
       "const": true
+    },
+    "contextMoved": {
+      "const": true
     }
   },
   "required": [

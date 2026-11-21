@@ -111,7 +111,15 @@ pub(super) struct Finish {
     pub fields: Fields,
     pub summary: String,
     pub forgotten: Vec<String>,
+    /// A renamed source whose stored context moves with it: the old key and
+    /// the new. The entry is the same source under a new key.
+    pub moved: Option<(String, String)>,
     pub stored: Vec<(String, openbindings_context::Context)>,
+    /// The summary is a report's closing line, printed by a dry run too
+    /// (source pull), rather than an edit's, which a dry run leaves out.
+    pub reported: bool,
+    /// Next-step hints, printed after the summary of an edit that wrote.
+    pub hints: Vec<String>,
 }
 impl Finish {
     pub fn new(fields: Fields, summary: String) -> Self {
@@ -119,7 +127,10 @@ impl Finish {
             fields,
             summary,
             forgotten: vec![],
+            moved: None,
             stored: vec![],
+            reported: false,
+            hints: vec![],
         }
     }
 }
@@ -167,6 +178,18 @@ pub(super) fn finish(
         if would {
             result.fields.push(("contextRemoved", Json::Bool(true)));
         }
+        // A context that moves with a renamed source is no loss, so the dry
+        // run warns of nothing; its report says the context would move.
+        if let Some((old, _)) = &result.moved
+            && let Some(source) = loaded
+                .validation
+                .document()
+                .and_then(|d| d.value().get("sources"))
+                .and_then(|s| s.get(old))
+            && context::load(path, old, source)?.is_some()
+        {
+            result.fields.push(("contextMoved", Json::Bool(true)));
+        }
     }
     if !dry {
         if path == "-" {
@@ -176,17 +199,32 @@ pub(super) fn finish(
                 .validation
                 .document()
                 .ok_or_else(|| Error::usage("missing input document"))?;
-            if commit(path, old, &plan, &result)? {
-                if !result.summary.is_empty() {
-                    result.summary.push_str("; ");
+            let committed = commit(path, old, &plan, &result)?;
+            for (done, words, field) in [
+                (
+                    committed.removed,
+                    "removed stored context",
+                    "contextRemoved",
+                ),
+                (committed.moved, "moved stored context", "contextMoved"),
+            ] {
+                if done {
+                    if !result.summary.is_empty() {
+                        result.summary.push_str("; ");
+                    }
+                    result.summary.push_str(words);
+                    result.fields.push((field, Json::Bool(true)));
                 }
-                result.summary.push_str("removed stored context");
-                result.fields.push(("contextRemoved", Json::Bool(true)));
             }
         }
         if !result.summary.is_empty() {
             crate::output::summary(&mut io.err(), result.summary)?;
         }
+        for hint in result.hints {
+            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
+        }
+    } else if result.reported && !result.summary.is_empty() {
+        crate::output::summary(&mut io.err(), result.summary)?;
     } else if !changed && !result.summary.is_empty() {
         // A dry run that changes nothing says so (STYLE S10).
         crate::output::summary(&mut io.err(), "no change")?;
@@ -210,14 +248,17 @@ pub(super) fn finish(
     }
     Ok(())
 }
-fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bool> {
+fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<context::Committed> {
     let _lock = crate::storage::lock_snapshot(path, old.as_bytes())?;
     context::commit(
         path,
         old,
         &plan.doc,
-        &result.forgotten,
-        &result.stored,
+        context::Changes {
+            forgotten: &result.forgotten,
+            moved: result.moved.as_ref(),
+            stored: &result.stored,
+        },
         || {
             if plan.changed() {
                 crate::storage::write(path, plan.doc.as_bytes(), true)?;
@@ -296,13 +337,47 @@ fn rename(old: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
             ("updated", locations(&plan.doc, &paths)?),
         ],
         format!(
-            "renamed source {} to {new}; updated {}",
+            "renamed source {} to {}; updated {}",
             text::visible(old),
+            text::visible(new),
             count(bindings.len(), "binding")
         ),
     );
-    result.forgotten.push(old.into());
+    // The entry is the same source under a new key, with the same kind and
+    // data, so the context stored for it moves with it (ob context set).
+    result.moved = Some((old.into(), new.into()));
+    // A binding key is a name, not a reference, so one that spells the old
+    // key keeps it, as ob operation rename says of an operation's.
+    let stale: Vec<_> = bindings
+        .iter()
+        .copied()
+        .filter(|k| k.contains(old))
+        .collect();
+    if !stale.is_empty() {
+        let (verb, pronoun) = if stale.len() == 1 {
+            ("says", "it")
+        } else {
+            ("say", "them")
+        };
+        let names: Vec<String> = stale
+            .iter()
+            .map(|k| text::visible(k).into_owned())
+            .collect();
+        result.hints.push(format!(
+            "binding keys are names, so {} still {verb} {}; change {pronoun} in your editor or with ob patch",
+            series(&names),
+            text::visible(old)
+        ));
+    }
     Ok(result)
+}
+/// Items joined as a sentence lists them: `a`, `a and b`, `a, b and c`.
+pub(super) fn series(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
 }
 fn remove(key: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Result<Finish> {
     let display = bindings
