@@ -113,7 +113,8 @@ fn ob(dir: &Path) -> Command {
 }
 
 /// R8 and the invoke help: --timeout gives the call a deadline, and that
-/// includes reading a document given by URL from a server that stalls.
+/// includes reading a document given by URL from a server that stalls. No
+/// call opened, so it is a read failure (exit 2) and nothing was sent.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn invoke_timeout_bounds_reading_a_url_document() {
@@ -138,10 +139,10 @@ fn invoke_timeout_bounds_reading_a_url_document() {
         thread::sleep(Duration::from_millis(50));
     }
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "error: the deadline for the call passed (ERR_CANCELLED)\n"
+        format!("error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; nothing was sent\n")
     );
 }
 

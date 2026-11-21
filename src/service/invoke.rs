@@ -110,7 +110,11 @@ pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>)
             }
             _ = deadline.passed() => {
                 control.cancel();
-                Err(deadline_error(opts.preflight))
+                Err(if deadline.reading.get() {
+                    fetch::deadline_while_reading(opts.doc)
+                } else {
+                    deadline_error(opts.preflight)
+                })
             }
             result = call(&opts, &deadline, kinds, &control) => result,
         }
@@ -123,12 +127,11 @@ async fn call(
     control: &CancellationToken,
 ) -> Result<u8> {
     let registry = kinds().await?;
-    let proof = conformant(opts.doc, deadline)
-        .await
-        .map_err(|e| match e.code.as_str() {
-            "ERR_CANCELLED" => deadline_error(opts.preflight),
-            _ => e,
-        })?;
+    // A deadline that passes now is a document ob could not read in time.
+    deadline.reading.set(true);
+    let proof = conformant(opts.doc, deadline).await;
+    deadline.reading.set(false);
+    let proof = proof?;
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         e.details = operation_keys(&proof);
@@ -178,6 +181,9 @@ struct Deadline {
     holds: Cell<usize>,
     held_since: Cell<Option<Instant>>,
     changed: tokio::sync::Notify,
+    /// ob is reading the document: no call has opened, so a deadline that
+    /// passes now is a read failure, not a call that may have taken effect.
+    reading: Cell<bool>,
 }
 impl Deadline {
     fn new(duration: Option<Duration>) -> Self {
@@ -186,6 +192,7 @@ impl Deadline {
             holds: Cell::new(0),
             held_since: Cell::new(None),
             changed: tokio::sync::Notify::new(),
+            reading: Cell::new(false),
         }
     }
     /// What is left of the deadline, for a network read that takes one.

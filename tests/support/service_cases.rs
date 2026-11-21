@@ -1920,6 +1920,25 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
     ));
 }
+/// A deadline that passes while ob is still reading the document ends the
+/// command before any call opened: a read failure that says what was being
+/// read (exit 2, as fetch's timeout), never ERR_CANCELLED's possible effect.
+#[test]
+fn a_deadline_while_reading_the_document_is_a_read_failure() {
+    let d = Dir::new();
+    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent\n";
+    for extra in [&[][..], &["--preflight"], &["--frames"]] {
+        let mut args = vec![
+            "invoke",
+            "https://test.example/hang",
+            "listTasks",
+            "--timeout",
+            "200ms",
+        ];
+        args.extend(extra);
+        d.run(&args, "").exact(2, "", expected);
+    }
+}
 /// A context object that cannot be read is named by the argument that gave
 /// it, in the words every value argument uses (STYLE S4), and never quoted.
 #[test]

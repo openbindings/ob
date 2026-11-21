@@ -42,7 +42,9 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
     let served = read(name, timeout)
         .await
         .map_err(|failure| match failure.reason {
-            Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => timed_out(),
+            Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => {
+                deadline_while_reading(name)
+            }
             _ => Problem::from(failure).into(),
         })?;
     Ok(obi::Versioned {
@@ -56,9 +58,26 @@ async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Serv
     let limit = timeout.map_or(network::DEADLINE, |t| t.min(network::DEADLINE));
     network::document(&network::client()?, name, limit).await
 }
-/// The deadline passed while the document was being read.
+/// The deadline passed after the call opened: it may have taken effect.
 pub(super) fn timed_out() -> Error {
     Error::new(1, "ERR_CANCELLED", "the deadline for the call passed")
+}
+/// The deadline passed while ob was still reading the document, before any
+/// call opened: a read failure (STYLE S4), and nothing was sent.
+pub(super) fn deadline_while_reading(name: &str) -> Error {
+    Error::usage(format!(
+        "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
+        document_label(name)
+    ))
+}
+/// A document argument as a message names it (STYLE S3): a URL without its
+/// query or fragment, standard input as `<stdin>`.
+fn document_label(name: &str) -> std::borrow::Cow<'_, str> {
+    if obi::is_url(name) {
+        text::public_url(name)
+    } else {
+        text::visible(obi::name(name))
+    }
 }
 
 pub(super) fn unsupported(name: &str, version: &str) -> Error {
@@ -67,11 +86,7 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         "ERR_UNSUPPORTED_VERSION",
         format!(
             "{} declares OpenBindings {}, outside the 0.2 line this ob reads",
-            if obi::is_url(name) {
-                text::public_url(name)
-            } else {
-                text::visible(obi::name(name))
-            },
+            document_label(name),
             text::visible(version)
         ),
     )
