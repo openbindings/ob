@@ -486,8 +486,14 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
         ])
         .code(0);
     assert!(!r.stderr.contains("conflict"), "{}", r.stderr);
+    // Each row says what it changed; the summary counts what was added
+    // apart from what was applied.
     assert!(
-        r.stderr.contains("  applied     schemas/Task\n  added       operations/searchTasks, bindings/searchTasks.httpApi\n"),
+        r.stderr
+            .contains("  applied     schemas/Task: adds property dueDate\n")
+            && r.stderr.contains(
+                "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal\n"
+            ),
         "{}",
         r.stderr
     );
@@ -502,12 +508,14 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
             .is_some()
     );
     // Pulling again changes nothing.
-    assert_eq!(
-        s.ob(&["source", "pull", "c.json", "httpApi"])
-            .code(0)
-            .stderr,
-        "pulled httpApi: nothing to add; 5 bindings current\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"
+    let before = s.text("c.json");
+    let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
+    assert!(
+        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"),
+        "{}",
+        r.stderr
     );
+    assert_eq!(s.text("c.json"), before);
     // The report keeps the role's report for the document given, and the
     // report of the pull run again after applying.
     embedded(&s, "j.json", V1);
@@ -538,15 +546,22 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     let s = Session::new();
     embedded(&s, "e.json", V1);
     // e2e-provider: an embedded description is compared with itself. The
-    // kind's own words say what its form reads, and the hint how to check
-    // a newer description without writing.
+    // kind's own words say what its form reads. One hint on a passing
+    // check, never two (e2e2-ci), and no pipeline that is noise for a live
+    // reference (e2e2-newcomer): ob cannot tell the forms apart without
+    // reading the kind's data, and the help shows how to check a newer
+    // description.
     let r = s.ob(&["source", "pull", "e.json", "--check"]).code(0);
     assert!(
-        r.stderr.ends_with("hint: httpApi holds its data in its kind's form: Embed a document you have (The document is the source. Nothing is fetched.)\nhint: to check it against another description, without writing:\n    ob source add - httpApi --kind example.openapi@1 --data <data> --replace < e.json | ob source pull - httpApi --check\n"),
+        r.stderr
+            .contains("\nfound nothing stale, unmatched or in conflict\n")
+            && r.stderr.ends_with("\nhint: httpApi holds its data in its kind's form: Embed a document you have (The document is the source. Nothing is fetched.)\n"),
         "{}",
         r.stderr
     );
-    // That pipeline finds the drift the plain check could not.
+    assert_eq!(r.stderr.matches("hint:").count(), 1, "{}", r.stderr);
+    // Re-adding a newer description without writing, and checking that,
+    // finds the drift the plain check could not.
     let before = s.text("e.json");
     let data = format!("{{\"artifact\":{V3}}}");
     s.put("v3.data", &data);

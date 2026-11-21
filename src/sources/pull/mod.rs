@@ -8,6 +8,7 @@ use openbindings_source_pull::{
 };
 use std::collections::HashSet;
 mod additions;
+mod describe;
 mod proposal;
 mod report;
 use additions::Additions;
@@ -123,7 +124,7 @@ pub(super) fn run(
                     status = status.and(verdict(&pulled.report));
                 } else {
                     pulled.additions.apply(&mut plan)?;
-                    if pulled.additions.counts() != [0, 0, 0] {
+                    if pulled.additions.counts(false) != [0, 0, 0] {
                         proof = conformant(&plan.doc)?;
                     }
                 }
@@ -156,17 +157,21 @@ pub(super) fn run(
         };
         for p in &mut pull.proposals {
             p.find_affected(&plan.doc, &reach, &row.key, &mut remaining)?;
+            p.judge(&plan.doc);
         }
     }
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     let mut result = Finish::new(vec![], String::new());
     apply(&mut rows, &mut plan, &original, m, &mut result)?;
     repull(&mut rows, &mut plan, registry, m, &rt, &mut remaining)?;
-    // Buffer text until validation and publication succeed.
+    // Buffer text until validation and publication succeed. The report is
+    // the same text in every mode and with -F json, on standard error, as
+    // every edit's summary is (STYLE S1, S7); standard output carries what
+    // an edit's does: the diff of a dry run, the JSON report, or the
+    // document filtered from standard input.
     let mut rendered = Output::default();
-    let (fields, mut notes) = report::render(&rows, m, &mut rendered)?;
+    let (fields, mut notes, summary) = report::render(&rows, m, &mut rendered)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
-    notes.write(&mut rendered)?;
     if flag(m, "check") {
         if one(m, "format") == "json" {
             json::write(
@@ -180,11 +185,22 @@ pub(super) fn run(
                 ]),
             )?;
         }
+        io.append(rendered);
+        if !summary.is_empty() {
+            crate::output::summary(&mut io.err(), &summary)?;
+        }
     } else {
         result.fields.push(("sources", fields));
-        edit::finish(loaded, m, plan, result, io)?;
+        result.summary = summary;
+        result.reported = true;
+        let mut edit = Output::default();
+        edit::finish(loaded, m, plan, result, &mut edit)?;
+        let (out, err) = edit.split();
+        io.append(out);
+        io.append(rendered);
+        io.append(err);
     }
-    io.append(rendered);
+    notes.write(io)?;
     Ok(status)
 }
 fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>> {
@@ -555,20 +571,29 @@ fn incomplete(key: &str, report: &PullReport) -> Error {
     ))
     .hint("omit --prune to keep the additions")
 }
+/// What --check answers for one source: a stale entry, an unmatched one in
+/// a complete pull, or an item left out as a conflict is a definite no. A
+/// conflict is drift too: the source offers, under a name the document
+/// holds, something the document holds differently, and no pull brings it
+/// in until the author decides.
 fn verdict(report: &PullReport) -> Status {
     let complete = report.is_complete();
-    report
-        .existing()
+    let conflict = report
+        .omitted()
         .into_iter()
         .flatten()
-        .fold(Status::Done, |status, row| {
+        .any(|o| o.status() == OmittedStatus::Conflict);
+    report.existing().into_iter().flatten().fold(
+        if conflict { Status::No } else { Status::Done },
+        |status, row| {
             status.and(match row.status() {
                 ExistingStatus::Stale => Status::No,
                 ExistingStatus::Unmatched if complete => Status::No,
                 ExistingStatus::Unmatched | ExistingStatus::Unassessed => Status::NoVerdict,
                 ExistingStatus::Current => Status::Done,
             })
-        })
+        },
+    )
 }
 fn apply(
     rows: &mut [Row],
@@ -578,20 +603,21 @@ fn apply(
     result: &mut Finish,
 ) -> Result<()> {
     let flags = many(m, "apply");
-    let offered: HashSet<_> = rows
+    // In report order, each once, so an error can list them.
+    let mut seen = HashSet::new();
+    let offered: Vec<&str> = rows
         .iter()
         .filter_map(|r| r.pulled.as_ref())
         .flat_map(|p| p.proposals.iter().map(|e| e.label.as_str()))
+        .filter(|label| seen.insert(*label))
         .collect();
-    if let Some(s) = flags
-        .iter()
-        .find(|s| !s.is_empty() && !offered.contains(**s))
-    {
-        let mut e = Error::usage(format!("no proposal named {}", json::quoted(s)));
-        if let Some(candidate) = closest(s, offered.iter().copied()) {
-            e = e.hint(format!("did you mean {}?", text::visible(candidate)));
-        }
-        return Err(e);
+    if let Some(s) = flags.iter().find(|s| !s.is_empty() && !seen.contains(**s)) {
+        return Err(unknown(
+            &format!("no proposal named {}", json::quoted(s)),
+            s,
+            &offered,
+            "the pull proposes nothing",
+        ));
     }
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };

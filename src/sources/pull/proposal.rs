@@ -2,6 +2,7 @@ use super::*;
 use openbindings::{
     Edit, ExternalSchemas, Pointer, PreparationLimits, ResolutionFailureKind, Schema,
 };
+use openbindings_schema_comparison as profile;
 use openbindings_source_pull::{ExistingTarget, Proposal};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -25,8 +26,18 @@ pub(super) struct ProposalEdit {
     pub affected: Vec<Affected>,
     pub breaking: bool,
     pub contested: BTreeSet<String>,
-    /// What the proposal carries, for an entry the kind gives no message.
+    /// What the proposal changes, in one line, for an entry the kind gives
+    /// no message.
     pub carries: String,
+    /// What the comparison profile says of each operation the proposal
+    /// changes, as ob compat would: the operation after the proposal
+    /// against the operation before it.
+    pub compatibility: Vec<Judged>,
+}
+pub(super) struct Judged {
+    pub operation: String,
+    pub checked_as: Vec<&'static str>,
+    pub verdict: profile::Verdict,
 }
 pub(super) struct Affected {
     pub operation: String,
@@ -76,18 +87,26 @@ impl ProposalEdit {
             breaking: entry.change() == Some(Change::Breaking),
             contested: BTreeSet::new(),
             carries: String::new(),
+            compatibility: vec![],
         };
         match entry.proposal()? {
             Proposal::Schema(s) => {
-                p.writes.push((format!("/{label}"), Some(s.schema())));
-                p.carries = "proposes a new schema".into();
+                let schema = s.schema();
+                let changes =
+                    describe::schema(doc.value().at(&format!("/{label}")), Some(schema.view()));
+                p.carries = if changes.is_empty() {
+                    "proposes a new schema".into()
+                } else {
+                    changes.join(", ")
+                };
+                p.writes.push((format!("/{label}"), Some(schema)));
             }
             Proposal::Source(s) => {
                 let data = s.data();
                 p.carries = if data.is_some() {
-                    "proposes new source data"
+                    "new source data"
                 } else {
-                    "proposes removing the source data"
+                    "removes the source data"
                 }
                 .into();
                 p.writes.push((format!("/{label}/data"), data));
@@ -109,21 +128,27 @@ impl ProposalEdit {
                         carries.push(if value.is_some() {
                             "new binding data".to_owned()
                         } else {
-                            "removing the binding data".to_owned()
+                            "removes the binding data".to_owned()
                         });
                         format!("/{label}/data")
                     } else {
                         slots.push(field.to_string());
-                        carries.push(if value.is_some() {
-                            format!("a new {field} for {operation}")
-                        } else {
-                            format!("removing {operation}'s {field}")
+                        let path = format!("/operations/{}/{field}", segment(operation));
+                        let old = doc.value().at(&path);
+                        let changes = describe::schema(old, value.as_ref().map(JsonValue::view));
+                        carries.push(match (&value, old.is_some(), changes.is_empty()) {
+                            (None, _, _) => format!("removes {operation}'s {field}"),
+                            (Some(_), false, _) => format!("declares {operation}'s {field}"),
+                            (Some(_), true, true) => format!("a new {field} for {operation}"),
+                            (Some(_), true, false) => {
+                                format!("{operation}'s {field}: {}", changes.join(", "))
+                            }
                         });
-                        format!("/operations/{}/{field}", segment(operation))
+                        path
                     };
                     p.writes.push((path, value));
                 }
-                p.carries = format!("proposes {}", carries.join(" and "));
+                p.carries = carries.join("; ");
                 p.uses = b.uses().into_iter().flatten().map(word).collect();
                 if !slots.is_empty() {
                     p.affected.push(Affected {
@@ -184,6 +209,88 @@ impl ProposalEdit {
     }
     pub fn shared(&self) -> bool {
         self.affected.iter().any(Affected::shared)
+    }
+    /// Compare each operation the proposal changes, after it against
+    /// before it, under the comparison profile, checked as the document
+    /// uses the operation: realized when bindings name it, consumed when a
+    /// dependency does. The kind's class is its own judgment; this is ob
+    /// compat's, shown beside it so the two scales cannot be confused.
+    pub fn judge(&mut self, doc: &Document) {
+        if self.affected.iter().all(|a| a.slots.is_empty()) {
+            return;
+        }
+        let edits: Vec<_> = self
+            .writes
+            .iter()
+            .map(|(path, value)| match value {
+                Some(v) => Edit::set_at(path.as_str(), v.clone()),
+                None => Edit::remove_at(path.as_str()),
+            })
+            .collect();
+        let Ok(after) = Document::from_json(doc.value().clone()).edit(&edits) else {
+            return;
+        };
+        let contexts = (
+            profile::ComparisonContext::new(doc.value().clone()),
+            profile::ComparisonContext::new(after.value().clone()),
+        );
+        for a in &self.affected {
+            let realized = !names(doc, "bindings", "operation", &a.operation).is_empty();
+            let consumed = !names(doc, "dependencies", "operation", &a.operation).is_empty();
+            let roles = match (realized, consumed) {
+                (true, false) => vec![profile::OperationRole::Realized],
+                (false, true) => vec![profile::OperationRole::Consumed],
+                _ => vec![
+                    profile::OperationRole::Realized,
+                    profile::OperationRole::Consumed,
+                ],
+            };
+            let mut verdict = profile::Verdict::Compatible;
+            for slot in &a.slots {
+                let path = format!("/operations/{}/{slot}", segment(&a.operation));
+                let (Some(old), Some(new)) = (doc.value().at(&path), after.value().at(&path))
+                else {
+                    continue;
+                };
+                let direction = if slot == "input" {
+                    profile::Direction::Input
+                } else {
+                    profile::Direction::Output
+                };
+                let target = contexts.0.schema(old.to_owned());
+                let candidate = contexts.1.schema(new.to_owned());
+                for role in &roles {
+                    let (t, c) = if *role == profile::OperationRole::Consumed {
+                        (&candidate, &target)
+                    } else {
+                        (&target, &candidate)
+                    };
+                    let v =
+                        profile::compare(direction, t, c, &profile::ComparisonLimits::default())
+                            .map_or(profile::Verdict::Indeterminate, |c| c.verdict());
+                    verdict = profile::Verdict::collapse([verdict, v]);
+                }
+            }
+            self.compatibility.push(Judged {
+                operation: a.operation.clone(),
+                checked_as: roles
+                    .iter()
+                    .map(|r| match r {
+                        profile::OperationRole::Consumed => "consumed",
+                        _ => "realized",
+                    })
+                    .collect(),
+                verdict,
+            });
+        }
+    }
+    /// The operations the profile finds incompatible after the proposal.
+    pub fn incompatible(&self) -> Vec<&str> {
+        self.compatibility
+            .iter()
+            .filter(|j| j.verdict == profile::Verdict::Incompatible)
+            .map(|j| j.operation.as_str())
+            .collect()
     }
     pub fn selected(&self, flags: &[&str]) -> bool {
         self.contested.is_empty()
@@ -264,7 +371,7 @@ fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
 fn decode(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }
-fn is_annotation(keyword: &str) -> bool {
+pub(super) fn is_annotation(keyword: &str) -> bool {
     keyword.starts_with("x-")
         || matches!(
             keyword,
@@ -568,6 +675,7 @@ mod tests {
             breaking: true,
             contested: BTreeSet::new(),
             carries: String::new(),
+            compatibility: vec![],
         };
         let mut budget = size_of::<String>() + 1;
         let reach = Reach(HashMap::new());
