@@ -185,6 +185,29 @@ fn usage_errors_are_obs_own_lines() {
             vec!["shwo", "x"],
             "error: ob has no shwo command\nhint: did you mean show?\n",
         ),
+        // The start of exactly one name is close to it (e2e2-newcomer);
+        // the start of several names suggests none of them.
+        (
+            vec!["operation", "ad", "tasks.obi.json", "newOp"],
+            "error: ob has no operation ad command\nhint: did you mean operation add?\n",
+        ),
+        (
+            vec!["kind", "des", "example.openapi@1"],
+            "error: ob has no kind des command\nhint: did you mean kind describe?\n",
+        ),
+        (vec!["schema", "re"], "error: ob has no schema re command\n"),
+        (
+            vec!["validate", "tasks.obi.json", "--exam"],
+            "error: ob validate takes no --exam option\nhint: did you mean --examples?\n",
+        ),
+        (
+            vec!["help", "operation", "ad"],
+            "error: ob help has no topic or command named \"operation ad\"\nhint: did you mean help operation add?\n",
+        ),
+        (
+            vec!["help", "outptu"],
+            "error: ob help has no topic or command named \"outptu\"\nhint: did you mean help output?\n",
+        ),
         (
             vec!["completion", "tcsh"],
             "error: <shell> takes bash, zsh, fish or powershell, not \"tcsh\"\nhint: ob completion --help shows the syntax\n",

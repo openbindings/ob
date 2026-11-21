@@ -500,17 +500,32 @@ fn either(items: &[String], last: &str) -> String {
 }
 
 /// A suggestion that names something that exists, when the typed word is
-/// close to it: within a third of its length, or one swap of neighbours.
+/// close to it: within a third of its length, one swap of neighbours, or
+/// the start, two characters or more, of exactly one name (`ob operation
+/// ad` means add).
 fn close<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
-    crate::validate::suggest_key(word, names.iter().copied()).or_else(|| {
-        names.iter().copied().find(|name| {
-            let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), name.chars().collect());
-            a.len() == b.len() && {
-                let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
-                matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
-            }
+    crate::validate::suggest_key(word, names.iter().copied())
+        .or_else(|| {
+            names.iter().copied().find(|name| {
+                let (a, b): (Vec<char>, Vec<char>) =
+                    (word.chars().collect(), name.chars().collect());
+                a.len() == b.len() && {
+                    let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+                    matches!(differ[..], [i, j] if j == i + 1 && a[i] == b[j] && a[j] == b[i])
+                }
+            })
         })
-    })
+        .or_else(|| {
+            if word.chars().count() < 2 {
+                return None;
+            }
+            let mut starting = names
+                .iter()
+                .copied()
+                .filter(|name| name.len() > word.len() && name.starts_with(word));
+            let first = starting.next()?;
+            starting.next().is_none().then_some(first)
+        })
 }
 
 /// The parser's error, said in ob's words (STYLE S4).
@@ -620,12 +635,17 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
             .take_while(|w| *w != "--")
             .filter(|w| !w.starts_with('-'))
             .collect();
+        let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
+        let hint = match close(word, &names) {
+            Some(name) => format!("did you mean {} {name}?", path.trim_start_matches("ob ")),
+            None => "ob help lists them".to_owned(),
+        };
         return Usage::new(
             format!(
                 "ob help has no topic or command named {}",
                 crate::json::quoted(&named.join(" "))
             ),
-            Some("ob help lists them".to_owned()),
+            Some(hint),
         );
     }
     let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
