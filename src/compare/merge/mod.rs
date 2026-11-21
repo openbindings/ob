@@ -228,6 +228,7 @@ impl Merge<'_> {
             name: self.ours.name.clone(),
             argument: self.ours.argument.clone(),
             placeholder: self.ours.placeholder,
+            references: Default::default(),
         };
         edits
             .retained_with_bindings

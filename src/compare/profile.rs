@@ -1,6 +1,7 @@
 //! Adapt SDK slot outcomes to the report. No schema is compared by ob.
 use super::*;
 use openbindings::{JsonRef, ReferenceReport, ReferenceResolution};
+use std::{cell::OnceCell, collections::HashMap};
 use openbindings_schema_comparison as sdk;
 pub(super) use sdk::{
     ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, Verdict,
@@ -13,6 +14,9 @@ pub(super) struct Side {
     pub argument: String,
     /// The argument's placeholder in a copyable command (STYLE S6).
     pub placeholder: &'static str,
+    /// Each `$ref` site the SDK locates statically in this document, and its
+    /// target, read once when a cause is looked for.
+    pub references: OnceCell<HashMap<String, String>>,
 }
 impl Side {
     pub fn load(reader: &mut obi::Reader, arg: &str, edit: bool, operand: Operand) -> Result<Self> {
@@ -25,7 +29,35 @@ impl Side {
             name: loaded.name,
             argument: arg.into(),
             placeholder: operand.placeholder,
+            references: OnceCell::new(),
         })
+    }
+    /// The pointer a `$ref` at `site` reaches in this document, when the
+    /// SDK locates it statically (no dynamic scope, no other resource).
+    fn reference(&self, site: &str) -> Option<&str> {
+        self.references
+            .get_or_init(|| {
+                let ReferenceReport::Complete { references } = self.doc.document().references()
+                else {
+                    return HashMap::new();
+                };
+                references
+                    .into_iter()
+                    .filter(|r| r.keyword == "$ref" && r.location.retrieval_uri.is_none())
+                    .filter_map(|r| match r.resolution {
+                        ReferenceResolution::Located {
+                            target,
+                            dynamic_lookup: false,
+                        } if target.retrieval_uri.is_none() => Some((
+                            r.location.pointer.as_str()?.to_owned(),
+                            target.pointer.as_str()?.to_owned(),
+                        )),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .get(site)
+            .map(String::as_str)
     }
 }
 pub(super) struct Roles {
@@ -364,7 +396,25 @@ fn failing<'a>(error: &sdk::ComparisonFailure, pair: &Pair<'a>, role: Role) -> O
 
 fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue {
     let reason = c.reason().unwrap_or("the profile supplied no reason");
-    let plain = || plain_reason(reason, slot, pair, role);
+    let flow = Flow::new(slot, pair, role);
+    let (pointer, rest) = position(reason);
+    let at = |sentence: String| {
+        if pointer.is_empty() {
+            sentence
+        } else {
+            format!("{sentence}, at {pointer}")
+        }
+    };
+    // The profile's reason in plain words, then what about the property
+    // there explains it, when the documents say.
+    let plain = || {
+        let mut sentence = plain_reason(rest, slot, &flow);
+        if let Some(cause) = undeclared(slot, &pointer, &flow) {
+            sentence.push_str("; ");
+            sentence.push_str(&cause);
+        }
+        at(sentence)
+    };
     if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
             "input-incompatible"
@@ -378,15 +428,22 @@ fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue 
             text: format!("{slot}: {}", plain()),
         };
     }
-    let (detail, plain) = boundary_wording(slot, reason, pair).unwrap_or_else(|| {
-        (
-            match position(reason) {
-                (pointer, rest) if pointer.is_empty() => format!("{slot}: {rest}"),
-                (pointer, rest) => format!("{slot}, at {pointer}: {rest}"),
-            },
-            plain(),
-        )
-    });
+    let (detail, plain) = boundary_wording(slot, reason, pair)
+        .or_else(|| {
+            let [detail, text] = forbidden(slot, &pointer, &flow)?;
+            Some((
+                format!("{slot}, at {pointer}: {detail}"),
+                at(format!("{text}; the profile does not decide this")),
+            ))
+        })
+        .unwrap_or_else(|| {
+            let detail = if pointer.is_empty() {
+                format!("{slot}: {rest}")
+            } else {
+                format!("{slot}, at {pointer}: {rest}")
+            };
+            (detail, plain())
+        });
     Issue {
         kind: c.finding().unwrap_or("unresolved"),
         role: Some(role),
@@ -395,24 +452,56 @@ fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue 
     }
 }
 
-/// The profile's reason in plain words, for the text output (JSON keeps it
-/// verbatim, as the compat page says). "candidate" and "target" become the
+/// The documents and operations a slot's values flow between: an input
+/// from the target to the candidate, an output the other way. A consumed
+/// check swaps the operands (see `explicit`).
+struct Flow<'a> {
+    target: (&'a Side, &'a Operation),
+    candidate: (&'a Side, &'a Operation),
+    input: bool,
+}
+impl<'a> Flow<'a> {
+    fn new(slot: &str, pair: &'a Pair<'_>, role: Role) -> Self {
+        let required = (pair.required, &pair.target);
+        let provided = (pair.provided, &pair.candidate);
+        let (target, candidate) = if role == Role::Consumed {
+            (provided, required)
+        } else {
+            (required, provided)
+        };
+        Self {
+            target,
+            candidate,
+            input: slot == "input",
+        }
+    }
+    fn sender(&self) -> (&'a Side, &'a Operation) {
+        if self.input {
+            self.target
+        } else {
+            self.candidate
+        }
+    }
+    fn receiver(&self) -> (&'a Side, &'a Operation) {
+        if self.input {
+            self.candidate
+        } else {
+            self.target
+        }
+    }
+}
+
+/// The profile's reason in plain words, for the text output (JSON keeps its
+/// words, as the compat page says). "candidate" and "target" become the
 /// documents they stand for, a variant counts from 1 as an alternative
-/// (R7), the deciding keyword joins the sentence, and a nested position
-/// follows as ", at <pointer>", so no profile code name reads as prose.
-fn plain_reason(reason: &str, slot: &str, pair: &Pair<'_>, role: Role) -> String {
-    // An explicit consumed check swaps the operands (see `explicit`).
-    let (target, candidate) = if role == Role::Consumed {
-        (pair.provided, pair.required)
-    } else {
-        (pair.required, pair.provided)
-    };
+/// (R7) and the deciding keyword joins the sentence, so no profile code
+/// name reads as prose. `rest` is the reason after its position.
+fn plain_reason(rest: &str, slot: &str, flow: &Flow<'_>) -> String {
     let names = Names {
-        target: text::visible(&target.name).into_owned(),
-        candidate: text::visible(&candidate.name).into_owned(),
-        input: slot == "input",
+        target: text::visible(&flow.target.0.name).into_owned(),
+        candidate: text::visible(&flow.candidate.0.name).into_owned(),
+        input: flow.input,
     };
-    let (pointer, rest) = position(reason);
     let (main, why) = match rest.split_once("; unresolved: ") {
         Some((main, why)) => (main, Some(why)),
         None => (rest, None),
@@ -422,10 +511,188 @@ fn plain_reason(reason: &str, slot: &str, pair: &Pair<'_>, role: Role) -> String
         plain.push_str("; ");
         plain.push_str(&undecided(why));
     }
-    if !pointer.is_empty() {
-        plain.push_str(&format!(", at {pointer}"));
-    }
     plain
+}
+
+/// Keywords that add nothing to what holds below a schema: the
+/// constraints on its own value (except `enum` and `const`, which can fix
+/// a member), the structure the profile walks, identifiers and
+/// annotations. A reference, a combinator, `patternProperties` or
+/// `propertyNames` could change what holds at a position below, so ob
+/// names no cause through a schema that has one.
+fn literal(schema: JsonRef<'_>) -> bool {
+    schema.members().is_some_and(|mut members| {
+        members.all(|m| {
+            m.name.as_str().is_some_and(|key| {
+                matches!(
+                    key,
+                    "type"
+                        | "properties"
+                        | "required"
+                        | "additionalProperties"
+                        | "items"
+                        | "minimum"
+                        | "maximum"
+                        | "exclusiveMinimum"
+                        | "exclusiveMaximum"
+                        | "multipleOf"
+                        | "minLength"
+                        | "maxLength"
+                        | "pattern"
+                        | "format"
+                        | "minItems"
+                        | "maxItems"
+                        | "uniqueItems"
+                        | "minProperties"
+                        | "maxProperties"
+                        | "dependentRequired"
+                        | "$defs"
+                        | "$id"
+                        | "$anchor"
+                        | "$comment"
+                        | "title"
+                        | "description"
+                        | "examples"
+                        | "default"
+                        | "deprecated"
+                        | "readOnly"
+                        | "writeOnly"
+                )
+            })
+        })
+    })
+}
+
+/// A schema that is a reference and annotations only, so it stands for its
+/// target.
+fn reference_only(schema: JsonRef<'_>) -> bool {
+    schema.get("$ref").is_some()
+        && schema.members().is_some_and(|mut members| {
+            members.all(|m| {
+                m.name.as_str().is_some_and(|key| {
+                    matches!(
+                        key,
+                        "$ref" | "title" | "description" | "$comment" | "examples" | "default"
+                    )
+                })
+            })
+        })
+}
+
+/// The schema an operation's slot holds at a position the profile names
+/// (`/properties/<name>`, `/items`, `/additionalProperties` steps). A
+/// schema that is only a reference stands for the target the SDK locates
+/// for it in the same document, and every schema passed on the way is
+/// literal, so nothing beside it adds to what holds below.
+fn schema_at<'s>((side, op): (&'s Side, &Operation), slot: &str, pointer: &str) -> Option<JsonRef<'s>> {
+    let root = side.doc.document().value();
+    let mut at = format!("{}/{slot}", entry("operations", op.key()));
+    let mut node = root.at(&at)?;
+    let mut segments = pointer.split('/').skip(1);
+    let mut hops = 0;
+    loop {
+        while reference_only(node) {
+            hops += 1;
+            if hops > 64 {
+                return None;
+            }
+            at = side.reference(&format!("{at}/$ref"))?.to_owned();
+            node = root.at(&at)?;
+        }
+        let Some(segment) = segments.next() else {
+            return Some(node);
+        };
+        if !literal(node) {
+            return None;
+        }
+        (node, at) = match segment {
+            "properties" => {
+                let key = segments.next()?;
+                let name = key.replace("~1", "/").replace("~0", "~");
+                (
+                    node.get("properties")?.get(&name)?,
+                    format!("{at}/properties/{key}"),
+                )
+            }
+            "items" | "additionalProperties" => (node.get(segment)?, format!("{at}/{segment}")),
+            _ => return None,
+        };
+    }
+}
+
+/// For a position naming a property (`<object>/properties/<name>`), the
+/// literal object schema an operation's slot holds there (see
+/// `schema_at`), and the property's name.
+fn holder<'s>(
+    operation: (&'s Side, &Operation),
+    slot: &str,
+    pointer: &str,
+) -> Option<(JsonRef<'s>, String)> {
+    let (object, name) = pointer.rsplit_once('/')?;
+    let object = object.strip_suffix("/properties")?;
+    let node = schema_at(operation, slot, object).filter(|node| literal(*node))?;
+    Some((node, name.replace("~1", "/").replace("~0", "~")))
+}
+
+fn declares(object: JsonRef<'_>, name: &str) -> bool {
+    object
+        .get("properties")
+        .and_then(|p| p.get(name))
+        .is_some()
+}
+
+/// The sending object declares the property and the receiving one rules
+/// it out: it lists no such property and sets additionalProperties to
+/// false. The profile leaves a schema against `false` undecided, so the
+/// difference itself is what to judge (e2e2-contracts: a property added
+/// under additionalProperties: false). The cause for the JSON detail and
+/// for the text, which differ only in how they spell the documents.
+fn forbidden(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<[String; 2]> {
+    let (sender, receiver) = (flow.sender(), flow.receiver());
+    let (sent, name) = holder(sender, slot, pointer)?;
+    let (taken, _) = holder(receiver, slot, pointer)?;
+    if !declares(sent, &name)
+        || declares(taken, &name)
+        || taken.get("additionalProperties")?.as_bool() != Some(false)
+    {
+        return None;
+    }
+    let required = sent
+        .get("required")
+        .and_then(|r| r.elements())
+        .is_some_and(|mut names| names.any(|n| n.as_str() == Some(name.as_str())));
+    let verb = if required { "requires" } else { "allows" };
+    let say = |from: &str, to: &str| {
+        format!(
+            "{from} {verb} the property {}, which {to} forbids with additionalProperties: false",
+            crate::json::quoted(&name)
+        )
+    };
+    Some([
+        say(&sender.0.name, &receiver.0.name),
+        say(&text::visible(&sender.0.name), &text::visible(&receiver.0.name)),
+    ])
+}
+
+/// The sending object does not declare the property and leaves
+/// additionalProperties open, so any value may appear there, where the
+/// receiving object declares it: the open-world reading behind an
+/// incompatibility at a property one version adds (e2e2-contracts,
+/// e2e2-newcomer).
+fn undeclared(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
+    let (sender, receiver) = (flow.sender(), flow.receiver());
+    let (sent, name) = holder(sender, slot, pointer)?;
+    let (taken, _) = holder(receiver, slot, pointer)?;
+    let open = sent.get("additionalProperties").is_none_or(|a| {
+        a.as_bool() == Some(true) || a.members().is_some_and(|m| m.len() == 0)
+    });
+    (open && !declares(sent, &name) && declares(taken, &name)).then(|| {
+        format!(
+            "{} does not declare the property {}, so it allows any value there",
+            text::visible(&sender.0.name),
+            crate::json::quoted(&name)
+        )
+    })
 }
 
 /// The schema position a reason's path prefixes name, as a JSON Pointer
@@ -660,16 +927,20 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
         return None;
     }
     let mut outside = BTreeSet::new();
-    for op in [&pair.target, &pair.candidate] {
-        let position = op.value().get(slot)?.at(&pointer)?;
+    for operation in [
+        (pair.required, &pair.target),
+        (pair.provided, &pair.candidate),
+    ] {
+        let position = schema_at(operation, slot, &pointer)?;
         for m in position.members()? {
             let key = m.name.as_str()?;
             match key {
                 "pattern" | "maxProperties" | "not" | "uniqueItems" => {
                     outside.insert(key);
                 }
-                // Simple literal schemas only: never attribute a normalized or
-                // referenced boundary to a keyword guessed at another position.
+                // Simple schemas only: never attribute a normalized boundary
+                // to a keyword guessed at another position. A reference the
+                // SDK locates stands for its target (see `schema_at`).
                 "type" | "properties" | "required" | "title" | "description" | "anyOf" => {}
                 _ => return None,
             }

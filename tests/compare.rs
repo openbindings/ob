@@ -1556,7 +1556,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "v2", "v1"], 4);
     assert!(
         stdout(&out).contains(
-            "\n  input: the schemas differ in a way the profile does not decide, at /properties/consistent (checked as consumed)\n"
+            "\n  input: v2 allows the property \"consistent\", which v1 forbids with additionalProperties: false; the profile does not decide this, at /properties/consistent (checked as consumed)\n"
         ),
         "{}",
         stdout(&out)
@@ -1566,11 +1566,12 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
         "hint: ob compat v2 v1 --check-as realized checks unbound operations as realized only\n"
     );
     f.run(&["compat", "v2", "v1", "--check-as", "realized"], 0);
-    // An explicit --check-as is the user's choice: the other next step.
+    // An explicit --check-as is the user's choice: the other next step,
+    // which also serves two versions, where neither can change to match.
     let out = f.run(&["compat", "v1", "v2", "--check-as", "realized"], 4);
     assert_eq!(
         stderr(&out),
-        "hint: no verdict means the profile cannot compare these differences; make the schemas match there, or judge them by hand\n"
+        "hint: ob diff v2 v1 lists the differences to judge by hand\n"
     );
     let r = report(&f.run(&["compat", "v2", "v1", "-F", "json"], 4));
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "outside-profile");
@@ -1655,7 +1656,7 @@ fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n  output: mine may produce the type \"array\", which shared does not allow, at /properties/at\n  input: mine forbids additional properties, which shared allows, at /properties/meta\n"
+            "\n  output: mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at\n  input: mine forbids additional properties, which shared allows, at /properties/meta\n"
         ),
         "{}",
         stdout(&out)
@@ -1680,6 +1681,83 @@ fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
         "input, at /properties/meta: outside-profile: differing position has no profile decision rule"
+    );
+}
+
+/// What about a property explains a difference there is named, also through
+/// a reference the SDK locates: a property one version requires and the
+/// other rules out with additionalProperties: false (e2e2-contracts, whose
+/// reverse check said only that the profile does not decide), a property
+/// one side leaves undeclared in an open object (e2e2-newcomer), and an
+/// outside keyword behind a reference. Nothing is named through a schema
+/// whose other keywords could change what holds there.
+#[test]
+fn compat_names_the_cause_of_a_difference_at_a_property() {
+    let f = Files::new();
+    let revoke = |properties: Value, required: Value| {
+        json!({"input":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+            "output":{"$ref":"#/schemas/Info"}})
+    };
+    let info = |properties: Value| json!({"Info":{"type":"object","properties":properties}});
+    let mut old = doc(json!({"revoke": revoke(json!({"token":{"type":"string"}}), json!(["token"]))}));
+    old["schemas"] = info(json!({"token":{"type":"string"}}));
+    let mut new = doc(json!({"revoke": revoke(
+        json!({"token":{"type":"string"},"reason":{"type":"string"}}),
+        json!(["token", "reason"])
+    )}));
+    new["schemas"] = info(json!({"token":{"type":"string"},"issuer":{"type":"string"}}));
+    f.json("old", old.clone());
+    f.json("new", new.clone());
+    let cmd = ["compat", "old", "new", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert_eq!(
+        stdout(&out),
+        "new: 1 operation, profile OB-2020-12
+
+PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
+revoke           revoke      key             realized     incompatible
+  output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
+  input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
+
+verdict: incompatible (1 incompatible)
+"
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(
+        r["operations"][0]["issues"][1],
+        json!({"issue":"outside-profile","detail":"input, at /properties/reason: new requires the property \"reason\", which old forbids with additionalProperties: false"})
+    );
+    // The undecided input alone, with the next step for two versions.
+    old["schemas"] = new["schemas"].clone();
+    f.json("old", old.clone());
+    let out = f.run(&cmd, 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob diff new old lists the differences to judge by hand\n"
+    );
+    // An outside keyword behind a reference is named as at a literal one.
+    let mut pinned = old.clone();
+    pinned["operations"]["revoke"]["input"]["properties"]["token"] = json!({"$ref":"#/schemas/Token"});
+    pinned["schemas"]["Token"] = json!({"type":"string","pattern":"^t_"});
+    f.json("pinned", pinned);
+    let out = f.run(&["compat", "old", "pinned", "--check-as", "realized"], 4);
+    assert!(
+        stdout(&out).contains("\n  input: pattern is outside the profile, at /properties/token\n"),
+        "{}",
+        stdout(&out)
+    );
+    // A reference beside another keyword could add to what holds: no cause
+    // is claimed through it, though the profile still decides.
+    old["schemas"] = json!({
+        "Info":{"$ref":"#/schemas/Base","type":"object"},
+        "Base":{"type":"object","properties":{"token":{"type":"string"}}}
+    });
+    f.json("old", old);
+    let out = f.run(&cmd, 1);
+    assert!(
+        stdout(&out).contains("\n  output: old may produce the type \"array\", which new does not allow, at /properties/issuer\n"),
+        "{}",
+        stdout(&out)
     );
 }
 

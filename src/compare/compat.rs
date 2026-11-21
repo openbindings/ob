@@ -324,7 +324,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
 /// tests). An unbound operation is checked both ways by default; when only
 /// the consumed side is undecided, a new version of a shared contract is
 /// checked as its implementations use it, as realized (J31). Any other
-/// undecided difference is decided by hand or removed.
+/// undecided difference is judged by hand, with ob diff to list them.
 fn undecided_hints(
     args: &ArgMatches,
     provided: &Side,
@@ -361,11 +361,15 @@ fn undecided_hints(
             validate::operand(arg(args, "shared-contract"), "<shared-contract>")
         ));
     }
+    // Each row already names the position and, where the documents say, the
+    // cause. What is left is the judgement, also between two versions of a
+    // document, where neither can change to match (e2e2-contracts).
     if other {
-        hints.push(
-            "no verdict means the profile cannot compare these differences; make the schemas match there, or judge them by hand"
-                .into(),
-        );
+        hints.push(format!(
+            "ob diff {} {} lists the differences to judge by hand",
+            validate::operand(arg(args, "shared-contract"), "<shared-contract>"),
+            validate::operand(arg(args, "obi"), "<obi>")
+        ));
     }
     hints
 }
