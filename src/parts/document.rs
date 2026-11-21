@@ -6,14 +6,24 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-pub(super) fn load(argument: &str, editing: bool) -> Result<Loaded> {
+pub(super) fn load(
+    command: crate::command_id::CommandId,
+    argument: &str,
+    editing: bool,
+) -> Result<Loaded> {
     if editing && obi::is_url(argument) {
-        return Err(Error::usage("a document to change must be a path or -"));
+        // One sentence for one situation, as patch and the schema edits say it.
+        return Err(Error::usage(format!(
+            "the document to change must be a path or -\nhint: {} --help shows the syntax",
+            command.path()
+        )));
     }
     Ok(obi::Reader::default().read(argument)?)
 }
 
 pub(super) struct Parts<'a> {
+    /// The command reading the document, for a hint that names it.
+    pub command: crate::command_id::CommandId,
     pub loaded: &'a Loaded,
     pub argument: &'a str,
     pub doc: &'a Document,
@@ -25,7 +35,12 @@ pub(super) struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
-    pub fn new(loaded: &'a Loaded, argument: &'a str, editing: bool) -> Result<Self> {
+    pub fn new(
+        command: crate::command_id::CommandId,
+        loaded: &'a Loaded,
+        argument: &'a str,
+        editing: bool,
+    ) -> Result<Self> {
         let report = loaded.validation.report();
         let doc = loaded
             .validation
@@ -40,9 +55,9 @@ impl<'a> Parts<'a> {
                     .map(|f| format!("\n  {}", f.line(&loaded.name)))
                     .unwrap_or_default();
                 Error::usage(format!(
-                    "cannot read {} as a document{first}\nhint: ob validate {} lists the findings",
+                    "cannot read {} as an OpenBindings document{first}\nhint: ob validate {} lists the findings",
                     text::visible(&loaded.name),
-                    text::shell(argument)
+                    text::hint_document(argument)
                 ))
             })?;
         if !editing && report.conclusion != Conformance::Conformant {
@@ -58,11 +73,11 @@ impl<'a> Parts<'a> {
                 "warning: {} {} ({rules}); ob validate {} lists the findings",
                 text::visible(&loaded.name),
                 if report.conclusion == Conformance::NonConformant {
-                    "does not conform"
+                    "is non-conformant"
                 } else {
                     "is undetermined"
                 },
-                text::shell(argument)
+                text::hint_document(argument)
             )?;
         }
         // A relation names an operation by its key, or, in a draft that breaks
@@ -96,6 +111,7 @@ impl<'a> Parts<'a> {
             index
         };
         Ok(Self {
+            command,
             loaded,
             argument,
             doc,

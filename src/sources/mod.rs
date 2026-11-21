@@ -14,7 +14,7 @@ use crate::{
     json::{self, Json},
     kinds::{Provider, Registry},
     obi::{self, Loaded},
-    text,
+    text::{self, hint_document},
 };
 use clap::ArgMatches;
 use openbindings::{Conformance, Document, Evidence, JsonRef, JsonValue};
@@ -237,15 +237,6 @@ fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
         "ob validate {} lists the findings",
         hint_document(arg)
     )))
-}
-/// The document as a copyable command names it: standard input's bytes
-/// cannot be read twice, so `-` becomes the argument's placeholder.
-fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
-    if argument == "-" {
-        "<obi>".into()
-    } else {
-        text::document_argument(argument)
-    }
 }
 /// The usage hint every source command's command-line errors end with.
 fn syntax(id: CommandId) -> String {

@@ -6,6 +6,7 @@ use openbindings::JsonValue;
 pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
     let name = arg(m, "name");
     let source = add::required(
+        parts,
         m,
         "schema",
         "<schema>",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::documents::count;
 use std::collections::HashSet;
 
 pub(super) type Fields = Vec<(&'static str, Json)>;
@@ -312,23 +313,36 @@ fn remove(key: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
     let cascade = flag(m, "cascade");
     let entries: Vec<_> = bindings.iter().map(|k| label("bindings", k)).collect();
     if !cascade && !bindings.is_empty() {
-        let mut message = format!(
-            "source {} is still named by {}, so nothing was written",
-            text::visible(key),
-            count(bindings.len(), "binding")
-        );
-        for (binding, entry) in bindings.iter().zip(&entries) {
-            message.push_str(&format!(
-                "\n  binding {} (at {}/source)",
-                text::visible(binding),
-                text::visible(entry)
-            ));
-        }
-        return Err(Error::refuse(message).hint(format!(
-            "ob source remove {} {} --cascade removes them too",
+        // The shape every remove refuses in (STYLE S4), with the command
+        // that removes the bindings too.
+        let named: Vec<_> = bindings
+            .iter()
+            .zip(&entries)
+            .map(|(k, entry)| {
+                format!(
+                    "binding {} (at {}/source)",
+                    text::visible(k),
+                    text::visible(entry)
+                )
+            })
+            .collect();
+        let mut again = format!(
+            "ob source remove {} {} --cascade",
             hint_document(one(m, "obi")),
             text::shell(key)
-        )));
+        );
+        if flag(m, "dry-run") {
+            again.push_str(" --dry-run");
+        }
+        if one(m, "format") == "json" {
+            again.push_str(" -F json");
+        }
+        return Err(Error::refuse(crate::documents::still_named(
+            &format!("source {}", text::visible(key)),
+            &[("binding", bindings.len())],
+            &named,
+        ))
+        .hint(format!("{again} removes them too")));
     }
     let removed = locations(&plan.doc, &entries)?;
     let mut edits: Vec<_> = entries.iter().map(|s| (s.clone(), None)).collect();
@@ -348,9 +362,6 @@ fn remove(key: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
     let mut result = Finish::new(fields, summary);
     result.forgotten.push(key.into());
     Ok(result)
-}
-pub(super) fn count(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 /// Report locations, as every part edit reports them, of entries in `doc`.
 pub(super) fn locations(doc: &Document, pointers: &[String]) -> Result<Json> {

@@ -155,6 +155,8 @@ struct Writer<'a> {
     line_ending: &'a str,
     output: String,
     column: usize,
+    /// The column every further line starts from, past the line ending.
+    base: usize,
 }
 impl<'a> Writer<'a> {
     fn new(indent: &'a str, line_ending: &'a str, column: usize) -> Self {
@@ -163,6 +165,7 @@ impl<'a> Writer<'a> {
             line_ending,
             column,
             output: String::new(),
+            base: 0,
         }
     }
     fn reserve(&self, n: usize) -> Result<()> {
@@ -186,7 +189,7 @@ impl<'a> Writer<'a> {
         for _ in 0..depth {
             self.output.push_str(self.indent);
         }
-        self.column = width;
+        self.column = self.base + width;
         Ok(())
     }
 }
@@ -228,9 +231,30 @@ pub(crate) fn fragment_in(
     render(&mut out, value, role, path.len(), comma)?;
     Ok(out.output)
 }
+/// A value as ob fmt lays out a value, with its members in their order: from
+/// `column`, where its first line starts, each further line after a line
+/// ending and `pad` spaces, so a view can stack it under its value column.
+pub(crate) fn shown(value: JsonRef<'_>, column: usize, pad: usize) -> Result<String> {
+    let line_ending = format!("\n{}", " ".repeat(pad));
+    let mut out = Writer::new("  ", &line_ending, column);
+    out.base = column;
+    render(&mut out, value, Role::Opaque, 0, false)?;
+    Ok(out.output)
+}
+
 /// The first root member that follows a new map in ob's field order.
 pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRef<'a>> {
-    let fields = Role::Root.fields();
+    next_field(root, Role::Root, map)
+}
+
+/// The first member of an operation that follows a new field in ob's field
+/// order, so the field goes where ob fmt puts it.
+pub(crate) fn next_operation_field<'a>(operation: JsonRef<'a>, field: &str) -> Option<JsonRef<'a>> {
+    next_field(operation, Role::Entry("operations"), field)
+}
+
+fn next_field<'a>(object: JsonRef<'a>, role: Role, map: &str) -> Option<JsonRef<'a>> {
+    let fields = role.fields();
     let rank = |name| {
         fields
             .iter()
@@ -238,7 +262,8 @@ pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRe
             .unwrap_or(fields.len())
     };
     let position = rank(map);
-    root.members()?
+    object
+        .members()?
         .find(|m| rank(m.name.as_str().unwrap_or("")) > position)
         .map(|m| m.name)
 }

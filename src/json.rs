@@ -14,7 +14,8 @@ pub(crate) enum Json {
     /// fetched schema in a patch.
     Indented(openbindings::JsonValue),
     /// An exact value laid out as the report lays out its own members, every
-    /// token kept as spelled, such as a role's report written on one line.
+    /// token kept as spelled, such as a role's report or a stored context
+    /// value written on one line.
     Laid(openbindings::JsonValue),
     Number(usize),
     String(String),
@@ -23,8 +24,9 @@ pub(crate) enum Json {
     Object(Vec<(&'static str, Json)>),
     /// An object written on one line.
     Line(Vec<(&'static str, Json)>),
-    /// An object whose member names are known only at run time, such as a
-    /// stored context object's. Each name is its exact JSON string token,
+    /// An object laid out as `Object` is, whose member names are known only
+    /// at run time, such as a stored context object's or a patch operation's
+    /// copied from a document. Each name is its exact JSON string token,
     /// quotes included, written as spelled.
     Members(Vec<(String, Json)>),
 }

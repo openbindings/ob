@@ -81,9 +81,6 @@ fn metadata(input: &Loaded, value: JsonRef<'_>, field: &str) -> Option<String> {
             .unwrap_or_else(|| unreadable(input, v))
     })
 }
-fn count(n: usize, noun: &str) -> String {
-    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
-}
 fn members<'a>(v: JsonRef<'a>, map: &str) -> impl Iterator<Item = (&'a str, JsonRef<'a>)> {
     v.get(map)
         .and_then(|m| m.members())
@@ -348,7 +345,8 @@ fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a,
 }
 fn table(out: &mut impl Write, rows: &[Vec<String>]) -> io::Result<()> {
     if rows.is_empty() {
-        return writeln!(out, "  (none)");
+        // An empty list in a show view is none (STYLE S9).
+        return writeln!(out, "  none");
     }
     let widths = crate::output::widths(rows.iter().map(Vec::as_slice));
     for row in rows {

@@ -1583,6 +1583,36 @@ fn report_lines_name_entries_and_say_what_is_left() {
 // Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
 
 #[test]
+fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"x@1"}},"bindings":{"b":{"operation":"op","source":"s"}}}).to_string();
+    s.put("doc", &doc);
+    fs::set_permissions(s.path("doc"), fs::Permissions::from_mode(0o444)).unwrap();
+    if fs::OpenOptions::new()
+        .write(true)
+        .open(s.path("doc"))
+        .is_ok()
+    {
+        // A superuser may write any file; there is nothing to refuse.
+        return;
+    }
+    // The edits seat's storage check: exit 2 and one sentence, also where a
+    // source edit commits through the context store.
+    for args in [
+        vec!["rename", "doc", "s", "t"],
+        vec!["remove", "doc", "s", "--cascade"],
+    ] {
+        assert_eq!(
+            s.cmd(&args).code(2).stderr,
+            "error: cannot write doc: it is read-only\n",
+            "{args:?}"
+        );
+        assert_eq!(s.text("doc"), doc, "{args:?}");
+    }
+}
+
+#[test]
 fn refusals_name_the_entry_and_the_remedy() {
     let s = Session::new();
     let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"x@1"},"t":{"kind":"x@1"}},"bindings":{"b":{"operation":"op","source":"s"},"c":{"operation":"op","source":"s"}}}).to_string();

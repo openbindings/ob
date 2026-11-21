@@ -48,6 +48,16 @@ pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {
     shell(argument)
 }
 
+/// A document operand in a command a hint gives: `-` is `<obi>`, since the
+/// document on standard input is not there to read again (STYLE S6).
+pub(crate) fn hint_document(argument: &str) -> Cow<'_, str> {
+    if argument == "-" {
+        Cow::Borrowed("<obi>")
+    } else {
+        document_argument(argument)
+    }
+}
+
 /// Text from a document, with control characters escaped so one finding stays
 /// one line and nothing reaches the terminal raw.
 pub(crate) fn visible(text: &str) -> Cow<'_, str> {

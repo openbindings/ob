@@ -69,7 +69,8 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
     }
     loop {
         match lock_current(path) {
-            Ok(_lock) => return write(path, bytes, true),
+            // --force replaces the file as given, read-only or not, as cp -f does.
+            Ok(_lock) => return write_as(path, bytes, true, false),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(Error::usage(format!(
@@ -97,7 +98,14 @@ fn exists(path: &str) -> Error {
 
 /// Finish a complete sibling file before publishing the new directory entry.
 /// persist_noclobber checks existence at publication, including racing creators.
+/// An edit in place never replaces a file its owner made read-only: the
+/// rename that publishes the edit would ignore the file's own mode, so the
+/// edit is refused as the write it is (e2e-ci).
 pub(crate) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
+    write_as(path, bytes, replace, replace)
+}
+
+fn write_as(path: &str, bytes: &[u8], replace: bool, protected: bool) -> Result<()> {
     if path == "-" {
         io::stdout().lock().write_all(bytes)?;
         return Ok(());
@@ -124,6 +132,22 @@ pub(crate) fn write(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let failure = |e: io::Error| Error::usage(format!("cannot write {path}: {}", obi::reason(&e)));
+    if protected {
+        // Opening for writing changes nothing; it asks the system whether
+        // this user may write the file, as an editor saving it in place would.
+        match fs::OpenOptions::new().write(true).open(dest) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                let readonly = fs::metadata(dest).is_ok_and(|m| m.permissions().readonly());
+                return Err(if readonly {
+                    Error::usage(format!("cannot write {path}: it is read-only"))
+                } else {
+                    failure(e)
+                });
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failure(e)),
+            _ => {}
+        }
+    }
     let mut builder = Builder::new();
     builder.prefix(".ob-");
     #[cfg(unix)]

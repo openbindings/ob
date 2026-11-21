@@ -132,8 +132,8 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
             | BindingAdd
     );
     let argument = arg(m, "obi");
-    let loaded = document::load(argument, editing)?;
-    let parts = Parts::new(&loaded, argument, editing)?;
+    let loaded = document::load(id, argument, editing)?;
+    let parts = Parts::new(id, &loaded, argument, editing)?;
     match id {
         OperationList | BindingList | DependencyList => list::run(&parts, id, m),
         OperationShow | BindingShow | DependencyShow => show::run(&parts, id, m),
@@ -174,11 +174,7 @@ fn array<'a>(items: impl IntoIterator<Item = &'a str>) -> Json {
 /// The document operand of a command a hint gives: `-` is `<obi>`, since the
 /// document on standard input is not there to read again (spine, R7).
 fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
-    if argument == "-" {
-        "<obi>".into()
-    } else {
-        text::document_argument(argument)
-    }
+    text::hint_document(argument)
 }
 fn path(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))

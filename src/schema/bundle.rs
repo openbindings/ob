@@ -92,11 +92,11 @@ pub(super) fn plan(
                 return Err(naming_the_rest(error, obi, rest));
             }
         };
-        let key = unique_key(&change.doc, &uri);
+        let Named { key, note } = unique_key(&change.doc, &uri);
         let first = added.len();
         if base == uri {
             embed(&mut change, &key, schema)?;
-            summaries.push(format!("{} as schemas/{key}", text::visible(&uri)));
+            summaries.push(format!("{} as schemas/{key}{note}", text::visible(&uri)));
             change.fetched.push((key.clone(), uri.clone()));
             added.push(key);
         } else {
@@ -107,16 +107,16 @@ pub(super) fn plan(
             added.push(key.clone());
             inventory = Inventory::read(&change.doc)?;
             let copy = if inventory.has_external(&base) {
-                let copy = unique_key(&change.doc, &base);
+                let Named { key: copy, note } = unique_key(&change.doc, &base);
                 embed(&mut change, &copy, schema)?;
                 change.fetched.push((copy.clone(), base.clone()));
                 added.push(copy.clone());
-                format!("as schemas/{copy}")
+                format!("as schemas/{copy}{note}")
             } else {
                 "which the document contains".to_owned()
             };
             summaries.push(format!(
-                "{} as schemas/{key} (served from {}, {copy})",
+                "{} as schemas/{key}{note} (served from {}, {copy})",
                 text::visible(&uri),
                 text::visible(&base)
             ));
@@ -229,13 +229,7 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
     };
     let Some(id) = value.get("$id") else {
         let doc = Document::from_json(value);
-        let identified = insert(
-            &doc,
-            doc.value().view(),
-            "$id",
-            &json::quoted(served),
-            Position::AfterDialect,
-        )?;
+        let identified = insert(&doc, doc.value().view(), "$id", &json::quoted(served))?;
         return Ok((identified.value().clone(), served.to_owned()));
     };
     let id = id.as_str().ok_or_else(invalid_id)?;
@@ -330,7 +324,7 @@ fn empty_object() -> JsonValue {
     JsonValue::parse("{}").expect("constant JSON object")
 }
 
-fn unique_key(doc: &Document, uri: &str) -> String {
+fn unique_key(doc: &Document, uri: &str) -> Named {
     let url = fluent_uri::Uri::parse(uri).ok();
     let segment = url
         .as_ref()
@@ -353,24 +347,59 @@ fn unique_key(doc: &Document, uri: &str) -> String {
     if !openbindings::is_valid_name(&base) {
         base.insert_str(0, "schema-");
     }
-    let schemas = doc.value().get("schemas");
+    let keys: Vec<&str> = doc
+        .value()
+        .get("schemas")
+        .and_then(|map| map.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
+        .collect();
+    // A key differing only in case from one the document has would read as
+    // the same name to a person, and as the same symbol to many generators.
+    let taken = |key: &str| keys.iter().any(|k| k.eq_ignore_ascii_case(key));
     let mut key = base.clone();
     let mut n = 2;
-    while schemas.and_then(|map| map.get(&key)).is_some() {
+    while taken(&key) {
         key = format!("{base}-{n}");
         n += 1;
     }
-    key
+    let cased = keys
+        .iter()
+        .find(|k| **k != base && k.eq_ignore_ascii_case(&base))
+        .map(|k| (*k).to_owned());
+    match cased {
+        Some(other) => Named {
+            key,
+            note: format!(
+                " (not {}, which differs only in case from {})",
+                text::visible(&base),
+                text::visible(&other)
+            ),
+        },
+        None => Named {
+            key,
+            note: String::new(),
+        },
+    }
 }
 
+/// A key bundle chose, and why it is not the natural one when the reason is
+/// one the summary should give.
+struct Named {
+    key: String,
+    note: String,
+}
+
+/// Embed `value` under `key` through the writer every edit shares
+/// (documents::write): the schema is written in ob's layout for its place,
+/// every token as fetched, and a missing schemas map goes where ob's field
+/// order puts it, so a formatted document stays formatted (e2e-newcomer).
 fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
     if change.doc.value().get("schemas").is_none() {
-        change.doc = insert(
+        change.doc = crate::documents::write(
             &change.doc,
-            change.doc.value().view(),
-            "schemas",
-            "{}",
-            Position::Last,
+            &[("/schemas".to_owned(), Some(empty_object()))],
         )?;
         change.patch.push(Json::Object(vec![
             ("op", Json::string("add")),
@@ -378,12 +407,17 @@ fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
             ("value", Json::Object(vec![])),
         ]));
     }
-    let map = change
+    if change
         .doc
         .value()
         .get("schemas")
-        .ok_or_else(|| Error::refused("cannot locate the schemas map"))?;
-    change.doc = insert(&change.doc, map, key, value.text(), Position::Last)?;
+        .is_none_or(|map| map.members().is_none())
+    {
+        return Err(Error::refused(
+            "cannot embed a schema: schemas is not an object",
+        ));
+    }
+    change.doc = crate::documents::write(&change.doc, &[(schema_path(key), Some(value.clone()))])?;
     change.patch.push(Json::Object(vec![
         ("op", Json::string("add")),
         ("path", Json::string(schema_path(key))),
@@ -392,29 +426,16 @@ fn embed(change: &mut Change, key: &str, value: JsonValue) -> Result<()> {
     Ok(())
 }
 
-enum Position {
-    Last,
-    AfterDialect,
-}
-
-/// Insert next to a sibling, leaving every existing token in place. Match
-/// the object's line convention and indent each line of the supplied value.
-fn insert(
-    doc: &Document,
-    map: JsonRef<'_>,
-    key: &str,
-    value: &str,
-    position: Position,
-) -> Result<Document> {
+/// Insert a member after the schema's `$schema`, or first, leaving every
+/// existing token in place. Match the object's line convention and indent
+/// each line of the supplied value.
+fn insert(doc: &Document, map: JsonRef<'_>, key: &str, value: &str) -> Result<Document> {
     let members = map
         .members()
         .ok_or_else(|| Error::refused("cannot embed a schema: schemas is not an object"))?;
-    let sibling = match position {
-        Position::Last => members.last(),
-        Position::AfterDialect => members
-            .into_iter()
-            .find(|m| m.name.as_str() == Some("$schema")),
-    };
+    let sibling = members
+        .into_iter()
+        .find(|m| m.name.as_str() == Some("$schema"));
     let first = map.members().and_then(|mut m| m.next());
     let src = std::str::from_utf8(doc.as_bytes())
         .map_err(|_| Error::trouble("cannot read schema text"))?;

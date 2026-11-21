@@ -51,23 +51,27 @@ pub(super) fn remove(loaded: &Loaded, doc: &Document, key: &str) -> Result<Chang
     let refs = Inventory::read(doc)?;
     let path = schema_path(key);
     let inside = format!("{path}/");
-    let mut err = Error::refused(format!(
-        "schema {} is referenced, so nothing was written",
-        text::visible(key)
-    ));
-    for site in refs
+    let sites: Vec<_> = refs
         .removal_sites(key)
         .into_iter()
         .filter(|s| !s.pointer().starts_with(&inside))
-    {
-        err.lines.push(format!(
-            "  {} (at {})",
-            json::quoted(site.reference.spelling.as_deref().unwrap_or("")),
-            text::at(&site.reference.location.pointer)
-        ));
-    }
-    if !err.lines.is_empty() {
-        return Err(err.hint(
+        .map(|site| {
+            format!(
+                "{} (at {})",
+                text::visible(&json::quoted(
+                    site.reference.spelling.as_deref().unwrap_or("")
+                )),
+                text::at(&site.reference.location.pointer)
+            )
+        })
+        .collect();
+    if !sites.is_empty() {
+        let message = crate::documents::still_named(
+            &format!("schema {}", text::visible(key)),
+            &[("reference", sites.len())],
+            &sites,
+        );
+        return Err(Error::refused(message).hint(
             "change those references in your editor or with ob patch before removing the schema",
         ));
     }

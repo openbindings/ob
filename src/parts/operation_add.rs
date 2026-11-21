@@ -7,15 +7,13 @@ use json::quoted;
 use openbindings::JsonValue;
 use std::io::IsTerminal;
 
-fn name(m: &ArgMatches, id: &str, option: &str, label: &str) -> Result<String> {
+fn name(parts: &Parts<'_>, m: &ArgMatches, id: &str, option: &str, label: &str) -> Result<String> {
     if let Some(value) = m.get_one::<String>(id) {
         return Ok(value.clone());
     }
     // syntax::validate already rejects missing names with --yes or a stdin operand.
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        return Err(Error::usage(format!(
-            "{option} is required without a terminal"
-        )));
+        return Err(add::without_terminal(parts, option));
     }
     answer(
         &mut io::stdin().lock(),
@@ -26,7 +24,7 @@ fn name(m: &ArgMatches, id: &str, option: &str, label: &str) -> Result<String> {
 }
 
 pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
-    let key = name(m, "key", "<key>", "Operation key")?;
+    let key = name(parts, m, "key", "<key>", "Operation key")?;
     let mut fields = description(m);
     if m.value_source("deprecated") == Some(ValueSource::CommandLine) {
         fields.push(("deprecated", m.get_flag("deprecated").to_string()));
@@ -59,8 +57,14 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
 }
 
 pub(super) fn example(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
-    let key = name(m, "key", "<key>", "Example key")?;
-    let operation = name(m, "operation", "--operation", "Operation key or alias")?;
+    let key = name(parts, m, "key", "<key>", "Example key")?;
+    let operation = name(
+        parts,
+        m,
+        "operation",
+        "--operation",
+        "Operation key or alias",
+    )?;
     let op = parts.operation(&operation)?;
     let mut fields = description(m);
     for side in ["input", "output"] {
@@ -121,6 +125,7 @@ fn add_entry(
     entry: JsonValue,
     noun: &str,
 ) -> Result<Change> {
+    add::grammar(parts, key)?;
     let (map_name, parent_path) = map_path.split_last().expect("a part map has a name");
     let parent = parts
         .doc

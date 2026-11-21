@@ -107,11 +107,8 @@ pub(super) fn list(loaded: &Loaded, doc: &Document, as_json: bool) -> Result<()>
             schemas.push(("schemas".to_owned(), vec![unreadable_text(loaded, map)]));
         }
     }
-    if schemas.is_empty() {
-        writeln!(out, "no named schemas")?;
-    } else {
-        table(&mut out, "NAME", &schemas)?;
-    }
+    // An empty list is its header row alone, as every list prints it (STYLE S8).
+    table(&mut out, "NAME", &schemas)?;
     if !refs.uris.is_empty() {
         writeln!(out)?;
         let rows = refs
@@ -143,14 +140,22 @@ fn table(out: &mut impl Write, header: &str, rows: &[(String, Vec<String>)]) -> 
     }
     writeln!(out, "{}", crate::output::row(&header, &widths))?;
     for (name, pointers) in rows {
-        field(out, name, pointers, widths[0] + 3)?;
+        field(out, name, pointers, widths[0] + 3, "-")?;
     }
     Ok(())
 }
 
-fn field(out: &mut impl Write, name: &str, rows: &[String], width: usize) -> io::Result<()> {
+/// A label and its values, stacked under the value column; `empty` when it
+/// has none: `-` in a table, `none` in a show view (STYLE S8, S9).
+fn field(
+    out: &mut impl Write,
+    name: &str,
+    rows: &[String],
+    width: usize,
+    empty: &str,
+) -> io::Result<()> {
     let Some((first, rest)) = rows.split_first() else {
-        return writeln!(out, "{name:width$}-");
+        return writeln!(out, "{name:width$}{empty}");
     };
     writeln!(out, "{name:width$}{first}")?;
     for line in rest {
@@ -212,8 +217,18 @@ pub(super) fn show(
         if let Some(id) = schema.get("$id").and_then(|v| v.as_str()) {
             writeln!(out, "{:16}{}", "$id", text::visible(id))?;
         }
-        field(&mut out, "Referenced at", &pointers(refs.named(key)), 16)?;
+        field(
+            &mut out,
+            "Referenced at",
+            &pointers(refs.named(key)),
+            16,
+            "none",
+        )?;
         writeln!(out)?;
+        // Shown as every show view shows a JSON value (STYLE S9); -F json
+        // prints it as stored.
+        writeln!(out, "{}", crate::documents::show_value(schema, 0, 0))?;
+        return Ok(());
     }
     writeln!(out, "{}", stored(doc, schema))?;
     Ok(())

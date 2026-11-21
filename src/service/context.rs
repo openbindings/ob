@@ -234,7 +234,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                     (
                         "context",
                         if reveal {
-                            laid_out(value.value().value().view(), 0)
+                            Json::Laid(value.value().value().clone())
                         } else {
                             masked(&value)
                         },
@@ -317,38 +317,6 @@ fn masked(c: &Context) -> Json {
             })
             .collect(),
     )
-}
-/// A stored value laid out as the report is (STYLE S12): one member per
-/// line, an array of scalars on one line, every token as spelled. Past a
-/// depth no context needs, the rest stays on one line.
-fn laid_out(value: JsonRef<'_>, depth: usize) -> Json {
-    if depth > 64 {
-        return Json::Indented(value.to_owned());
-    }
-    if let Some(members) = value.members() {
-        return Json::Members(
-            members
-                .map(|m| (m.name.text().to_owned(), laid_out(m.value, depth + 1)))
-                .collect(),
-        );
-    }
-    let Some(items) = value.elements() else {
-        return Json::Exact(value.to_owned());
-    };
-    let items: Vec<_> = items.collect();
-    let scalars = items
-        .iter()
-        .all(|item| item.members().is_none() && item.elements().is_none());
-    let tokens: Vec<_> = items.iter().map(|item| item.text()).collect();
-    match JsonValue::parse(format!("[{}]", tokens.join(", "))) {
-        Ok(line) if scalars => Json::Exact(line),
-        _ => Json::Array(
-            items
-                .into_iter()
-                .map(|item| laid_out(item, depth + 1))
-                .collect(),
-        ),
-    }
 }
 /// Column widths for a table whose cells are shown in full: a long path
 /// pushes its column out rather than its row (INVENTORY S8-2).

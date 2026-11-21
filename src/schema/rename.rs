@@ -9,7 +9,7 @@ use crate::{
     obi::Loaded,
     text,
 };
-use openbindings::{Document, JsonValue, is_valid_name};
+use openbindings::{Document, JsonValue};
 use std::ops::Range;
 
 pub(super) fn plan(loaded: &Loaded, doc: &Document, old: &str, new: &str) -> Result<Change> {
@@ -22,11 +22,8 @@ pub(super) fn plan(loaded: &Loaded, doc: &Document, old: &str, new: &str) -> Res
         ]);
         return Ok(change);
     }
-    if !is_valid_name(new) {
-        return Err(Error::refused(format!(
-            "{} is not a valid schema key (OBI-04)",
-            json::quoted(new)
-        )));
+    if let Some(message) = crate::documents::bad_name(new) {
+        return Err(Error::refused(message));
     }
     if doc
         .value()
@@ -35,8 +32,8 @@ pub(super) fn plan(loaded: &Loaded, doc: &Document, old: &str, new: &str) -> Res
         .is_some()
     {
         return Err(Error::refused(format!(
-            "schema {} already exists",
-            json::quoted(new)
+            "{} already names another schema; nothing was written",
+            text::visible(new)
         )));
     }
 

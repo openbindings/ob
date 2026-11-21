@@ -88,7 +88,10 @@ class AddTerminalTests(unittest.TestCase):
             child, _ = self.launch(group, "add", "doc", "Part", stderr_to_terminal=False)
             stdout, stderr = child.communicate(timeout=5)
             self.assertEqual((child.returncode, stdout), (2, b""))
-            self.assertIn(b"required when running without prompts", stderr)
+            self.assertIn(
+                b" is required without a terminal\nhint: ob " + group.encode() + b" add --help shows the syntax",
+                stderr,
+            )
 
     def test_stdin_document_with_missing_value_fails_before_reading(self):
         for group in ["schema", "dependency"]:

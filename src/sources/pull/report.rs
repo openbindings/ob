@@ -226,7 +226,7 @@ fn render_one(
             writeln!(
                 out,
                 "pulled {key}: nothing to add; {} current",
-                edit::count(current, "binding")
+                crate::documents::count(current, "binding")
             )?;
         } else {
             writeln!(
@@ -302,7 +302,7 @@ fn render_one(
     let left = p.proposals.len() - p.applied.len();
     let left_text = format!(
         "{} left as {}",
-        edit::count(left, "proposal"),
+        crate::documents::count(left, "proposal"),
         if left == 1 { "it is" } else { "they are" }
     );
     if counts != [0, 0, 0] && !p.proposals.is_empty() {
@@ -422,7 +422,7 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
         .into_iter()
         .zip(["operation", "schema", "binding"])
         .filter(|(n, _)| *n > 0)
-        .map(|(n, word)| edit::count(n, word))
+        .map(|(n, word)| crate::documents::count(n, word))
         .collect()
 }
 fn line(out: &mut impl Write, status: &str, detail: &str) -> Result<()> {

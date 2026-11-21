@@ -159,20 +159,20 @@ fn schema_from_file_or_standard_input_accepts_one_exact_value() {
         &["schema", "add", "doc", "A", "@multiple"],
         "",
         2,
-        "one JSON value",
+        "is not JSON",
     );
     w.refuse(
         &["schema", "add", "doc", "A", "@missing"],
         "",
         2,
-        "no such file",
+        "<schema> file missing does not exist",
     );
-    w.refuse(&["schema", "add", "doc", "A", "-"], "", 2, "one JSON value");
+    w.refuse(&["schema", "add", "doc", "A", "-"], "", 2, "is not JSON");
     w.refuse(
         &["schema", "add", "doc", "A", "-"],
         "true null",
         2,
-        "one JSON value",
+        "is not JSON",
     );
     let bad = w.run(
         &["schema", "add", "doc", "A", "-"],
@@ -372,8 +372,13 @@ fn escaped_keys_are_refused_on_conformant_documents_and_located_in_preexisting_d
         args.extend(values);
         let escaped = format!("/{map}/x~1~0 other%");
         w.write("doc", DOC);
-        w.refuse(&args, "", 3, "OBI-04");
-        w.refuse(&args, "", 3, &escaped);
+        // A conformant document is refused the key in rename's words (S4).
+        w.refuse(
+            &args,
+            "",
+            3,
+            "error: \"x/~ other%\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts",
+        );
         w.write("doc",r#"{"openbindings":"0.2.0","operations":{"createTask":{}},"dependencies":{"old/bad":{"operation":"createTask"}},"schemas":{"Old":true}}"#);
         args.extend(["-F", "json"]);
         let out = w.run(&args, "", 0);
@@ -536,7 +541,7 @@ fn refuses_unreadable_documents_urls_malformed_maps_and_unsupported_versions() {
     ] {
         let mut cmd = vec![g, "add", "absent", "key"];
         cmd.extend(tail);
-        w.refuse(&cmd, "", 2, "no such file");
+        w.refuse(&cmd, "", 2, "error: absent does not exist\n");
         cmd[2] = "https://example.invalid/obi";
         w.refuse(&cmd, "", 2, "must be a path or -");
         cmd[2] = "doc";

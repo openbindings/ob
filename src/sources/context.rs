@@ -96,7 +96,18 @@ pub(super) fn commit(
         publish()?;
         return Ok(false);
     }
+    // The document's own write failure, such as a read-only file, keeps its
+    // status, as it does above and in every edit; a store failure refuses.
+    let write_failed = std::cell::Cell::new(false);
     crate::service::store::Store::configured()?
-        .publish(&changes, publish)
-        .map_err(|e| Error::refuse(e.message))
+        .publish(&changes, || {
+            publish().inspect_err(|_| write_failed.set(true))
+        })
+        .map_err(|e| {
+            if write_failed.get() {
+                e.into()
+            } else {
+                Error::refuse(e.message)
+            }
+        })
 }

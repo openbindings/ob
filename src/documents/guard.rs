@@ -231,18 +231,17 @@ impl<'a> Guard<'a> {
             let Some(examples) = op.examples().filter(|items| !items.is_empty()) else {
                 continue;
             };
-            let Some(prior) = old.operation(&self.earlier(op.key())) else {
-                continue;
-            };
+            // An operation the edit added has only new examples.
+            let prior = old.operation(&self.earlier(op.key()));
             for side in ["input", "output"] {
-                self.example_side((old, &prior), (new, &op), &examples, side, lines);
+                self.example_side((old, prior.as_ref()), (new, &op), &examples, side, lines);
             }
         }
     }
 
     fn example_side(
         &self,
-        (old, prior): (&ConformantDocument, &Operation),
+        (old, prior): (&ConformantDocument, Option<&Operation>),
         (new, op): (&ConformantDocument, &Operation),
         examples: &[Example],
         name: &str,
@@ -266,7 +265,18 @@ impl<'a> Guard<'a> {
             if !side.fails(&now) {
                 continue;
             }
-            let Some(was) = prior.example(ex.key()).and_then(|ex| value(&ex)) else {
+            // A value the edit added, in a new example or one that had none
+            // on this side, is a claim the edit made: one that fails is
+            // warned about at once, not first found by ob validate.
+            let earlier = prior.and_then(|p| Some((p, value(&p.example(ex.key())?)?)));
+            let Some((prior, was)) = earlier else {
+                lines.push(format!(
+                    "warning: example {} of {}: the {} added its {name} value, which fails the {name} schema",
+                    text::visible(ex.key()),
+                    text::visible(op.key()),
+                    self.noun
+                ));
+                problems(side, &now, new, lines);
                 continue;
             };
             if !matches!(
@@ -293,16 +303,21 @@ impl<'a> Guard<'a> {
                 text::visible(ex.key()),
                 text::visible(op.key())
             ));
-            if let Outcome::Fails(problems) = side.check(&now, new) {
-                for p in problems {
-                    lines.push(format!(
-                        "  at {}: {}: {}",
-                        text::at(&p.pointer),
-                        p.code,
-                        p.message
-                    ));
-                }
-            }
+            problems(side, &now, new, lines);
+        }
+    }
+}
+
+/// Why a value fails, each problem at its place in the value (draft J14).
+fn problems(side: &Side, value: &JsonValue, doc: &ConformantDocument, lines: &mut Vec<String>) {
+    if let Outcome::Fails(problems) = side.check(value, doc) {
+        for p in problems {
+            lines.push(format!(
+                "  at {}: {}: {}",
+                text::at(&p.pointer),
+                p.code,
+                p.message
+            ));
         }
     }
 }
@@ -451,6 +466,56 @@ mod tests {
         let guard = Guard::edit().renamed("/operations/a".into(), "/operations/b".into());
         assert_eq!(guard.check(&before, &after).unwrap(), Vec::<String>::new());
         assert!(!Guard::edit().check(&before, &after).unwrap().is_empty());
+    }
+
+    // Round two: an example the edit adds is a claim it makes, so one that
+    // fails is warned about at once, its problems at their place in the value.
+    #[test]
+    fn an_added_example_that_fails_warns_with_its_location() {
+        let op = r#""input":{"type":"object","properties":{"n":{"type":"string"}},"additionalProperties":false}"#;
+        let before = loaded(&format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{{op}}}}}}}"#
+        ));
+        let after = Document::parse(format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{{op},"examples":{{"e":{{"input":{{"notes":1}}}}}}}},"p":{{"input":{{"type":"string"}},"examples":{{"f":{{"input":5}}}}}}}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            Guard::edit().check(&before, &after).unwrap(),
+            [
+                "warning: example e of o: the edit added its input value, which fails the input schema",
+                "  at /notes: falseSchema: no value is allowed here",
+                "warning: example f of p: the edit added its input value, which fails the input schema",
+                "  at /: type: 5 is not a string",
+            ]
+        );
+    }
+
+    // An example that satisfied its schema and fails after the edit keeps
+    // the place in the value where it fails (e2e-provider: at /notes).
+    #[test]
+    fn an_example_an_edit_breaks_keeps_its_location() {
+        let schema = |extra: &str| {
+            format!(
+                r##"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{{"$ref":"#/schemas/T"}},"examples":{{"e":{{"input":{{"notes":"x"}}}}}}}}}},"schemas":{{"T":{{"type":"object","properties":{{{extra}"title":{{}}}},"additionalProperties":false}}}}}}"##
+            )
+        };
+        let before = loaded(&schema(r#""notes":{},"#));
+        let after = Document::parse(schema("")).unwrap();
+        assert_eq!(
+            Guard::patch().check(&before, &after).unwrap(),
+            [
+                "warning: example e of o: the patch changed the schema for its input value, which now fails the input schema",
+                "  at /notes: falseSchema: no value is allowed here",
+            ]
+        );
+        let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();
+        assert!(
+            Guard::patch()
+                .check(&before, &unchanged)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -9,28 +9,58 @@ use std::{
     io::{BufRead, IsTerminal},
 };
 
+/// A value option's JSON: inline, `@FILE` or `-` (spine, R5), each failure
+/// in the words every value option uses (STYLE S4).
 pub(super) fn read_value(argument: &str, option: &str) -> Result<JsonValue> {
-    let parsed = if argument == "-" {
+    let (parsed, from) = if argument == "-" {
         let text = obi::admitted(io::stdin().lock()).map_err(|error| {
             Error::usage(format!(
                 "cannot read {option} from standard input: {}",
                 obi::reason(&error)
             ))
         })?;
-        JsonValue::parse_owned_with_limits(text, JsonLimits::default())
+        (
+            JsonValue::parse_owned_with_limits(text, JsonLimits::default()),
+            String::new(),
+        )
     } else if let Some(path) = argument.strip_prefix('@') {
+        let file = text::visible(path);
         let text = File::open(path).and_then(obi::admitted).map_err(|error| {
-            Error::usage(format!(
-                "cannot read {option} file {}: {}",
-                text::visible(path),
-                obi::reason(&error)
-            ))
+            Error::usage(if error.kind() == io::ErrorKind::NotFound {
+                format!("{option} file {file} does not exist")
+            } else {
+                format!("cannot read {option} file {file}: {}", obi::reason(&error))
+            })
         })?;
-        JsonValue::parse_owned_with_limits(text, JsonLimits::default())
+        (
+            JsonValue::parse_owned_with_limits(text, JsonLimits::default()),
+            format!(" file {file}"),
+        )
     } else {
-        JsonValue::parse(argument)
+        (JsonValue::parse(argument), String::new())
     };
-    parsed.map_err(|error| Error::usage(format!("{option} needs one JSON value: {error}")))
+    parsed.map_err(|error| Error::usage(format!("{option}{from} is not JSON: {error}")))
+}
+
+/// A value ob would prompt for, missing where it cannot prompt.
+pub(super) fn without_terminal(parts: &Parts<'_>, label: &str) -> Error {
+    Error::usage(format!(
+        "{label} is required without a terminal\nhint: {} --help shows the syntax",
+        parts.command.path()
+    ))
+}
+
+/// A new key that breaks the name grammar, refused before anything else is
+/// asked, in the words rename uses, where the guard would refuse it: in a
+/// document that meets OBI-04. A draft that already breaks it may take another
+/// such key, written with the guard's warning (R3).
+pub(super) fn grammar(parts: &Parts<'_>, key: &str) -> Result<()> {
+    let met = parts.loaded.validation.report().evidence.get("OBI-04")
+        == Some(&openbindings::Evidence::Met);
+    match crate::documents::bad_name(key).filter(|_| met) {
+        Some(message) => Err(Error::refused(message)),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn answer(
@@ -81,7 +111,7 @@ pub(super) fn already_present(
     }
     Err(Error::refused(format!(
         "{} already names a different {noun}; nothing was written\nhint: {show}",
-        json::quoted(key)
+        text::visible(key)
     )))
 }
 
@@ -101,6 +131,7 @@ pub(super) fn entry(
     key: &str,
     value: &JsonValue,
 ) -> Result<Change> {
+    grammar(parts, key)?;
     let parent = entry_map(parts.root(), map)?;
     let mut change = Change::new(parts.doc);
     if already_present(parent, key, value, noun, &show(parts, noun, key))? {
@@ -151,6 +182,7 @@ fn insert(
 }
 
 pub(super) fn required<'a>(
+    parts: &Parts<'_>,
     m: &'a ArgMatches,
     id: &str,
     label: &str,
@@ -161,9 +193,7 @@ pub(super) fn required<'a>(
     }
     // Clap requires the argument up front for --yes and stdin documents.
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        return Err(Error::usage(format!(
-            "{label} is required when running without prompts"
-        )));
+        return Err(without_terminal(parts, label));
     }
     answer(
         &mut io::stdin().lock(),

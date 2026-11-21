@@ -18,8 +18,21 @@ pub(super) struct Changes<'a> {
     pub doc: Document,
     pub tests: usize,
     mutations: Vec<(&'a str, &'a str)>,
+    /// Each operation that wrote over a different value where it added one,
+    /// by its number, its op and its path: RFC 6902 lets an add replace a
+    /// member, and tests nothing, so the patch may not have expected it.
+    replaced: Vec<(usize, &'a str, &'a str)>,
 }
 impl Changes<'_> {
+    /// One warning for each value an add, copy or move replaced (e2e-contracts).
+    pub fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.replaced.iter().map(|(n, op, path)| {
+            format!(
+                "warning: the {op} in patch operation {n} replaced a different value at {}; a test operation before it requires the value the patch expects",
+                display_path(path)
+            )
+        })
+    }
     pub fn summary(&self) -> String {
         let mut line = match self.mutations.as_slice() {
             [(op, path)] => format!("applied 1 change: {op} {}", display_path(path)),
@@ -129,6 +142,7 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
         doc: original.clone(),
         tests: 0,
         mutations: Vec::new(),
+        replaced: Vec::new(),
     };
     for (i, item) in items.enumerate() {
         let n = i + 1;
@@ -142,7 +156,11 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                 changes.tests += 1;
                 continue;
             }
-            "add" => batch.add(path, field(item, "value", n)?, n)?,
+            "add" => {
+                if batch.add(path, field(item, "value", n)?, n)? {
+                    changes.replaced.push((n, op, path));
+                }
+            }
             "replace" => batch.replace(path, field(item, "value", n)?, n)?,
             "remove" => batch.remove(path, n)?,
             "copy" | "move" => {
@@ -160,7 +178,9 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                     }
                     batch.remove(from, n)?;
                 }
-                batch.add(path, value.view(), n)?;
+                if batch.add(path, value.view(), n)? {
+                    changes.replaced.push((n, op, path));
+                }
             }
             _ => {
                 return Err(invalid(
@@ -340,13 +360,16 @@ impl Batch {
         self.splice(parent_path, range, String::new(), n)
     }
 
-    fn add(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<()> {
+    /// Add `v` at `path`; true when that replaced a different value there.
+    fn add(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<bool> {
         if path.is_empty() {
-            if self.view(path)?.is_none() {
+            let Some(doc) = self.view(path)? else {
                 self.doc = Some(Document::from_json(v.to_owned()));
-                return Ok(());
-            }
-            return self.replace(path, v, n);
+                return Ok(false);
+            };
+            let different = differs(doc.value().view(), v);
+            self.replace(path, v, n)?;
+            return Ok(different);
         }
         let (parent_path, token) = path.rsplit_once('/').expect("nonempty valid pointer");
         if self.removed.contains_key(parent_path) {
@@ -356,8 +379,10 @@ impl Batch {
         let doc = current(&self.doc, n)?;
         let parent = existing(doc, parent_path, n)?;
         let (scope, at, text) = match parent.kind() {
-            JsonKind::Object if lookup(doc, path, n)?.is_some() => {
-                return self.replace(path, v, n);
+            JsonKind::Object if let Some(old) = lookup(doc, path, n)? => {
+                let different = differs(old, v);
+                self.replace(path, v, n)?;
+                return Ok(different);
             }
             JsonKind::Object => {
                 let grown = !self.grown.insert(parent_path.to_owned());
@@ -375,8 +400,14 @@ impl Batch {
             }
             _ => return Err(invalid(n, "the target parent is not an object or an array")),
         };
-        self.splice(scope, at..at, text, n)
+        self.splice(scope, at..at, text, n)?;
+        Ok(false)
     }
+}
+
+/// Whether a value an add replaces is not the one it adds.
+fn differs(old: JsonRef<'_>, new: JsonRef<'_>) -> bool {
+    old.to_owned().semantic_eq(&new.to_owned()) != Some(true)
 }
 
 /// Every pointer that encloses `path`, nearest first: `/a/b` gives `/a`, then

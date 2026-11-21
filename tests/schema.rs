@@ -354,7 +354,7 @@ fn malformed_non_object_duplicates_surrogates_or_unsupported_versions_refuse_wri
             let (out, err) = run(&args, s, code);
             assert!(out.is_empty());
             assert!(err.contains(if code == 2 {
-                "hint: ob validate -"
+                "hint: ob validate <obi> lists the findings"
             } else {
                 "ERR_UNSUPPORTED_VERSION"
             }));
@@ -369,7 +369,7 @@ fn drafts_warn_once_and_report_unreadable_entries_or_collections() {
     let (out, err) = run(&["schema", "list", "-", "-F", "json"], bad, 0);
     assert_eq!(
         err,
-        "warning: <stdin> is non-conformant (OBI-02, OBI-10); ob validate - lists the findings\n"
+        "warning: <stdin> is non-conformant (OBI-02, OBI-10); ob validate <obi> lists the findings\n"
     );
     let report = parse(&out);
     let loc = &report["schemas"][0]["location"];
@@ -408,7 +408,12 @@ fn name_errors_no_stdin_ambiguity_and_edit_urls() {
     for new in ["bad/key", "-bad", "Task"] {
         let args = ["schema", "rename", "-", "Problem", "--", new];
         let (out, err) = run(&args, TASKS, 3);
-        assert!(out.is_empty() && (err.contains("already exists") || err.contains("OBI-04")));
+        assert!(
+            out.is_empty()
+                && (err == "error: Task already names another schema; nothing was written\n"
+                    || err.contains("breaks the name grammar (OBI-04); nothing was written")),
+            "{err}"
+        );
     }
     for mut args in [
         vec!["schema", "rename", "-", "Task", "Another"],
@@ -419,7 +424,11 @@ fn name_errors_no_stdin_ambiguity_and_edit_urls() {
         assert!(run(&args, "", 2).0.is_empty());
         args.truncate(args.len() - 2);
         args[2] = "https://127.0.0.1/test";
-        assert!(run(&args, "", 2).1.contains("file path or -"));
+        assert!(
+            run(&args, "", 2)
+                .1
+                .starts_with("error: the document to change must be a path or -\nhint: ob schema ")
+        );
     }
     assert!(
         run(
@@ -498,14 +507,18 @@ fn review_an_unfetchable_scheme_names_the_uri() {
 }
 
 /// Review rv-schema m4. ob's tables mark an empty cell with "-" (draft J2,
-/// J3, J15, J27), and so does the field list of schema show.
+/// J3, J15, J27), and show views write none (J3, STYLE S9). An empty list is
+/// its header row alone (STYLE S8).
 #[test]
 fn review_an_unreferenced_schema_uses_the_tables_empty_marker() {
     let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"A":true}}"#;
     let (out, _) = run(&["schema", "list", "-"], doc, 0);
     assert_eq!(out, "NAME   REFERENCED AT\nA      -\n");
     let (out, _) = run(&["schema", "show", "-", "A"], doc, 0);
-    assert_eq!(out, "A\n\nReferenced at   -\n\ntrue\n");
+    assert_eq!(out, "A\n\nReferenced at   none\n\ntrue\n");
+    let empty = r#"{"openbindings":"0.2.0","operations":{}}"#;
+    let (out, _) = run(&["schema", "list", "-"], empty, 0);
+    assert_eq!(out, "NAME   REFERENCED AT\n");
 }
 
 #[test]
@@ -1148,4 +1161,37 @@ fn interrupting_bundle_returns_the_shells_cancelled_status_and_no_document() {
         Some(130)
     );
     assert!(r.stdout.is_empty());
+}
+
+// Round two (STYLE S3, S4): schema remove refuses in the shape every remove
+// uses, and rename words a taken key as the other renames do.
+#[test]
+fn schema_remove_and_rename_refusals_read_as_the_other_parts_do() {
+    let (out, err) = run(&["schema", "remove", "-", "Problem"], TASKS, 3);
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        "error: schema Problem is still named by 3 references, so nothing was written\n  \"#/schemas/Problem\" (at /operations/createTask/output/anyOf/1/$ref)\n  \"#/schemas/Problem\" (at /operations/listTasks/output/anyOf/1/$ref)\n  \"#/schemas/Problem\" (at /operations/completeTask/output/anyOf/1/$ref)\nhint: change those references in your editor or with ob patch before removing the schema\n"
+    );
+    let (_, err) = run(&["schema", "rename", "-", "Problem", "Task"], TASKS, 3);
+    assert_eq!(
+        err,
+        "error: Task already names another schema; nothing was written\n"
+    );
+}
+
+// Round two (STYLE S9): schema show prints the schema as every show view
+// prints a JSON value, whatever its stored layout; -F json keeps the bytes.
+#[test]
+fn schema_show_prints_a_schema_as_show_views_print_values() {
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"Id":{ "type" : "string" },"Note":{"type":"object","properties":{"text":{"type":"string"},"author":{"type":"string"}},"required":["text"]}}}"#;
+    let (out, _) = run(&["schema", "show", "-", "Id"], doc, 0);
+    assert_eq!(out, "Id\n\nReferenced at   none\n\n{\"type\":\"string\"}\n");
+    let (out, _) = run(&["schema", "show", "-", "Note"], doc, 0);
+    assert_eq!(
+        out,
+        "Note\n\nReferenced at   none\n\n{\n  \"type\": \"object\",\n  \"properties\": {\n    \"text\": { \"type\": \"string\" },\n    \"author\": { \"type\": \"string\" }\n  },\n  \"required\": [\"text\"]\n}\n"
+    );
+    let (out, _) = run(&["schema", "show", "-", "Id", "-F", "json"], doc, 0);
+    assert_eq!(out, "{ \"type\" : \"string\" }\n");
 }

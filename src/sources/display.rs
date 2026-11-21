@@ -184,29 +184,6 @@ fn table(io: &mut Output, rows: &[[String; 5]]) -> Result<()> {
 }
 /// The value column of a show view.
 const VALUE: usize = 11;
-/// Source data for the show view, every token as stored: on one line when
-/// it fits in 80 columns, as J3 shows it, and otherwise laid out as ob fmt
-/// lays it out, each continuation line under the value column (STYLE S9).
-fn shown(data: JsonRef<'_>, key: &str) -> Result<String> {
-    let line = text::compact(data.text());
-    if VALUE + line.chars().count() <= 80 {
-        return Ok(text::visible(&line).into_owned());
-    }
-    let path = ["sources", key, "data"];
-    let laid = crate::documents::fragment_in(data, &path, VALUE, false, "  ", "\n")?;
-    // The fragment indents its lines for the data's depth in a document.
-    let depth = "  ".repeat(path.len());
-    let mut lines = laid.split('\n');
-    let mut shown = text::visible(lines.next().unwrap_or_default()).into_owned();
-    for line in lines {
-        shown.push('\n');
-        shown.push_str(&" ".repeat(VALUE));
-        shown.push_str(&text::visible(
-            line.strip_prefix(depth.as_str()).unwrap_or(line),
-        ));
-    }
-    Ok(shown)
-}
 pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<Status> {
     let key = one(m, "key");
     let source = entry(doc, m, key)?;
@@ -258,7 +235,13 @@ pub(super) fn show(doc: &Document, m: &ArgMatches, io: &mut Output) -> Result<St
         )
     )?;
     if let Some(data) = source.get("data") {
-        writeln!(io.out(), "Data       {}", shown(data, key)?)?;
+        // As every show view shows a JSON value (STYLE S9): compact on its
+        // row when short, otherwise laid out under the value column.
+        writeln!(
+            io.out(),
+            "Data       {}",
+            crate::documents::show_value(data, VALUE, VALUE)
+        )?;
     }
     let bindings = names(doc, "bindings", "source", key)
         .into_iter()

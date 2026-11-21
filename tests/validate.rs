@@ -636,7 +636,7 @@ fn every_document_status_and_the_most_serious_wins() {
     ]);
     assert_eq!(
         run.stderr,
-        "error: cannot read missing.obi.json: no such file
+        "error: missing.obi.json does not exist
 error: v03.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
 hint: ob help documents says which versions this ob reads
 "
@@ -655,7 +655,7 @@ hint: ob help documents says which versions this ob reads
         serde_json::json!({
             "document": "missing.obi.json",
             "conclusion": "not-checked",
-            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "cannot read missing.obi.json: no such file"}
+            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist"}
         })
     );
     assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
@@ -1170,10 +1170,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
     }
     // Errors still reach standard error under -q.
     let run = dir.run(&["validate", "missing.obi.json", "-q"]);
-    assert_eq!(
-        run.stderr,
-        "error: cannot read missing.obi.json: no such file\n"
-    );
+    assert_eq!(run.stderr, "error: missing.obi.json does not exist\n");
 }
 
 #[test]

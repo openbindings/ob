@@ -1,16 +1,31 @@
 use super::*;
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let mut result = Status::Done;
-    for path in m
+    let paths: Vec<_> = m
         .get_many::<String>("obi")
         .expect("one or more document arguments")
-    {
-        result = result.and(finish(one(path, m))?);
+        .collect();
+    let several = paths.len() > 1;
+    for path in paths {
+        result = result.and(finish(one(path, several, m))?);
     }
     Ok(result)
 }
-fn one(path: &str, m: &ArgMatches) -> Result<Status> {
-    local(path)?;
+fn one(path: &str, several: bool, m: &ArgMatches) -> Result<Status> {
+    if m.get_flag("canonical") && obi::is_url(path) {
+        // --canonical writes nothing, but reads a file as every fmt does;
+        // ob show reads the URL and gives it the bytes as stored.
+        let url = text::public_url(path);
+        let shown = if url == path {
+            text::shell(path).into_owned()
+        } else {
+            "<url>".to_owned()
+        };
+        return Err(Error::usage(format!(
+            "ob fmt --canonical reads a path or -, not a URL\nhint: ob show {shown} -F json | ob fmt --canonical -"
+        )));
+    }
+    local(CommandId::Fmt, path)?;
     let writing = !m.get_flag("canonical") && !m.get_flag("check") && !m.get_flag("dry-run");
     let (loaded, _lock) = storage::read(path, writing)?;
     let doc = loaded
@@ -33,9 +48,18 @@ fn one(path: &str, m: &ArgMatches) -> Result<Status> {
         writeln!(io::stdout().lock(), "{}", loaded.name)?;
     } else if !dry && !check && (changed || path == "-") {
         storage::write(path, after.as_bytes(), true)?;
-        if path != "-" {
-            crate::output::summary(&mut io::stderr().lock(), format_args!("formatted {path}"))?;
-        }
+    }
+    // Every edit says what it did, as fmt does when it formats (R5, STYLE
+    // S7 and S10). --check is a predicate: it answers by the files it lists.
+    if !check && (!changed || !dry) {
+        let summary = if changed {
+            format!("formatted {}", text::visible(&loaded.name))
+        } else if several {
+            format!("{}: no change", text::visible(&loaded.name))
+        } else {
+            "no change".to_owned()
+        };
+        crate::output::summary(&mut io::stderr().lock(), summary)?;
     }
     Ok(if check && changed {
         Status::No

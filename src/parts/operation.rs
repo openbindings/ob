@@ -1,6 +1,6 @@
 use super::*;
 use edit::{ByteEdits, Change, remap};
-use openbindings::{Document, Reference, ReferenceReport, ReferenceResolution, is_valid_name};
+use openbindings::{Document, Reference, ReferenceReport, ReferenceResolution};
 use percent_encoding::percent_decode_str;
 
 fn primary<'a>(p: &Parts<'_>, m: &'a ArgMatches, action: &str) -> Result<&'a str> {
@@ -115,22 +115,19 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         }
         return Ok(change);
     }
-    if !is_valid_name(new) {
-        return Err(Error::refused(format!(
-            "{} is not a valid operation key (OBI-04)\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens",
-            json::quoted(new)
-        )));
+    if let Some(message) = crate::documents::bad_name(new) {
+        return Err(Error::refused(message));
     }
     if let Some(key) = parts.identifying(new).next() {
         let mut message = if key == new {
             format!(
-                "{} is already an operation's key (OBI-05)",
-                json::quoted(new)
+                "{} already names another operation (OBI-05); nothing was written",
+                text::visible(new)
             )
         } else {
             format!(
-                "{} is already an alias of {} (OBI-05)",
-                json::quoted(new),
+                "{} is already an alias of {} (OBI-05); nothing was written",
+                text::visible(new),
                 text::visible(key)
             )
         };
@@ -299,19 +296,18 @@ fn add_alias(
         change.record("add", &format!("{at}/-"), Some(Json::string(old)));
         Ok(format!("{at}/{size}"))
     } else {
-        edits.append(entry, Some("aliases"), &format!("[{quoted}]"))?;
+        // A new aliases array goes where ob fmt puts it, before input, so
+        // a document in ob's layout stays in it (e2e-newcomer).
+        let raw = format!("[{quoted}]");
+        match crate::documents::next_operation_field(entry, "aliases") {
+            Some(next) => edits.before_member(entry, next, "aliases", &raw),
+            None => edits.append(entry, Some("aliases"), &raw)?,
+        }
         change.record("add", &at, Some(array([old])));
         Ok(format!("{at}/0"))
     }
 }
-fn count(n: usize, noun: &str) -> String {
-    let plural = match (n, noun) {
-        (1, _) => noun.to_owned(),
-        (_, "dependency") => "dependencies".into(),
-        _ => format!("{noun}s"),
-    };
-    format!("{n} {plural}")
-}
+use crate::documents::count;
 
 pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     let key = primary(parts, m, "remove")?;
@@ -332,7 +328,7 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             _ => operation_segment(r, key).is_some(),
         };
         if reaches {
-            reaching.push(format_reference(parts, r));
+            reaching.push(format_reference(r));
         }
     }
     let mut change = Change::new(parts.doc);
@@ -348,13 +344,17 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
                 words(keys.iter().copied(), "-")
             ));
             if !cascade {
-                named.push(if keys.len() == 1 { noun } else { map });
+                named.push((noun, keys.len()));
             }
         }
         for k in keys {
             let at = path(&format!("/{map}"), k);
             if !cascade {
-                relations.push(format!("  {}", text::visible(&at)));
+                relations.push(format!(
+                    "{noun} {} (at {}/operation)",
+                    text::visible(k),
+                    text::visible(&at)
+                ));
             }
             edits.push((at.clone(), None));
             change.record("remove", &at, None);
@@ -371,30 +371,31 @@ pub(super) fn remove(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             if unresolved.contains(&r.location.pointer)
                 && matches!(&r.resolution,ReferenceResolution::Unresolved { detail } if detail.resource_uri.is_some())
             {
-                reaching.push(format_reference(parts, &r));
+                reaching.push(format_reference(&r));
             }
         }
     }
     if !relations.is_empty() || !reaching.is_empty() {
-        let mut message = format!(
-            "cannot remove operation {}; it is still referenced",
-            text::visible(key)
+        let mut namers = named.clone();
+        namers.push(("reference", reaching.len()));
+        let mut message = crate::documents::still_named(
+            &format!("operation {}", text::visible(key)),
+            &namers,
+            &[relations, reaching.clone()].concat(),
         );
-        for line in relations.iter().chain(&reaching) {
-            message.push('\n');
-            message.push_str(line);
-        }
-        if !named.is_empty() {
-            message.push_str(&format!(
-                "\nhint: to remove the {} with it: {}",
-                named.join(" and "),
-                again(parts, m, "remove", key, Some("cascade"))
-            ));
-        }
-        if !reaching.is_empty() {
-            message.push_str(
-                "\nhint: --cascade leaves references; change them first, in your editor or with ob patch",
-            );
+        let cascade = again(parts, m, "remove", key, Some("cascade"));
+        match (named.is_empty(), reaching.is_empty()) {
+            (false, true) => message.push_str(&format!("\nhint: {cascade} removes them too")),
+            (false, false) => {
+                let removable: Vec<_> = named.iter().map(|(noun, n)| count(*n, noun)).collect();
+                message.push_str(&format!(
+                    "\nhint: {cascade} removes the {} too\nhint: change the references in your editor or with ob patch first; --cascade leaves them",
+                    removable.join(" and ")
+                ));
+            }
+            _ => message.push_str(
+                "\nhint: change those references in your editor or with ob patch before removing the operation",
+            ),
         }
         return Err(Error::refused(message));
     }
@@ -419,20 +420,11 @@ fn inside(pointer: &openbindings::Pointer, path: &str) -> bool {
         .and_then(|p| p.strip_prefix(path))
         .is_some_and(|s| s.is_empty() || s.starts_with('/'))
 }
-fn format_reference(parts: &Parts<'_>, r: &Reference) -> String {
-    let pointer = &r.location.pointer;
-    let place = parts
-        .doc
-        .value()
-        .locate(pointer)
-        .map(|l| {
-            format!(
-                "{}:{}:{}",
-                text::visible(&parts.loaded.name),
-                l.line,
-                text::column(&parts.loaded.text, &l)
-            )
-        })
-        .unwrap_or_else(|| parts.loaded.name.clone());
-    format!("  {place}: reference at {}", text::at(pointer))
+/// A reference that still names the operation, as schema remove shows one.
+fn format_reference(r: &Reference) -> String {
+    format!(
+        "{} (at {})",
+        text::visible(&json::quoted(r.spelling.as_deref().unwrap_or(""))),
+        text::at(&r.location.pointer)
+    )
 }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
     let name = add::required(
+        parts,
         m,
         "operation",
         "--operation <name>",

@@ -35,7 +35,13 @@ fn with_doc(f: impl FnOnce(&Path, &Parts<'_>), d: &str) {
     let loaded = obi::Reader::default()
         .read(name)
         .unwrap_or_else(|p| panic!("{}", p.message));
-    let parts = Parts::new(&loaded, name, true).unwrap_or_else(|e| panic!("{}", e.message));
+    let parts = Parts::new(
+        crate::command_id::CommandId::BindingAdd,
+        &loaded,
+        name,
+        true,
+    )
+    .unwrap_or_else(|e| panic!("{}", e.message));
     f(&filename, &parts);
 }
 
