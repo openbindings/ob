@@ -57,7 +57,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
             out.push('\n');
             let unreadable = example_description(parts, &key, name, value);
             description(&mut out, value, unreadable);
-            out.push_str(&table(&example_rows(value, false)));
+            out.push_str(&table(&example_rows(value, false, 0)));
         }
         write!(io::stdout(), "{out}")?;
         return Ok(());
@@ -178,28 +178,51 @@ fn binding(entry: &Entry<'_, '_>, out: &mut String) {
         ],
         vec!["Source".into(), source],
     ];
-    for (label, key) in [
+    let fields: Vec<_> = [
         ("Data", "data"),
         ("Idempotent", "idempotent"),
         ("Preference", "preference"),
         ("Deprecated", "deprecated"),
-    ] {
-        if let Some(x) = v.get(key) {
-            rows.push(vec![label.into(), entry.or(key, || compact(x))]);
-        }
+    ]
+    .into_iter()
+    .filter_map(|(label, key)| Some((label, key, v.get(key)?)))
+    .collect();
+    // The value column, where a value of several lines stacks (STYLE S9).
+    let column = fields
+        .iter()
+        .map(|(label, ..)| label.len())
+        .chain([rows[0][0].len(), rows[1][0].len()])
+        .max()
+        .unwrap_or(0)
+        + 3;
+    for (label, key, x) in fields {
+        rows.push(vec![
+            label.into(),
+            entry.or(key, || shown(x, column, column)),
+        ]);
     }
     out.push_str(&table(&rows));
 }
-fn example_rows(v: JsonRef<'_>, lower: bool) -> Vec<Vec<String>> {
-    [("Input", "input"), ("Output", "output")]
+/// An example's values as rows of a table starting at column `at`.
+fn example_rows(v: JsonRef<'_>, lower: bool, at: usize) -> Vec<Vec<String>> {
+    let sides: Vec<_> = [("Input", "input"), ("Output", "output")]
         .into_iter()
-        .filter_map(|(label, k)| {
-            Some(vec![
-                if lower { k } else { label }.into(),
-                compact(v.get(k)?),
-            ])
-        })
+        .filter_map(|(label, k)| Some((if lower { k } else { label }, v.get(k)?)))
+        .collect();
+    let column = sides
+        .iter()
+        .map(|(label, _)| label.len())
+        .max()
+        .unwrap_or(0)
+        + 3;
+    sides
+        .into_iter()
+        .map(|(label, value)| vec![label.into(), shown(value, at + column, column)])
         .collect()
+}
+/// A JSON value in a show view, one way in every view (STYLE S9).
+fn shown(value: JsonRef<'_>, column: usize, pad: usize) -> String {
+    crate::documents::show_value(value, column, pad)
 }
 fn example_unreadable(parts: &Parts<'_>, operation: &str, example: &str, e: JsonRef<'_>) -> bool {
     e.kind() != openbindings::JsonKind::Object
@@ -220,9 +243,11 @@ fn example_description(
         )
         .then(|| list::unreadable_text(parts, value))
 }
+/// The value column of operation show's rows.
+const LABEL: usize = 18;
 fn op_lines(out: &mut String, label: &str, lines: &[String]) {
     for (i, line) in lines.iter().enumerate() {
-        writeln!(out, "{:<18}{line}", if i == 0 { label } else { "" }).expect("String");
+        writeln!(out, "{:<LABEL$}{line}", if i == 0 { label } else { "" }).expect("String");
     }
 }
 fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
@@ -241,7 +266,11 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
         );
     }
     for (label, k) in [("Input schema", "input"), ("Output schema", "output")] {
-        let schema = entry.or(k, || v.get(k).map(compact).unwrap_or_else(|| "none".into()));
+        let schema = entry.or(k, || {
+            v.get(k)
+                .map(|s| shown(s, LABEL, LABEL))
+                .unwrap_or_else(|| "none".into())
+        });
         op_lines(out, label, &[schema]);
     }
     let mut examples = Vec::from_iter(entry.unreadable("examples"));
@@ -263,7 +292,7 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
             examples.push(format!("  {line}"));
         }
         examples.extend(
-            table(&example_rows(e, true))
+            table(&example_rows(e, true, LABEL + 2))
                 .lines()
                 .map(|s| format!("  {s}")),
         );

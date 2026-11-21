@@ -155,6 +155,8 @@ struct Writer<'a> {
     line_ending: &'a str,
     output: String,
     column: usize,
+    /// The column every further line starts from, past the line ending.
+    base: usize,
 }
 impl<'a> Writer<'a> {
     fn new(indent: &'a str, line_ending: &'a str, column: usize) -> Self {
@@ -163,6 +165,7 @@ impl<'a> Writer<'a> {
             line_ending,
             column,
             output: String::new(),
+            base: 0,
         }
     }
     fn reserve(&self, n: usize) -> Result<()> {
@@ -186,7 +189,7 @@ impl<'a> Writer<'a> {
         for _ in 0..depth {
             self.output.push_str(self.indent);
         }
-        self.column = width;
+        self.column = self.base + width;
         Ok(())
     }
 }
@@ -228,6 +231,17 @@ pub(crate) fn fragment_in(
     render(&mut out, value, role, path.len(), comma)?;
     Ok(out.output)
 }
+/// A value as ob fmt lays out a value, with its members in their order: from
+/// `column`, where its first line starts, each further line after a line
+/// ending and `pad` spaces, so a view can stack it under its value column.
+pub(crate) fn shown(value: JsonRef<'_>, column: usize, pad: usize) -> Result<String> {
+    let line_ending = format!("\n{}", " ".repeat(pad));
+    let mut out = Writer::new("  ", &line_ending, column);
+    out.base = column;
+    render(&mut out, value, Role::Opaque, 0, false)?;
+    Ok(out.output)
+}
+
 /// The first root member that follows a new map in ob's field order.
 pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRef<'a>> {
     let fields = Role::Root.fields();

@@ -225,6 +225,10 @@ pub(super) fn show(
             "none",
         )?;
         writeln!(out)?;
+        // Shown as every show view shows a JSON value (STYLE S9); -F json
+        // prints it as stored.
+        writeln!(out, "{}", crate::documents::show_value(schema, 0, 0))?;
+        return Ok(());
     }
     writeln!(out, "{}", stored(doc, schema))?;
     Ok(())

@@ -1897,3 +1897,36 @@ fn an_edit_refuses_to_replace_a_read_only_file() {
     let mode = fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o444);
 }
+
+// Round two (STYLE S9, e2e-provider and e2e-consumer): show views print a
+// JSON value one way. Up to 100 characters it stays compact on its row, as
+// the draft's J3 rows; a longer one is laid out as ob fmt lays it out, each
+// further line under the value column, as schema show prints a schema.
+#[test]
+fn show_views_print_a_long_json_value_under_its_column() {
+    let w = Work::new();
+    let out = w.run(&["operation", "show", "tasks.obi.json", "notifications.send"]);
+    status(&out, 0);
+    assert!(stdout(&out).contains(
+        "Input schema      {\n                    \"type\": \"object\",\n                    \"properties\": {\n                      \"to\": { \"type\": \"string\" },\n                      \"message\": { \"type\": \"string\" }\n                    },\n                    \"required\": [\"to\", \"message\"]\n                  }\nOutput schema     {\"type\":\"object\",\"maxProperties\":0}\n"
+    ), "{}", stdout(&out));
+    let long = r#"{"tool":"create_task","note":"a description long enough to pass one hundred characters in all of its row"}"#;
+    w.run(&[
+        "binding",
+        "add",
+        "tasks.obi.json",
+        "createTask.mcp2",
+        "--operation",
+        "createTask",
+        "--source",
+        "mcpServer",
+        "--data",
+        long,
+    ]);
+    let out = w.run(&["binding", "show", "tasks.obi.json", "createTask.mcp2"]);
+    status(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "createTask.mcp2\n\nOperation   createTask\nSource      mcpServer (example.mcp@1)\nData        {\n              \"tool\": \"create_task\",\n              \"note\": \"a description long enough to pass one hundred characters in all of its row\"\n            }\n"
+    );
+}

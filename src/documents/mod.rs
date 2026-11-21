@@ -79,6 +79,29 @@ fn syntax(id: CommandId, message: impl std::fmt::Display) -> Error {
     ))
 }
 
+/// A JSON value shown in a text view, one way in every view (STYLE S9): on
+/// one line, compact, up to this many characters, as the draft's show views
+/// print schemas, data and example values (J3, the widest 91); a longer value
+/// as ob fmt lays it out, as a schema of more is shown (J3, the narrowest 112).
+const SHOWN_ON_ONE_LINE: usize = 100;
+
+/// `value` for a text view, its first line starting at `column` and each
+/// further line under it, after `pad` spaces the view does not add itself.
+/// Every token keeps its spelling; controls are escaped (text::visible).
+pub(crate) fn show_value(value: openbindings::JsonRef<'_>, column: usize, pad: usize) -> String {
+    let compact = text::compact(value.text());
+    let text = if compact.chars().count() <= SHOWN_ON_ONE_LINE {
+        compact
+    } else {
+        layout::shown(value, column, pad).unwrap_or(compact)
+    };
+    // The layout's own line breaks stay; a string never holds a raw one.
+    text.split('\n')
+        .map(text::visible)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A value for a JSON report: every token as spelled, laid out as ob fmt
 /// lays out a value (a whole document as it lays out a document) from the
 /// report column it starts in, and indented with the report (STYLE S12,

@@ -1175,3 +1175,19 @@ fn schema_remove_and_rename_refusals_read_as_the_other_parts_do() {
         "error: Task already names another schema; nothing was written\n"
     );
 }
+
+// Round two (STYLE S9): schema show prints the schema as every show view
+// prints a JSON value, whatever its stored layout; -F json keeps the bytes.
+#[test]
+fn schema_show_prints_a_schema_as_show_views_print_values() {
+    let doc = r#"{"openbindings":"0.2.0","operations":{},"schemas":{"Id":{ "type" : "string" },"Note":{"type":"object","properties":{"text":{"type":"string"},"author":{"type":"string"}},"required":["text"]}}}"#;
+    let (out, _) = run(&["schema", "show", "-", "Id"], doc, 0);
+    assert_eq!(out, "Id\n\nReferenced at   none\n\n{\"type\":\"string\"}\n");
+    let (out, _) = run(&["schema", "show", "-", "Note"], doc, 0);
+    assert_eq!(
+        out,
+        "Note\n\nReferenced at   none\n\n{\n  \"type\": \"object\",\n  \"properties\": {\n    \"text\": { \"type\": \"string\" },\n    \"author\": { \"type\": \"string\" }\n  },\n  \"required\": [\"text\"]\n}\n"
+    );
+    let (out, _) = run(&["schema", "show", "-", "Id", "-F", "json"], doc, 0);
+    assert_eq!(out, "{ \"type\" : \"string\" }\n");
+}
