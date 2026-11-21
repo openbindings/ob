@@ -170,6 +170,14 @@ fn write_as(path: &str, bytes: &[u8], replace: bool, protected: bool) -> Result<
             io::ErrorKind::NotADirectory => {
                 Error::usage(format!("cannot write {path}: {shown} is not a directory"))
             }
+            // The file may be writable, but every write publishes a new file
+            // beside it, which its directory must allow (e2e2-ci).
+            io::ErrorKind::PermissionDenied if replace => Error::usage(format!(
+                "cannot write {path}: the directory {shown} is not writable, and ob replaces the file through a new one there"
+            )),
+            io::ErrorKind::PermissionDenied => Error::usage(format!(
+                "cannot write {path}: the directory {shown} is not writable"
+            )),
             _ => failure(e),
         }
     })?;

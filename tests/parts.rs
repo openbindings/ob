@@ -1474,7 +1474,16 @@ fn unreadable_value_files_are_named() {
         status(&out, 2);
         assert_eq!(
             stderr(&out),
-            "error: cannot write dir/t.obi.json: permission denied\n"
+            "error: cannot write dir/t.obi.json: the directory dir is not writable, and ob replaces the file through a new one there\n"
+        );
+        // A new file in that directory is refused by the directory alone.
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o555)).unwrap();
+        let out = w.run(&["init", "dir/new.obi.json"]);
+        fs::set_permissions(w.path().join("dir"), fs::Permissions::from_mode(0o755)).unwrap();
+        status(&out, 2);
+        assert_eq!(
+            stderr(&out),
+            "error: cannot write dir/new.obi.json: the directory dir is not writable\n"
         );
     }
 }
