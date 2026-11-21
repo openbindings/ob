@@ -374,12 +374,19 @@ fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue 
         return Issue {
             kind,
             role: Some(role),
-            detail: reason.into(),
+            detail: verbatim(reason),
             text: format!("{slot}: {}", plain()),
         };
     }
-    let (detail, plain) = boundary_wording(slot, reason, pair)
-        .unwrap_or_else(|| (format!("{slot}: {reason}"), plain()));
+    let (detail, plain) = boundary_wording(slot, reason, pair).unwrap_or_else(|| {
+        (
+            match position(reason) {
+                (pointer, rest) if pointer.is_empty() => format!("{slot}: {rest}"),
+                (pointer, rest) => format!("{slot}, at {pointer}: {rest}"),
+            },
+            plain(),
+        )
+    });
     Issue {
         kind: c.finding().unwrap_or("unresolved"),
         role: Some(role),
@@ -447,13 +454,33 @@ fn position(reason: &str) -> (String, &str) {
             && !next.starts_with("candidate ")
             && !next.starts_with("target ")
         {
-            pointer.push_str("/additionalProperties");
+            // "additionalProperties: additionalProperties: candidate forbids
+            // ..." names one keyword twice, as the position and as the rule
+            // that decided there: it is the object's own keyword.
+            if !["candidate ", "target "]
+                .iter()
+                .any(|side| next.starts_with(&format!("additionalProperties: {side}")))
+            {
+                pointer.push_str("/additionalProperties");
+            }
             rest = next;
         } else {
             break;
         }
     }
     (pointer, rest)
+}
+
+/// The profile's reason for the JSON detail: its words verbatim, with the
+/// path its prefixes spell (`properties["x"]: items: `) given as the JSON
+/// Pointer the text and every JSON location use, after `at`.
+fn verbatim(reason: &str) -> String {
+    let (pointer, rest) = position(reason);
+    if pointer.is_empty() {
+        rest.into()
+    } else {
+        format!("at {pointer}: {rest}")
+    }
 }
 
 /// The two documents a comparison's reason speaks of.

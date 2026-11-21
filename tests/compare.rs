@@ -1633,6 +1633,56 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     }
 }
 
+/// The JSON detail spells a nested position as the JSON Pointer the text
+/// gives (e2e2-contracts read `properties["x"]` beside `/properties/x`), and
+/// names a keyword the profile repeats as position and rule once.
+#[test]
+fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
+    let f = Files::new();
+    f.json(
+        "shared",
+        doc(json!({"put":{
+            "input":{"type":"object","properties":{"meta":{"type":"object"}}},
+            "output":{"type":"object","properties":{"at":{"type":"string"}}}}})),
+    );
+    f.json(
+        "mine",
+        doc(json!({"put":{
+            "input":{"type":"object","properties":{"meta":{"type":"object","additionalProperties":false}}},
+            "output":{"type":"object"}}})),
+    );
+    let cmd = ["compat", "mine", "shared", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert!(
+        stdout(&out).contains(
+            "\n  output: mine may produce the type \"array\", which shared does not allow, at /properties/at\n  input: mine forbids additional properties, which shared allows, at /properties/meta\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(
+        r["operations"][0]["issues"],
+        json!([
+            {"issue":"output-incompatible","detail":"at /properties/at: type: candidate may produce \"array\" which target does not allow"},
+            {"issue":"input-incompatible","detail":"at /properties/meta: additionalProperties: candidate forbids but target allows"}
+        ])
+    );
+    // A position the profile does not decide: the slot, then the pointer.
+    f.json(
+        "open",
+        doc(json!({"put":{"input":{"type":"object","properties":{"meta":{"type":"object","propertyNames":{"maxLength":3}}}}}})),
+    );
+    let r = report(&f.run(
+        &["compat", "open", "shared", "--check-as", "realized", "-F", "json"],
+        4,
+    ));
+    assert_eq!(
+        r["operations"][0]["issues"][0]["detail"],
+        "input, at /properties/meta: outside-profile: differing position has no profile decision rule"
+    );
+}
+
 /// --dependency never answers no beside a compatible verdict without saying
 /// why (the newcomer user test), and shows an operation with no bindings.
 #[test]
