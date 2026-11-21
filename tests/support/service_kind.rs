@@ -216,6 +216,20 @@ impl BindingInvoker for Fixture {
                     )
                     .unwrap());
                 }
+                // The built-in kind's code for a connection that could not
+                // be made, so nothing was sent.
+                "unreachable" => {
+                    return Err(InvocationError::new(
+                        "example.openapi.unreachable",
+                        Some(
+                            JsonValue::string(
+                                "Could not connect to api.test:443, so the request was not sent.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
                 "cancelled" => return Err(InvocationError::cancelled()),
                 "context-keys" => {
                     let keys: Vec<_> = r

@@ -319,7 +319,7 @@ async fn execute(
                 Some(challenge) => {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
-                None => return Err(terminal(&error, false, call.binding.key())),
+                None => return Err(terminal(&error, false, &call.binding)),
             },
         }
     }
@@ -557,7 +557,7 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                Err(e) => return Err(terminal(&e, self.opts.preflight, self.binding.key())),
+                Err(e) => return Err(terminal(&e, self.opts.preflight, &self.binding)),
             };
             if let Some(ch) = &challenge
                 && prompt::interactive()
@@ -732,13 +732,22 @@ impl Call<'_> {
     }
 }
 
+/// The built-in kind's code for a call that could not connect, so sent
+/// nothing (docs/kinds/example.openapi@1.md). A kind's code means what that
+/// kind defines, so it is read with the kind.
+const UNREACHABLE: (&str, &str) = ("example.openapi@1", "example.openapi.unreachable");
 /// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
 /// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
-/// that may have taken effect. A message the kind carries as its data, a JSON
-/// string, follows ob's sentence after a colon; other data is shown below it.
-fn terminal(e: &InvocationError, preflight: bool, binding: &str) -> Error {
-    let b = text::visible(binding);
+/// that may have taken effect. A connection that could not be made is a
+/// network failure, as ob show and ob fetch report one (exit 2). A message
+/// the kind carries as its data, a JSON string, follows ob's sentence after a
+/// colon; other data is shown below it.
+fn terminal(e: &InvocationError, preflight: bool, binding: &Binding) -> Error {
+    let b = text::visible(binding.key());
     let (status, sentence) = match e.code() {
+        code if (binding.source().kind(), code) == UNREACHABLE => {
+            (2, format!("{b} could not reach its service"))
+        }
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (

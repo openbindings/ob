@@ -1920,6 +1920,34 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
     ));
 }
+/// A connection the built-in kind could not make sent nothing: ob reports it
+/// as the network failure it is, with the status ob show and ob fetch give
+/// one (exit 2), never as a refusal. The code means this only under the
+/// kind that defines it.
+#[test]
+fn a_connection_the_kind_could_not_make_is_a_network_failure() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo", "--context", "@ctx.json"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("unreachable", "example.openapi@1", "");
+    let failed = "error: b could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n";
+    call(&[]).exact(2, "", &format!("using binding b\n{failed}"));
+    call(&["--frames"]).exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
+        &format!("using binding b\n{failed}"),
+    );
+    d.echo("unreachable", "fixture.echo", "");
+    call(&[]).exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
+    );
+}
 /// Replacing a copy with --force can leave stored context behind: a source
 /// whose kind or data changed, or that is gone, no longer finds it. ob says
 /// so in the summary, and warns with what to do, as source add --replace
