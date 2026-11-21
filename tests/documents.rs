@@ -1744,3 +1744,30 @@ fn edits_write_newlines_in_strings_as_short_escapes() {
         d.get("p.obi.json")
     );
 }
+
+// Round three (e2e2-ci): ob fmt --check lists one file a line, each name
+// escaped as validate escapes it, so a name holding a newline cannot read
+// as two files; a dry run's diff header escapes it too.
+#[cfg(unix)]
+#[test]
+fn fmt_check_and_dry_run_escape_a_file_name_holding_a_newline() {
+    let d = Dir::new();
+    d.put("a\nb.obi.json", PACKED);
+    let r = d.run(&["fmt", "--check", "a\nb.obi.json"], "");
+    r.code(1);
+    assert_eq!(r.out(), "a\\u000ab.obi.json\n");
+    let r = d.run(&["fmt", "--dry-run", "a\nb.obi.json"], "");
+    r.code(0);
+    assert!(
+        r.out()
+            .starts_with("--- a\\u000ab.obi.json\n+++ a\\u000ab.obi.json\n"),
+        "{}",
+        r.out()
+    );
+    let r = d.run(&["validate", "a\nb.obi.json"], "");
+    assert!(
+        r.out().starts_with("a\\u000ab.obi.json: conformant"),
+        "{}",
+        r.out()
+    );
+}

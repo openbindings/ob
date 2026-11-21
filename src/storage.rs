@@ -226,6 +226,9 @@ pub(crate) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
 }
 
 pub(crate) fn diff_to(out: &mut impl Write, name: &str, before: &str, after: &str) -> Result<()> {
+    // A header names the document as every line does, controls escaped,
+    // so a file name holding a newline stays on its header line.
+    let name = &crate::text::visible(name);
     // Millions of empty lines are admissible in 32 MiB of JSON. Switch to
     // a streamed replacement hunk before the diff's per-line indexes grow
     // much larger than the document itself.
