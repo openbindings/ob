@@ -1872,13 +1872,53 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
         "",
         "error: value 2 in bad.json is not JSON: expected a JSON value at byte 7; nothing was sent\n",
     );
+    echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
+    // With no input schema, every value is read for its syntax alone.
+    d.echo("echo", "fixture.echo", "");
     fs::write(d.path("glued.json"), "[1][2]").unwrap();
     echo(&["--input", "@glued.json"], "").exact(
         2,
         "",
         "error: value 2 in glued.json needs whitespace before it, at byte 3; nothing was sent\n",
     );
-    echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
+}
+/// ob reads a regular file given as @FILE before the call opens, so a value
+/// in it that fails the input schema, or gets no verdict, is refused like an
+/// inline one: nothing was sent, never "may have taken effect".
+#[test]
+fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    fs::write(d.path("bad.json"), "1 \"x\" {").unwrap();
+    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n";
+    echo(&["--input", "@bad.json"], "").exact(3, "", &format!("error: input 2 {fails}"));
+    echo(&["--input", "0", "--input", "@bad.json"], "").exact(
+        3,
+        "",
+        &format!("error: input 3 {fails}"),
+    );
+    // After standard input, the value is named by its place in the file.
+    echo(&["--input", "-", "--input", "@bad.json"], "1").exact(
+        3,
+        "",
+        &format!("error: value 2 in bad.json {fails}"),
+    );
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":"string","pattern":"(?<=a)b"}"#,
+    );
+    fs::write(d.path("unresolved.json"), "\"b\"").unwrap();
+    let r = echo(&["--input", "@unresolved.json"], "");
+    assert_eq!((r.code, r.out.as_str()), (3, ""), "{}", r.err);
+    assert!(r.err.starts_with(
+        "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
+    ));
 }
 /// A context object that cannot be read is named by the argument that gave
 /// it, in the words every value argument uses (STYLE S4), and never quoted.

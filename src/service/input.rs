@@ -14,14 +14,17 @@ pub(super) enum Input {
     Inline(JsonValue),
     Stream(Stream),
 }
-/// Each --input, in order. Inline values are checked against the input schema
-/// and a regular file's values for JSON syntax before anything is sent, so a
-/// value ob cannot read never opens the call (R9). A value is "input N", its
-/// place among every value written to the call, counting from 1 (R7), as
-/// `ob validate` numbers them; an argument ob cannot read is named as given.
+/// Each --input, in order. Inline values and a regular file's values are
+/// read and checked against the input schema before anything is sent, so a
+/// value ob cannot read, or one that fails, never opens the call (R9). A
+/// value is "input N", its place among every value written to the call,
+/// counting from 1 (R7), as `ob validate` numbers them; after a stream,
+/// whose count is known only during the call, an inline value is named by
+/// its argument and a file's value by its place in the file.
 pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Vec<Input>> {
     let mut inputs = vec![];
-    let mut schema = None;
+    let prepared = std::cell::OnceCell::new();
+    let schema = || prepared.get_or_init(|| Side::input(operation));
     // How many values come before this argument, while that is known: a
     // stream's count is known only once it has been read during the call.
     let mut before = Some(0);
@@ -43,8 +46,14 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
                 )));
             }
             if meta.is_file() {
-                let owned = path.to_owned();
-                let count = read_on_worker(move || scan(&owned)).await?;
+                let count = scan(path, |n, value| {
+                    let name = match before {
+                        Some(earlier) => format!("input {}", earlier + n),
+                        None => format!("value {n} in {}", text::visible(path)),
+                    };
+                    check(schema(), value, &name, operation)
+                })
+                .await?;
                 before = before.map(|n| n + count);
             } else {
                 before = None;
@@ -56,12 +65,7 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
                 Some(n) => format!("input {}", n + 1),
                 None => option,
             };
-            check(
-                schema.get_or_insert_with(|| Side::input(operation)),
-                &v,
-                &name,
-                operation,
-            )?;
+            check(schema(), &v, &name, operation)?;
             before = before.map(|n| n + 1);
             Input::Inline(v)
         };
@@ -85,28 +89,35 @@ fn admission(label: &str, e: &InputError) -> String {
     }
     format!("{label} is not JSON: {e}")
 }
-/// Check a regular file's JSON syntax before the call opens, and count its
-/// values; it is read again, as a stream, during the call.
-fn scan(path: &str) -> Result<usize> {
-    let mut file = File::open(path).map_err(|e| unreadable(path, &e))?;
+/// Read a regular file before the call opens, handing `each` every value in
+/// order with its place in the file, counting from 1, and count them; it is
+/// read again, as a stream, during the call. The file is read on a worker,
+/// so Ctrl-C and the deadline still end a read that blocks.
+async fn scan(path: &str, mut each: impl FnMut(usize, &JsonValue) -> Result<()>) -> Result<usize> {
+    let mut chunks = start_reader(Some(path.into()))?;
     let label = text::visible(path).into_owned();
     let mut values = Splitter::default();
-    let mut buffer = [0; 8192];
     loop {
-        let n = match file.read(&mut buffer) {
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(unreadable(path, &e)),
-        };
-        let (_, problem) = if n == 0 {
+        let bytes = chunks
+            .recv()
+            .await
+            .transpose()
+            .map_err(|e| Error::usage(format!("cannot read {label}: {}", e.message)))?
+            .unwrap_or_default();
+        let earlier = values.count;
+        let (complete, problem) = if bytes.is_empty() {
             values.end(&label)
         } else {
-            values.feed(&buffer[..n], &label)
+            values.feed(&bytes, &label)
         };
+        // A value is judged before a later one ob cannot read.
+        for (i, value) in complete.iter().enumerate() {
+            each(earlier + i + 1, value)?;
+        }
         if let Some(problem) = problem {
             return Err(Error::usage(format!("{problem}; nothing was sent")));
         }
-        if n == 0 {
+        if bytes.is_empty() {
             return Ok(values.count);
         }
     }
