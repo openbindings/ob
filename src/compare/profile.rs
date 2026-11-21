@@ -1,11 +1,11 @@
 //! Adapt SDK slot outcomes to the report. No schema is compared by ob.
 use super::*;
 use openbindings::{JsonRef, ReferenceReport, ReferenceResolution};
-use std::{cell::OnceCell, collections::HashMap};
 use openbindings_schema_comparison as sdk;
 pub(super) use sdk::{
     ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, Verdict,
 };
+use std::{cell::OnceCell, collections::HashMap};
 
 pub(super) struct Side {
     pub doc: ConformantDocument,
@@ -596,7 +596,11 @@ fn reference_only(schema: JsonRef<'_>) -> bool {
 /// schema that is only a reference stands for the target the SDK locates
 /// for it in the same document, and every schema passed on the way is
 /// literal, so nothing beside it adds to what holds below.
-fn schema_at<'s>((side, op): (&'s Side, &Operation), slot: &str, pointer: &str) -> Option<JsonRef<'s>> {
+fn schema_at<'s>(
+    (side, op): (&'s Side, &Operation),
+    slot: &str,
+    pointer: &str,
+) -> Option<JsonRef<'s>> {
     let root = side.doc.document().value();
     let mut at = format!("{}/{slot}", entry("operations", op.key()));
     let mut node = root.at(&at)?;
@@ -647,10 +651,7 @@ fn holder<'s>(
 }
 
 fn declares(object: JsonRef<'_>, name: &str) -> bool {
-    object
-        .get("properties")
-        .and_then(|p| p.get(name))
-        .is_some()
+    object.get("properties").and_then(|p| p.get(name)).is_some()
 }
 
 /// The sending object declares the property and the receiving one rules
@@ -682,7 +683,10 @@ fn forbidden(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<[String; 2]> 
     };
     Some([
         say(&sender.0.name, &receiver.0.name),
-        say(&text::visible(&sender.0.name), &text::visible(&receiver.0.name)),
+        say(
+            &text::visible(&sender.0.name),
+            &text::visible(&receiver.0.name),
+        ),
     ])
 }
 
@@ -695,9 +699,9 @@ fn undeclared(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
     let (sender, receiver) = (flow.sender(), flow.receiver());
     let (sent, name) = holder(sender, slot, pointer)?;
     let (taken, _) = holder(receiver, slot, pointer)?;
-    let open = sent.get("additionalProperties").is_none_or(|a| {
-        a.as_bool() == Some(true) || a.members().is_some_and(|m| m.len() == 0)
-    });
+    let open = sent
+        .get("additionalProperties")
+        .is_none_or(|a| a.as_bool() == Some(true) || a.members().is_some_and(|m| m.len() == 0));
     (open && !declares(sent, &name) && declares(taken, &name)).then(|| {
         format!(
             "{} does not declare the property {}, so it allows any value there",

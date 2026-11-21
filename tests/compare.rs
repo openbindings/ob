@@ -205,14 +205,23 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
 fn diff_hint_checks_unbound_operations_as_realized() {
     let f = Files::sample();
     f.acme_next();
-    let out = f.run(&["diff", "acme-tasks.obi.json", "acme-tasks-next.obi.json"], 0);
+    let out = f.run(
+        &["diff", "acme-tasks.obi.json", "acme-tasks-next.obi.json"],
+        0,
+    );
     assert_eq!(
         stderr(&out),
         "hint: ob compat acme-tasks-next.obi.json acme-tasks.obi.json --check-as realized checks whether acme-tasks-next.obi.json still serves the callers of acme-tasks.obi.json\n"
     );
     // The command it gives decides what both ways cannot (J31).
     f.run(
-        &["compat", "acme-tasks-next.obi.json", "acme-tasks.obi.json", "--check-as", "realized"],
+        &[
+            "compat",
+            "acme-tasks-next.obi.json",
+            "acme-tasks.obi.json",
+            "--check-as",
+            "realized",
+        ],
         4,
     );
     // A named schema may serve any operation: one unbound operation is enough.
@@ -1713,7 +1722,15 @@ fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
         doc(json!({"put":{"input":{"type":"object","properties":{"meta":{"type":"object","propertyNames":{"maxLength":3}}}}}})),
     );
     let r = report(&f.run(
-        &["compat", "open", "shared", "--check-as", "realized", "-F", "json"],
+        &[
+            "compat",
+            "open",
+            "shared",
+            "--check-as",
+            "realized",
+            "-F",
+            "json",
+        ],
         4,
     ));
     assert_eq!(
@@ -1737,7 +1754,8 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
             "output":{"$ref":"#/schemas/Info"}})
     };
     let info = |properties: Value| json!({"Info":{"type":"object","properties":properties}});
-    let mut old = doc(json!({"revoke": revoke(json!({"token":{"type":"string"}}), json!(["token"]))}));
+    let mut old =
+        doc(json!({"revoke": revoke(json!({"token":{"type":"string"}}), json!(["token"]))}));
     old["schemas"] = info(json!({"token":{"type":"string"}}));
     let mut new = doc(json!({"revoke": revoke(
         json!({"token":{"type":"string"},"reason":{"type":"string"}}),
@@ -1775,7 +1793,8 @@ verdict: incompatible (1 incompatible)
     );
     // An outside keyword behind a reference is named as at a literal one.
     let mut pinned = old.clone();
-    pinned["operations"]["revoke"]["input"]["properties"]["token"] = json!({"$ref":"#/schemas/Token"});
+    pinned["operations"]["revoke"]["input"]["properties"]["token"] =
+        json!({"$ref":"#/schemas/Token"});
     pinned["schemas"]["Token"] = json!({"type":"string","pattern":"^t_"});
     f.json("pinned", pinned);
     let out = f.run(&["compat", "old", "pinned", "--check-as", "realized"], 4);
@@ -1828,7 +1847,13 @@ verdict: incompatible (2 compatible, 1 missing)
         .as_array()
         .unwrap()
         .iter()
-        .map(|o| (o["publishedName"].clone(), o["operation"].clone(), o["identifiedBy"].clone()))
+        .map(|o| {
+            (
+                o["publishedName"].clone(),
+                o["operation"].clone(),
+                o["identifiedBy"].clone(),
+            )
+        })
         .collect();
     assert_eq!(
         rows,

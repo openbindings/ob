@@ -69,7 +69,10 @@ impl Shown<'_> {
 /// (e2e2-ci saw fourteen identical lines), is one line naming each rule:
 /// `OBI-01 to OBI-14` for consecutive rules. The JSON report keeps one
 /// finding per rule.
-pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, Option<&'a AliasHint>)> {
+pub(crate) fn lines<'a>(
+    shown: &'a [Shown<'a>],
+    document: &str,
+) -> Vec<(String, Option<&'a AliasHint>)> {
     let same = |a: &Shown<'_>, b: &Shown<'_>| {
         a.finding.status == b.finding.status
             && a.finding.code == b.finding.code
@@ -85,7 +88,10 @@ pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, 
         .chunk_by(|a, b| same(a, b))
         .map(|run| {
             let rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
-            (run[0].line_for(document, &rule_list(&rules)), run[0].hint.as_ref())
+            (
+                run[0].line_for(document, &rule_list(&rules)),
+                run[0].hint.as_ref(),
+            )
         })
         .collect()
 }
