@@ -279,13 +279,14 @@ pub(super) fn interface(
             .chain(pair.target.aliases().into_iter().flatten())
             .collect();
         row.identified_by_key = names.contains(&key);
-        if !row.identified_by_key {
-            let aliases: BTreeSet<&str> = pair.candidate.aliases().into_iter().flatten().collect();
-            if let Some(name) = names.iter().find(|name| aliases.contains(*name)) {
-                row.published = (*name).to_owned();
-            }
+        let matched = if row.identified_by_key {
+            Some(key)
         } else {
-            row.published = key.to_owned();
+            let aliases: BTreeSet<&str> = pair.candidate.aliases().into_iter().flatten().collect();
+            names.into_iter().find(|name| aliases.contains(name))
+        };
+        if let Some(name) = matched {
+            row.published = name.to_owned();
         }
         row.roles.push(role);
         for (slot, res) in [("output", checked.output()), ("input", checked.input())] {

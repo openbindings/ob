@@ -103,7 +103,7 @@ fn rule_list(rules: &[&str]) -> String {
         .map(|rule| rule.strip_prefix("OBI-")?.parse().ok())
         .collect();
     match numbers {
-        Some(n) if n.len() >= 3 && n.windows(2).all(|w| w[1] == w[0] + 1) => {
+        Some(n) if n.len() >= 3 && n.windows(2).all(|w| w[0].checked_add(1) == Some(w[1])) => {
             format!("{} to {}", rules[0], rules[rules.len() - 1])
         }
         _ => rules.join(", "),
