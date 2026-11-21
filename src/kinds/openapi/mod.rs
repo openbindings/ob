@@ -139,11 +139,16 @@ fn coded(code: &str, message: &str) -> openbindings_invocation::InvocationError 
 /// exactly when the operation request was not sent.
 const REFUSED: &str = "ERR_REFUSED";
 
-/// How every message about a connection that could not be made begins,
-/// then `host:port`: nothing was sent. It is stable, so a caller can tell
-/// an unreachable host from other refusals (section 4 of the kind
-/// document).
-const UNREACHABLE: &str = "Could not connect to";
+/// A connection or TLS session that could not be made, to the API or to a
+/// document's host: nothing was sent, so the call had no effect. The kind's
+/// own code rather than `ERR_REFUSED`, so a caller can tell an unreachable
+/// host from a refusal (section 4 of the kind document); ob shows it as a
+/// network failure. Its message begins with [CONNECT], then `host:port`.
+const UNREACHABLE: Problem = Problem(
+    "example.openapi.unreachable",
+    "Could not connect to the server, so nothing was sent.",
+);
+const CONNECT: &str = "Could not connect to";
 
 /// Where a request goes, as `host:port`, for messages: never the scheme's
 /// user information, path, query or fragment.

@@ -43,14 +43,37 @@ pub(super) fn supported(d: &Description) -> Result<()> {
     }
 }
 
-fn property(req: &SecurityRequirement) -> Value {
-    let mut property = json!({"type":"string","minLength":1,"writeOnly":true});
-    if let Some(description) = req
+/// A person's name for what a requirement takes.
+fn kind_of(req: &SecurityRequirement) -> &'static str {
+    match req.scheme {
+        SecurityScheme::ApiKey { .. } => "API key",
+        _ => "Access token",
+    }
+}
+
+/// What a bearer token's value is, for a prompt: the token is sent as
+/// `Bearer <token>`, so the person gives the token alone.
+const TOKEN_ALONE: &str = "The token alone, without \"Bearer \".";
+
+fn property(req: &SecurityRequirement, title: String) -> Value {
+    let mut property = json!({"type":"string","minLength":1,"writeOnly":true,"title":title});
+    let declared = req
         .declaration
         .target
         .get("description")
-        .and_then(|s| s.as_str().map(str::to_owned))
-    {
+        .and_then(|s| s.as_str().map(str::trim).map(str::to_owned))
+        .filter(|s| !s.is_empty());
+    let bearer = matches!(
+        req.scheme,
+        SecurityScheme::Bearer { .. } | SecurityScheme::OAuth2 { .. }
+    );
+    let description = match (declared, bearer) {
+        (Some(d), true) if d.ends_with(['.', '!', '?']) => Some(format!("{d} {TOKEN_ALONE}")),
+        (Some(d), true) => Some(format!("{d}. {TOKEN_ALONE}")),
+        (None, true) => Some(TOKEN_ALONE.to_owned()),
+        (declared, false) => declared,
+    };
+    if let Some(description) = description {
         property["description"] = json!(description);
     }
     if let SecurityScheme::OAuth2 { flows } = &req.scheme {
@@ -246,6 +269,19 @@ pub(super) fn security(
         let mut properties = BTreeMap::new();
         let mut required = Vec::new();
         for req in &alt.requirements {
+            // Two members of one kind in an alternative are told apart by
+            // their scheme names.
+            let repeated = alt
+                .requirements
+                .iter()
+                .filter(|r| kind_of(r) == kind_of(req))
+                .count()
+                > 1;
+            let title = if repeated {
+                format!("{} ({})", kind_of(req), req.name)
+            } else {
+                kind_of(req).to_owned()
+            };
             // A small artifact can refer to a large shared declaration many times.
             // Bound challenge expansion before cloning descriptions or scope maps.
             bytes = bytes
@@ -256,7 +292,7 @@ pub(super) fn security(
                 return Err(CARRIER);
             }
             required.push(req.name.as_str());
-            properties.insert(&req.name, property(req));
+            properties.insert(&req.name, property(req, title));
         }
         branches.push((title(alt), required, properties));
     }

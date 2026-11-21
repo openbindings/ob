@@ -900,16 +900,33 @@ async fn context_challenges_offer_titled_one_of_branches_with_the_needed_scopes(
         json!([{"accessToken":["tasks:read"]},{"apiKey":[]}]),
     )
     .await;
+    // Each member has a title a prompt can show, and a bearer token's
+    // description says the token is given alone.
     assert_eq!(
         schema,
         json!({"oneOf":[
             {"title":"Access token","type":"object","required":["accessToken"],"properties":{"accessToken":{
-                "type":"string","minLength":1,"writeOnly":true,"description":"A bearer token for api.example.com.",
+                "type":"string","minLength":1,"writeOnly":true,"title":"Access token",
+                "description":"A bearer token for api.example.com. The token alone, without \"Bearer \".",
                 "oauth2":{"authorizationUrl":"https://auth.example.com/authorize","tokenUrl":"https://auth.example.com/token",
                     "scopes":{"tasks:read":"Read tasks"}}}}},
             {"title":"API key","type":"object","required":["apiKey"],"properties":{"apiKey":{
-                "type":"string","minLength":1,"writeOnly":true,"description":"Create one under Settings."}}}
+                "type":"string","minLength":1,"writeOnly":true,"title":"API key","description":"Create one under Settings."}}}
         ]})
+    );
+    let bearer = json!({"type":"http","scheme":"bearer","description":"Issued at sign-in"});
+    let schema = challenge(
+        json!({"user":bearer,"service":{"type":"http","scheme":"bearer"}}),
+        json!([{"user":[],"service":[]}]),
+    )
+    .await;
+    assert_eq!(
+        schema["properties"],
+        json!({
+            "service":{"type":"string","minLength":1,"writeOnly":true,"title":"Access token (service)",
+                "description":"The token alone, without \"Bearer \"."},
+            "user":{"type":"string","minLength":1,"writeOnly":true,"title":"Access token (user)",
+                "description":"Issued at sign-in. The token alone, without \"Bearer \"."}})
     );
     let machine = json!({"type":"oauth2","flows":{"clientCredentials":{"tokenUrl":"https://auth.example.com/cc","scopes":{}}}});
     let schema = challenge(
@@ -1155,14 +1172,15 @@ async fn failures_before_the_request_is_sent_are_refusals_that_name_their_cause(
         )
     );
     assert_eq!(api.0.calls(), 0);
-    // The transport's own failures: no connection means nothing was sent;
-    // after sending began the call may have reached the API.
+    // The transport's own failures: no connection means nothing was sent,
+    // under the kind's own code for an unreachable host; after sending
+    // began the call may have reached the API.
     let list = BindingRequest::new(doc, "listTasks.api");
     for (detail, expected) in [
         (
             "connection or TLS establishment failed",
             pair(
-                "ERR_REFUSED",
+                "example.openapi.unreachable",
                 "Could not connect to api.example.com:443, so the request was not sent.",
             ),
         ),
@@ -1230,8 +1248,26 @@ async fn a_document_read_that_fails_names_the_host_and_refuses_the_call() {
     let message = "api.example.com:443 answered HTTP 503 instead of serving the OpenAPI document.";
     assert_eq!(said(&e), pair("example.openapi.acquisition", message));
     api.0.reply(Reply::json(503, ""));
-    let e = invoke(&api, req, &[]).await.unwrap_err();
+    let e = invoke(&api, req.clone(), &[]).await.unwrap_err();
     assert_eq!(said(&e), pair("ERR_REFUSED", message));
+    // A document host that cannot be reached is unreachable, for the call
+    // and for preflight alike: nothing was sent.
+    let unreachable = pair(
+        "example.openapi.unreachable",
+        "Could not connect to api.example.com:443 to read the OpenAPI document.",
+    );
+    api.0
+        .reply(Reply::failed("connection or TLS establishment failed"));
+    let e = invoke(&api, req.clone(), &[]).await.unwrap_err();
+    assert_eq!(said(&e), unreachable);
+    api.0
+        .reply(Reply::failed("connection or TLS establishment failed"));
+    let e = api
+        .preflight(req, CancellationToken::new())
+        .unwrap()
+        .await
+        .unwrap_err();
+    assert_eq!(said(&e), unreachable);
     assert!(api.0.requests.borrow().iter().all(|r| r.target() == URL));
 }
 

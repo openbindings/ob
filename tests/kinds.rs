@@ -1415,7 +1415,7 @@ mod e2e {
 
     #[tokio::test]
     #[ignore = "requires permission to bind and connect to a loopback TCP socket"]
-    async fn a_call_that_cannot_connect_names_the_host_and_ob_exits_as_refused() {
+    async fn a_call_that_cannot_connect_names_the_host_under_the_unreachable_code() {
         // A port nothing listens on: bind it, then let it go.
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1440,13 +1440,13 @@ mod e2e {
             .env("OB_CONFIG_DIR", dir.path().join("config"))
             .output()
             .unwrap();
-        // Nothing was sent, so the call was refused (exit 3), not a call
-        // that may have taken effect (exit 1).
-        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        // Nothing was sent: the kind's own code says so, and ob's invoke
+        // maps it to its network-failure status (the service seat's tests).
+        assert!(!out.status.success(), "{out:?}");
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
             format!(
-                "{{\"kind\":\"error\",\"error\":{{\"code\":\"ERR_REFUSED\",\"data\":\"Could not connect to 127.0.0.1:{port}, so the request was not sent.\"}}}}\n"
+                "{{\"kind\":\"error\",\"error\":{{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to 127.0.0.1:{port}, so the request was not sent.\"}}}}\n"
             )
         );
         // The same for the document read of a live source, through check.

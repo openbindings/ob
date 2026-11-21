@@ -83,9 +83,10 @@ const UNREAD: [&str; 3] = [HTTP.0, ACQUISITION.0, REDIRECTED.0];
 
 /// A failure of this kind before the operation request was sent, as
 /// Binding Invoker's `ERR_REFUSED` with the same message: the call had no
-/// effect. Other codes pass unchanged.
+/// effect. An unreachable host keeps its own code, which says as much;
+/// other codes pass unchanged.
 fn unsent(e: InvocationError) -> InvocationError {
-    if !e.code().starts_with("example.openapi.") {
+    if !e.code().starts_with("example.openapi.") || e.code() == UNREACHABLE.0 {
         return e;
     }
     let data = e.data().cloned();
@@ -456,7 +457,7 @@ fn decode(
             Gap::NotSent => format!(
                 "The HTTP transport cannot send the request to {at} exactly as prepared, so it was not sent."
             ),
-            Gap::NoConnection => format!("{UNREACHABLE} {at}, so the request was not sent."),
+            Gap::NoConnection => format!("{CONNECT} {at}, so the request was not sent."),
             Gap::Timeout => format!("{at} did not answer in time: {DEADLINES_IN_WORDS}."),
             Gap::Failed => format!("The exchange with {at} failed before a response arrived."),
             Gap::TooLarge => format!("{} exceeds the 4 MiB limit.", response()),
@@ -467,6 +468,7 @@ fn decode(
             ),
         };
         return Err(match gap {
+            Gap::NoConnection => UNREACHABLE.detailed(&message),
             _ if !gap.sent() => coded(REFUSED, &message),
             Gap::TooLarge => RESPONSE_TOO_LARGE.detailed(&message),
             _ => HTTP.detailed(&message),
