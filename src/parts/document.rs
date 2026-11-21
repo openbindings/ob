@@ -214,14 +214,17 @@ impl<'a> Parts<'a> {
             .get(map)
             .and_then(|m| m.get(key))
             .ok_or_else(|| {
-                missing(
+                let keys: Vec<_> = self.entries(map).map(|(k, _)| k).collect();
+                unknown(
                     format!(
                         "no {noun} named {} in {}",
                         quoted(key),
                         text::visible(&self.loaded.name)
                     ),
                     key,
-                    self.entries(map).map(|(k, _)| k),
+                    keys.iter().copied(),
+                    &keys,
+                    &format!("ob {noun} list {}", hint_document(self.argument)),
                 )
             })
     }
@@ -232,10 +235,21 @@ impl<'a> Parts<'a> {
         })
     }
     pub fn operation(&self, name: &str) -> Result<String> {
+        let keys: Vec<_> = self.entries("operations").map(|(k, _)| k).collect();
+        let list = format!("ob operation list {}", hint_document(self.argument));
         if let Some(proof) = self.loaded.validation.conformant() {
-            return Ok(crate::validate::operation(&proof, name, self.argument)?
-                .key()
-                .to_owned());
+            return match crate::validate::operation(&proof, name, self.argument) {
+                Ok(operation) => Ok(operation.key().to_owned()),
+                // No close name: what there is, as every unknown name says.
+                Err(problem) if problem.hints.is_empty() => Err(unknown(
+                    problem.text(),
+                    name,
+                    std::iter::empty(),
+                    &keys,
+                    &list,
+                )),
+                Err(problem) => Err(problem.into()),
+            };
         }
         let mut matches = self.identifying(name);
         match (matches.next(), matches.next()) {
@@ -246,7 +260,7 @@ impl<'a> Parts<'a> {
                 text::visible(a),
                 text::visible(b)
             ))),
-            _ => Err(missing(
+            _ => Err(unknown(
                 format!(
                     "no operation named {} in {}",
                     quoted(name),
@@ -255,6 +269,8 @@ impl<'a> Parts<'a> {
                 name,
                 self.entries("operations")
                     .flat_map(|(k, v)| std::iter::once(k).chain(strings(v, "aliases"))),
+                &keys,
+                &list,
             )),
         }
     }
@@ -369,13 +385,29 @@ fn isolated_pointers(map: &str, entry: &str, value: JsonRef<'_>) -> Option<Vec<S
     (!report.findings_truncated).then(|| pointers(report, &at, entry))
 }
 
-pub(super) fn missing<'a>(
+/// Up to this many keys are listed when a name is close to none of them.
+const LISTED: usize = 20;
+
+/// The refusal of a name that identifies nothing (R4): the suggestion among
+/// `candidates` when one is close; otherwise what there is, as ob invoke
+/// lists operations: each of `keys` on a detail line, or past a screenful,
+/// the `list` command that lists them (e2e2-consumer, e2e2-ci).
+pub(super) fn unknown<'a>(
     mut message: String,
     name: &str,
-    keys: impl Iterator<Item = &'a str>,
+    candidates: impl Iterator<Item = &'a str>,
+    keys: &[&str],
+    list: &str,
 ) -> Error {
-    if let Some(key) = closest(name, keys) {
+    if let Some(key) = closest(name, candidates) {
         message.push_str(&format!("\nhint: did you mean {}?", text::visible(key)));
+    } else if keys.len() <= LISTED {
+        for key in keys {
+            message.push_str("\n  ");
+            message.push_str(&text::visible(key));
+        }
+    } else {
+        message.push_str(&format!("\nhint: {list} lists them"));
     }
     Error::usage(message)
 }
