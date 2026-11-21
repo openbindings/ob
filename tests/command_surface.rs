@@ -468,3 +468,56 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         );
     }
 }
+
+/// A name typed where the document goes, with the document after it,
+/// gets the command with the two in their places (e2e2-newcomer); a
+/// missing document with nothing to swap is the plain error.
+#[test]
+fn swapped_document_and_name_get_the_corrected_command() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    let document = r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#;
+    std::fs::write(path.join("m.obi.json"), document).unwrap();
+    for (args, hint) in [
+        (
+            vec!["operation", "add", "newOp", "m.obi.json"],
+            "ob operation add m.obi.json newOp",
+        ),
+        (
+            vec!["operation", "show", "-F", "json", "a", "m.obi.json"],
+            "ob operation show -F json m.obi.json a",
+        ),
+        (
+            vec!["schema", "add", "Id", "m.obi.json", r#"{"type":"string"}"#],
+            r#"ob schema add m.obi.json Id '{"type":"string"}'"#,
+        ),
+        (
+            vec!["invoke", "a", "m.obi.json", "--input", "{}"],
+            "ob invoke m.obi.json a --input '{}'",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_in(path, &args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}");
+        let name = args[if args[0] == "invoke" { 1 } else { 2 }];
+        let name = if name == "-F" { args[4] } else { name };
+        assert_eq!(
+            stderr,
+            format!("error: {name} does not exist\nhint: the document comes first: {hint}\n"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.join("m.obi.json")).unwrap(),
+        document
+    );
+    for args in [
+        vec!["operation", "add", "newOp", "absent.json"],
+        vec!["operation", "add", "absent.json", "newOp"],
+        vec!["compat", "absent.json", "m.obi.json"],
+    ] {
+        let (code, _, stderr) = run_in(path, &args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(!stderr.contains("hint:"), "{args:?}: {stderr}");
+    }
+}
