@@ -65,9 +65,9 @@ pub(super) const OPERATION_HELP: &str = r##"Add an operation
 Usage: ob operation add [options] <obi> <key>
 
 Add an operation under <key> in operations: a named capability, with
-optional input and output schemas, aliases and examples (§5.1). The key
-alone adds an empty operation; ob binding add then gives it a
-realization through one of the document's sources.
+optional input and output schemas, aliases and examples. The key alone
+adds an empty operation; ob binding add then gives it a realization
+through one of the document's sources.
 
 <key> and each --alias follow the name grammar (OBI-04) and must not
 identify another operation (OBI-05); bindings and dependencies name the
@@ -144,9 +144,9 @@ pub(super) const EXAMPLE_GROUP: &str = r#"Add examples to operations
 
 Usage: ob operation example <command> [options]
 
-An operation's examples are named samples of the values a caller sends
-it and receives from it (§5.1). ob operation show --example reads one,
-and ob validate --examples checks them.
+An operation's examples are named samples of the values a caller sends it
+and receives from it. ob operation show --example reads one, and
+ob validate --examples checks them.
 
 Commands:
   add    Add an example to an operation
@@ -161,8 +161,8 @@ pub(super) const EXAMPLE_HELP: &str = r#"Add an example to an operation
 Usage: ob operation example add [options] --operation <name> <obi> <key>
 
 Add an example under <key> to the examples of the operation --operation
-names, by its key or an alias: a named sample of the values a caller
-sends and receives, with an optional description (§5.1).
+names, by its key or an alias: a named sample of the values a caller sends
+and receives, with an optional description.
 
 Each of --input and --output is one value, as JSON, @FILE or -, which
 claims to satisfy the operation's schema for that side; a side left out

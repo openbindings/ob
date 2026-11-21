@@ -22,11 +22,12 @@ pub(crate) fn page_summary(command: &Command) -> String {
 
 use clap::{Arg, ArgAction, Command, ValueHint};
 
-const TOPICS: [(&str, &str); 4] = [
+const TOPICS: [(&str, &str); 5] = [
     ("obi", include_str!("../install/help/obi.txt")),
     ("documents", include_str!("../install/help/documents.txt")),
     ("exit-codes", include_str!("../install/help/exit-codes.txt")),
     ("output", include_str!("../install/help/output.txt")),
+    ("interfaces", include_str!("../install/help/interfaces.txt")),
 ];
 
 pub(crate) fn topic(name: &str) -> Option<&'static str> {

@@ -65,6 +65,7 @@ Help topics:
   documents     Paths, standard input, and URLs
   exit-codes    What each exit status means
   output        Text and JSON output
+  interfaces    The specification and interfaces ob follows
 
 Options:
   -h, --help       Print help (see a summary with '-h')

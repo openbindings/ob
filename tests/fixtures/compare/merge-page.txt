@@ -11,12 +11,10 @@ name to an operation you already have.
 A copied operation brings every named schema its input and output
 schemas reach through references, transitively; its bindings; and the
 sources those bindings go through. Dependencies are not copied: each is a
-consumption point of the software <from> describes. An operation keeps
-its key and aliases, so one copied from a shared contract carries its
-published names, and so claims correspondence with the operation they
-identify there. --operation limits the merge to the operations it names,
-by key or alias in <from>. --no-bindings copies operations and their
-schemas without bindings or sources.
+consumption point of the software <from> describes. --operation limits
+the merge to the operations it names, by key or alias in <from>.
+--no-bindings copies operations and their schemas without bindings or
+sources.
 
 ob never rebinds a copied reference silently, and never rewrites one. A
 reference can reach into another operation of <from>, by JSON Pointer,
@@ -66,43 +64,40 @@ key, so the bindings and dependencies that name it stay valid, and takes
 <from>'s other fields. By key or by alias, the operation keeps its own
 aliases and gains every identifier <from> gives it, its key and its
 aliases, except the kept key, so each name that identified it in either
-document still identifies it (spec §5.1). There is no option to replace
-the aliases instead: like git's -X theirs, --theirs settles only what
-conflicts, and dropping a name stays an edit of your own. The summary
-lists the fields of each replaced operation, binding or source that the
-entry taken from <from> does not have.
+document still identifies it. There is no option to replace the aliases
+instead: like git's -X theirs, --theirs settles only what conflicts, and
+dropping a name stays an edit of your own. The summary lists the fields of
+each replaced operation, binding or source that the entry taken from
+<from> does not have.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
 they go through, unless --no-bindings, when the two operations are
 compatible both ways: <obi>'s as a realization of <from>'s, and <from>'s
-as a realization of <obi>'s. A binding claims that its declared
-realization carries out the operation as its own document describes it
-(spec §5.3): it takes any value <from>'s input admits and returns only
-values <from>'s output admits. Attached to <obi>'s operation it would
-have to take <obi>'s inputs and stay inside <obi>'s outputs, which only
-the second comparison establishes. When that comparison is not
-compatible, merge brings no binding for the operation, says so, and
-hints --theirs, which takes <from>'s schemas, or ob binding add. Binding
-and source keys that collide follow the conflict rules above. Every
-binding merge brings in for an operation matched by alias, copied with
-it under --theirs or brought in this way, is written to name <obi>'s
-key, as ob operation rename rewrites references. What a binding's data
-refers to is read under its source's kind: merge copies the data as it
-is and follows nothing inside it.
+as a realization of <obi>'s. A binding claims to carry out <from>'s
+operation; attached to <obi>'s, it must take <obi>'s inputs and stay
+inside <obi>'s outputs, which only the second comparison establishes.
+When that comparison is not compatible, merge brings no
+binding for the operation, says so, and hints --theirs, which takes
+<from>'s schemas, or ob binding add. Binding and source keys that collide
+follow the conflict rules above. Every binding merge brings in for an
+operation matched by alias, copied with it under --theirs or brought in
+this way, is written to name <obi>'s key, as ob operation rename rewrites
+references. What a binding's data refers to is read under its source's
+kind: merge copies the data as it is and follows nothing inside it.
 
 --onto claims correspondence for an operation you already have, instead of
-copying. It takes exactly one --operation, and adds the name given there as
-an alias of the <obi> operation that --onto names, copying nothing else. ob
-first compares the two operations' input and output schemas as ob compat
-does. It refuses when the comparison establishes that they are incompatible,
-and prints a hint with the ob patch command that adds the alias directly, as
-your own claim (spec §5.1), which ob does not check; there is no --force, so
---onto always makes a checked claim. It goes ahead with a warning when the
-comparison is indeterminate: carrying a name is the author's claim, and only
-an established incompatibility rules it out. It also refuses a name that
-already identifies another operation of <obi>, since no name may identify
-two operations (OBI-05).
+copying. It takes exactly one --operation, and adds the name given there
+as an alias of the <obi> operation that --onto names, copying nothing
+else. ob first compares the two operations' input and output schemas as
+ob compat does. It refuses when the comparison establishes that they are
+incompatible, and prints a hint with the ob patch command that adds the
+alias directly, as your own claim, which ob does not check; there is no
+--force, so --onto always makes a checked claim. It goes ahead with a
+warning when the comparison is indeterminate: carrying a name is the
+author's claim, and only an established incompatibility rules it out. It
+also refuses a name that already identifies another operation of <obi>,
+since no name may identify two operations (OBI-05).
 
 --check-as has ob compat's meaning (see 'ob help compat'), and applies
 to the skip check above, to the both-ways check for bindings, and to

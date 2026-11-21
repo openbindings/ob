@@ -684,6 +684,10 @@ fn help_topics_and_full_and_short_command_pages() {
             include_str!("../src/install/help/exit-codes.txt"),
         ),
         ("output", include_str!("../src/install/help/output.txt")),
+        (
+            "interfaces",
+            include_str!("../src/install/help/interfaces.txt"),
+        ),
     ] {
         for args in [vec!["help", name], vec!["help", name, "-h"]] {
             assert_eq!(s.call(&args, 0).stdout, expected.as_bytes());
@@ -798,7 +802,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
             );
         }
         assert!(!script.contains("createTask.http"));
-        for topic in ["obi", "documents", "exit-codes", "output"] {
+        for topic in ["obi", "documents", "exit-codes", "output", "interfaces"] {
             assert!(script.contains(topic), "{shell}: {topic}");
         }
         for (path, flags) in &commands {

@@ -21,6 +21,7 @@ fn help_and_version_work_without_a_document() {
         (vec!["help", "documents"], false),
         (vec!["help", "exit-codes"], false),
         (vec!["help", "output"], false),
+        (vec!["help", "interfaces"], false),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -40,7 +41,7 @@ fn help_and_version_work_without_a_document() {
     .unwrap();
     assert!(short.len() < long.len());
     assert!(short.contains("Exit status:") && long.contains("Exit status:"));
-    assert!(long.contains("Changes are proposals") && !short.contains("Changes are proposals"));
+    assert!(long.contains("  - Proposals: a binding") && !short.contains("  - Proposals:"));
     let output = ob().arg("--version").output().unwrap();
     assert!(output.status.success());
     assert!(

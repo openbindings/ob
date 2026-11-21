@@ -550,3 +550,82 @@ fn invoke_parses_without_an_operation() {
     assert!(matches.get_one::<String>("operation").is_none());
     syntax::validate(id, &matches, &command).unwrap();
 }
+
+/// validate's page shows its result line and explains the revision in it
+/// (e2e2-newcomer), with the release and revision this build applies.
+#[test]
+fn validate_page_explains_the_revision_this_build_applies() {
+    let page = page_text(&["validate"]);
+    let line = format!(
+        "  tasks.obi.json: conformant (OpenBindings {}, {})",
+        openbindings::APPLIED_SPEC_RELEASE,
+        &openbindings::APPLIED_SPEC_REVISION[..7]
+    );
+    let at = page.find(&line).unwrap_or_else(|| panic!("{line}"));
+    let after = &page[at..];
+    assert!(after.contains(&format!(
+        "{} the\nrevision of its text that this ob applies",
+        &openbindings::APPLIED_SPEC_REVISION[..7]
+    )));
+    // The first mention of the result line is where it is explained.
+    assert!(!page[..at].contains("revision"), "{}", &page[..at]);
+}
+
+fn page_text(path: &[&str]) -> String {
+    let mut command = root();
+    for name in path {
+        command = command.find_subcommand(name).unwrap().clone();
+    }
+    command
+        .disable_help_subcommand(true)
+        .render_long_help()
+        .to_string()
+}
+
+/// Command pages are CLI-shaped (e2e2-newcomer): no section numbers and
+/// no interface operation names outside ob help interfaces, and the
+/// pages for the delegate jobs and ob describe, whose subject the
+/// interfaces are; and no page of 180 lines or more.
+#[test]
+fn command_pages_use_plain_words_and_stay_short() {
+    fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
+        for sub in command.get_subcommands() {
+            let path = format!("{path} {}", sub.get_name());
+            if path.starts_with("ob help") {
+                continue;
+            }
+            let mut page = sub.clone().disable_help_subcommand(true);
+            out.push((path.clone(), page.render_long_help().to_string()));
+            walk(sub, &path, out);
+        }
+    }
+    let mut pages = vec![("ob".to_owned(), ROOT_HELP.to_owned())];
+    walk(&root(), "ob", &mut pages);
+    let jargon = [
+        "§",
+        "checkSource",
+        "pullSource",
+        "describeKind",
+        "listKinds",
+        "Kind Descriptor's",
+        "Source Puller's",
+        "Binding Invoker's",
+        "Operation Invoker's",
+    ];
+    for (path, page) in &pages {
+        let about_interfaces = path.starts_with("ob delegate") || path == "ob describe";
+        for word in jargon {
+            assert!(
+                about_interfaces || !page.contains(word),
+                "{path} says {word}"
+            );
+        }
+        let lines = page.lines().count();
+        assert!(lines < 180, "{path}: {lines} lines");
+    }
+    for (topic, text) in TOPICS {
+        if topic != "interfaces" {
+            assert!(!text.contains('§'), "ob help {topic}");
+        }
+    }
+}
