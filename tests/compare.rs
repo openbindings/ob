@@ -691,7 +691,7 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
     assert_eq!(ops[1]["issues"], json!([]));
     assert_eq!(ops[2]["verdict"], "incompatible");
     assert_eq!(ops[2]["issues"][0]["issue"], "comparison-error");
-    assert_eq!(ops[2]["issues"][1]["issue"], "input_incompatible");
+    assert_eq!(ops[2]["issues"][1]["issue"], "input-incompatible");
     f.two(
         doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
         doc(json!({"x":{"input":{"type":"string"}}})),
@@ -1183,8 +1183,8 @@ fn compat_schema_enumerates_issue_values() {
         values,
         &json!([
             "missing",
-            "input_incompatible",
-            "output_incompatible",
+            "input-incompatible",
+            "output-incompatible",
             "outside-profile",
             "unresolved",
             "comparison-error"

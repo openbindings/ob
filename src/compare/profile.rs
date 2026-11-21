@@ -367,9 +367,9 @@ fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue 
     let plain = || plain_reason(reason, slot, pair, role);
     if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
-            "input_incompatible"
+            "input-incompatible"
         } else {
-            "output_incompatible"
+            "output-incompatible"
         };
         return Issue {
             kind,

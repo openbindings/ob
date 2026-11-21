@@ -41,7 +41,7 @@
       "verdict": "incompatible",
       "issues": [
         {
-          "issue": "output_incompatible",
+          "issue": "output-incompatible",
           "detail": "anyOf: candidate variant 1 has no compatible target variant"
         }
       ]
