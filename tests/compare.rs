@@ -197,6 +197,44 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
         serde_json::from_str::<Value>(&f.read("tasks-next.obi.json")).unwrap()
     );
 }
+/// For a change to an operation no binding or dependency names, diff's
+/// compat hint carries --check-as realized, as compat's page says a new
+/// version of an unbound contract is checked (e2e2-contracts found it only
+/// there); bound operations are checked as their use says (J10 above).
+#[test]
+fn diff_hint_checks_unbound_operations_as_realized() {
+    let f = Files::sample();
+    f.acme_next();
+    let out = f.run(&["diff", "acme-tasks.obi.json", "acme-tasks-next.obi.json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: ob compat acme-tasks-next.obi.json acme-tasks.obi.json --check-as realized checks whether acme-tasks-next.obi.json still serves the callers of acme-tasks.obi.json\n"
+    );
+    // The command it gives decides what both ways cannot (J31).
+    f.run(
+        &["compat", "acme-tasks-next.obi.json", "acme-tasks.obi.json", "--check-as", "realized"],
+        4,
+    );
+    // A named schema may serve any operation: one unbound operation is enough.
+    let mut v1 = doc(json!({"get":{"output":{"$ref":"#/schemas/T"}},"put":{}}));
+    v1["schemas"] = json!({"T":{"type":"string"}});
+    v1["sources"] = json!({"s":{"kind":"k"}});
+    v1["bindings"] = json!({"get.s":{"operation":"get","source":"s"}});
+    let mut v2 = v1.clone();
+    v2["schemas"]["T"] = json!({"type":"number"});
+    f.two(v1.clone(), v2);
+    assert!(stderr(&f.run(&["diff", "a", "b"], 0)).contains(" b a --check-as realized checks"));
+    // Every operation bound: the hint is as before.
+    v1["bindings"]["put.s"] = json!({"operation":"put","source":"s"});
+    let mut v2 = v1.clone();
+    v2["schemas"]["T"] = json!({"type":"number"});
+    f.two(v1, v2);
+    assert_eq!(
+        stderr(&f.run(&["diff", "a", "b"], 0)),
+        "hint: ob compat b a checks whether b still serves the callers of a\n"
+    );
+}
+
 /// A carried patch applies to a copy that matches <before> where it
 /// replaces or removes, and fails, writing nothing, on one that diverged.
 #[test]
