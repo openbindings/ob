@@ -1019,16 +1019,31 @@ fn terminal_context_keeps_exact_scope_and_private_permissions() {
         "--replace",
     ])
     .code(3);
-    s.cmd(&["rename", "doc", "p", "new", "--dry-run"]).code(0);
-    assert!(record.exists());
-    let j = s
-        .cmd(&["rename", "doc", "p", "new", "-F", "json"])
+    let dry = s
+        .cmd(&["rename", "doc", "p", "new", "--dry-run", "-F", "json"])
         .code(0)
         .json();
-    assert_eq!(j["contextRemoved"], true);
+    assert_eq!(dry["contextMoved"], true);
+    assert!(record.exists());
+    // The renamed entry is the same source, with the same kind and data, so
+    // its stored context moves to the new key (e2e2-newcomer, e2e2-provider),
+    // keeping the store's private permissions.
+    let r = s.cmd(&["rename", "doc", "p", "new", "-F", "json"]).code(0);
+    let j = r.json();
+    assert_eq!(j["contextMoved"], true);
+    assert!(j.get("contextRemoved").is_none());
+    assert_eq!(
+        r.stderr,
+        "renamed source p to new; updated 0 bindings; moved stored context\n"
+    );
     assert!(!record.exists());
+    let moved = context_record(&s.path("config/contexts"));
+    assert_eq!(
+        fs::metadata(&moved).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert!(!s.text("doc").contains("test-secret"));
-    s.cmd(&["pull", "doc", "new", "--check"]).code(3);
+    s.cmd(&["pull", "doc", "new", "--check"]).code(0);
 }
 #[cfg(unix)]
 #[test]
@@ -1518,6 +1533,21 @@ fn add_refuses_a_taken_key_before_the_check() {
     .code(2);
 }
 
+#[test]
+fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
+    // e2e2-provider: operation rename says binding keys keep the old name;
+    // source rename did not.
+    let s = Session::new();
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"httpApi":{"kind":"x@1"}},"bindings":{"op.httpApi":{"operation":"op","source":"httpApi"},"plain":{"operation":"op","source":"httpApi"}}}).to_string(),
+    );
+    let r = s.cmd(&["rename", "doc", "httpApi", "restApi"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "renamed source httpApi to restApi; updated 2 bindings\nhint: binding keys are names, so op.httpApi still says httpApi; change it in your editor or with ob patch\n"
+    );
+}
 #[test]
 fn source_data_that_fails_the_schema_names_each_problem() {
     let s = Session::new();

@@ -73,33 +73,60 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
     }
     Ok(crate::service::store::Store::configured()?.get(&key(path, id, source)?)?)
 }
+/// What an edit does to stored context: the sources whose context goes with
+/// their old entry, a renamed source whose context moves to its new key,
+/// and context acquired at a terminal to store against the entry written.
+pub(super) struct Changes<'a> {
+    pub forgotten: &'a [String],
+    pub moved: Option<&'a (String, String)>,
+    pub stored: &'a [(String, Context)],
+}
+/// What the store did: whether context was removed, and whether it moved.
+pub(super) struct Committed {
+    pub removed: bool,
+    pub moved: bool,
+}
 pub(super) fn commit(
     path: &str,
     old: &Document,
     next: &Document,
-    forgotten: &[String],
-    stored: &[(String, Context)],
+    edit: Changes<'_>,
     publish: impl FnOnce() -> crate::error::Result<()>,
-) -> Result<bool> {
+) -> Result<Committed> {
     let mut changes = Vec::new();
-    for id in forgotten {
-        if let Some(source) = old.value().get("sources").and_then(|s| s.get(id)) {
+    let mut committed = Committed {
+        removed: false,
+        moved: false,
+    };
+    fn entry<'a>(doc: &'a Document, id: &str) -> Option<JsonRef<'a>> {
+        doc.value().get("sources").and_then(|s| s.get(id))
+    }
+    for id in edit.forgotten {
+        if let Some(source) = entry(old, id) {
             changes.push((key(path, id, source)?, None));
         }
     }
-    for (id, ctx) in stored {
-        if let Some(source) = next.value().get("sources").and_then(|s| s.get(id)) {
+    if let Some((from, to)) = edit.moved
+        && let (Some(before), Some(after)) = (entry(old, from), entry(next, to))
+        && let Some(ctx) = load(path, from, before)?
+    {
+        changes.push((key(path, from, before)?, None));
+        changes.push((key(path, to, after)?, Some(ctx)));
+        committed.moved = true;
+    }
+    for (id, ctx) in edit.stored {
+        if let Some(source) = entry(next, id) {
             changes.push((key(path, id, source)?, Some(ctx.clone())));
         }
     }
     if changes.is_empty() {
         publish()?;
-        return Ok(false);
+        return Ok(committed);
     }
     // The document's own write failure, such as a read-only file, keeps its
     // status, as it does above and in every edit; a store failure refuses.
     let write_failed = std::cell::Cell::new(false);
-    crate::service::store::Store::configured()?
+    let removed = crate::service::store::Store::configured()?
         .publish(&changes, || {
             publish().inspect_err(|_| write_failed.set(true))
         })
@@ -109,5 +136,9 @@ pub(super) fn commit(
             } else {
                 Error::refuse(e.message)
             }
-        })
+        })?;
+    // The store reports a removal; a move removes the old key too, and is
+    // reported as the move it is.
+    committed.removed = removed && !edit.forgotten.is_empty();
+    Ok(committed)
 }
