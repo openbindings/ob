@@ -56,7 +56,7 @@ fn j14_fake_descriptor_catches_wrong_member_and_writes_the_corrected_binding_by_
                 "mcpServer",
                 &["--data", r#"{"tools":"private-input"}"#],
             );
-            let error = add(p, &bad, &mut Vec::new()).err().unwrap();
+            let error = add(p, &bad).err().unwrap();
             assert_eq!(error.code, 2);
             assert!(
                 error
@@ -71,7 +71,7 @@ fn j14_fake_descriptor_catches_wrong_member_and_writes_the_corrected_binding_by_
                 "mcpServer",
                 &["--data", r#"{"tool":"list_tasks"}"#],
             );
-            let change = add(p, &good, &mut Vec::new()).unwrap_or_else(|e| panic!("{}", e.message));
+            let change = add(p, &good).unwrap_or_else(|e| panic!("{}", e.message));
             assert_eq!(change.summary, "added binding listTasks.mcp");
             edit::finish(p, &good, change).unwrap_or_else(|e| panic!("{}", e.message));
             let d = JsonValue::parse(fs::read(path).unwrap()).unwrap();
@@ -104,8 +104,8 @@ fn j16_fake_descriptor_accepts_the_replacement_target() {
                     "--idempotent",
                 ],
             );
-            let mut warnings = Vec::new();
-            let change = add(p, &m, &mut warnings).unwrap_or_else(|e| panic!("{}", e.message));
+            let change = add(p, &m).unwrap_or_else(|e| panic!("{}", e.message));
+            assert!(change.warnings.is_empty());
             assert_eq!(change.summary, "added binding acme.tasks.deleteTask.http");
             let b = change
                 .doc
@@ -118,7 +118,7 @@ fn j16_fake_descriptor_accepts_the_replacement_target() {
                 Some("#/paths/~1tasks~1{id}/delete")
             );
             let expected = change.doc.as_bytes().to_vec();
-            let mut out = Vec::new();
+            let (mut out, mut warnings) = (Vec::new(), Vec::new());
             edit::finish_to(p, &m, change, &mut out, &mut warnings)
                 .unwrap_or_else(|e| panic!("{}", e.message));
             assert!(out.is_empty());
@@ -143,7 +143,7 @@ fn descriptor_distinguishes_no_data_null_and_exact_numbers() {
                 ),
             ] {
                 let extra = data.map(|v| vec!["--data", v]).unwrap_or_default();
-                let change = add(p, &args(path, "b", "x", source, &extra), &mut Vec::new())
+                let change = add(p, &args(path, "b", "x", source, &extra))
                     .unwrap_or_else(|e| panic!("{}", e.message));
                 let binding = change.doc.value().at("/bindings/b").unwrap();
                 assert_eq!(binding.get("data").map(|v| v.text()), want);
@@ -153,7 +153,7 @@ fn descriptor_distinguishes_no_data_null_and_exact_numbers() {
                 ("null", vec!["--data", "false"]),
                 ("ref", vec!["--data", "1.1"]),
             ] {
-                let err = add(p, &args(path, "b", "x", source, &extra), &mut Vec::new())
+                let err = add(p, &args(path, "b", "x", source, &extra))
                     .err()
                     .unwrap();
                 assert_eq!(err.code, 2, "{}", err.message);
