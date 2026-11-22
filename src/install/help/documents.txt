@@ -54,11 +54,13 @@ command refuses it (exit 3).
 
 Changing a document: commands that change one write it in place (or
 filter - to standard output), keep every byte they do not change, lay out
-what they insert as ob fmt does, in the document's own indent unit, and
-refuse to break a rule the document met (exit 3); a further violation of
-a rule it already breaks is written, with a warning. A refusal's finding
-at a value the edit left as it was gives the file's line and column; one
-inside what the edit wrote reads <doc> after the edit (after the patch,
+what they insert as ob fmt does, in the document's own indent unit (with
+each object's members, or each array's elements, on lines of their own
+where the document lays out every one that way), and refuse to break a
+rule the document met (exit 3); a further violation of a rule it already
+breaks is written, with a warning. A refusal's finding at a value the
+edit left as it was gives the file's line and column; one inside what
+the edit wrote reads <doc> after the edit (after the patch,
 for ob patch), with its pointer. They, and ob fmt, refuse a file that
 declares no OpenBindings version, such as a package.json (exit 3): ob
 changes OBIs only, and ob init writes a new one. A draft that declares a

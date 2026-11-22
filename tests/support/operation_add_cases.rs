@@ -26,7 +26,9 @@ fn from_init_through_add_show_and_validate() {
     assert!(out.stdout.is_empty());
     assert_eq!(
         stderr(&out),
-        "added operation createTask\nhint: ob binding add 'my tasks.json' <binding-key> --operation createTask --source <source-key>\n"
+        "added operation createTask\n\
+         hint: add a source to realize it through: ob source add 'my tasks.json' <source-key>\n\
+         hint: or consume it: ob dependency add 'my tasks.json' <dependency-key> --operation createTask\n"
     );
     assert_eq!(
         report(&w.run(&[
@@ -449,7 +451,8 @@ fn stdin_document_is_a_filter_and_only_previews_can_print_json_reports() {
     let input = r#"{"openbindings":"0.2.0","operations":{}}"#;
     let out = w.input(&["operation", "add", "-", "read"], input);
     status(&out, 0);
-    assert!(stderr(&out).contains("ob binding add <obi>"));
+    assert!(stderr(&out).contains("ob source add <obi> <source-key>"));
+    assert!(stderr(&out).contains("ob dependency add <obi> <dependency-key>"));
     let op = stdout(&out);
     for (args, pointer, before) in [
         (

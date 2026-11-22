@@ -22,13 +22,11 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let changed = original.as_bytes() != changes.doc.as_bytes()
         && original.value().semantic_eq(changes.doc.value()) != Some(true);
     let doc = if changed { &changes.doc } else { original };
-    if changed {
-        let lines = guard::Guard::patch().check(&before, doc)?;
-        let mut err = io::stderr().lock();
-        for line in changes.warnings().chain(lines) {
-            writeln!(err, "{line}")?;
-        }
-    }
+    let lines = if changed {
+        guard::Guard::patch().check(&before, doc)?
+    } else {
+        Vec::new()
+    };
     let json = arg(m, "format") == "json";
     if !dry && (changed || path == "-") {
         storage::write(path, doc.as_bytes(), true)?;
@@ -44,10 +42,18 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
             std::str::from_utf8(doc.as_bytes()).expect("admitted document"),
         )?;
     }
+    // The summary, then the warnings, each guard hint after the finding it
+    // explains (STYLE S2).
+    let mut err = io::stderr().lock();
     if !changed {
-        crate::output::summary(&mut io::stderr().lock(), "no change")?;
+        crate::output::summary(&mut err, "no change")?;
     } else if !dry {
-        crate::output::summary(&mut io::stderr().lock(), changes.summary())?;
+        crate::output::summary(&mut err, changes.summary())?;
+    }
+    if changed {
+        for line in changes.warnings().chain(lines) {
+            writeln!(err, "{line}")?;
+        }
     }
     Ok(Status::Done)
 }
@@ -78,6 +84,34 @@ fn laid_out(patch: &JsonValue) -> Json {
                 None => Json::Exact(item.to_owned()),
             })
             .collect(),
+    )
+}
+
+/// The ob patch command a hint gives to rename members of the root map
+/// `map`, each `(from, to)`, as RFC 6902 renames a member: a move, which ob
+/// patch applies where the member stands. The patch is the argument itself,
+/// as ob patch takes one, so the command runs as copied (STYLE S6).
+pub(crate) fn renames_command(argument: &str, map: &str, renames: &[(&str, String)]) -> String {
+    let pointer = |key: &str| {
+        json::quoted(&format!(
+            "/{map}/{}",
+            key.replace('~', "~0").replace('/', "~1")
+        ))
+    };
+    let moves: Vec<_> = renames
+        .iter()
+        .map(|(from, to)| {
+            format!(
+                r#"{{"op":"move","from":{},"path":{}}}"#,
+                pointer(from),
+                pointer(to)
+            )
+        })
+        .collect();
+    format!(
+        "ob patch {} {}",
+        text::hint_document(argument),
+        text::shell(&format!("[{}]", moves.join(",")))
     )
 }
 

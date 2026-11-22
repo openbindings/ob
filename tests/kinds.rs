@@ -271,7 +271,7 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
         format!(
-            "warning: {warning}; ob kind describe example.openapi@1 shows the input mapping\nadded binding op.httpApi\n"
+            "added binding op.httpApi\nwarning: {warning}; ob kind describe example.openapi@1 shows the input mapping\n"
         )
     );
     let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);

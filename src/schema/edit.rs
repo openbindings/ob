@@ -112,11 +112,12 @@ pub(super) fn finish(
             crate::storage::replace(path, &loaded.text, change.doc.as_bytes())?;
         }
     }
-    for warning in warnings {
-        writeln!(err, "{warning}")?;
-    }
+    // The summary, then the warnings (STYLE S2).
     if !dry_run || !changed {
         crate::output::summary(&mut err, change.summary)?;
+    }
+    for warning in warnings {
+        writeln!(err, "{warning}")?;
     }
     if as_json {
         let report = json::edit_report(

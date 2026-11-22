@@ -259,11 +259,12 @@ fn op_lines(out: &mut String, label: &str, lines: &[String]) {
 }
 fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
     let (parts, key, v) = (entry.parts, entry.key, entry.v);
-    let aliases = entry.or("aliases", || words(strings(v, "aliases"), "none"));
-    op_lines(out, "Aliases", &[aliases]);
-    if v.get("tags").is_some() {
-        let tags = entry.or("tags", || words(strings(v, "tags"), "none"));
-        op_lines(out, "Tags", &[tags]);
+    // Every list row appears, none when empty (STYLE S9, e2e3-newcomer C5);
+    // the deprecated flag appears when the document states it, as binding
+    // show's flags do (J16).
+    for (label, k) in [("Aliases", "aliases"), ("Tags", "tags")] {
+        let items = entry.or(k, || words(strings(v, k), "none"));
+        op_lines(out, label, &[items]);
     }
     if let Some(deprecated) = v.get("deprecated") {
         op_lines(

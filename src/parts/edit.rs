@@ -9,6 +9,11 @@ pub(super) struct Change {
     pub patch: Vec<Json>,
     pub fields: Vec<(&'static str, Json)>,
     pub renamed: Option<(String, String)>,
+    /// What the plan found to warn about, each a whole `warning:` line and
+    /// its detail lines, printed after the summary (STYLE S2).
+    pub warnings: Vec<String>,
+    /// The next steps, printed last (STYLE S2, S6), each without its prefix.
+    pub hints: Vec<String>,
 }
 
 impl Change {
@@ -19,6 +24,8 @@ impl Change {
             patch: vec![],
             fields: vec![],
             renamed: None,
+            warnings: vec![],
+            hints: vec![],
         }
     }
     pub fn record(&mut self, op: &str, target: &str, value: Option<Json>) {
@@ -142,6 +149,21 @@ impl<'a> ByteEdits<'a> {
             ),
         ))
     }
+    /// A new array holding the one element `raw`, for a member of `parent`:
+    /// its element on a line of its own, one unit deeper than `parent`'s
+    /// members, where the document lays out every array so (write::Style,
+    /// e2e3-dogfood F10); otherwise on one line.
+    pub fn array(&self, parent: JsonRef<'_>, raw: &str) -> String {
+        let style = crate::documents::Style::of(self.doc);
+        let first = parent.members().and_then(|mut m| m.next());
+        let (Some(first), true) = (first, style.expanded.arrays) else {
+            return format!("[{raw}]");
+        };
+        let source = std::str::from_utf8(self.doc.as_bytes()).expect("admitted UTF-8");
+        let line = indent_before(source, first.name.location().byte_offset);
+        let (unit, newline) = (&style.indent, style.newline);
+        format!("[{newline}{line}{unit}{raw}{newline}{line}]")
+    }
     /// Insert a member before an existing name without moving any original bytes.
     pub fn before_member(&mut self, parent: JsonRef<'_>, next: JsonRef<'_>, name: &str, raw: &str) {
         let start = next.location().byte_offset;
@@ -204,13 +226,29 @@ pub(super) fn finish_to(
 ) -> Result<()> {
     let dry = m.get_flag("dry-run");
     let changed = !change.patch.is_empty();
-    if changed {
-        guard(parts, &change, err)?;
-    }
     let new = change.doc.as_bytes();
-    if !dry && parts.argument != "-" && changed {
-        crate::storage::replace(parts.argument, &parts.loaded.text, new)?;
+    let written = if changed {
+        guard(parts, &change)
+    } else {
+        Ok(vec![])
     }
+    .and_then(|lines| {
+        if !dry && parts.argument != "-" && changed {
+            crate::storage::replace(parts.argument, &parts.loaded.text, new)?;
+        }
+        Ok(lines)
+    });
+    // A refusal still follows the plan's warnings, as the error follows
+    // them in every run (STYLE S2).
+    let guarded = match written {
+        Ok(lines) => lines,
+        Err(error) => {
+            for line in &change.warnings {
+                writeln!(err, "{line}")?;
+            }
+            return Err(error);
+        }
+    };
     if arg(m, "format") == "json" {
         let report = json::edit_report(
             &parts.loaded.name,
@@ -229,22 +267,32 @@ pub(super) fn finish_to(
     } else if !dry && parts.argument == "-" {
         out.write_all(new)?;
     }
-    if !dry || !changed {
+    // The summary, then the warnings, each guard hint after the finding it
+    // explains, then the next steps (STYLE S2). A dry run that changes
+    // something prints its diff instead of a summary, and no next step.
+    let summarized = !dry || !changed;
+    if summarized {
         crate::output::summary(err, change.summary)?;
+    }
+    for line in change.warnings.iter().chain(&guarded) {
+        writeln!(err, "{line}")?;
+    }
+    if summarized {
+        for hint in &change.hints {
+            crate::output::diagnostic(err, "hint", hint)?;
+        }
     }
     Ok(())
 }
 
-/// The shared guard (R3), told which operation a rename moved.
-fn guard(parts: &Parts<'_>, change: &Change, err: &mut impl Write) -> Result<()> {
+/// The shared guard (R3), told which operation a rename moved: the lines to
+/// print once the edit is written.
+fn guard(parts: &Parts<'_>, change: &Change) -> Result<Vec<String>> {
     let mut guard = crate::documents::Guard::edit();
     if let Some((old, new)) = &change.renamed {
         guard = guard.renamed(path("/operations", old), path("/operations", new));
     }
-    for line in guard.check(parts.loaded, &change.doc)? {
-        writeln!(err, "{line}")?;
-    }
-    Ok(())
+    Ok(guard.check(parts.loaded, &change.doc)?)
 }
 pub(super) fn remap(pointer: &str, old: &str, new: &str) -> Option<String> {
     let prefix = path("/operations", old);

@@ -7,7 +7,7 @@ use openbindings::{JsonValue, ValueOutcome};
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
 use std::io::{BufRead, IsTerminal};
 
-pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) -> Result<Change> {
+pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     let key = arg(m, "key");
     add::grammar(parts, key)?;
     let operation = parts.operation(arg(m, "operation"))?;
@@ -39,7 +39,7 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
         entry.get("data").map(|d| d.to_owned()).as_ref(),
         m.get_one::<String>("data").map(String::as_str),
         (parts.root(), &operation),
-        warnings,
+        &mut change.warnings,
     )?;
     let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
     let raw = style.object(&fields, 2);
@@ -114,11 +114,18 @@ struct BindingLayout {
     newline: &'static str,
     indent: String,
     expanded: bool,
+    /// The containers the document lays out one member or element to a
+    /// line wherever they hold any (write::Style, e2e3-dogfood F10).
+    every: crate::documents::Expanded,
 }
 impl BindingLayout {
     fn at(parts: &Parts<'_>, map: Option<JsonRef<'_>>) -> Self {
         let doc = parts.root();
-        let crate::documents::Style { indent, newline } = crate::documents::Style::of(parts.doc);
+        let crate::documents::Style {
+            indent,
+            newline,
+            expanded: every,
+        } = crate::documents::Style::of(parts.doc);
         let expanded = map
             .and_then(|m| m.members())
             .and_then(|m| m.last())
@@ -128,6 +135,7 @@ impl BindingLayout {
             newline,
             indent,
             expanded,
+            every,
         }
     }
     fn object(&self, fields: &[(&str, Field<'_>)], depth: usize) -> String {
@@ -161,11 +169,18 @@ impl BindingLayout {
     }
 
     /// A supplied value in ob's layout (draft choice 27): on one line when that
-    /// line is at most 80 columns, otherwise one member per line. Every token
-    /// is kept as written.
+    /// line is at most 80 columns, otherwise one member per line; in a
+    /// document that lays out every object, or every array, one member or
+    /// element to a line, so too. Every token is kept as written.
     fn value(&self, v: JsonRef<'_>, depth: usize, column: usize, trail: usize) -> String {
         let line = inline(v);
-        if !self.expanded || column + line.chars().count() + trail <= 80 {
+        let every = v.is_empty() == Some(false)
+            && match v.kind() {
+                openbindings::JsonKind::Object => self.every.objects,
+                openbindings::JsonKind::Array => self.every.arrays,
+                _ => false,
+            };
+        if !self.expanded || (!every && column + line.chars().count() + trail <= 80) {
             return line;
         }
         let inner = self.indent.repeat(depth + 1);
@@ -201,7 +216,7 @@ fn binding_data(
     source_data: Option<&JsonValue>,
     arg: Option<&str>,
     (document, operation): (JsonRef<'_>, &str),
-    warnings: &mut impl Write,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<JsonValue>> {
     #[cfg(test)]
     let registry = fake::registry();
@@ -219,11 +234,10 @@ fn binding_data(
             )));
         };
         let data = read_value(arg, "--data")?;
-        writeln!(
-            warnings,
+        warnings.push(format!(
             "warning: no descriptor for {}; binding data is unchecked",
             text::visible(kind)
-        )?;
+        ));
         return Ok(Some(data));
     };
     let request = DescribeKindRequest::new(kind)
@@ -274,12 +288,11 @@ fn binding_data(
     // A target that takes nothing the operation's input admits: written,
     // since the kind's input mapping may change, but no call can succeed.
     if let Some(mismatch) = provider.input_mismatch(source_data, &data, document, operation) {
-        writeln!(
-            warnings,
+        warnings.push(format!(
             "warning: {}; ob kind describe {} shows the input mapping",
             text::visible(&mismatch.sentence("the target")),
             text::shell(kind)
-        )?;
+        ));
     }
     Ok(Some(data))
 }

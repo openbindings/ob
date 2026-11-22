@@ -6,7 +6,7 @@
 //! again, so a formatted document stays formatted. An object or array a
 //! removal empties closes up. Every other byte stays as it was. Each kind of
 //! change is one snapshot, so a large pull costs a few admissions.
-use super::{Error, Result, layout};
+use super::{Error, Result, layout, layout::Expanded};
 use crate::{json::quoted, text};
 use openbindings::{Document, Edit, JsonKind, JsonRef, JsonValue};
 use std::ops::Range;
@@ -91,11 +91,14 @@ fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
 }
 
 /// A document's own whitespace: the indentation of its first root member
-/// (two spaces when it has none) and its line ending.
+/// (two spaces when it has none), its line ending, and the containers it
+/// lays out one member or element to a line where ob fmt would not.
 pub(crate) struct Style {
     pub(crate) indent: String,
     pub(crate) newline: &'static str,
+    pub(crate) expanded: Expanded,
 }
+
 impl Style {
     pub(crate) fn of(doc: &Document) -> Self {
         let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
@@ -117,7 +120,20 @@ impl Style {
         } else {
             "\n"
         };
-        Self { indent, newline }
+        Self {
+            indent,
+            newline,
+            expanded: layout::expanded(root, doc.as_bytes()),
+        }
+    }
+
+    /// ob's own layout, as a report lays out a value.
+    pub(crate) fn report() -> Self {
+        Self {
+            indent: "  ".to_owned(),
+            newline: "\n",
+            expanded: Expanded::default(),
+        }
     }
 }
 
@@ -162,7 +178,7 @@ fn lay(
     comma: bool,
     style: &Style,
 ) -> Result<String> {
-    layout::fragment_in(value, path, column, comma, &style.indent, style.newline)
+    layout::fragment_in(value, path, column, comma, style)
         .map_err(|_| Error::refused("the formatted entry exceeds the SDK document byte limit"))
 }
 

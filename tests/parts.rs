@@ -964,7 +964,7 @@ fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
     status(&out, 0);
     assert_eq!(
         stdout(&out),
-        "a\nFirst.\n\nSecond \\u001b[31mred\nthird.\n\nAliases           none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
+        "a\nFirst.\n\nSecond \\u001b[31mred\nthird.\n\nAliases           none\nTags              none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
     );
     let out = w.input(&["dependency", "show", "-", "d"], d);
     status(&out, 0);
@@ -1082,7 +1082,7 @@ fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
     status(&show, 0);
     assert_eq!(
         stdout(&show),
-        "a\nunreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
+        "a\nunreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nTags              none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
     );
     let example = w.input(&["operation", "show", "-", "a", "--example", "g"], d);
     assert_eq!(
@@ -1598,7 +1598,8 @@ fn every_name_argument_and_schema_reference_suggests_a_close_name() {
 }
 
 // A rename leaves binding keys as they are, being names; it says which of
-// the operation's binding keys still spell the old key.
+// the operation's binding keys still spell the old key, and (round four,
+// e2e3-provider F5) gives the patch that renames them.
 #[test]
 fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     let w = Work::new();
@@ -1612,7 +1613,9 @@ fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     status(&out, 0);
     assert_eq!(
         stderr(&out),
-        "renamed operation completeTask to finishTask; updated 1 binding\nhint: binding keys are names, so completeTask.http still says completeTask; change it in your editor or with ob patch\n"
+        "renamed operation completeTask to finishTask; updated 1 binding\n\
+         hint: binding keys are names, so completeTask.http still says completeTask; to rename it to finishTask.http:\n    \
+         ob patch tasks.obi.json '[{\"op\":\"move\",\"from\":\"/bindings/completeTask.http\",\"path\":\"/bindings/finishTask.http\"}]'\n"
     );
     let out = w.run(&[
         "operation",
@@ -1625,6 +1628,23 @@ fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     assert_eq!(
         stderr(&out),
         "renamed operation notifications.send to notify; updated 1 dependency\n"
+    );
+    // A new key another binding already has would be replaced by the move,
+    // so the hint gives no patch; a document on standard input is <obi>.
+    let doc = r#"{"openbindings":"0.2.0","operations":{"a":{},"b":{}},"sources":{"s":{"kind":"x@1"}},"bindings":{"a.s":{"operation":"a","source":"s"},"c.s":{"operation":"b","source":"s"}}}"#;
+    let out = w.input(&["operation", "rename", "-", "a", "c"], doc);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "renamed operation a to c; updated 1 binding\nhint: binding keys are names, so a.s still says a; change it in your editor or with ob patch\n"
+    );
+    let out = w.input(&["operation", "rename", "-", "a", "d"], doc);
+    assert!(
+        stderr(&out).ends_with(
+            "to rename it to d.s:\n    ob patch <obi> '[{\"op\":\"move\",\"from\":\"/bindings/a.s\",\"path\":\"/bindings/d.s\"}]'\n"
+        ),
+        "{}",
+        stderr(&out)
     );
 }
 
@@ -1862,9 +1882,35 @@ fn example_add_warns_about_an_example_that_fails_its_schema() {
     status(&out, 0);
     assert_eq!(
         stderr(&out),
-        "warning: example bad of createTask: the edit added its input value, which fails the input schema\n  at /: required: \"title\" is missing\nadded example bad to createTask\n"
+        "added example bad to createTask\nwarning: example bad of createTask: the edit added its input value, which fails the input schema\n  at /: required: \"title\" is missing\n"
     );
     assert!(w.read("tasks.obi.json").contains("\"bad\""));
+}
+
+// Round four (e2e3-provider C2): every edit prints its summary, then its
+// warnings, then its next step (STYLE S2).
+#[test]
+fn an_edit_prints_its_summary_then_its_warnings_then_its_next_step() {
+    let w = Work::new();
+    let out = w.run(&[
+        "operation",
+        "add",
+        "tasks.obi.json",
+        "draftTask",
+        "--input",
+        r#"{"type":"string"}"#,
+        "--examples",
+        r#"{"e":{"input":1}}"#,
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "added operation draftTask\n\
+         warning: example e of draftTask: the edit added its input value, which fails the input schema\n  \
+         at /: type: 1 is not a string\n\
+         hint: realize it: ob binding add tasks.obi.json <binding-key> --operation draftTask --source <source-key>\n\
+         hint: or consume it: ob dependency add tasks.obi.json <dependency-key> --operation draftTask\n"
+    );
 }
 
 // Round two (e2e-ci): an edit never replaces a file its owner made
@@ -2074,5 +2120,92 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
     assert_eq!(
         stderr(&out),
         "error: no operation named \"zzzzzz\" in many.obi.json\nhint: ob operation list many.obi.json lists them\n"
+    );
+}
+
+// Round four (e2e3-dogfood F10, e2e3-contracts C10): edits follow the
+// document's own container layout where it is uniform. Here every object
+// and array ob fmt would put on one line is expanded, so what operation
+// add, rename --keep-alias and binding add write is expanded too.
+#[test]
+fn edits_expand_containers_where_the_document_expands_every_one() {
+    let w = Work::new();
+    let doc = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"x\"\n                ]\n            }\n        }\n    },\n    \"sources\": {\n        \"s\": {\n            \"kind\": \"x@1\"\n        }\n    }\n}\n";
+    w.write("doc.json", doc);
+    status(
+        &w.run(&[
+            "operation",
+            "add",
+            "doc.json",
+            "b",
+            "--input",
+            r#"{"type":"object","required":["y"]}"#,
+        ]),
+        0,
+    );
+    status(
+        &w.run(&["operation", "rename", "doc.json", "a", "c", "--keep-alias"]),
+        0,
+    );
+    status(
+        &w.run(&[
+            "binding",
+            "add",
+            "doc.json",
+            "c.s",
+            "--operation",
+            "c",
+            "--source",
+            "s",
+            "--data",
+            r#"{"tool":"t"}"#,
+        ]),
+        0,
+    );
+    assert_eq!(
+        w.read("doc.json"),
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"c\": {\n            \"aliases\": [\n                \"a\"\n            ],\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"x\"\n                ]\n            }\n        },\n        \"b\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"y\"\n                ]\n            }\n        }\n    },\n    \"sources\": {\n        \"s\": {\n            \"kind\": \"x@1\"\n        }\n    },\n    \"bindings\": {\n        \"c.s\": {\n            \"operation\": \"c\",\n            \"source\": \"s\",\n            \"data\": {\n                \"tool\": \"t\"\n            }\n        }\n    }\n}\n"
+    );
+    // Objects and arrays are judged apart: a document that puts its arrays
+    // on one line keeps new arrays on one line; one container on one line
+    // where ob fmt puts it there leaves the kind to ob's layout.
+    let mixed = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\"x\"]\n            }\n        }\n    }\n}\n";
+    w.write("mixed.json", mixed);
+    status(
+        &w.run(&[
+            "operation",
+            "add",
+            "mixed.json",
+            "b",
+            "--input",
+            r#"{"type":"object","required":["y"]}"#,
+        ]),
+        0,
+    );
+    assert!(
+        w.read("mixed.json").ends_with(
+            "        \"b\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\"y\"]\n            }\n        }\n    }\n}\n"
+        ),
+        "{}",
+        w.read("mixed.json")
+    );
+    let compact = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": { \"input\": { \"type\": \"object\" } }\n    }\n}\n";
+    w.write("compact.json", compact);
+    status(
+        &w.run(&[
+            "operation",
+            "add",
+            "compact.json",
+            "b",
+            "--input",
+            r#"{"type":"object","required":["y"]}"#,
+        ]),
+        0,
+    );
+    assert!(
+        w.read("compact.json")
+            .contains("\"b\": { \"input\": { \"type\": \"object\", \"required\": [\"y\"] } }"),
+        "{}",
+        w.read("compact.json")
     );
 }

@@ -357,7 +357,9 @@ fn patch_keeps_a_formatted_document_formatted() {
 "#
     );
     // A replaced value and an inserted element follow the document too,
-    // whatever whitespace the patch file holds.
+    // whatever whitespace the patch file holds; in a document that puts
+    // every member and element on a line of its own where ob fmt would
+    // not, so does what the patch writes (round four, e2e3-dogfood F10).
     let revoke = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"revoke\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"token\"\n                ],\n                \"properties\": {\n                    \"token\": {\n                        \"type\": \"string\"\n                    }\n                }\n            }\n        }\n    }\n}\n";
     d.put("revoke", revoke);
     d.put(
@@ -374,7 +376,7 @@ fn patch_keeps_a_formatted_document_formatted() {
             )
             .replace(
                 "                    }\n                }",
-                "                    },\n                    \"reason\": { \"type\": \"string\" }\n                }"
+                "                    },\n                    \"reason\": {\n                        \"type\": \"string\"\n                    }\n                }"
             )
     );
     d.put("revoke", revoke);
@@ -387,7 +389,7 @@ fn patch_keeps_a_formatted_document_formatted() {
         d.get("revoke"),
         revoke.replace(
             "[\n                    \"token\"\n                ]",
-            "[\"token\", \"reason\"]"
+            "[\n                    \"token\",\n                    \"reason\"\n                ]"
         )
     );
 }
@@ -405,7 +407,7 @@ fn j14_patch_checks_its_precondition_and_warns_only_on_a_new_example_failure() {
     );
     assert_eq!(d.get("tasks.obi.json"), TASKS.replacen("1.4.0", "1.5.0", 1));
     d.run(&["patch","tasks.obi.json","-"],BUMP).expect(1,"","error: test failed at /version: the document has \"1.5.0\", the patch expects \"1.4.0\"; nothing was written\n");
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","warning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\napplied 1 change: 1 replace\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","applied 1 change: 1 replace\nwarning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\n");
     d.run(
         &["patch", "tasks.obi.json", "-"],
         r#"[{"op":"add","path":"/x-ok","value":true}]"#,
@@ -843,7 +845,7 @@ fn a_failed_test_shows_both_values_escaped_and_shortened() {
     let d = Dir::new();
     let long = "x".repeat(100);
     let input = format!(
-        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-o\":{{\n  \"a\": [1, 2]\n}},\"x-s\":\"a\u{202e}b\",\"x-l\":\"{long}\",\"x-m\":\"{long}y\"}}"
+        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-o\":{{\n  \"a\": [1, 2]\n}},\"x-s\":\"a\u{202e}b\",\"x-l\":\"{long}\",\"x-m\":\"{long}y\",\"x-b\":{{\"d\":\"{long}\",\"n\":[1,{{\"k\":true}}]}}}}"
     );
     let cut = format!("\"{}…", "x".repeat(38));
     for (path, value, detail) in [
@@ -866,6 +868,23 @@ fn a_failed_test_shows_both_values_escaped_and_shortened() {
             "/x-m",
             &format!("\"{long}z\""),
             "the values differ after their first 39 characters".to_owned(),
+        ),
+        // Round four (e2e3-contracts F3): in values too long to show whole,
+        // the place they first differ, shown whole once both fit.
+        (
+            "/x-b",
+            &format!(r#"{{"d":"{long}","n":[1,{{"k":false}}]}}"#),
+            "the values first differ at /x-b/n, where the document has [1,{\"k\":true}] and the patch expects [1,{\"k\":false}]".to_owned(),
+        ),
+        (
+            "/x-b",
+            &format!(r#"{{"d":"{long}"}}"#),
+            "the values first differ at /x-b/n, where the document has [1,{\"k\":true}] and the patch expects no value".to_owned(),
+        ),
+        (
+            "/x-b",
+            &format!(r#"{{"d":"{long}z","n":[1,{{"k":true}}]}}"#),
+            "the values first differ at /x-b/d, after the first 39 characters there".to_owned(),
         ),
     ] {
         let p = format!(r#"[{{"op":"test","path":"{path}","value":{value}}}]"#);
@@ -966,7 +985,10 @@ fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
         .collect();
     assert_eq!(warnings.len(), 2, "{}", r.err());
     assert!(warnings.iter().all(|l| l.contains(": OBI-02: ")));
-    assert!(r.err().ends_with("applied 1 change: 1 replace\n"));
+    assert!(
+        r.err()
+            .starts_with("applied 1 change: 1 replace\nwarning: ")
+    );
     assert_ne!(d.get("draft.json"), original);
 }
 
@@ -1611,7 +1633,7 @@ fn an_add_that_replaces_a_different_value_warns() {
     d.run(&["patch", "tasks.obi.json", patch], "").expect(
         0,
         "",
-        "warning: the add in patch operation 1 replaced a different value at /version; a test operation before it requires the value the patch expects\napplied 3 changes: 3 add\n",
+        "applied 3 changes: 3 add\nwarning: the add in patch operation 1 replaced a different value at /version; a test operation before it requires the value the patch expects\n",
     );
     assert!(d.get("tasks.obi.json").contains("\"version\": \"2.0.0\""));
     let r = d.run(
@@ -1891,4 +1913,42 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
             "{args:?}"
         );
     }
+}
+
+// Round four (e2e3-contracts F8): a patch path through an operation's
+// alias names nothing, so the error's hint gives the path through the key,
+// in the words of the OBI-06 refusal's hint; a test there says so too.
+#[test]
+fn a_patch_path_through_an_alias_hints_the_key() {
+    let d = Dir::new();
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"add","path":"/operations/acme.tasks.listTasks/input/properties/limit","value":{}}]"#,
+    )
+    .expect(
+        2,
+        "",
+        "error: patch operation 1: /operations/acme.tasks.listTasks/input/properties does not exist; nothing was written\nhint: acme.tasks.listTasks is an alias of listTasks; patch paths name operations by key: /operations/listTasks/input/properties\n",
+    );
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"test","path":"/operations/acme.tasks.createTask/description","value":"x"}]"#,
+    )
+    .expect(
+        1,
+        "",
+        "error: test failed at /operations/acme.tasks.createTask/description: the path does not exist; nothing was written\nhint: acme.tasks.createTask is an alias of createTask; patch paths name operations by key: /operations/createTask/description\n",
+    );
+    // A missing path through a key, or through no operation at all, has no
+    // alias to name.
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"remove","path":"/operations/nope"}]"#,
+    )
+    .expect(
+        2,
+        "",
+        "error: patch operation 1: /operations/nope does not exist; nothing was written\n",
+    );
+    assert_eq!(d.get("tasks.obi.json"), TASKS);
 }

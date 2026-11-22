@@ -1212,3 +1212,45 @@ fn schema_show_prints_a_schema_as_show_views_print_values() {
     let (out, _) = run(&["schema", "show", "-", "Id", "-F", "json"], doc, 0);
     assert_eq!(out, "{ \"type\" : \"string\" }\n");
 }
+
+// Round four (e2e3-dogfood F7): a schema argument takes the reference ob
+// prints for a schema, #/schemas/<key>, percent and pointer escapes
+// decoded; a reference into a schema names no schema.
+#[test]
+fn a_schema_argument_takes_the_reference_to_the_schema() {
+    let (by_key, _) = run(&["schema", "show", "-", "Problem"], TASKS, 0);
+    let (by_reference, err) = run(&["schema", "show", "-", "#/schemas/Problem"], TASKS, 0);
+    assert_eq!(by_reference, by_key);
+    assert!(err.is_empty(), "{err}");
+    let escaped =
+        r#"{"openbindings":"0.2.0","operations":{},"schemas":{"a/b c":{"type":"string"}}}"#;
+    let (out, _) = run(
+        &["schema", "show", "-", "#/schemas/a~1b%20c", "-F", "json"],
+        escaped,
+        0,
+    );
+    assert_eq!(out, "{\"type\":\"string\"}\n");
+    let (out, _) = run(
+        &[
+            "schema",
+            "remove",
+            "-",
+            "#/schemas/a~1b%20c",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        escaped,
+        0,
+    );
+    assert_eq!(parse(&out)["removed"], json!(["a/b c"]));
+    let (_, err) = run(
+        &["schema", "show", "-", "#/schemas/Problem/properties"],
+        TASKS,
+        2,
+    );
+    assert!(
+        err.starts_with("error: no schema named \"#/schemas/Problem/properties\" in <stdin>"),
+        "{err}"
+    );
+}

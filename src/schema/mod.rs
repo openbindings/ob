@@ -140,7 +140,7 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
     if display {
         warn_draft(&loaded, path)?;
     }
-    let key = arg("key");
+    let key = &schema_key(arg("key"));
     let change = match command {
         Command::List => return display::list(&loaded, doc, json),
         Command::Show => return display::show(&loaded, doc, key, json, io::stdout().lock()),
@@ -272,6 +272,25 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         ));
     }
     Err(err)
+}
+
+/// The key a schema argument names: a key as given, or the key that a
+/// same-document reference to the schema names, as ob prints references,
+/// such as #/schemas/TokenInfo (§7.3, e2e3-dogfood F7). A key never starts
+/// with #, so the two spellings never collide (OBI-04).
+fn schema_key(argument: &str) -> std::borrow::Cow<'_, str> {
+    let token = argument
+        .strip_prefix("#/schemas/")
+        .and_then(|encoded| {
+            percent_encoding::percent_decode_str(encoded)
+                .decode_utf8()
+                .ok()
+        })
+        .filter(|token| !token.is_empty() && !token.contains('/'));
+    match token {
+        Some(token) => token.replace("~1", "/").replace("~0", "~").into(),
+        None => argument.into(),
+    }
 }
 
 /// Up to this many keys are listed when a name is close to none of them.

@@ -16,7 +16,7 @@
   {
     "session": "J3",
     "command": "operation show tasks.obi.json createTask",
-    "stdout": "createTask\nCreate a new task.\n\nAliases           acme.tasks.createTask\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
+    "stdout": "createTask\nCreate a new task.\n\nAliases           acme.tasks.createTask\nTags              none\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
     "stderr": "",
     "status": 0
   },
@@ -65,7 +65,7 @@
   {
     "session": "J4",
     "command": "operation show tasks.obi.json acme.tasks.listTasks",
-    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\nList all tasks.\n\nAliases           acme.tasks.listTasks\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
+    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\nList all tasks.\n\nAliases           acme.tasks.listTasks\nTags              none\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
     "stderr": "",
     "status": 0
   },
@@ -108,7 +108,7 @@
     "session": "J15",
     "command": "operation rename tasks.obi.json createTask addTask --keep-alias",
     "stdout": "",
-    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\nhint: binding keys are names, so createTask.http, createTask.mcp still say createTask; change them in your editor or with ob patch\n",
+    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\nhint: binding keys are names, so createTask.http, createTask.mcp still say createTask; to rename them to addTask.http, addTask.mcp:\n    ob patch tasks.obi.json '[{\"op\":\"move\",\"from\":\"/bindings/createTask.http\",\"path\":\"/bindings/addTask.http\"},{\"op\":\"move\",\"from\":\"/bindings/createTask.mcp\",\"path\":\"/bindings/addTask.mcp\"}]'\n",
     "status": 0
   },
   {

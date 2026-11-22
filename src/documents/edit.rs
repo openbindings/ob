@@ -132,8 +132,51 @@ fn decode(token: &str) -> String {
 }
 
 fn existing<'a>(doc: &'a Document, path: &str, n: usize) -> Result<JsonRef<'a>> {
-    lookup(doc, path, n)?
-        .ok_or_else(|| invalid(n, &format!("{} does not exist", display_path(path))))
+    lookup(doc, path, n)?.ok_or_else(|| {
+        let mut message = format!(
+            "patch operation {n}: {} does not exist; nothing was written",
+            display_path(path)
+        );
+        if let Some(hint) = alias_hint(doc, path) {
+            message.push_str(&format!("\nhint: {hint}"));
+        }
+        Error::usage(message)
+    })
+}
+
+/// For a path through an operation's alias, which names nothing in the
+/// operations map, the path through its key, in the words the OBI-06
+/// refusal's hint uses (R3, e2e3-contracts F8).
+fn alias_hint(doc: &Document, path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/operations/")?;
+    let (token, below) = match rest.split_once('/') {
+        Some((token, below)) => (token, Some(below)),
+        None => (rest, None),
+    };
+    let name = decode(token);
+    let operations = doc.value().get("operations")?;
+    if operations.get(&name).is_some() {
+        return None;
+    }
+    let key = operations.members()?.find_map(|m| {
+        let aliases = m.value.get("aliases")?.elements()?;
+        aliases
+            .into_iter()
+            .any(|a| a.as_str() == Some(&name))
+            .then(|| m.name.as_str())
+            .flatten()
+    })?;
+    let mut fixed = format!("/operations/{}", key.replace('~', "~0").replace('/', "~1"));
+    if let Some(below) = below {
+        fixed.push('/');
+        fixed.push_str(below);
+    }
+    Some(format!(
+        "{} is an alias of {}; patch paths name operations by key: {}",
+        text::visible(&name),
+        text::visible(key),
+        display_path(&fixed)
+    ))
 }
 
 pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Changes<'a>> {
@@ -367,15 +410,8 @@ impl Batch {
     fn lay(&self, v: JsonRef<'_>, path: &str, column: usize, comma: bool) -> String {
         let segments: Vec<String> = path.split('/').skip(1).map(decode).collect();
         let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-        layout::fragment_in(
-            v,
-            &segments,
-            column,
-            comma,
-            &self.style.indent,
-            self.style.newline,
-        )
-        .unwrap_or_else(|_| v.text().to_owned())
+        layout::fragment_in(v, &segments, column, comma, &self.style)
+            .unwrap_or_else(|_| v.text().to_owned())
     }
 
     fn remove(&mut self, path: &str, n: usize) -> Result<()> {
@@ -667,30 +703,114 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
         }
     }
     // Both values are the author's own: a document holds no secrets (R10),
-    // and the patch supplied the other. Show each as spelled, as J14 does.
+    // and the patch supplied the other. Show each as spelled, as J14 does;
+    // in values too long to show whole, the place they first differ, so an
+    // operation that differs in its description names /description
+    // (e2e3-contracts F3).
     let detail = match actual {
         Some(v) => {
-            const SHOWN: usize = 40;
-            let has = text::excerpt(v.text(), SHOWN);
-            let expects = text::excerpt(expected.text(), SHOWN);
-            if has == expects {
+            let (at, has, expects) = first_difference(v, expected, path);
+            let has = has.map_or_else(|| "no value".to_owned(), shown);
+            let expects = expects.map_or_else(|| "no value".to_owned(), shown);
+            if at == path {
+                if has == expects {
+                    format!(
+                        "the values differ after their first {} characters",
+                        SHOWN - 1
+                    )
+                } else {
+                    format!("the document has {has}, the patch expects {expects}")
+                }
+            } else if has == expects {
                 format!(
-                    "the values differ after their first {} characters",
+                    "the values first differ at {}, after the first {} characters there",
+                    display_path(&at),
                     SHOWN - 1
                 )
             } else {
-                format!("the document has {has}, the patch expects {expects}")
+                format!(
+                    "the values first differ at {}, where the document has {has} and the patch expects {expects}",
+                    display_path(&at)
+                )
             }
         }
         None => "the path does not exist".to_owned(),
     };
-    Err(Error::Command(
-        Status::No,
-        format!(
-            "test failed at {}: {detail}; nothing was written",
-            display_path(path)
-        ),
-    ))
+    let mut message = format!(
+        "test failed at {}: {detail}; nothing was written",
+        display_path(path)
+    );
+    if actual.is_none()
+        && let Some(hint) = doc.and_then(|d| alias_hint(d, path))
+    {
+        message.push_str(&format!("\nhint: {hint}"));
+    }
+    Err(Error::Command(Status::No, message))
+}
+
+/// How many characters of a value a message shows (text::excerpt).
+const SHOWN: usize = 40;
+
+fn shown(v: JsonRef<'_>) -> String {
+    text::excerpt(v.text(), SHOWN)
+}
+
+/// Where two values that are not equal first differ, by RFC 6902's test
+/// equality: from `path`, into the first member (in the document's order,
+/// then the patch's) or element that differs, for as long as both are
+/// objects or both arrays and either is too long to show whole. Each side
+/// is its value there, or `None` where it has none.
+fn first_difference<'a>(
+    mut has: JsonRef<'a>,
+    mut expects: JsonRef<'a>,
+    path: &str,
+) -> (String, Option<JsonRef<'a>>, Option<JsonRef<'a>>) {
+    let equal =
+        |a: JsonRef<'_>, b: JsonRef<'_>| a.to_owned().semantic_eq(&b.to_owned()) == Some(true);
+    let whole = |v: JsonRef<'_>| text::excerpt(v.text(), usize::MAX).chars().count() <= SHOWN;
+    let mut at = path.to_owned();
+    loop {
+        if whole(has) && whole(expects) {
+            return (at, Some(has), Some(expects));
+        }
+        // The first place below this one where the two differ.
+        let next = match (has.kind(), expects.kind()) {
+            (JsonKind::Object, JsonKind::Object) => {
+                let name = |m: &openbindings::JsonMember<'a>| m.name.as_str().map(str::to_owned);
+                let mine = has.members().into_iter().flatten().find_map(|m| {
+                    let key = name(&m)?;
+                    match expects.get(&key) {
+                        Some(theirs) if equal(m.value, theirs) => None,
+                        theirs => Some((key, Some(m.value), theirs)),
+                    }
+                });
+                mine.or_else(|| {
+                    expects.members().into_iter().flatten().find_map(|m| {
+                        let key = name(&m)?;
+                        has.get(&key)
+                            .is_none()
+                            .then_some((key, None, Some(m.value)))
+                    })
+                })
+            }
+            (JsonKind::Array, JsonKind::Array) => {
+                let n = has.len().unwrap_or(0).max(expects.len().unwrap_or(0));
+                (0..n).find_map(|i| match (has.element(i), expects.element(i)) {
+                    (Some(a), Some(b)) if equal(a, b) => None,
+                    (a, b) => Some((i.to_string(), a, b)),
+                })
+            }
+            _ => None,
+        };
+        let Some((token, a, b)) = next else {
+            return (at, Some(has), Some(expects));
+        };
+        at = format!("{at}/{}", token.replace('~', "~0").replace('/', "~1"));
+        match (a, b) {
+            (Some(a), Some(b)) => (has, expects) = (a, b),
+            (a, b) => return (at, a, b),
+        }
+    }
 }
 /// Where a new member or element goes and its text. New siblings inherit
 /// local separators; one before an indexed array element is an insertion,

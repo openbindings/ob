@@ -930,8 +930,10 @@ inside a key is written ~1.
 
 The patch applies whole or not at all. If any of its operations fails,
 nothing is written. A test operation that does not hold is a definite no
-(exit 1), so a patch can carry its own precondition; any other operation
-that cannot apply, such as one whose path does not exist, exits 2.
+(exit 1), so a patch can carry its own precondition; the error shows
+what the document has and what the patch expects, at the pointer where
+the two first differ. Any other operation that cannot apply, such as one
+whose path does not exist, exits 2.
 
 ob patch applies the guard every edit applies (see 'ob help documents'):
 it refuses a result that breaks a rule the document met, naming the
@@ -941,8 +943,10 @@ break of a rule it already breaks is written, with a warning for each
 new finding. When it refuses a binding or dependency that names its
 operation by an alias, the hint gives the key that alias identifies:
 "hint: acme.tasks.listTasks is an alias of listTasks; bindings name
-operations by key". Like every edit, it also warns about an example it
-makes fail, and writes the change anyway.
+operations by key". A patch path names an operation by its key too, so
+a path through an alias, which does not exist, gets the same hint with
+the path through the key. Like every edit, it also warns about an
+example it makes fail, and writes the change anyway.
 
 ob patch is for scripts, and for changes no other command makes: setting
 the interface-version label in a release pipeline, deprecating a
@@ -953,7 +957,9 @@ Like every edit, ob patch changes <obi> in place, keeping every byte the
 patch does not touch, or filters - to standard output (with <patch> then
 a file or inline); --dry-run prints the change instead of writing it. A
 value it adds or replaces is laid out as ob fmt lays it out, in the
-document's own indent unit; a value copied or moved to the same depth
+document's own indent unit, with each object's members or each array's
+elements on lines of their own where the document lays out every one
+that way; a value copied or moved to the same depth
 keeps its text, and a member moved to a new key in the same object is
 renamed where it stands. A finding inside what the patch wrote reads
 <doc> after the patch, with its pointer. The summary tallies what

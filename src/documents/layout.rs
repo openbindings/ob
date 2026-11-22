@@ -1,6 +1,6 @@
 //! Presentation of exact SDK tokens. The flat width of each subtree is
 //! computed once, bottom up. Neither pass recurses on user-controlled depth.
-use super::{Error, Result};
+use super::{Error, Result, Style};
 use openbindings::{Document, JsonKind, JsonLimits, JsonRef};
 use std::ops::Range;
 
@@ -150,6 +150,108 @@ fn index(root: JsonRef<'_>, role: Role) -> Vec<Node<'_>> {
     nodes
 }
 
+/// Which containers a document lays out one member or element to a line
+/// wherever ob fmt would put them on one line, as JSON.stringify(value,
+/// null, 4) does: a written value follows that layout where the document
+/// is uniform (e2e3-dogfood F10, e2e3-contracts C10), and ob fmt's
+/// otherwise, so a document in ob's layout stays in it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Expanded {
+    pub(crate) objects: bool,
+    pub(crate) arrays: bool,
+}
+
+/// The containers `root`, whose text is `source`, expands where ob fmt
+/// would not. A kind counts when the document holds a container of it
+/// that ob fmt would put on one line, and every container of it that holds
+/// anything starts its first member or element on a new line. A container
+/// ob fmt always expands, or expands for its width, shows nothing either
+/// way; one the document writes on one line shows it does not expand them
+/// all. The walk keeps a stack, not recursion, measures a container only
+/// to 81 columns, and stops once neither kind can count.
+pub(crate) fn expanded(root: JsonRef<'_>, source: &[u8]) -> Expanded {
+    let (mut objects, mut arrays) = (Some(false), Some(false));
+    // Each value with its role: only the root and its part maps are
+    // always expanded.
+    let mut stack = vec![(root, Role::Root)];
+    while let Some((v, role)) = stack.pop() {
+        if objects.is_none() && arrays.is_none() {
+            break;
+        }
+        let (kind, first) = match v.kind() {
+            JsonKind::Object => (
+                &mut objects,
+                v.members().and_then(|mut m| m.next()).map(|m| m.name),
+            ),
+            JsonKind::Array => (&mut arrays, v.element(0)),
+            _ => continue,
+        };
+        let Some(first) = first else { continue };
+        let at = v.location().byte_offset;
+        if !source[at + 1..first.location().byte_offset].contains(&b'\n') {
+            *kind = None;
+        } else if kind.is_some() && !role.expand() {
+            let end = at + v.text().len();
+            let comma = source[end..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b',');
+            let line = source[..at]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            let column = String::from_utf8_lossy(&source[line..at]).chars().count();
+            if column + flat_width(v.text(), 81) + usize::from(comma) <= 80 {
+                *kind = Some(true);
+            }
+        }
+        if let Some(members) = v.members() {
+            stack.extend(members.map(|m| (m.value, role.child(m.name.as_str().unwrap_or("")))));
+        } else if let Some(elements) = v.elements() {
+            stack.extend(elements.map(|e| (e, Role::Opaque)));
+        }
+    }
+    Expanded {
+        objects: objects == Some(true),
+        arrays: arrays == Some(true),
+    }
+}
+
+/// The width of a value on one line as ob fmt writes it, `{ "a": 1 }`,
+/// `[1, 2]`, every token as spelled, counted only up to `cap`.
+fn flat_width(text: &str, cap: usize) -> usize {
+    let mut width = 0;
+    let (mut quoted, mut escaped) = (false, false);
+    let mut previous = None;
+    for c in text.chars() {
+        if width > cap {
+            break;
+        }
+        if quoted {
+            width += 1;
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        // A space after { and before } in a nonempty object, after : and ,.
+        if (previous == Some('{') && c != '}')
+            || (c == '}' && previous != Some('{'))
+            || matches!(previous, Some(':' | ','))
+        {
+            width += 1;
+        }
+        width += 1;
+        quoted = c == '"';
+        previous = Some(c);
+    }
+    width
+}
+
 struct Writer<'a> {
     indent: &'a str,
     line_ending: &'a str,
@@ -157,6 +259,9 @@ struct Writer<'a> {
     column: usize,
     /// The column every further line starts from, past the line ending.
     base: usize,
+    /// The containers laid out one member or element to a line wherever
+    /// they hold any, as the document lays them out (write::Style).
+    expanded: Expanded,
 }
 impl<'a> Writer<'a> {
     fn new(indent: &'a str, line_ending: &'a str, column: usize) -> Self {
@@ -166,6 +271,7 @@ impl<'a> Writer<'a> {
             column,
             output: String::new(),
             base: 0,
+            expanded: Expanded::default(),
         }
     }
     fn reserve(&self, n: usize) -> Result<()> {
@@ -217,17 +323,19 @@ pub(super) fn kept(original: &Document, edited: &Document) -> Option<Document> {
     Document::parse_owned_with_limits(laid_out.into_bytes(), edited.limits()).ok()
 }
 
-/// A fragment in a document's own indent unit and line ending.
+/// A fragment in a document's own indent unit and line ending, with its
+/// objects or arrays one member or element to a line where the document
+/// lays out every one of them so.
 pub(crate) fn fragment_in(
     value: JsonRef<'_>,
     path: &[&str],
     column: usize,
     comma: bool,
-    indent: &str,
-    newline: &str,
+    style: &Style,
 ) -> Result<String> {
     let role = path.iter().fold(Role::Root, |role, key| role.child(key));
-    let mut out = Writer::new(indent, newline, column);
+    let mut out = Writer::new(&style.indent, style.newline, column);
+    out.expanded = style.expanded;
     render(&mut out, value, role, path.len(), comma)?;
     Ok(out.output)
 }
@@ -290,7 +398,13 @@ fn render(
                     })?;
                     continue;
                 }
-                let expanded = n.role.expand() || out.column + n.width + usize::from(comma) > 80;
+                let expanded = n.role.expand()
+                    || out.column + n.width + usize::from(comma) > 80
+                    || if object {
+                        out.expanded.objects
+                    } else {
+                        out.expanded.arrays
+                    };
                 out.put(if object { "{" } else { "[" })?;
                 stack.push(Action::Close(depth, object, expanded));
                 for j in n.children.clone().rev() {
