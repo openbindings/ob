@@ -35,7 +35,7 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
         )
     };
     let installed = match kind {
-        Some(kind) => crate::installed_kinds::registry_for_kinds(None, &[kind.clone()]),
+        Some(kind) => crate::installed_kinds::registry_for_kinds(None, std::slice::from_ref(kind)),
         None => crate::installed_kinds::registry(),
     };
     let registry = match installed {
