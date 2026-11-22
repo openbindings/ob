@@ -1421,6 +1421,38 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
     assert_eq!(j["change"], "no-change");
 }
 
+/// e2e4-provider F3: a property the source renamed carries what the source
+/// wrote on it; applying the proposal loses none of the author's words, so
+/// nothing is warned about. An author's annotation on a member the source
+/// removed is still named.
+#[test]
+fn an_annotation_the_proposal_carries_itself_is_not_warned_about() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current"},
+        {"schema":"S","status":"stale","change":"dangerous","proposal":{"schema":{"type":"object","properties":{"due":{"type":"string","format":"date"}}}}},
+        {"schema":"U","status":"stale","change":"dangerous","proposal":{"schema":{"anyOf":[{"type":"integer","format":"int32"}]}}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["schemas"] = json!({
+        "S":{"type":"object","properties":{"dueDate":{"type":"string","format":"date"},"gone":{"type":"string","description":"mine"}}},
+        "U":{"anyOf":[{"type":"string"},{"type":"integer","format":"int32"}]}});
+    s.put("doc", &d.to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.json()["sources"][0]["droppedAnnotations"],
+        json!([{"entry":"schemas/S","pointer":"/schemas/S/properties/gone","keyword":"description"}])
+    );
+    assert!(!r.stderr.contains("format"), "{}", r.stderr);
+    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept\n"), "{}", r.stderr);
+    let d = s.doc();
+    assert_eq!(
+        d["schemas"]["S"],
+        json!({"type":"object","properties":{"due":{"type":"string","format":"date"}}})
+    );
+}
 #[test]
 fn a_proposal_against_what_another_source_stands_behind_is_contested() {
     let s = Session::new();

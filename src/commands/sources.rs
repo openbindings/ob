@@ -429,11 +429,13 @@ What pull writes, and what it leaves to you:
     output or a schema they reach, as its row says (createTask is also
     realized by createTask.mcp; affected, in JSON); only --apply=<entry>
     applies that one, and warns about them. An applied schema keeps your
-    annotations (title, description, examples, x- extensions) wherever it
-    still has a schema at that place, and warns about each one it has no
-    place for. A proposal another source of the same run disagrees with
-    is contested and not applied; a pull of one source with
-    --apply=<entry> chooses.
+    annotations, the keywords ob compat ignores (title, description,
+    examples, default, deprecated, readOnly, writeOnly, format,
+    discriminator, $comment, $schema, x- extensions), wherever it still
+    has a schema at that place, and warns about each it has no place for
+    unless it carries the same itself, as a renamed property does. A
+    proposal another source of the same run disagrees with is contested
+    and not applied; a pull of one source with --apply=<entry> chooses.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
     never removes an operation; the hint names ob operation remove when
@@ -460,8 +462,7 @@ after the closing line, a rule of the kind, invalid in the source, or
 not supported by this ob's implementation of the kind. Pulling again
 changes nothing. --no-reuse leaves out every item that would bind to an
 existing operation, listed as withheld, apart from the kind's own
-conflicts. A source key or an --apply entry that names nothing gets a
-did-you-mean, or the list of what there is.
+conflicts.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched, or an item is left out as a conflict, and its closing
@@ -472,10 +473,9 @@ unmatched one; a stale entry still fails, and a definite failure anywhere
 in the run outranks no verdict. --check compares the bindings with the
 source data the document holds, so for an embedded source it compares
 with that copy; to catch the API drifting, re-add the source first, as
-the last example does (ob source add --help compares a kind's forms),
-which a passing --check's hint also gives. --dry-run writes nothing,
-prints the unified diff of what a pull would apply, and ends its report
-with a would apply line.
+the last example and a passing --check's hint do (ob source add --help
+compares a kind's forms). --dry-run writes nothing and prints the
+unified diff of what a pull would apply; its rows say would apply.
 
 A kind may need context to read a source, such as a token: ob uses what is
 stored for the source's exact entry, or --context for this run in place of

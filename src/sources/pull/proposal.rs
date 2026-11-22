@@ -323,7 +323,10 @@ impl ProposalEdit {
                             annotation,
                         ));
                     }
-                } else {
+                } else if !value
+                    .as_ref()
+                    .is_some_and(|v| moved(v.view(), &at, &keyword, &annotation))
+                {
                     dropped.push(Dropped {
                         entry: self.label.clone(),
                         pointer: format!("{path}{at}"),
@@ -347,6 +350,51 @@ impl ProposalEdit {
     }
 }
 
+/// Whether the proposed schema itself supplies an annotation whose place it
+/// removed: the place was a member of a map of schemas (`properties`,
+/// `$defs`, ...) or an item of an array of them (`prefixItems`, `allOf`,
+/// ...), and another member there carries the same keyword with the same
+/// value at the same place within it, as a member the source renamed
+/// carries what the source wrote on it (`dueDate` becoming `due`, both
+/// `"format": "date"`). Such a value is the source's, never one of the
+/// author's that applying the proposal loses.
+fn moved(proposed: JsonRef<'_>, at: &str, keyword: &str, annotation: &JsonValue) -> bool {
+    let tokens: Vec<String> = at.split('/').skip(1).map(decode).collect();
+    let pointer = |tokens: &[String]| {
+        tokens
+            .iter()
+            .map(|t| format!("/{}", segment(t)))
+            .collect::<String>()
+    };
+    // The first token the proposal lacks, with the map or array above it.
+    let Some(gone) = (1..tokens.len()).find(|&i| proposed.at(&pointer(&tokens[..=i])).is_none())
+    else {
+        return false;
+    };
+    let Some(container) = proposed.at(&pointer(&tokens[..gone])) else {
+        return false;
+    };
+    let within = pointer(&tokens[gone + 1..]);
+    let carries = |member: JsonRef<'_>| {
+        member
+            .at(&within)
+            .and_then(|place| place.get(keyword))
+            .is_some_and(|v| v.to_owned().semantic_eq(annotation) == Some(true))
+    };
+    match tokens[gone - 1].as_str() {
+        "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
+            container
+                .members()
+                .into_iter()
+                .flatten()
+                .any(|m| m.name.as_str() != Some(tokens[gone].as_str()) && carries(m.value))
+        }
+        "prefixItems" | "allOf" | "anyOf" | "oneOf" => {
+            container.elements().into_iter().flatten().any(carries)
+        }
+        _ => false,
+    }
+}
 /// The schema a write replaces: a schemas entry, or an operation's input or output.
 fn old_schema(doc: &ConformantDocument, path: &str) -> Option<Schema> {
     let mut parts = path.strip_prefix('/')?.split('/').map(decode);
