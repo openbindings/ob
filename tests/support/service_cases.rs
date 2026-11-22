@@ -1521,7 +1521,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     .exact(
         0,
         "1\n",
-        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 members; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\n",
+        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\n",
     );
 }
 /// Storing at a prompt adds what was acquired to what is stored, saying which

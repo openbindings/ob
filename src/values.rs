@@ -323,18 +323,22 @@ fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -
             format!("{it} is not less than {bound}")
         }
         ("minLength", Some(D::SizeBound { bound })) => {
-            format!("{it} is shorter than {bound} characters")
+            format!("{it} is shorter than {}", count(bound, "character"))
         }
         ("maxLength", Some(D::SizeBound { bound })) => {
-            format!("{it} is longer than {bound} characters")
+            format!("{it} is longer than {}", count(bound, "character"))
         }
-        ("minItems", Some(D::SizeBound { bound })) => format!("{it} has fewer than {bound} items"),
-        ("maxItems", Some(D::SizeBound { bound })) => format!("{it} has more than {bound} items"),
+        ("minItems", Some(D::SizeBound { bound })) => {
+            format!("{it} has fewer than {}", count(bound, "item"))
+        }
+        ("maxItems", Some(D::SizeBound { bound })) => {
+            format!("{it} has more than {}", count(bound, "item"))
+        }
         ("minProperties", Some(D::SizeBound { bound })) => {
-            format!("{it} has fewer than {bound} members")
+            format!("{it} has fewer than {}", count(bound, "member"))
         }
         ("maxProperties", Some(D::SizeBound { bound })) => {
-            format!("{it} has more than {bound} members")
+            format!("{it} has more than {}", count(bound, "member"))
         }
         ("const", _) => format!("{it} is not the value the schema requires"),
         ("anyOf", _) => "the value satisfies none of the alternatives".to_owned(),
@@ -344,6 +348,13 @@ fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -
             .unwrap_or_else(|| "no value is allowed here".to_owned()),
         _ => return None,
     })
+}
+
+/// A size bound with its unit, agreeing in number: `1 character`,
+/// `2 characters`. The bound is the schema's numeric token as spelled.
+fn count(bound: &str, unit: &str) -> String {
+    let one = bound.parse::<f64>().is_ok_and(|n| n == 1.0);
+    format!("{bound} {unit}{}", if one { "" } else { "s" })
 }
 
 /// A member a false schema rules out: the evaluator locates the false schema
@@ -551,6 +562,47 @@ mod tests {
                 (vec![message.to_owned()], vec![message.to_owned()]),
                 "{schema}"
             );
+        }
+    }
+
+    // e2e3 ci F14: a size bound agrees in number with its unit.
+    #[test]
+    fn a_size_bound_agrees_in_number() {
+        for (schema, value, message) in [
+            (
+                r#"{"minLength":1}"#,
+                r#""""#,
+                "the string is shorter than 1 character",
+            ),
+            (
+                r#"{"minLength":2}"#,
+                r#""a""#,
+                "the string is shorter than 2 characters",
+            ),
+            (
+                r#"{"maxLength":1}"#,
+                r#""ab""#,
+                "the string is longer than 1 character",
+            ),
+            (r#"{"minItems":1}"#, "[]", "the array has fewer than 1 item"),
+            (
+                r#"{"maxItems":1.0}"#,
+                "[1,2]",
+                "the array has more than 1.0 item",
+            ),
+            (
+                r#"{"minProperties":1}"#,
+                "{}",
+                "the object has fewer than 1 member",
+            ),
+            (
+                r#"{"maxProperties":0}"#,
+                r#"{"a":1}"#,
+                "the object has more than 0 members",
+            ),
+        ] {
+            let (at_hand, _) = messages(schema, value);
+            assert_eq!(at_hand, [message], "{schema}");
         }
     }
 
