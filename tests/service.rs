@@ -221,3 +221,26 @@ fn fetch_errors_do_not_echo_a_redirect_targets_query() {
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(!err.contains("SEKRET-SIG"), "{err}");
 }
+
+/// A refused connection reads in plain words, one way for fetch and show
+/// (STYLE S4, consumer C1).
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_refused_connection_reads_in_plain_words() {
+    let dir = scratch();
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    for (command, url) in [
+        ("fetch", closed.clone()),
+        ("show", format!("{closed}/x.json")),
+    ] {
+        let out = ob(dir.path()).args([command, &url]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("error: cannot read {url}: the connection was refused\n")
+        );
+    }
+}

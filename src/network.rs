@@ -80,6 +80,28 @@ pub(crate) struct Served {
     pub(crate) bytes: Arc<[u8]>,
     pub(crate) validation: Result<DocumentValidation, VersionRefusal>,
     pub(crate) endpoint: Option<String>,
+    /// For an origin, the media type the well-known path served the document
+    /// as, when it is not one HTTP Discovery names (DISC-S-02 asks for
+    /// application/vnd.openbindings+json, and allows application/json);
+    /// `Some("")` when the response named none.
+    pub(crate) unnamed_media_type: Option<String>,
+}
+/// The media types HTTP Discovery names for the well-known path (DISC-S-02).
+const DISCOVERY_MEDIA_TYPES: [&str; 2] = ["application/vnd.openbindings+json", "application/json"];
+/// The response's media type when it is not one HTTP Discovery names: its
+/// type and subtype, without parameters, in lowercase.
+fn unnamed_media_type(headers: &[Header]) -> Option<String> {
+    let essence = headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+        .map(|h| {
+            let value = String::from_utf8_lossy(&h.value);
+            let essence = value.split(';').next().unwrap_or_default();
+            essence.trim().to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    (!DISCOVERY_MEDIA_TYPES.contains(&essence.as_str()))
+        .then(|| text::visible(&essence).into_owned())
 }
 
 /// Why a URL could not be read: exit 2, except an origin that publishes no
@@ -272,6 +294,8 @@ where
         validation: validate_document(&fetched.bytes),
         bytes: fetched.bytes.into(),
         endpoint: None,
+        // No rule names a media type for a document at a URL of its own.
+        unnamed_media_type: None,
     })
 }
 
@@ -579,6 +603,10 @@ where
         bytes,
         validation,
         endpoint: Some(endpoint),
+        unnamed_media_type: result
+            .metadata
+            .as_ref()
+            .and_then(|m| unnamed_media_type(&m.headers)),
     })
 }
 
@@ -662,20 +690,25 @@ impl ResponseBody for Body {
     }
 }
 
-/// Why a request failed, from the innermost cause: an OS or TLS reason such
-/// as "Connection refused", never the client's own text, which repeats the
-/// URL with its query.
+/// Why a request failed, in plain words where the cause is a known one
+/// (STYLE S4: `cannot read <url>: the connection was refused`), otherwise
+/// the innermost cause's own reason, never the client's own text, which
+/// repeats the URL with its query.
 fn transport(error: reqwest::Error) -> RequestError {
     let mut innermost = None;
+    let mut plain = None;
     let mut source = std::error::Error::source(&error);
     while let Some(cause) = source {
         innermost = Some(cause);
+        plain = plain.or_else(|| plain_reason(cause));
         source = cause.source();
     }
-    let reason = innermost.map_or_else(
-        || "the request failed".to_owned(),
-        |cause| text::visible(&cause.to_string()).into_owned(),
-    );
+    let reason = plain.map(str::to_owned).unwrap_or_else(|| {
+        innermost.map_or_else(
+            || "the request failed".to_owned(),
+            |cause| text::visible(&cause.to_string()).into_owned(),
+        )
+    });
     let kind = if error.is_timeout() {
         ErrorKind::Timeout
     } else if error.is_body() || error.is_decode() {
@@ -684,6 +717,25 @@ fn transport(error: reqwest::Error) -> RequestError {
         ErrorKind::Network
     };
     RequestError::new(kind, reason)
+}
+
+/// A cause in plain words: an OS reason by its kind, and a failed host name
+/// lookup, which the HTTP client reports as a "dns error" around the
+/// resolver's own text.
+fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    use std::io::ErrorKind::*;
+    if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+        return match io.kind() {
+            ConnectionRefused => Some("the connection was refused"),
+            ConnectionReset => Some("the connection was reset"),
+            ConnectionAborted => Some("the connection was aborted"),
+            NetworkUnreachable => Some("the network is unreachable"),
+            HostUnreachable => Some("the host is unreachable"),
+            AddrNotAvailable => Some("the address is not available"),
+            _ => None,
+        };
+    }
+    (cause.to_string() == "dns error").then_some("the host name could not be resolved")
 }
 
 #[cfg(test)]
@@ -931,6 +983,28 @@ mod tests {
             .unwrap();
         assert!(matches!(error.reason, Reason::NotPublished));
         assert_eq!(obi::Problem::from(error).status, Status::No);
+    }
+
+    /// A request's cause in plain words (STYLE S4), never an OS error's own
+    /// text such as "Connection refused (os error 61)" (consumer C1).
+    #[test]
+    fn a_known_cause_reads_in_plain_words() {
+        #[derive(Debug)]
+        struct Dns;
+        impl std::fmt::Display for Dns {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("dns error")
+            }
+        }
+        impl std::error::Error for Dns {}
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert_eq!(plain_reason(&refused), Some("the connection was refused"));
+        assert_eq!(
+            plain_reason(&Dns),
+            Some("the host name could not be resolved")
+        );
+        let other = std::io::Error::other("something else");
+        assert_eq!(plain_reason(&other), None);
     }
 
     // One policy for both paths: a refused discovery redirect says why, as

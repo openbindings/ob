@@ -24,6 +24,25 @@ pub(super) fn request(url: String) -> Response {
         "https://api.example.com/.well-known/openbindings" => {
             (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
         }
+        // Discovery servers whose media types DISC-S-02 does and does not name.
+        "https://json.example/.well-known/openbindings" => {
+            headers.push(Header::new(
+                "Content-Type",
+                "Application/JSON; charset=utf-8",
+            ));
+            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
+        }
+        "https://octet.example/.well-known/openbindings" => {
+            headers.push(Header::new("Content-Type", "application/octet-stream"));
+            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
+        }
+        "https://untyped.example/.well-known/openbindings" => {
+            (200, include_bytes!("../fixtures/validate/tasks.obi.json"))
+        }
+        "https://api.example.com/openapi.json" => (
+            200,
+            br#"{"openapi":"3.1.0","info":{"title":"Tasks","version":"1"},"paths":{}}"#,
+        ),
         "https://contracts.example.com/acme/tasks-2.0.0.obi.json" => (
             200,
             include_bytes!("../fixtures/validate/acme-tasks.obi.json"),
@@ -86,6 +105,14 @@ pub(super) fn request(url: String) -> Response {
         }
         _ => (404, b""),
     };
+    // A server names the media type it serves, as DISC-S-02 asks; the
+    // routes above that set their own show the others.
+    if status == 200 && headers.is_empty() && !url.starts_with("https://untyped.example/") {
+        headers.push(Header::new(
+            "Content-Type",
+            "application/vnd.openbindings+json",
+        ));
+    }
     let response = HttpResponse {
         final_url: Some(url),
         status,

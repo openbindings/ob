@@ -10,6 +10,10 @@
     "context": {
       "description": "With --reveal this is the stored object. Otherwise each member value is an object with masked equal to true.",
       "type": "object"
+    },
+    "stale": {
+      "description": "True when the context no longer matches its source's entry (the document is gone, has no such source, or the source has another kind or data), so no call uses it; false when it matches. Absent when ob cannot tell: for a URL, which ob does not fetch to show, or a document it cannot read.",
+      "type": "boolean"
     }
   }
 }

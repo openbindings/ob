@@ -143,24 +143,42 @@ fn exists(path: &str) -> Error {
         ),
     )
 }
-fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<Option<String>> {
-    let unsupported = |version: &str| -> Result<Option<String>> {
-        writeln!(
-            io::stderr(),
-            "warning: {name} declares OpenBindings {}; this ob reads 0.2",
+/// The summary's label for a saved document, its name and version, and the
+/// warnings about what was served, which follow the summary (STYLE S2).
+fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<(Option<String>, Vec<String>)> {
+    let mut warnings = vec![];
+    // HTTP Discovery names the media types for the well-known path; no rule
+    // names one for a document at a URL of its own.
+    if let (Some(media), Some(endpoint)) = (&d.unnamed_media_type, &d.endpoint) {
+        let served = if media.is_empty() {
+            "with no media type".to_owned()
+        } else {
+            format!("as {media}")
+        };
+        warnings.push(format!(
+            "{endpoint} served the OBI {served}; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json"
+        ));
+    }
+    let unsupported = |version: &str, mut warnings: Vec<String>| {
+        warnings.push(format!(
+            "{name} declares OpenBindings {}; this ob reads 0.2",
             text::visible(version)
-        )?;
-        Ok(None)
+        ));
+        Ok((None, warnings))
     };
     let v = match &d.validation {
         Ok(v) => v,
-        Err(r) => return unsupported(r.declared()),
+        Err(r) => return unsupported(r.declared(), warnings),
     };
-    let missing = || Error::usage(format!("{name} declares no OpenBindings version"));
+    let missing = || {
+        let mut err = Error::usage(format!("{name} declares no OpenBindings version"));
+        err.hints.extend(openapi_route(v, name));
+        err
+    };
     let version = declaration::from_document(v, &d.bytes).ok_or_else(missing)?;
     match check_version(&version) {
         VersionDecision::Supported => (),
-        VersionDecision::Unsupported => return unsupported(&version),
+        VersionDecision::Unsupported => return unsupported(&version, warnings),
         VersionDecision::Malformed => return Err(missing()),
     }
     if v.report().conclusion != Conformance::Conformant {
@@ -169,14 +187,14 @@ fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<Option<String>> 
         } else {
             "document conformance is undetermined"
         };
-        writeln!(
-            io::stderr(),
-            "warning: {state} ({}); ob validate {} lists the findings",
+        warnings.push(format!(
+            "{state} ({}); ob validate {} lists the findings",
             rules(v),
             text::shell(out.unwrap_or(name))
-        )?;
+        ));
     }
-    Ok(v.conformant()
+    let label = v
+        .conformant()
         .map(|doc| {
             [doc.name(), doc.version()]
                 .into_iter()
@@ -185,7 +203,25 @@ fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<Option<String>> 
                 .collect::<Vec<_>>()
                 .join(" ")
         })
-        .filter(|label| !label.is_empty()))
+        .filter(|label| !label.is_empty());
+    Ok((label, warnings))
+}
+/// For a response that is an OpenAPI description rather than an OBI, the
+/// route that describes it in an OBI: a source of the built-in kind, which
+/// reads OpenAPI descriptions (docs/kinds/example.openapi@1.md).
+fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
+    let root = v.document()?;
+    root.value().get("openapi")?.as_str()?;
+    // A URL whose query was left out of messages is a placeholder here.
+    let url = if text::public_url(name) == name {
+        quoted(name)
+    } else {
+        "\"<url>\"".into()
+    };
+    Some(format!(
+        "it is an OpenAPI description, which a source of an OBI can stand for:\n    ob source add <obi> <key> --kind example.openapi@1 --data {}",
+        text::shell(&format!("{{\"fetch\":{url}}}"))
+    ))
 }
 /// The sources of the document at `path` whose stored context applies to it
 /// now and would not apply to `next` (ob help context: the record is for
@@ -238,9 +274,8 @@ fn unapplied(path: &str, next: &openbindings::DocumentValidation) -> Vec<(String
     lost
 }
 fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
-    let mut labels: Vec<_> = summary(&d, &text::public_url(name), out)?
-        .into_iter()
-        .collect();
+    let (label, warnings) = summary(&d, &text::public_url(name), out)?;
+    let mut labels: Vec<_> = label.into_iter().collect();
     if let Some(path) = out {
         // Read before the copy it replaces is gone.
         let lost = match &d.validation {
@@ -258,19 +293,13 @@ fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
         if !labels.is_empty() {
             line.push_str(&format!(" ({})", labels.join(", ")));
         }
-        if !lost.is_empty() {
-            line.push_str(&format!(
-                "; stored context no longer applies to {} source{}: {}",
-                lost.len(),
-                if lost.len() == 1 { "" } else { "s" },
-                lost.iter()
-                    .map(|(id, _)| text::visible(id))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
         let mut err = io::stderr().lock();
         crate::output::summary(&mut err, line)?;
+        for warning in &warnings {
+            crate::output::diagnostic(&mut err, "warning", warning)?;
+        }
+        // Each source says it once: the warning states what happened, and
+        // the hint after it the next step (STYLE S2, S6).
         for (id, kept) in &lost {
             let (why, next) = if *kept {
                 (
@@ -295,16 +324,20 @@ fn save(d: Served, name: &str, out: Option<&str>, force: bool) -> Result<u8> {
                 &mut err,
                 "warning",
                 format_args!(
-                    "the context stored for source {} no longer applies, since {why}; {next}",
+                    "the context stored for source {} no longer applies, since {why}",
                     text::visible(id)
                 ),
             )?;
+            crate::output::diagnostic(&mut err, "hint", next)?;
         }
     } else {
         io::stdout()
             .lock()
             .write_all(&d.bytes)
             .map_err(Error::output)?;
+        for warning in &warnings {
+            crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
+        }
     }
     Ok(0)
 }

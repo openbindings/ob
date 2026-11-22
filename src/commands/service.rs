@@ -51,23 +51,25 @@ every command that takes a document accepts it.
 Context stored for a file belongs to each source's exact entry in it (ob
 context --help). When --force replaces a file whose sources had stored
 context, and a source now has another kind or data, or is gone, ob warns
-for each one, giving the ob context set or ob context remove command,
-and the summary ends with the sources whose stored context no longer
-applies. Nothing stored is deleted; ob context list marks such a record
+for each one, with a hint giving the ob context set or ob context remove
+command. Nothing stored is deleted; ob context list marks such a record
 stale.
 
-ob saves any response that declares an OpenBindings version, whatever
-the line: one that declares another line unchanged, with a
-warning that this ob reads 0.2, and a 0.2-line document that does not
-conform, or whose conformance is undetermined, with a warning naming the
-rules and pointing to ob validate. A response that is not JSON, or
-declares no version, is not saved.
+ob saves any response that declares an OpenBindings version, whatever the
+line: one that declares another line unchanged, with a warning that this
+ob reads 0.2, and a 0.2-line document that does not conform, or whose
+conformance is undetermined, with a warning naming the rules and pointing
+to ob validate. A response that is not JSON, or declares no version, is
+not saved; when it is an OpenAPI description, a hint gives the ob source
+add command that makes it a source of an OBI.
 
 Commands that read a document, such as ob show and ob invoke, also take a
 URL and fetch it the same way; fetch is for keeping a copy. To publish a
 document, serve it at /.well-known/openbindings on the service's origin,
-with the media type application/vnd.openbindings+json; ob fetch, ob show
-and every other reader then find it from the origin alone.
+with the media type application/vnd.openbindings+json (HTTP Discovery
+allows application/json); ob fetch, ob show and every other reader then
+find it from the origin alone. ob fetch warns when the well-known path
+serves the document as another media type, or names none.
 
 Arguments:
   <url>    An https:// or http:// URL, or a bare origin
@@ -142,22 +144,21 @@ verdict, is refused (exit 3); either way nothing is sent. A value from -,
 a pipe or a device is checked as it is read, after the call opened: one
 that fails ends the call with ERR_OPERATION_VALIDATION_FAILED, one with no
 verdict with ERR_SCHEMA_UNRESOLVED, and the call may have taken effect
-(exit 1), even at the first value. An output value that fails or gets no
-verdict ends the call the same way. ob never fetches a schema: when the
-input or output schema refers, directly or through another schema, to one
-the document does not contain, ob refuses before sending
+(exit 1), even at the first value, which itself is not sent. An output
+value that fails or gets no verdict ends the call the same way. ob never
+fetches a schema: when the input or output schema refers, even indirectly,
+to one the document does not contain, ob refuses before sending
 (ERR_EXTERNAL_SCHEMA), names each, and gives the ob schema bundle command
-that embeds them; for a document given by URL, save a copy with ob fetch
--o first.
+that embeds them; for a URL, save a copy with ob fetch -o first.
 
-Errors: an error's message goes to standard error and ends with its
-code: one the interfaces define for the call, such as
+Errors: an error's message goes to standard error and, when the failure
+has a code, ends with it: one the interfaces define for the call, such as
 ERR_BINDING_NOT_FOUND or CONTEXT_REQUIRED; one the kind defines, such as
 example.openapi.unreachable when the built-in kind could not reach the
-service (exit 2, nothing sent); or one of ob's own refusals, such as
-ERR_DOCUMENT_NON_CONFORMANT. ob help interfaces lists them all. The
-binding that carried the call is named on standard error, so a script
-knows where to store context.
+service (exit 2, nothing sent; a hint gives each other binding ob can
+invoke); or one of ob's own refusals, such as ERR_DOCUMENT_NON_CONFORMANT.
+ob help interfaces lists them all. The binding that carried the call is
+named on standard error, so a script knows where to store context.
 
 --frames prints every frame of the call on standard output instead of
 the output values, one JSON object per line, as the interfaces define
@@ -168,29 +169,31 @@ CONTEXT_REQUIRED challenge, exactly as the interface defines it; ob's
 message stays on standard error, in the error: line.
 
 Choosing a binding: --binding names one; repeat it to give an ordered
-list, and ob uses the first one it can invoke (it supports the binding's
-kind for invoke) and says which one carried the call. The list is not
-failover: ob chooses before the call, and when the call through the
-chosen binding fails, it does not try the next one. A binding of another
-operation, a list with none ob can invoke, and an operation with no
-binding ob can invoke are all ERR_BINDING_NOT_FOUND (exit 2); for an
-operation the document only consumes, the message names the dependency
-that consumes it. ob never uses a binding you did not name. Without
---binding, ob uses the operation's only binding it can invoke; if there
-are several, it stops and lists them (ERR_BINDING_SELECTION_REQUIRED,
-exit 3). Preference and deprecation are shown, never used to choose.
+list, and ob uses the first one whose kind it can invoke and says which
+one carried the call. The list is not failover: ob chooses before the
+call, and when the call through the chosen binding fails, it does not try
+the next one. A binding of another operation, a list with none ob can
+invoke, and an operation with no binding ob can invoke are all
+ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
+consumes, the message names the dependency that consumes it; any other key
+gets the close one or the list, and a source's key its binding through
+that source. ob never uses a binding you did not name. Without --binding,
+ob uses the operation's only binding it can invoke; if there are several,
+it stops and lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
+Preference and deprecation are shown, never used to choose.
 
 Context: what a binding needs beyond the input, such as a credential,
-comes from what is stored for the binding's source (ob context --help), or
-from --context for this call alone: a JSON object from @FILE or standard
-input, used in place of the stored context, never merged with it. Inline
-JSON is refused, since context holds secrets. A document read from
-standard input has no stored context: give --context. A binding that lacks
-something answers CONTEXT_REQUIRED, before any output or effect, with a
-message and the schema of what to supply. At a terminal ob asks for it,
-offers to store the answer, and tries again; otherwise it stops (exit 3)
-and gives the ob context set command, or --context for one call.
-ob context --help says how ob asks and stores, and what a delegate gets.
+comes from what is stored for the binding's source (ob context --help says
+how ob asks, stores, and treats a delegate), or from --context for this
+call alone: a JSON object from @FILE or standard input, used in place of
+the stored context, never merged with it. Inline JSON is refused, since
+context holds secrets. A document read from standard input has no stored
+context: give --context. A binding that lacks something answers
+CONTEXT_REQUIRED, before any output or effect, with a message and the
+schema of what to supply. At a terminal ob asks for it, offers to store
+the answer, and tries again; otherwise it stops (exit 3) and gives the ob
+context set command, or --context for one call. Since set replaces what is
+stored, the hint names the stored members to keep.
 
 Before a call that runs something the source's or the binding's data
 names, such as a command, ob says what a call under the kind does, as
@@ -198,14 +201,13 @@ ob kind describe shows it, and asks; --yes answers for a script.
 
 --timeout gives the call a deadline, which ob keeps itself. It covers
 everything the call does, reading the document and asking delegates
-included, and it pauses while ob waits for a person: an answer to a
-challenge, the confirmation of a call that executes, or a --context -
-typed at a terminal. When it passes while ob is still reading the
-document, ob cannot read it (exit 2), and nothing was sent; after that,
-ob cancels the call, which ends with ERR_CANCELLED (exit 1; 4 with
---preflight). Without --timeout, ob sets no deadline for the call;
-reading a document by URL gives up after 30 seconds, and a kind may
-bound its own requests.
+included, and it pauses while ob waits for a person: answering a
+challenge, confirming a call that executes, or typing --context - at a
+terminal. When it passes while ob is still reading the document, ob cannot
+read it (exit 2), and nothing was sent; after that, ob cancels the call,
+which ends with ERR_CANCELLED (exit 1; 4 with --preflight). Without
+--timeout, ob sets no deadline for the call; reading a document by URL
+gives up after 30 seconds, and a kind may bound its own requests.
 
 --preflight calls nothing. It prints one line of JSON, an object with
 binding and source, the keys the answer is about, and challenge, what
@@ -273,7 +275,8 @@ Exit status:
   1    the call began but did not complete, and may have taken effect:
        the operation reported an error, an output value failed or got
        no verdict, an input value from -, a pipe or a device did
-       either, or the deadline passed; or no OBI is published at the origin given
+       either, or the deadline passed; or no OBI is published at the
+       origin given (nothing was sent)
   2    nothing was sent: bad arguments (such as --frames with
        --preflight, or inline JSON as --context), no <operation> (ob
        lists the operations), a name or binding key that identifies
@@ -468,11 +471,13 @@ with document (always the absolute path, or the URL), source and
 context, the object with each value shown as {"masked":true}. ob context
 show shows one.
 
-A record that no call would use is marked (stale): its document is
-gone or no longer has the source, or the source now has another kind or
-data. A hint gives the ob context remove command that removes it, and
--F json gives each record stale, true or false (absent for a URL, which
-listing does not fetch, or a document ob cannot read).
+STALE says whether a call would still use each record: yes when its
+document is gone or no longer has the source, or the source now has
+another kind or data; no when the record matches the source's entry; not
+checked for a URL, which listing does not fetch, or a document ob cannot
+read. A hint gives the ob context remove command that removes a stale
+record, and -F json gives each record stale, true or false (absent when
+not checked). A record with no members shows - for them.
 
 Options:
   -F, --format <format>    Output format: text or json [default: text]
@@ -525,6 +530,12 @@ what it prints may contain secrets. -F json prints document, source and
 context, the object with each hidden value shown as {"masked":true};
 with --reveal, extract .context to reuse it with ob context set.
 
+ob context show shows any record ob context list lists. A stale one, which
+no call uses since its document is gone or no longer has the source, or
+the source now has another kind or data, is shown with a warning saying
+why and a hint to store an object for the source as it is now, or to
+remove the record; -F json adds stale, as ob context list gives it.
+
 Arguments:
   <obi>       The document: a path or a URL, as ob context list shows it
   <source>    The source's key in the document
@@ -544,7 +555,7 @@ Examples:
   ob context set staging.obi.json httpApi @context.json
 
 Exit status:
-  0    shown
+  0    shown, a stale record included
   2    bad arguments, or nothing is stored for that document and source
   See 'ob help exit-codes'."####;
 
