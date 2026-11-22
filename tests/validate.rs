@@ -1443,7 +1443,12 @@ fn an_origin_is_read_through_http_discovery() {
     let run = dir.run(&["validate", &absent]);
     assert_eq!(
         (run.code, run.stderr),
-        (1, format!("error: no OBI is published at {absent}\n"))
+        (
+            1,
+            format!(
+                "error: no OBI is published at {absent}: its well-known path {absent}/.well-known/openbindings answered 404 Not Found\n"
+            )
+        )
     );
     let gated = serve(401, "");
     let run = dir.run(&["validate", &gated]);

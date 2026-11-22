@@ -563,10 +563,16 @@ where
         | DiscoveryOutcome::Undetermined { validation } => Ok(validation),
         DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
         DiscoveryOutcome::Absent => {
+            // R1's sentence, then what was asked and what it answered, so the
+            // reader can tell a missing OBI from a wrong origin.
             return Err(Failure::new(
                 purpose,
                 Reason::NotPublished,
-                format!("no OBI is published at {}", text::public_url(url)),
+                format!(
+                    "no OBI is published at {}: its well-known path {} answered 404 Not Found",
+                    text::public_url(url),
+                    hops.place()
+                ),
             ));
         }
         DiscoveryOutcome::Gated => {
@@ -982,7 +988,29 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error.reason, Reason::NotPublished));
+        // consumer F9: the message names the path asked and its answer.
+        assert_eq!(
+            error.message,
+            "no OBI is published at https://test: its well-known path https://test/.well-known/openbindings answered 404 Not Found"
+        );
         assert_eq!(obi::Problem::from(error).status, Status::No);
+        // After a redirect, the message says where the 404 came from.
+        let mut n = 0;
+        let error = runtime()
+            .block_on(read_document("https://test", DEADLINE, |_, _| {
+                n += 1;
+                answered(if n == 1 {
+                    response(301, Some("/moved?ticket=1"), b"")
+                } else {
+                    response(404, None, b"")
+                })
+            }))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.message,
+            "no OBI is published at https://test: its well-known path https://test/.well-known/openbindings (after a redirect to https://test/moved) answered 404 Not Found"
+        );
     }
 
     /// A request's cause in plain words (STYLE S4), never an OS error's own

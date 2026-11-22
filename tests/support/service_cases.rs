@@ -157,7 +157,7 @@ fn j1_j30_discovery_direct_url_and_atomic_save() {
     fetch(&["https://www.example.com"]).exact(
         1,
         "",
-        "error: no OBI is published at https://www.example.com\n",
+        "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found\n",
     );
     fetch(&["https://partners.example.com","-o","partners.obi.json"]).exact(2,"","error: https://partners.example.com/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n");
     assert!(!d.path("partners.obi.json").exists());
@@ -2421,7 +2421,7 @@ fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
         .exact(
             1,
             "",
-            "error: no OBI is published at https://www.example.com, so nothing was sent\n",
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent\n",
         );
 }
 /// A response that is an OpenAPI description rather than an OBI gets the
