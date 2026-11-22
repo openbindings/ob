@@ -1322,10 +1322,19 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     );
 }
 
-/// A delegate OBI whose descriptor operations are bound through the
-/// built-in OpenAPI kind, whose calls do not execute.
+/// A delegate OBI whose operations are bound through the built-in OpenAPI
+/// kind, whose calls do not execute, except invokeBinding's frames, which
+/// go through `frames`, a kind ob cannot judge.
 fn reachable() -> Value {
-    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    let mut doc = bound_through_openapi(INVOKE);
+    doc["sources"]["frames"] = json!({"kind": "example.frames@1"});
+    doc["bindings"]["openbindings.binding-invoker.invokeBinding"]["source"] = "frames".into();
+    doc
+}
+/// A delegate OBI with every operation bound through the built-in OpenAPI
+/// kind, which carries one value each way per call.
+fn bound_through_openapi(contract: &str) -> Value {
+    let mut doc: Value = serde_json::from_str(contract).unwrap();
     doc["sources"] = json!({"api": {"kind": "example.openapi@1", "data": {"origin": "https://tools.example.com"}}});
     let mut bindings = serde_json::Map::new();
     for op in doc["operations"].as_object().unwrap().keys() {
@@ -1336,6 +1345,202 @@ fn reachable() -> Value {
     }
     doc["bindings"] = bindings.into();
     doc
+}
+
+#[test]
+fn invoke_registration_needs_a_binding_that_can_carry_frames() {
+    let s = Install::new();
+    let refusal = "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding \
+         exchanges a stream of frames, but its binding openbindings.binding-invoker.invokeBinding \
+         uses example.openapi@1, which carries one value each way per call\n";
+    // Refused before anything is written, with no correspondence hint.
+    let one_value = bound_through_openapi(INVOKE).to_string();
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        one_value.as_bytes(),
+        3,
+    );
+    assert_eq!(text(&refused.stderr), refusal);
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        s.json(&["delegate", "list"]),
+        json!({"formatVersion":1,"delegates":[]})
+    );
+    // An alias names the operation by its key, then the accepted key.
+    let mut aliased = bound_through_openapi(INVOKE);
+    let ops = aliased["operations"].as_object_mut().unwrap();
+    let mut op = ops
+        .remove("openbindings.binding-invoker.invokeBinding")
+        .unwrap();
+    op["aliases"] = json!(["openbindings.binding-invoker.invokeBinding"]);
+    ops.insert("invoke".into(), op);
+    aliased["bindings"]["openbindings.binding-invoker.invokeBinding"]["operation"] =
+        "invoke".into();
+    aliased["bindings"]["second"] =
+        json!({"operation": "invoke", "source": "api", "data": {"target": "#/paths/~1b/post"}});
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        aliased.to_string().as_bytes(),
+        3,
+    );
+    assert_eq!(
+        text(&refused.stderr),
+        "error: cannot register for invoke: invoke (openbindings.binding-invoker.invokeBinding) \
+         exchanges a stream of frames, but its bindings openbindings.binding-invoker.invokeBinding \
+         and second use example.openapi@1, which carries one value each way per call\n"
+    );
+    // Pull takes and returns one value per operation: the same route serves it.
+    let combined_doc = {
+        let mut doc = combined();
+        let bound = bound_through_openapi(&doc.to_string());
+        doc["sources"] = bound["sources"].clone();
+        doc["bindings"] = bound["bindings"].clone();
+        doc
+    };
+    let puller = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        combined_doc.to_string().as_bytes(),
+        0,
+    );
+    let id = text(&puller.stdout).trim().to_owned();
+    // Gaining invoke, or a replacement OBI, gets the same check.
+    let gained = s.call(&["delegate", "set", &id, "--add-job", "invoke"], 3);
+    assert_eq!(text(&gained.stderr), refusal);
+    let fine = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        reachable().to_string().as_bytes(),
+        0,
+    );
+    let invoker = text(&fine.stdout).trim().to_owned();
+    let replaced = s.input(
+        &["delegate", "set", &invoker, "--obi", "-"],
+        one_value.as_bytes(),
+        3,
+    );
+    assert_eq!(text(&replaced.stderr), refusal);
+    let kept = s.json(&["delegate", "show", &invoker]);
+    assert_eq!(kept["delegate"]["jobs"], json!(["invoke"]));
+    assert_eq!(
+        kept["delegate"]["interface"]["sources"]["frames"]["kind"],
+        "example.frames@1"
+    );
+    assert_eq!(
+        s.json(&["delegate", "show", &id])["delegate"]["jobs"],
+        json!(["pull"])
+    );
+}
+
+/// A registration an earlier ob admitted, whose invokeBinding is bound
+/// through the built-in OpenAPI kind: the call fails in carrying it to the
+/// delegate, and the error says so, naming the delegate and its binding.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
+    use std::{
+        io::{BufRead, BufReader, Read},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = paths.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split(' ').nth(1).unwrap_or("").to_owned();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            seen.lock().unwrap().push(path.clone());
+            let reply = match path.as_str() {
+                "/listKinds" => {
+                    r#"[{"kind":"mini.echo@1","supports":["openbindings.binding-invoker.invokeBinding"]}]"#
+                }
+                "/describeKind" => {
+                    r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#
+                }
+                _ => r#"{"kind":"complete"}"#,
+            };
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+    });
+    let any =
+        json!({"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}});
+    let post = |body: bool| {
+        let mut op = json!({"responses": any});
+        if body {
+            op["requestBody"] = json!({"content": {"application/json": {"schema": {}}}});
+        }
+        json!({"post": op})
+    };
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc["name"] = "Mini Invoker".into();
+    doc["sources"] = json!({"http": {"kind": "example.openapi@1", "data": {"artifact": {
+        "openapi": "3.1.0", "info": {"title": "Mini", "version": "0.1.0"},
+        "servers": [{"url": origin}],
+        "paths": {"/listKinds": post(false), "/describeKind": post(true),
+                  "/preflightBinding": post(true), "/invokeBinding": post(true)}}}}});
+    let mut bindings = serde_json::Map::new();
+    for (op, path) in [
+        ("openbindings.kind-descriptor.listKinds", "listKinds"),
+        ("openbindings.kind-descriptor.describeKind", "describeKind"),
+        (
+            "openbindings.binding-invoker.preflightBinding",
+            "preflightBinding",
+        ),
+        (
+            "openbindings.binding-invoker.invokeBinding",
+            "invokeBinding",
+        ),
+    ] {
+        bindings.insert(
+            format!("{path}.http"),
+            json!({"operation": op, "source": "http", "data": {"target": format!("#/paths/~1{path}/post")}}),
+        );
+    }
+    doc["bindings"] = bindings.into();
+    let s = seeded(&doc);
+    s.file(
+        "echo.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
+    );
+    let out = s.call(&["invoke", "echo.obi.json", "echo"], 3);
+    assert_eq!(
+        text(&out.stderr),
+        "using binding echo.e\n\
+         error: binding invokeBinding.http of delegate d_0001 (Mini Invoker) refused the call: \
+         The operation takes one input value, and a second one arrived. (ERR_REFUSED)\n"
+    );
+    // The delegate was asked about the kind, and never called.
+    assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
+}
+/// A store holding one invoke registration of `doc`, written as an earlier
+/// ob wrote it, so the test needs no admission.
+fn seeded(doc: &Value) -> Install {
+    let s = Install::new();
+    let dir = s.0.join("config/delegates");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("d_0001.obi"),
+        format!("{{\"jobs\":[\"invoke\"],\"preferences\":{{}}}}\n{doc}"),
+    )
+    .unwrap();
+    fs::write(dir.join("sequence"), "1").unwrap();
+    s
 }
 
 #[test]

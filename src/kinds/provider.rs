@@ -24,6 +24,19 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 type BindingCheck = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<BindingProblem>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
+type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
+
+/// Where a call through a delegate failed before the delegate could answer
+/// it: the delegate's own binding, which ob calls it through, and that
+/// binding's kind, whose definition governs the failure's code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carrier {
+    /// The binding and the delegate it belongs to, in ob's words, such as
+    /// `binding invokeBinding.http of delegate d_0001 (Mini Invoker)`.
+    pub subject: String,
+    /// The kind of that binding's source; empty when no binding was chosen.
+    pub kind: String,
+}
 
 /// Binding data that breaks a rule of its kind the descriptor's schema
 /// cannot state, such as a target its source's document does not hold.
@@ -48,7 +61,9 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingCheck>,
     target_input: Option<TargetInput>,
+    carrier: Option<CarrierOf>,
     preview: bool,
+    one_value: bool,
 }
 
 pub trait ProviderError {
@@ -98,7 +113,9 @@ impl Provider {
             preflight: None,
             binding_check: None,
             target_input: None,
+            carrier: None,
             preview: false,
+            one_value: false,
         }
     }
 
@@ -114,6 +131,35 @@ impl Provider {
     /// provider never is: no interface carries the mark.
     pub fn preview(&self) -> bool {
         self.preview
+    }
+
+    /// Mark built-in support whose calls carry one value each way: one
+    /// input value and one output value, never a stream of either.
+    #[must_use]
+    pub(super) fn marked_one_value(mut self) -> Self {
+        self.one_value = true;
+        self
+    }
+
+    /// Whether ob knows a call under this kind carries one value each way.
+    /// Only built-in support can say so: no interface carries the mark, so
+    /// for a delegate's kind ob cannot judge it.
+    pub fn one_value_per_call(&self) -> bool {
+        self.one_value
+    }
+
+    /// Attach what says, for a failed call, where a delegate's own binding
+    /// failed to carry it (installation code, for a delegate's provider).
+    #[must_use]
+    pub fn with_carrier(mut self, carrier: CarrierOf) -> Self {
+        self.carrier = Some(carrier);
+        self
+    }
+
+    /// The delegate's own binding that failed to carry this call, when the
+    /// failure arose there rather than in the delegate's answer.
+    pub fn carrier(&self, error: &InvocationError) -> Option<Carrier> {
+        self.carrier.as_ref().and_then(|c| c(error))
     }
 
     /// Attach the check of a built-in kind's binding data against its

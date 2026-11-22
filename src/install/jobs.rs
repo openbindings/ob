@@ -1,5 +1,5 @@
 use super::{Result, refused, trouble};
-use crate::json::Json;
+use crate::{json::Json, text::visible};
 use openbindings::{ConformantDocument, validate_document};
 use openbindings_schema_comparison::{
     ComparisonContext, ComparisonLimits, Direction, Verdict, compare,
@@ -64,6 +64,68 @@ pub(super) fn report() -> Json {
             })
             .collect(),
     )
+}
+
+/// Refuse a delegate ob could never call for `job`: one whose operation that
+/// exchanges a stream of frames (Binding Invoker's invokeBinding: an open
+/// frame, then input frames and a close) is bound only through kinds ob
+/// knows carry one value each way per call, so even a call with no input
+/// is two values too many for them. A binding through a kind ob cannot
+/// judge, such as another delegate's, is not refused. Registering calls
+/// nothing: this reads the OBI and ob's own built-in support.
+pub(super) fn carriage(document: &ConformantDocument, job: &str) -> Result<()> {
+    use openbindings_invocation::INVOKE_BINDING;
+    if job != "invoke" {
+        return Ok(());
+    }
+    let Some(operation) = document.resolve_operation(INVOKE_BINDING) else {
+        return Ok(());
+    };
+    let builtins = crate::kinds::registry();
+    let bindings = operation.bindings();
+    if bindings.is_empty()
+        || !bindings
+            .iter()
+            .all(|b| builtins.carries_one_value(b.source().kind()))
+    {
+        return Ok(());
+    }
+    let key = visible(operation.key());
+    let named = if operation.key() == INVOKE_BINDING {
+        key.into_owned()
+    } else {
+        format!("{key} ({INVOKE_BINDING})")
+    };
+    let keys = bindings
+        .iter()
+        .map(|b| visible(b.key()).into_owned())
+        .collect::<Vec<_>>();
+    let mut kinds: Vec<String> = Vec::new();
+    for b in &bindings {
+        let kind = visible(b.source().kind()).into_owned();
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    let (binding, verb, carries) = match (keys.len(), kinds.len()) {
+        (1, _) => ("binding", "uses", "carries"),
+        (_, 1) => ("bindings", "use", "carries"),
+        _ => ("bindings", "use", "carry"),
+    };
+    Err(refused(format!(
+        "cannot register for invoke: {named} exchanges a stream of frames, but its {binding} {} \
+         {verb} {}, which {carries} one value each way per call",
+        and(&keys),
+        and(&kinds)
+    )))
+}
+/// Names joined as prose: `a`, `a and b`, `a, b and c`.
+fn and(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<String>> {

@@ -108,7 +108,10 @@ impl Observation {
                     provider = provider.with_pull_rank(self.adapter.clone(), (*rank).clone());
                 }
                 if let Some(rank) = invoke {
-                    provider = provider.with_invoke_rank(self.adapter.clone(), (*rank).clone());
+                    let adapter = self.adapter.clone();
+                    provider = provider
+                        .with_invoke_rank(self.adapter.clone(), (*rank).clone())
+                        .with_carrier(Rc::new(move |error| adapter.carried(error)));
                 }
                 registry.register(provider.advertised(kind.clone()));
             }

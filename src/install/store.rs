@@ -37,15 +37,22 @@ impl Registration {
             .sum::<usize>()
     }
     pub(super) fn label(&self) -> String {
-        let name = self.name();
-        self.document.version().map_or_else(
-            || name.clone(),
-            |v| format!("{name} {}", crate::text::visible(v)),
-        )
+        label(&self.document)
     }
     pub(super) fn name(&self) -> String {
-        crate::text::visible(self.document.name().unwrap_or("(unnamed)")).into_owned()
+        name(&self.document)
     }
+}
+/// A retained OBI's name and version, as ob delegate list shows it.
+pub(super) fn label(document: &ConformantDocument) -> String {
+    let name = name(document);
+    document.version().map_or_else(
+        || name.clone(),
+        |v| format!("{name} {}", crate::text::visible(v)),
+    )
+}
+fn name(document: &ConformantDocument) -> String {
+    crate::text::visible(document.name().unwrap_or("(unnamed)")).into_owned()
 }
 
 /// The one base directory for all of ob's per-user state, delegate

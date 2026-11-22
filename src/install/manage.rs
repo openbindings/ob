@@ -175,6 +175,7 @@ fn admit(
                 problem
             }
         })?;
+        jobs::carriage(&row.document, &j)?;
         warnings.extend(checked);
     }
     Ok(warnings)

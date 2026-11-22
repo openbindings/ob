@@ -330,7 +330,7 @@ async fn execute(
                 Some(challenge) => {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
-                None => return Err(terminal(&error, false, &call.binding)),
+                None => return Err(terminal(&error, false, &call.binding, call.provider)),
             },
         }
     }
@@ -587,7 +587,14 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
-                Err(e) => return Err(terminal(&e, self.opts.preflight, &self.binding)),
+                Err(e) => {
+                    return Err(terminal(
+                        &e,
+                        self.opts.preflight,
+                        &self.binding,
+                        self.provider,
+                    ));
+                }
             };
             if let Some(ch) = &challenge
                 && prompt::interactive()
@@ -759,13 +766,17 @@ const UNREACHABLE: (&str, &str) = ("example.openapi@1", "example.openapi.unreach
 /// that may have taken effect. A connection that could not be made is a
 /// network failure, as ob show and ob fetch report one (exit 2). A message
 /// the kind carries as its data, a JSON string, follows ob's sentence after a
-/// colon; other data is shown below it.
-fn terminal(e: &InvocationError, preflight: bool, binding: &Binding) -> Error {
-    let b = text::visible(binding.key());
+/// colon; other data is shown below it. A failure in carrying the call to
+/// a delegate names the delegate's own binding, whose kind governs the code.
+fn terminal(e: &InvocationError, preflight: bool, binding: &Binding, provider: &Provider) -> Error {
+    let source = binding.source();
+    let carrier = provider.carrier(e);
+    let (b, kind) = match &carrier {
+        Some(c) => (c.subject.as_str().into(), c.kind.as_str()),
+        None => (text::visible(binding.key()), source.kind()),
+    };
     let (status, sentence) = match e.code() {
-        code if (binding.source().kind(), code) == UNREACHABLE => {
-            (2, format!("{b} could not reach its service"))
-        }
+        code if (kind, code) == UNREACHABLE => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
