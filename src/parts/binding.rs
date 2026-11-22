@@ -305,7 +305,8 @@ fn binding_data(
             "warning: {}",
             crate::validate::unchecked_binding(
                 parts.argument,
-                (new.key, new.source),
+                new.source,
+                &[new.key],
                 &unchecked,
                 provider.puller().is_some()
             )

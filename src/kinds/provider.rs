@@ -75,13 +75,10 @@ pub struct Unchecked {
 }
 
 impl Unchecked {
-    /// The sentence about what `whose` names, such as `the` or `binding
-    /// getNote.http's`, with source `source`: lowercase, no final period.
-    pub fn sentence(&self, whose: &str, source: &str) -> String {
-        format!(
-            "{whose} {} was not checked: source {source} {}",
-            self.what, self.why
-        )
+    /// The sentence about `subject`, such as `binding getNote.http's
+    /// target`, with source `source`: lowercase, no final period.
+    pub fn sentence(&self, subject: &str, source: &str) -> String {
+        format!("{subject} was not checked: source {source} {}", self.why)
     }
 }
 

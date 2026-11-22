@@ -249,6 +249,22 @@ fn a_target_in_a_referenced_document_is_written_with_a_warning_that_it_went_unch
         row["warnings"][0]["location"]["pointer"],
         "/bindings/getNote.http/data/target"
     );
+    // Several such bindings of one source share one warning, with the
+    // command once, and a detail line locating each (S2).
+    let mut doc_value: Value = serde_json::from_slice(&std::fs::read(&doc).unwrap()).unwrap();
+    doc_value["bindings"]["listNotes.http"] =
+        json!({"operation":"getNote","source":"notesApi","data":{"target":"#/paths/~1notes/get"}});
+    std::fs::write(&doc, serde_json::to_string_pretty(&doc_value).unwrap()).unwrap();
+    let result = ob_at(dir.path(), &["validate", "notes.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "warning: notes.obi.json: the target of each of 2 bindings was not checked: source \
+         notesApi references its OpenAPI document instead of embedding it; ob source pull \
+         notes.obi.json notesApi --check checks them\n  \
+         binding getNote.http (at /bindings/getNote.http/data/target)\n  \
+         binding listNotes.http (at /bindings/listNotes.http/data/target)\n"
+    );
 }
 
 #[test]

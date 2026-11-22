@@ -92,6 +92,7 @@ impl Checks {
             }));
         let mut cache = HashMap::new();
         let mut checks = Self::default();
+        let mut unread: Vec<Unread> = Vec::new();
         for (part, key, kind, entry, source_data) in entries {
             let schemas = cache
                 .entry(kind.clone())
@@ -132,25 +133,29 @@ impl Checks {
                         } else if let (BindingCheck::NotChecked(unchecked), Some((source, _))) =
                             (check, &source_data)
                         {
-                            // Satisfies, as far as the kind could check:
-                            // a warning names what it left unchecked.
-                            output.note(
-                                "warning",
-                                &format!(
-                                    "{}: {}",
-                                    text::name(&loaded.name),
-                                    unchecked_binding(
-                                        argument,
-                                        (key, source.as_str()),
-                                        &unchecked,
-                                        provider.is_some_and(|p| p.puller().is_some())
-                                    )
-                                ),
-                            )?;
+                            // Satisfies, as far as the kind could check: one
+                            // warning per source names what it left unchecked.
+                            let node = at(unchecked.at);
+                            let place = Place::new(&loaded.text, &node.location());
+                            let pointer =
+                                place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                             warnings.push((
-                                at(unchecked.at),
-                                unchecked.sentence("the", &text::visible(source)),
+                                node,
+                                unchecked.sentence(
+                                    &format!("the {}", unchecked.what),
+                                    &text::visible(source),
+                                ),
                             ));
+                            let pulls = provider.is_some_and(|p| p.puller().is_some());
+                            match unread.iter_mut().find(|u| u.source == *source) {
+                                Some(group) => group.bindings.push((key.to_owned(), pointer)),
+                                None => unread.push(Unread {
+                                    source: source.clone(),
+                                    unchecked,
+                                    pulls,
+                                    bindings: vec![(key.to_owned(), pointer)],
+                                }),
+                            }
                         } else if let Some(mismatch) = source_data.and_then(|(_, source)| {
                             let operation = entry.get("operation")?.as_str()?;
                             provider?.input_mismatch(
@@ -233,6 +238,12 @@ impl Checks {
                 checks.rows.push(Json::Object(fields));
             }
         }
+        for group in unread {
+            output.note(
+                "warning",
+                &format!("{}: {}", text::name(&loaded.name), group.warning(argument)),
+            )?;
+        }
         Ok(checks)
     }
 
@@ -270,26 +281,62 @@ impl Checks {
     }
 }
 
-/// The warning, without its prefix, that binding `binding`'s data was not
-/// wholly checked against its source `source` in document `argument`, with
-/// the command that checks it when the kind supports pull (S5): pull
-/// --check reads the source and reports each binding it does not match.
-/// ob binding add gives the same warning.
+/// The bindings of one source whose data the kind left partly unchecked,
+/// in document order, each with the JSON Pointer to what it left.
+struct Unread {
+    source: String,
+    unchecked: Unchecked,
+    pulls: bool,
+    bindings: Vec<(String, String)>,
+}
+
+impl Unread {
+    /// The warning, without its prefix: for several bindings, one line for
+    /// the source, then a detail line locating each (S2).
+    fn warning(&self, argument: &str) -> String {
+        let keys: Vec<&str> = self.bindings.iter().map(|(key, _)| key.as_str()).collect();
+        let mut warning =
+            unchecked_binding(argument, &self.source, &keys, &self.unchecked, self.pulls);
+        if keys.len() > 1 {
+            for (key, pointer) in &self.bindings {
+                warning.push_str(&format!(
+                    "\n  binding {} (at {pointer})",
+                    text::visible(key)
+                ));
+            }
+        }
+        warning
+    }
+}
+
+/// The warning, without its prefix, that what the kind reads in the data
+/// of `bindings` was not checked against their source `source` in document
+/// `argument`, with the command that checks it when the kind supports pull
+/// (S5): pull --check reads the source and reports each binding it does
+/// not match. ob binding add gives the same warning for one binding.
 pub(crate) fn unchecked_binding(
     argument: &str,
-    (binding, source): (&str, &str),
+    source: &str,
+    bindings: &[&str],
     unchecked: &Unchecked,
     pulls: bool,
 ) -> String {
-    let sentence = unchecked.sentence(
-        &format!("binding {}'s", text::visible(binding)),
-        &text::visible(source),
-    );
+    let (subject, pronoun) = match bindings {
+        [one] => (
+            format!("binding {}'s {}", text::visible(one), unchecked.what),
+            "it",
+        ),
+        many => (
+            format!("the {} of each of {} bindings", unchecked.what, many.len()),
+            "them",
+        ),
+    };
+    let sentence = unchecked.sentence(&subject, &text::visible(source));
     if !pulls {
         return sentence;
     }
     format!(
-        "{sentence}; ob source pull {} {} --check checks it",
+        "{sentence}; ob source pull {} {} --check checks {pronoun}",
         text::hint_document(argument),
         text::shell(source)
     )
