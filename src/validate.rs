@@ -540,6 +540,13 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The conclusion of an entry whose values or examples were checked, which
+/// only a conformant document allows: every validate entry carries one, as
+/// a document that was not checked carries not-checked (e2e4-ci C2).
+fn conformant_entry() -> (&'static str, Json) {
+    ("conclusion", Json::string("conformant"))
+}
+
 /// One value checked: what labels it, and its result.
 struct Checked {
     members: Vec<(&'static str, Json)>,
@@ -626,6 +633,7 @@ fn check_values(
     output.entry(|| {
         Json::Object(vec![
             ("document", Json::string(argument)),
+            conformant_entry(),
             ("operation", Json::string(key)),
             ("identifiedBy", Json::string(identified)),
             ("results", results(checked.iter())),
@@ -758,6 +766,7 @@ fn check_examples(
     output.entry(|| {
         Json::Object(vec![
             ("document", Json::string(argument)),
+            conformant_entry(),
             ("results", results(listed.checked())),
         ])
     })?;

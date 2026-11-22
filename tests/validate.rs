@@ -1379,6 +1379,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             "formatVersion": 1,
             "documents": [{
                 "document": "tasks.obi.json",
+                "conclusion": "conformant",
                 "operation": "createTask",
                 "identifiedBy": "key",
                 "results": [{
@@ -1394,6 +1395,24 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             }]
         })
     );
+    // e2e4-ci C2: every entry carries a conclusion, as a document that was
+    // not checked carries not-checked, so a script reads one member in
+    // every mode.
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "missing.obi.json",
+        "--examples",
+        "-F",
+        "json",
+    ]);
+    let conclusions: Vec<_> = run.json()["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["conclusion"].clone())
+        .collect();
+    assert_eq!(conclusions, ["conformant", "not-checked"]);
     for (args, code) in [
         (&["validate", "draft.obi.json", "-q", "-F", "json"][..], 1),
         (&["validate", "tasks.obi.json", "--examples", "-q"], 0),
