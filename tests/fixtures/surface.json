@@ -489,6 +489,15 @@
           "repeatable": false,
           "required": false,
           "default": null
+        },
+        {
+          "name": "format",
+          "short": "F",
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": "text"
         }
       ],
       "children": null

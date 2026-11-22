@@ -206,12 +206,10 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
     if declares_version(doc) {
         return Ok(());
     }
-    let mut message = format!(
-        "{} declares no OpenBindings version, so {consequence}",
-        text::visible(&input.name)
-    );
     // A member that is there but declares nothing: the finding of the rule
-    // it breaks says why, OBI-03 for its value, OBI-01 for a repeat.
+    // it breaks says why, OBI-03 for its value, OBI-01 for a repeat. An
+    // absent member breaks OBI-03 (§8.1), so the text is non-conformant, and
+    // the refusal carries that class's code (R7, STYLE S4).
     let shown = findings::shown(input);
     let at_member = |rule: &str| {
         shown.iter().find(move |s| {
@@ -223,7 +221,13 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
                     == Some("/openbindings")
         })
     };
-    if let Some(item) = at_member("OBI-03").or_else(|| at_member("OBI-01")) {
+    let detail = at_member("OBI-03").or_else(|| at_member("OBI-01"));
+    let mut message = format!(
+        "{} declares no OpenBindings version ({}), so {consequence} (ERR_DOCUMENT_NON_CONFORMANT)",
+        text::visible(&input.name),
+        detail.map_or("OBI-03", |item| item.finding.rule)
+    );
+    if let Some(item) = detail {
         message.push_str("\n  ");
         message.push_str(&item.line(&input.name));
     }

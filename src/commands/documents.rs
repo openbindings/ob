@@ -1012,6 +1012,10 @@ pub(super) fn cmd_fmt() -> Command {
         "Print the RFC 8785 form of one document",
     ))
     .arg(boolean("dry-run", "Write nothing; print the change"))
+    .arg(
+        format(&["text", "json"])
+            .help("Output format: text, or json for a report of each document [default: text]"),
+    )
 }
 const PAGE_FMT: &str = r####"Format documents
 
@@ -1047,15 +1051,26 @@ schemas, data and every other value.
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
 
---check changes nothing: it prints the name of each file that would change
-and exits 1 if any would. --dry-run writes nothing and prints each change
-as a unified diff. Together, --check --dry-run prints the diffs and exits
-1 if any file would change, as black --check --diff does. (fmt takes no
--F: formatting changes no value, so a JSON Patch of it would always be
-empty.) Without --check, a summary on standard error says what happened to
-each document, as every edit does: formatted <document>, or no change,
-with the document's name before it when several are given. Give - as <obi>
-to format standard input to standard output; at most one <obi> may be -.
+--check changes nothing: it prints the name of each file that would change,
+with a hint that --dry-run shows each change, and exits 1 if any would.
+--dry-run writes nothing and prints each change as a unified diff.
+Together, --check --dry-run prints the diffs and exits 1 if any file would
+change, as black --check --diff does. Without --check, a summary on
+standard error says what happened to each document, as every edit does:
+formatted <document>, or no change (no change to <document> when several
+are given). Give - as <obi> to format standard input to standard output;
+at most one <obi> may be -.
+
+-F json prints, in place of the names or diffs, one report whose
+documents array holds an entry for each document, in the order given,
+as ob validate's does: document, the argument as given; change, changed
+or no-change; and applied, whether fmt wrote it. A document fmt could not
+format has error in their place, with its message and, where ob has one,
+its code. A name in the report is a JSON string, so a file name that
+holds a newline or a backslash reads back exactly. The report holds no
+patch: formatting changes no value. -F json does not combine with
+--canonical, nor with an <obi> of - unless --check or --dry-run is given,
+since standard output then carries a document.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not
@@ -1079,6 +1094,8 @@ Options:
       --check              Change nothing; exit 1 if any file would change
       --canonical          Print the RFC 8785 form of one document
       --dry-run            Write nothing; print the change
+  -F, --format <format>    Output format: text, or json for a report of
+                           each document [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
@@ -1091,6 +1108,10 @@ Examples:
   # See what formatting would change
   ob fmt tasks.obi.json --dry-run
 
+  # In CI: the documents that need formatting, as JSON
+  ob fmt --check -F json api/*.json | jq -r '.documents[]
+    | select(.change == "changed") | .document'
+
   # A stable digest of the document's value
   ob fmt --canonical tasks.obi.json | shasum -a 256
 
@@ -1099,8 +1120,8 @@ Exit status:
        change
   1    with --check, some file would change
   2    bad arguments, such as a URL, or --canonical with more than one
-       document or with --check or --dry-run; a file that does not
-       exist; input that is not JSON
+       document or with --check, --dry-run or -F json; a file that does
+       not exist; input that is not JSON
   3    refused: --canonical on a document JCS cannot carry exactly, or a
        document that declares no OpenBindings version, or one outside
        the 0.2 line

@@ -66,10 +66,12 @@ refusing, when they make an example fail that passed before, or add one
 that fails. They never replace a read-only file in place (exit 2);
 --force on ob init and ob fetch does. --dry-run prints the change
 instead of writing it: a unified diff, or with -F json a report holding
-the RFC 6902 patch. An applied edit prints the same report after
-writing, except when it reads - (exit 2). ob fmt takes no -F:
-formatting changes no value. Each edit also prints a one-line summary
-of what changed on standard error, or no change.
+the RFC 6902 patch. An applied edit prints nothing on standard output
+in text; with -F json it prints that report after writing, holding the
+patch it applied, and refuses -F json when it reads - (exit 2), since
+standard output then carries the document. ob fmt's report holds no
+patch, since formatting changes no value. Each edit also prints a
+one-line summary of what changed on standard error, or no change.
 
 Names: a name that identifies no part of the document gets a did-you-mean
 when one is close; otherwise the commands that read and change parts list

@@ -471,7 +471,7 @@ fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
         assert_eq!(out, "");
         assert_eq!(
             err,
-            "error: <stdin> declares no OpenBindings version, so nothing was written\nhint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n"
+            "error: <stdin> declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\nhint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n"
         );
     }
 }

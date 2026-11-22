@@ -15,7 +15,7 @@ still print what they found in the others: ob validate prints an entry
 for each document it checked, and with -F json one for each document it
 could not check, carrying the error (its code and message); ob fmt
 --check and --dry-run print their list or diffs for the files they
-judged. ob invoke keeps the output values printed before the error.
+judged, and with -F json an entry for each document, as validate does. ob invoke keeps the output values printed before the error.
 Otherwise, with -F json, standard output is exactly one JSON value.
 
 -F text (the default) is for people and may change between versions.

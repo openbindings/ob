@@ -245,8 +245,8 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob has no operation example list command\nhint: edit the document in your editor, then run ob validate; scripts use ob patch\n",
         ),
         (
-            vec!["fmt", "-F", "json", "tasks.obi.json"],
-            "error: ob fmt takes no -F option\nhint: ob fmt --help shows the syntax\n",
+            vec!["fmt", "--canonical", "-F", "json", "tasks.obi.json"],
+            "error: --canonical cannot be used with -F json: it prints the RFC 8785 bytes, not a report\nhint: ob fmt --help shows the syntax\n",
         ),
         (
             vec!["invoke", "tasks.obi.json", "listTasks", "--timeout", "0s"],
