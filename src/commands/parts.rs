@@ -257,7 +257,10 @@ Its other fields stay as they are, and so do its aliases unless
 --keep-alias adds one: a plain rename only renames. ob changes only the
 references the spec defines: data, descriptions and extension fields
 are left alone, as is anything outside the document that uses the old
-name, such as a script that runs ob invoke with it.
+name, such as a script that runs ob invoke with it. Binding keys are
+names, not references: one that spells the old key, such as
+createTask.http, keeps it, and a hint names each such key and gives the
+ob patch command that renames it.
 
 The old name then stops identifying the operation. If it was a shared
 contract's published name, the operation no longer claims correspondence

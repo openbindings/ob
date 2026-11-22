@@ -1598,7 +1598,8 @@ fn every_name_argument_and_schema_reference_suggests_a_close_name() {
 }
 
 // A rename leaves binding keys as they are, being names; it says which of
-// the operation's binding keys still spell the old key.
+// the operation's binding keys still spell the old key, and (round four,
+// e2e3-provider F5) gives the patch that renames them.
 #[test]
 fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     let w = Work::new();
@@ -1612,7 +1613,9 @@ fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     status(&out, 0);
     assert_eq!(
         stderr(&out),
-        "renamed operation completeTask to finishTask; updated 1 binding\nhint: binding keys are names, so completeTask.http still says completeTask; change it in your editor or with ob patch\n"
+        "renamed operation completeTask to finishTask; updated 1 binding\n\
+         hint: binding keys are names, so completeTask.http still says completeTask; to rename it to finishTask.http:\n    \
+         ob patch tasks.obi.json '[{\"op\":\"move\",\"from\":\"/bindings/completeTask.http\",\"path\":\"/bindings/finishTask.http\"}]'\n"
     );
     let out = w.run(&[
         "operation",
@@ -1625,6 +1628,23 @@ fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
     assert_eq!(
         stderr(&out),
         "renamed operation notifications.send to notify; updated 1 dependency\n"
+    );
+    // A new key another binding already has would be replaced by the move,
+    // so the hint gives no patch; a document on standard input is <obi>.
+    let doc = r#"{"openbindings":"0.2.0","operations":{"a":{},"b":{}},"sources":{"s":{"kind":"x@1"}},"bindings":{"a.s":{"operation":"a","source":"s"},"c.s":{"operation":"b","source":"s"}}}"#;
+    let out = w.input(&["operation", "rename", "-", "a", "c"], doc);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "renamed operation a to c; updated 1 binding\nhint: binding keys are names, so a.s still says a; change it in your editor or with ob patch\n"
+    );
+    let out = w.input(&["operation", "rename", "-", "a", "d"], doc);
+    assert!(
+        stderr(&out).ends_with(
+            "to rename it to d.s:\n    ob patch <obi> '[{\"op\":\"move\",\"from\":\"/bindings/a.s\",\"path\":\"/bindings/d.s\"}]'\n"
+        ),
+        "{}",
+        stderr(&out)
     );
 }
 

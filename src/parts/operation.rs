@@ -188,24 +188,54 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
             .summary
             .push_str(&format!("; added alias {}", text::visible(old)));
     }
-    // A binding key is a name, not a reference, so one that spells the old
-    // key keeps it; say so, since a search for the old name still finds it.
+    if let Some(hint) = stale_binding_keys(parts, old, new) {
+        change.hints.push(hint);
+    }
+    Ok(change)
+}
+
+/// A binding key is a name, not a reference, so one that spells the old
+/// key keeps it; say so, since a search for the old name still finds it,
+/// and give the patch that renames each one, with the new key where the
+/// old one stood (STYLE S6). A new key another binding already has would
+/// be replaced by the move, so then the hint leaves the names to the author.
+fn stale_binding_keys(parts: &Parts<'_>, old: &str, new: &str) -> Option<String> {
     let stale: Vec<_> = parts
         .related("bindings", old)
         .iter()
         .copied()
         .filter(|k| k.contains(old))
         .collect();
-    if !stale.is_empty() {
-        change.hints.push(format!(
-            "binding keys are names, so {} still {} {}; change {} in your editor or with ob patch",
-            words(stale.iter().copied(), "-"),
-            if stale.len() == 1 { "says" } else { "say" },
-            text::visible(old),
-            if stale.len() == 1 { "it" } else { "them" },
+    if stale.is_empty() {
+        return None;
+    }
+    let one = stale.len() == 1;
+    let said = format!(
+        "binding keys are names, so {} still {} {}",
+        words(stale.iter().copied(), "-"),
+        if one { "says" } else { "say" },
+        text::visible(old),
+    );
+    let renames: Vec<(&str, String)> = stale
+        .iter()
+        .map(|&key| (key, key.replacen(old, new, 1)))
+        .collect();
+    let taken = |to: &str| {
+        parts.entries("bindings").any(|(key, _)| key == to)
+            || renames.iter().filter(|(_, other)| other == to).count() > 1
+    };
+    if renames.iter().any(|(_, to)| taken(to)) {
+        return Some(format!(
+            "{said}; change {} in your editor or with ob patch",
+            if one { "it" } else { "them" }
         ));
     }
-    Ok(change)
+    Some(format!(
+        "{said}; to rename {} to {}:\n    {}",
+        if one { "it" } else { "them" },
+        words(renames.iter().map(|(_, to)| to.as_str()), "-"),
+        crate::documents::renames_command(parts.argument, "bindings", &renames)
+    ))
 }
 fn update_relations(
     parts: &Parts<'_>,

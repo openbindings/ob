@@ -87,6 +87,34 @@ fn laid_out(patch: &JsonValue) -> Json {
     )
 }
 
+/// The ob patch command a hint gives to rename members of the root map
+/// `map`, each `(from, to)`, as RFC 6902 renames a member: a move, which ob
+/// patch applies where the member stands. The patch is the argument itself,
+/// as ob patch takes one, so the command runs as copied (STYLE S6).
+pub(crate) fn renames_command(argument: &str, map: &str, renames: &[(&str, String)]) -> String {
+    let pointer = |key: &str| {
+        json::quoted(&format!(
+            "/{map}/{}",
+            key.replace('~', "~0").replace('/', "~1")
+        ))
+    };
+    let moves: Vec<_> = renames
+        .iter()
+        .map(|(from, to)| {
+            format!(
+                r#"{{"op":"move","from":{},"path":{}}}"#,
+                pointer(from),
+                pointer(to)
+            )
+        })
+        .collect();
+    format!(
+        "ob patch {} {}",
+        text::hint_document(argument),
+        text::shell(&format!("[{}]", moves.join(",")))
+    )
+}
+
 /// The patch argument: a file, `@FILE`, `-` for standard input, or the patch
 /// inline, as every other value argument takes JSON (spine, R5). A JSON Patch
 /// is an array, so an argument that starts with `[` is the patch itself.

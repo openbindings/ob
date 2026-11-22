@@ -108,7 +108,7 @@
     "session": "J15",
     "command": "operation rename tasks.obi.json createTask addTask --keep-alias",
     "stdout": "",
-    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\nhint: binding keys are names, so createTask.http, createTask.mcp still say createTask; change them in your editor or with ob patch\n",
+    "stderr": "renamed operation createTask to addTask; updated 2 bindings; added alias createTask\nhint: binding keys are names, so createTask.http, createTask.mcp still say createTask; to rename them to addTask.http, addTask.mcp:\n    ob patch tasks.obi.json '[{\"op\":\"move\",\"from\":\"/bindings/createTask.http\",\"path\":\"/bindings/addTask.http\"},{\"op\":\"move\",\"from\":\"/bindings/createTask.mcp\",\"path\":\"/bindings/addTask.mcp\"}]'\n",
     "status": 0
   },
   {
