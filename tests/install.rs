@@ -2018,27 +2018,53 @@ fn registration_views_follow_the_show_and_list_forms() {
 fn completion_offers_only_what_each_word_can_be() {
     let s = Install::new();
     let script = |shell: &str| text(&s.call(&["completion", shell], 0).stdout).to_owned();
-    // bash: options only for a word that starts with -, so file names come
-    // back everywhere else; URL schemes for fetch; no values after a flag
-    // whose value must follow = (e2e-ci).
+    // bash: options only for a word that starts with -; file names only
+    // where a file goes, never as a fallback (e2e3-ci F3), and after an @
+    // for a value given as @FILE; URL schemes for fetch; no values after a
+    // flag whose value must follow = (e2e-ci).
     if Command::new("bash").arg("--version").output().is_ok() {
-        s.file("ob.bash", script("bash"));
-        let mut calls = String::from("source ob.bash\n");
+        let bash = script("bash");
+        assert!(
+            !bash.contains("-o default") && !bash.contains("-o bashdefault"),
+            "bash falls back to file names"
+        );
+        fs::create_dir_all(s.0.join("comp/sub")).unwrap();
+        for name in ["a.obi.json", "ctx.json"] {
+            fs::write(s.0.join("comp").join(name), "{}").unwrap();
+        }
+        s.file("ob.bash", bash);
+        let mut calls = String::from("source ob.bash\ncd comp\n");
+        let files = "a.obi.json ctx.json sub";
         for (line, expected) in [
-            ("ob show ''", ""),
+            ("ob show ''", files),
             ("ob show x.json ''", ""),
-            ("ob validate x.json --examples ''", ""),
+            ("ob validate x.json --examples ''", files),
+            ("ob validate x.json -F json ''", files),
             ("ob init x.json --force ''", ""),
+            ("ob describe ''", ""),
+            ("ob kind describe ''", ""),
+            ("ob invoke ''", files),
+            ("ob invoke x.json ''", ""),
+            ("ob invoke -- -x.json ''", ""),
+            (
+                "ob invoke x.json op --context ''",
+                "@a.obi.json @ctx.json @sub/",
+            ),
+            ("ob invoke x.json op --context @c", "@ctx.json"),
+            ("ob invoke x.json op --input @c", "@ctx.json"),
+            ("ob invoke x.json op --input ''", ""),
+            ("ob schema add x.json k @c", "@ctx.json"),
             ("ob fetch ''", "http:// https://"),
             ("ob fetch ht", "http:// https://"),
-            ("ob completion ''", "bash zsh fish powershell"),
-            ("ob operation ''", "list show add example rename remove"),
-            ("ob show -", "-F -h --format --help"),
+            ("ob completion ''", "bash fish powershell zsh"),
+            ("ob operation ''", "add example list remove rename show"),
+            ("ob show -", "--format --help -F -h"),
         ] {
             calls.push_str(&format!(
-                "COMP_WORDS=({line}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); \
+                "COMP_WORDS=({line}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); COMPREPLY=(); \
                  _ob ob \"${{COMP_WORDS[COMP_CWORD]}}\" \"${{COMP_WORDS[COMP_CWORD-1]}}\"; \
-                 [[ \"${{COMPREPLY[*]}}\" == '{expected}' ]] || {{ echo \"{line}: ${{COMPREPLY[*]}}\"; exit 1; }}\n"
+                 got=$(printf '%s\\n' \"${{COMPREPLY[@]}}\" | LC_ALL=C sort | tr '\\n' ' ' | sed 's/ *$//; s/^ *//'); \
+                 [[ \"$got\" == '{expected}' ]] || {{ echo \"{line}: $got\"; exit 1; }}\n"
             ));
         }
         calls.push_str(

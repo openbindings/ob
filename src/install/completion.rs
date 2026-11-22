@@ -1,9 +1,9 @@
 //! Completions come from the same built clap tree as argument parsing, with
 //! corrections clap's generators cannot express: an option whose value must
 //! be attached with `=` is completed as a flag, a URL argument offers only
-//! the schemes ob reads, bash falls back to file names wherever a word that
-//! is not an option is expected, and zsh still offers options after a
-//! repeatable positional.
+//! the schemes ob reads, bash offers file names only where a file goes (a
+//! positional that takes a document or a path, or a value given as @FILE),
+//! and zsh still offers options after a repeatable positional.
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -35,7 +35,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
     clap_complete::generate(shell, &mut model, "ob", &mut script);
     let script = String::from_utf8(script).map_err(io::Error::other)?;
     let script = match shell {
-        Shell::Bash => bash(&script, &urls(&model)),
+        Shell::Bash => bash(&script, &blocks(&model)),
         Shell::Zsh => zsh(&script),
         _ => script,
     };
@@ -92,51 +92,206 @@ fn urls(command: &Command) -> BTreeSet<Vec<String>> {
     found
 }
 
-/// clap's bash completer offers a command's options for any word that is
-/// not an option's value, so bash never falls back to file names, and it
-/// offers the options of a URL argument's command where the URL goes. Each
-/// command's block then offers its options only for a word that starts
-/// with `-`; any other word gets the command's subcommands and its
-/// positionals' fixed values, or URL schemes, or nothing, so that bash
-/// completes file names (`complete -o default`).
-fn bash(script: &str, urls: &BTreeSet<Vec<String>>) -> String {
-    // clap names each command's block after its path.
-    let labels: BTreeSet<String> = urls
+/// What a word can be at one position: a file name, a JSON value that may
+/// be given as @FILE, or something no file name can be.
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    File,
+    Value,
+    Other,
+}
+fn takes(arg: &clap::Arg) -> Takes {
+    let names = arg.get_value_names().unwrap_or_default();
+    if arg.get_value_hint() == ValueHint::FilePath {
+        Takes::File
+    } else if names
         .iter()
-        .map(|path| {
-            let mut label = String::from("ob");
-            for name in path {
-                label.push_str("__subcmd__");
-                label.push_str(&name.replace('-', "__subcmd__"));
+        .any(|n| matches!(n.as_str(), "value" | "schema"))
+    {
+        Takes::Value
+    } else {
+        Takes::Other
+    }
+}
+/// One command's bash block: how many words name it, the options that take
+/// their value from the next word, what each positional takes (the last
+/// repeating when it is repeatable), the options whose value may be
+/// @FILE (always, for `@FILE|-`), and whether a positional is a URL.
+#[derive(Default)]
+struct Block {
+    depth: usize,
+    separate: Vec<String>,
+    positionals: Vec<Takes>,
+    repeats: bool,
+    at_files: BTreeMap<String, bool>,
+    url: bool,
+}
+fn blocks(command: &Command) -> BTreeMap<String, Block> {
+    fn visit(command: &Command, label: String, depth: usize, found: &mut BTreeMap<String, Block>) {
+        let mut block = Block {
+            depth,
+            ..Block::default()
+        };
+        for arg in command.get_arguments() {
+            if arg.is_positional() {
+                block.positionals.push(takes(arg));
+                block.repeats = arg.get_num_args().is_some_and(|n| n.max_values() > 1);
+                block.url |= arg.get_value_hint() == ValueHint::Url;
+                continue;
             }
-            label
-        })
-        .collect();
-    let mut out = String::with_capacity(script.len());
-    let mut label = "";
+            // A flag, or a value that must follow = in the same word, takes
+            // nothing from the next word (`attached` made both flags).
+            let separate = arg.get_action().takes_values()
+                && !arg.is_require_equals_set()
+                && arg.get_num_args().is_none_or(|n| n.max_values() > 0);
+            if !separate {
+                continue;
+            }
+            let names: Vec<String> = arg
+                .get_long()
+                .map(|n| format!("--{n}"))
+                .into_iter()
+                .chain(arg.get_short().map(|n| format!("-{n}")))
+                .collect();
+            let always = arg
+                .get_value_names()
+                .is_some_and(|v| v.iter().any(|n| n.as_str() == "@FILE|-"));
+            if always || takes(arg) == Takes::Value {
+                for name in &names {
+                    block.at_files.insert(name.clone(), always);
+                }
+            }
+            block.separate.extend(names);
+        }
+        for child in command.get_subcommands() {
+            let name = child.get_name();
+            visit(
+                child,
+                format!("{label}__subcmd__{}", name.replace('-', "__subcmd__")),
+                depth + 1,
+                found,
+            );
+        }
+        found.insert(label, block);
+    }
+    let mut found = BTreeMap::new();
+    visit(command, "ob".to_owned(), 0, &mut found);
+    found
+}
+
+/// Helpers the bash blocks call: the index of the positional the current
+/// word is, and the files a word completes to, plain or after an @.
+const BASH_HELPERS: &str = r#"# The index, from 0, of the positional argument the word being completed
+# is: the words after the command's own that are neither an option nor the
+# value of one of the options named in $2, everything after -- counting.
+_ob_positional() {
+    local takes=" $2 " i n=0 skip=0 rest=0 w
+    for ((i = $1 + 1; i < COMP_CWORD; i++)); do
+        w="${COMP_WORDS[i]}"
+        if ((skip)); then
+            skip=0
+        elif ((rest)); then
+            n=$((n + 1))
+        elif [[ $w == -- ]]; then
+            rest=1
+        elif [[ $takes == *" $w "* ]]; then
+            skip=1
+        elif [[ $w == -?* ]]; then
+            :
+        else
+            n=$((n + 1))
+        fi
+    done
+    echo "$n"
+}
+# File names for the word being completed, added to COMPREPLY.
+_ob_files() {
+    local f
+    while IFS= read -r f; do
+        [[ -n $f ]] && COMPREPLY+=("$f")
+    done < <(compgen -f -- "${cur}")
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+        compopt -o filenames
+    fi
+}
+# File names after an @, for a value given as @FILE: the whole reply.
+_ob_at_files() {
+    local f
+    COMPREPLY=()
+    while IFS= read -r f; do
+        [[ -d $f ]] && f="$f/"
+        [[ -n $f ]] && COMPREPLY+=("@$f")
+    done < <(compgen -f -- "${cur#@}")
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 && ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == */ ]]; then
+        compopt -o nospace
+    fi
+}
+"#;
+
+/// clap's bash completer offers a command's options for any word that is
+/// not an option's value, and registers `complete -o default`, so a word
+/// with no candidates completes file names wherever it is. Each command's
+/// block now offers its options only for a word that starts with `-`; any
+/// other word gets the command's subcommands and its positionals' fixed
+/// values, or URL schemes, and file names only when the positional it is
+/// takes a file, or an @FILE value. An option's value completes files only
+/// when the option takes a path, or, after an @, a value given as @FILE.
+fn bash(script: &str, blocks: &BTreeMap<String, Block>) -> String {
+    let none = Block::default();
+    let mut out = String::with_capacity(script.len() + BASH_HELPERS.len());
+    out.push_str(BASH_HELPERS);
+    let mut block = &none;
     let mut words = String::new();
-    let mut url = false;
+    let mut option = String::new();
+    // The rest of an option's arm after its reply was replaced whole.
+    let mut replaced = false;
     for line in script.split_inclusive('\n') {
         let body = line.trim_end_matches('\n');
+        if replaced {
+            replaced = body != "                    return 0";
+            continue;
+        }
         if let Some(name) = body
             .strip_prefix("        ")
             .and_then(|l| l.strip_suffix(')'))
             .filter(|l| !l.starts_with(' ') && !l.contains([' ', '"', ',']))
         {
-            label = name;
+            block = blocks.get(name).unwrap_or(&none);
+        } else if let Some(name) = body
+            .strip_prefix("                ")
+            .and_then(|l| l.strip_suffix(')'))
+            .filter(|l| l.starts_with('-') && !l.contains([' ', '"']))
+        {
+            option = name.to_owned();
         } else if let Some(opts) = body
             .strip_prefix("            opts=\"")
             .and_then(|l| l.strip_suffix('"'))
         {
-            url = labels.contains(label);
             let mut list: Vec<&str> = opts.split(' ').filter(|w| !w.starts_with('-')).collect();
-            if url {
+            if block.url {
                 list.extend(SCHEMES);
             }
             words = list.join(" ");
         } else if body.starts_with("            if [[ ${cur} == -* || ${COMP_CWORD} -eq ") {
             out.push_str("            if [[ ${cur} == -* ]] ; then\n");
             continue;
+        } else if body == "                    COMPREPLY=(\"${cur}\")" {
+            match block.at_files.get(&option) {
+                Some(true) => {
+                    out.push_str(
+                        "                    _ob_at_files\n                    return 0\n",
+                    );
+                    replaced = true;
+                    continue;
+                }
+                Some(false) => {
+                    out.push_str(
+                        "                    if [[ ${cur} == @* ]]; then\n                        \
+                         _ob_at_files\n                        return 0\n                    fi\n",
+                    );
+                }
+                None => (),
+            }
         } else if body == "            COMPREPLY=( $(compgen -W \"${opts}\" -- \"${cur}\") )" {
             if words.is_empty() {
                 out.push_str("            COMPREPLY=()\n");
@@ -145,17 +300,80 @@ fn bash(script: &str, urls: &BTreeSet<Vec<String>>) -> String {
                     "            COMPREPLY=( $(compgen -W \"{words}\" -- \"${{cur}}\") )\n"
                 ));
             }
-            if url {
+            out.push_str(&positional_files(block));
+            if block.url {
                 out.push_str(
                     "            if [[ \"${BASH_VERSINFO[0]}\" -ge 4 ]]; then\n                \
                      compopt -o nospace\n            fi\n",
                 );
             }
             continue;
+        } else if body.starts_with("    complete -F _ob ") {
+            // Never fall back to file names: each block offers them where
+            // a file goes.
+            let mut kept = Vec::new();
+            let mut words = body.split_whitespace().peekable();
+            while let Some(word) = words.next() {
+                if word == "-o"
+                    && words
+                        .peek()
+                        .is_some_and(|o| matches!(*o, "bashdefault" | "default"))
+                {
+                    words.next();
+                } else {
+                    kept.push(word);
+                }
+            }
+            out.push_str(&format!("    {}\n", kept.join(" ")));
+            continue;
         }
         out.push_str(line);
     }
     out
+}
+
+/// The lines that add file names for a word at a positional that takes a
+/// file, or @FILE names at one that takes a JSON value: nothing when no
+/// positional of the command does.
+fn positional_files(block: &Block) -> String {
+    let at = |kind: Takes| {
+        let last = block.positionals.len().saturating_sub(1);
+        block
+            .positionals
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| **t == kind)
+            .map(|(i, _)| {
+                if block.repeats && i == last {
+                    format!("n >= {i}")
+                } else {
+                    format!("n == {i}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" || ")
+    };
+    let (files, values) = (at(Takes::File), at(Takes::Value));
+    if files.is_empty() && values.is_empty() {
+        return String::new();
+    }
+    let mut lines = format!(
+        "            local n\n            n=$(_ob_positional {} \"{}\")\n",
+        block.depth,
+        block.separate.join(" ")
+    );
+    if !values.is_empty() {
+        lines.push_str(&format!(
+            "            if (( {values} )) && [[ ${{cur}} == @* ]]; then\n                \
+             _ob_at_files\n                return 0\n            fi\n"
+        ));
+    }
+    if !files.is_empty() {
+        lines.push_str(&format!(
+            "            if (( {files} )); then\n                _ob_files\n            fi\n"
+        ));
+    }
+    lines
 }
 
 /// Two corrections to clap's zsh specs. A URL argument offers the schemes
