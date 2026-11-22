@@ -1787,6 +1787,68 @@ fn all_per_user_state_shares_one_base_directory() {
     assert_eq!(text(&empty.stderr), "error: OB_CONFIG_DIR is empty\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Install::new();
+    let mode = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let config = s.0.join("config");
+    fs::create_dir(&config).unwrap();
+    mode(&config, 0o555);
+    let store = config.join("delegates");
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        PULL.as_bytes(),
+        2,
+    );
+    assert_eq!(
+        text(&refused.stderr),
+        format!(
+            "error: cannot write {}: permission denied\n\
+             hint: OB_CONFIG_DIR chose {}; point it at a directory ob can write\n",
+            store.display(),
+            config.display()
+        )
+    );
+    // A store that cannot be read says read, and without OB_CONFIG_DIR
+    // there is no hint about it.
+    mode(&config, 0o755);
+    s.add(PULL, "pull");
+    mode(&store, 0o000);
+    let unreadable = s.call(&["delegate", "list"], 2);
+    assert_eq!(
+        text(&unreadable.stderr),
+        format!(
+            "error: cannot read {}: permission denied\n\
+             hint: OB_CONFIG_DIR chose {}; point it at a directory ob can read\n",
+            store.display(),
+            config.display()
+        )
+    );
+    let home = s.0.join("home");
+    let mut cmd = s.command(&["delegate", "list"]);
+    cmd.env_remove("OB_CONFIG_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", &home);
+    fs::create_dir_all(home.join(".config/ob/delegates")).unwrap();
+    let delegates = home.join(".config/ob/delegates");
+    mode(&delegates, 0o000);
+    let out = cmd.output().unwrap();
+    mode(&delegates, 0o755);
+    mode(&store, 0o755);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "error: cannot read {}: permission denied\n",
+            delegates.display()
+        )
+    );
+}
+
 #[test]
 fn registration_refusals_and_usage_errors_read_as_every_command_does() {
     let s = Install::new();
