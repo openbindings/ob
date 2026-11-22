@@ -125,7 +125,8 @@ impl Store {
         #[cfg(unix)]
         builder.mode(0o700);
         builder.create(&dir).map_err(failed(&dir, WRITE))?;
-        let path = dir.join("lock");
+        // Named as the context store names its lock.
+        let path = dir.join(".lock");
         let lock = if write {
             private_file(&path, false).map_err(failed(&dir, WRITE))?
         } else {

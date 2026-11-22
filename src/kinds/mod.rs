@@ -32,7 +32,7 @@ mod openapi;
 mod provider;
 
 pub use input::{InputMismatch, Takes};
-pub use provider::{BindingProblem, Carrier, Provider, ProviderError};
+pub use provider::{BindingProblem, Carrier, Provider, ProviderError, invocation_error};
 
 #[derive(Clone, Default)]
 pub struct Registry {

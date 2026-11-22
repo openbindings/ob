@@ -2,8 +2,10 @@
 //! corrections clap's generators cannot express: an option whose value must
 //! be attached with `=` is completed as a flag, a URL argument offers only
 //! the schemes ob reads, bash offers file names only where a file goes (a
-//! positional that takes a document or a path, or a value given as @FILE),
-//! and zsh still offers options after a repeatable positional.
+//! positional that takes a document or a path, or a value given as @FILE)
+//! and a positional's fixed values only at its place, and zsh still offers
+//! options after a repeatable positional and completes a value given as
+//! @FILE as bash does.
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -125,6 +127,8 @@ struct Block {
     repeats: bool,
     at_files: BTreeMap<String, bool>,
     url: bool,
+    /// Each positional's fixed values, such as completion's shells.
+    fixed: Vec<Vec<String>>,
 }
 fn blocks(command: &Command) -> BTreeMap<String, Block> {
     fn visit(command: &Command, label: String, depth: usize, found: &mut BTreeMap<String, Block>) {
@@ -135,6 +139,13 @@ fn blocks(command: &Command) -> BTreeMap<String, Block> {
         for arg in command.get_arguments() {
             if arg.is_positional() {
                 block.positionals.push(takes(arg));
+                block.fixed.push(
+                    arg.get_possible_values()
+                        .iter()
+                        .filter(|v| !v.is_hide_set())
+                        .map(|v| v.get_name().to_owned())
+                        .collect(),
+                );
                 block.repeats = arg.get_num_args().is_some_and(|n| n.max_values() > 1);
                 block.url |= arg.get_value_hint() == ValueHint::Url;
                 continue;
@@ -267,7 +278,12 @@ fn bash(script: &str, blocks: &BTreeMap<String, Block>) -> String {
             .strip_prefix("            opts=\"")
             .and_then(|l| l.strip_suffix('"'))
         {
-            let mut list: Vec<&str> = opts.split(' ').filter(|w| !w.starts_with('-')).collect();
+            // A positional's fixed values are offered only at its place.
+            let mut list: Vec<&str> = opts
+                .split(' ')
+                .filter(|w| !w.starts_with('-'))
+                .filter(|w| !block.fixed.iter().flatten().any(|v| v == w))
+                .collect();
             if block.url {
                 list.extend(SCHEMES);
             }
@@ -332,29 +348,36 @@ fn bash(script: &str, blocks: &BTreeMap<String, Block>) -> String {
     out
 }
 
-/// The lines that add file names for a word at a positional that takes a
-/// file, or @FILE names at one that takes a JSON value: nothing when no
-/// positional of the command does.
+/// The lines that add, for a word at a positional, its fixed values, file
+/// names where it takes a file, or @FILE names where it takes a JSON
+/// value: nothing when no positional of the command needs any.
 fn positional_files(block: &Block) -> String {
+    let last = block.positionals.len().saturating_sub(1);
+    let place = |i: usize| {
+        if block.repeats && i == last {
+            format!("n >= {i}")
+        } else {
+            format!("n == {i}")
+        }
+    };
     let at = |kind: Takes| {
-        let last = block.positionals.len().saturating_sub(1);
         block
             .positionals
             .iter()
             .enumerate()
             .filter(|(_, t)| **t == kind)
-            .map(|(i, _)| {
-                if block.repeats && i == last {
-                    format!("n >= {i}")
-                } else {
-                    format!("n == {i}")
-                }
-            })
+            .map(|(i, _)| place(i))
             .collect::<Vec<_>>()
             .join(" || ")
     };
     let (files, values) = (at(Takes::File), at(Takes::Value));
-    if files.is_empty() && values.is_empty() {
+    let fixed: Vec<_> = block
+        .fixed
+        .iter()
+        .enumerate()
+        .filter(|(_, words)| !words.is_empty())
+        .collect();
+    if files.is_empty() && values.is_empty() && fixed.is_empty() {
         return String::new();
     }
     let mut lines = format!(
@@ -362,6 +385,14 @@ fn positional_files(block: &Block) -> String {
         block.depth,
         block.separate.join(" ")
     );
+    for (i, words) in fixed {
+        lines.push_str(&format!(
+            "            if (( {} )); then\n                \
+             COMPREPLY+=( $(compgen -W \"{}\" -- \"${{cur}}\") )\n            fi\n",
+            place(i),
+            words.join(" ")
+        ));
+    }
     if !values.is_empty() {
         lines.push_str(&format!(
             "            if (( {values} )) && [[ ${{cur}} == @* ]]; then\n                \
@@ -376,23 +407,70 @@ fn positional_files(block: &Block) -> String {
     lines
 }
 
-/// Two corrections to clap's zsh specs. A URL argument offers the schemes
+/// The zsh functions that complete a value given as @FILE, as bash does:
+/// file names after an @; for a value that is always @FILE or -, every
+/// word's file names with their @. `_arguments` passes its compadd options
+/// on, so the functions hand them to `_files`.
+const ZSH_AT_FILES: &str = r#"
+# File names after an @, for a value given as @FILE.
+_ob_at_files() {
+    compset -P '@' && _files "$@"
+}
+# File names with their @, for a value that is always @FILE or -.
+_ob_at_files_always() {
+    compset -P '@' || IPREFIX+='@'
+    _files "$@"
+}
+"#;
+
+/// Three corrections to clap's zsh specs. A URL argument offers the schemes
 /// ob reads, with no space after one, where `_urls` offered file:, ftp://
 /// and gopher:// too. A repeatable positional, such as validate's
 /// documents, is `*:` rather than `*::`, which made `_arguments` stop
-/// offering options once one document was given.
+/// offering options once one document was given. A value that may be
+/// given as @FILE completes file names after its @, as in bash: one whose
+/// value name is `value` or `schema` (a JSON value), or `@FILE|-`.
 fn zsh(script: &str) -> String {
     let script = script.replace(
         ":_urls'",
         ":{_wanted urls expl URL compadd -S \"\" -- http\\:// https\\://}'",
     );
+    let script = script.replacen(
+        "autoload -U is-at-least\n",
+        &format!("autoload -U is-at-least\n{ZSH_AT_FILES}"),
+        1,
+    );
     script
         .split_inclusive('\n')
-        .map(|line| match line.strip_prefix("'*::") {
-            Some(rest) if !rest.starts_with(':') => format!("'*:{rest}"),
-            _ => line.to_owned(),
+        .map(|line| {
+            let line = match line.strip_prefix("'*::") {
+                Some(rest) if !rest.starts_with(':') => format!("'*:{rest}"),
+                _ => line.to_owned(),
+            };
+            at_files(&line).unwrap_or(line)
         })
         .collect()
+}
+/// A zsh spec line whose value takes @FILE, with `_ob_at_files` as its
+/// action in place of none: an option's `]:<name>:'`, or a positional's
+/// `:<name> -- <description>:'`.
+fn at_files(line: &str) -> Option<String> {
+    let body = line.trim_end_matches('\n').strip_suffix(" \\")?;
+    let spec = body.strip_suffix(":'")?;
+    let name = match spec.rfind("]:") {
+        Some(i) => &spec[i + 2..],
+        None => spec
+            .trim_start_matches(['\'', '*', ':'])
+            .split(" -- ")
+            .next()?,
+    };
+    let action = match name {
+        "value" | "schema" => "_ob_at_files",
+        "@FILE|-" => "_ob_at_files_always",
+        _ => return None,
+    };
+    let end = &line[body.len()..];
+    Some(format!("{spec}:{action}'{end}"))
 }
 
 /// The condition clap's fish script uses for the command at `path`.

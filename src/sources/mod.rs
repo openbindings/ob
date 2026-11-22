@@ -145,28 +145,24 @@ pub(crate) fn handles(id: CommandId) -> bool {
     )
 }
 
+/// What gives the installed kinds once the document is read: for the
+/// kinds named, or every kind when given none.
+pub(crate) type Installed<'a> =
+    &'a dyn Fn(Option<&[String]>) -> std::result::Result<Registry, crate::obi::Problem>;
+
 pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
     let mut output = Output::default();
-    let registry = if matches!(
-        id,
-        CommandId::SourceAdd | CommandId::SourcePull | CommandId::SourceList
-    ) {
-        let installed = if id == CommandId::SourcePull {
-            crate::installed_kinds::registry_for("pull")
-        } else {
-            crate::installed_kinds::registry()
-        };
-        match installed {
-            Ok(r) => r,
-            Err(e) => {
-                crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
-                return Ok(e.status.code());
-            }
+    // Asked once the document is read, only the delegates that could decide
+    // which provider serves the kinds the command consults are asked.
+    let installed = |kinds: Option<&[String]>| {
+        let job = (id == CommandId::SourcePull).then_some("pull");
+        match kinds {
+            Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds),
+            None if id == CommandId::SourcePull => crate::installed_kinds::registry_for("pull"),
+            None => crate::installed_kinds::registry(),
         }
-    } else {
-        Registry::default()
     };
-    let status = execute(id, m, &registry, &mut output);
+    let status = execute(id, m, &installed, &mut output);
     output.emit(&mut io::stdout().lock(), &mut io::stderr().lock())?;
     Ok(status.code())
 }
@@ -174,10 +170,10 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
 pub(crate) fn execute(
     id: CommandId,
     m: &ArgMatches,
-    registry: &Registry,
+    installed: Installed<'_>,
     io: &mut Output,
 ) -> Status {
-    match dispatch(id, m, registry, io) {
+    match dispatch(id, m, installed, io) {
         Ok(s) => s,
         Err(e) => {
             io.discard_out();
@@ -190,7 +186,12 @@ pub(crate) fn execute(
     }
 }
 
-fn dispatch(id: CommandId, m: &ArgMatches, registry: &Registry, io: &mut Output) -> Result<Status> {
+fn dispatch(
+    id: CommandId,
+    m: &ArgMatches,
+    installed: Installed<'_>,
+    io: &mut Output,
+) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
     let display = matches!(id, SourceList | SourceShow);
@@ -219,12 +220,25 @@ fn dispatch(id: CommandId, m: &ArgMatches, registry: &Registry, io: &mut Output)
         }
     }
     let doc = readable(&loaded, arg)?;
+    // source add consults the kind it names, or offers every kind at a
+    // terminal; list and pull consult the kinds the document's sources name.
+    let kinds = match id {
+        SourceAdd => self::arg(m, "kind").map(|kind| vec![kind.to_owned()]),
+        _ => Some(crate::installed_kinds::source_kinds(doc.value().view())),
+    };
+    let registry = || {
+        installed(kinds.as_deref()).map_err(|problem| {
+            let mut e = Error::new(problem.status, problem.text());
+            e.hints = problem.hints;
+            e
+        })
+    };
     match id {
-        SourceList => display::list(doc, m, registry, io),
+        SourceList => display::list(doc, m, &registry()?, io),
         SourceShow => display::show(doc, m, io),
         SourceRename | SourceRemove => edit::simple(id, &loaded, doc, m, io),
-        SourceAdd => add::run(&loaded, doc, m, registry, io),
-        SourcePull => pull::run(&loaded, doc, m, registry, io),
+        SourceAdd => add::run(&loaded, doc, m, &registry()?, io),
+        SourcePull => pull::run(&loaded, doc, m, &registry()?, io),
         _ => Err(Error::usage("unknown source command")),
     }
 }
@@ -411,6 +425,12 @@ fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDes
     )
     .map_err(|err| match err {
         KindError::Cancelled => Error::cancelled(),
+        // A delegate's failure names its cause and the registration (S4).
+        err if provider.origin() != "built-in" => {
+            let (message, hint) =
+                crate::install::bridge::undescribed(provider.origin(), provider.kind(), &err);
+            Error::refuse(message).hint(hint)
+        }
         _ => Error::refuse(format!(
             "could not describe kind {}",
             text::visible(provider.kind())

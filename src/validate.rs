@@ -180,7 +180,8 @@ fn check_kind_data(
     document: &ConformantDocument,
     output: &mut Output,
 ) -> io::Result<Status> {
-    let registry = match crate::installed_kinds::registry() {
+    let kinds = crate::installed_kinds::source_kinds(document.value());
+    let registry = match crate::installed_kinds::registry_for_kinds(None, &kinds) {
         Ok(registry) => registry,
         Err(e) => {
             return output.problem(

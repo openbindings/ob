@@ -46,8 +46,10 @@ input 2); JSON gives their index from 0.
 Edit reports hold the RFC 6902 patch an edit would apply (with --dry-run)
 or applied, and the summary members its help names.
 
-The report schemas, one JSON Schema file per report with ob's
-diagnostic codes, are published with ob's source, by format version.
+JSON Schemas for many of these reports, format version 1, are in ob's
+source repository (https://github.com/openbindings/ob), under
+schemas/reports/1, schemas/reports/v1 and docs/reports/v1. A report
+without one is described by its command's help.
 
 Presence: a member copied from the document keeps the document's
 presence; a list ob computes is always present, possibly empty; a member

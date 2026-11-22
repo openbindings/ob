@@ -918,9 +918,12 @@ description:
 
 So registering a delegate without a preference changes nothing ob
 already does; a positive preference puts it ahead of built-in support,
-and a negative one makes it a last resort. A preference counts for every
-kind the delegate supports for the job: ob has no per-kind choice of
-provider. Choosing by kind, or by other logic of your own, is for an
+and a negative one makes it a last resort. A delegate whose preferences
+are all 0 or below cannot rank above built-in support, so a command that
+consults only kinds built-in support covers does not ask it, and one
+that cannot be reached costs that command nothing. A preference counts
+for every kind the delegate supports for the job: ob has no per-kind
+choice of provider. Choosing by kind, or by other logic of your own, is for an
 application built on the SDK, which sees the same candidates and decides
 for itself.
 

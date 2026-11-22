@@ -1557,17 +1557,18 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
 /// A registration an earlier ob admitted, whose invokeBinding is bound
 /// through the built-in OpenAPI kind: the call fails in carrying it to the
 /// delegate, and the error says so, naming the delegate and its binding.
-#[test]
-#[ignore = "requires permission to bind a loopback socket"]
-fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
+type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+/// A loopback delegate named Mini Invoker, for the invoke job, whose four
+/// operations are bound through the built-in OpenAPI kind to `POST /<name>`.
+/// `reply` gives each path's status and body; the paths asked are kept.
+fn mini_invoker(reply: fn(&str) -> (u16, &'static str)) -> (Value, Asked) {
     use std::{
         io::{BufRead, BufReader, Read},
         net::TcpListener,
-        sync::{Arc, Mutex},
     };
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let paths = Asked::default();
     let seen = paths.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -1590,16 +1591,8 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             seen.lock().unwrap().push(path.clone());
-            let reply = match path.as_str() {
-                "/listKinds" => {
-                    r#"[{"kind":"mini.echo@1","supports":["openbindings.binding-invoker.invokeBinding"]}]"#
-                }
-                "/describeKind" => {
-                    r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#
-                }
-                _ => r#"{"kind":"complete"}"#,
-            };
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            let (status, reply) = reply(&path);
+            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
     });
     let any =
@@ -1637,6 +1630,22 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
         );
     }
     doc["bindings"] = bindings.into();
+    (doc, paths)
+}
+const MINI_ECHO: &str =
+    r#"[{"kind":"mini.echo@1","supports":["openbindings.binding-invoker.invokeBinding"]}]"#;
+
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
+    let (doc, paths) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        _ => (200, r#"{"kind":"complete"}"#),
+    });
     let s = seeded(&doc);
     s.file(
         "echo.obi.json",
@@ -1651,6 +1660,86 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     );
     // The delegate was asked about the kind, and never called.
     assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (500, r#"{"message":"not implemented"}"#),
+    });
+    let s = seeded(&doc);
+    // The failure as the binding carrying describeKind reports it, relayed
+    // after ob's sentence, with the registration to look at.
+    let describe = s.call(&["kind", "describe", "mini.echo@1"], 4);
+    let stderr = text(&describe.stderr);
+    let cause = "error: could not describe mini.echo@1 through delegate d_0001: \
+         its openbindings.kind-descriptor.describeKind call failed: ";
+    assert!(stderr.starts_with(cause), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            " answered HTTP 500, which the operation does not declare: not implemented. \
+             (example.openapi.status)\nhint: ob delegate show d_0001\n"
+        ),
+        "{stderr}"
+    );
+    s.file("doc.obi.json", r#"{"openbindings":"0.2.0"}"#);
+    let add = s.call(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "e",
+            "--kind",
+            "mini.echo@1",
+            "--data",
+            "{}",
+        ],
+        3,
+    );
+    assert_eq!(text(&add.stderr), stderr);
+}
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
+    let (doc, paths) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (500, r#"{"message":"not implemented"}"#),
+    });
+    let s = seeded(&doc);
+    s.file(
+        "api.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"get":{}},"sources":{"api":{"kind":"example.openapi@1","data":{"origin":"http://127.0.0.1:9/openapi.json"}}},"bindings":{"get.api":{"operation":"get","source":"api","data":{"target":"#/paths/~1get/get"}}}}"##,
+    );
+    let run = |args: &[&str]| {
+        s.command(args).output().unwrap();
+    };
+    // Built-in support serves example.openapi@1 for invoke and wins at the
+    // delegate's preference, 0, whatever the delegate would answer.
+    for args in [
+        &["validate", "--kinds", "api.obi.json"][..],
+        &["kind", "describe", "example.openapi@1"],
+        &["source", "list", "api.obi.json"],
+        &["invoke", "api.obi.json"],
+        &["invoke", "api.obi.json", "get"],
+    ] {
+        run(args);
+        assert!(paths.lock().unwrap().is_empty(), "{args:?}");
+    }
+    // A kind built-in support does not cover, or a preference above it,
+    // can change the provider, so the delegate is asked.
+    run(&["kind", "describe", "mini.echo@1"]);
+    assert_eq!(
+        paths.lock().unwrap().drain(..).next().unwrap(),
+        "/listKinds"
+    );
+    s.call(
+        &["delegate", "set", "d_0001", "--preference", "invoke=1"],
+        0,
+    );
+    run(&["validate", "--kinds", "api.obi.json"]);
+    assert_eq!(*paths.lock().unwrap(), ["/listKinds"]);
 }
 /// A store holding one invoke registration of `doc`, written as an earlier
 /// ob wrote it, so the test needs no admission.
@@ -1796,6 +1885,8 @@ fn all_per_user_state_shares_one_base_directory() {
     run(&[("XDG_CONFIG_HOME", std::path::Path::new("relative"))], 0);
     let base = s.0.join("home/.config/ob/delegates");
     assert!(base.join("d_0001.obi").is_file() && base.join("d_0002.obi").is_file());
+    // One name for every store's lock: contexts/.lock and delegates/.lock.
+    assert!(base.join(".lock").is_file() && !base.join("lock").exists());
     let xdg = s.0.join("xdg");
     run(&[("XDG_CONFIG_HOME", &xdg)], 0);
     assert!(xdg.join("ob/delegates/d_0001.obi").is_file());
@@ -2074,6 +2165,8 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob fetch ''", "http:// https://"),
             ("ob fetch ht", "http:// https://"),
             ("ob completion ''", "bash fish powershell zsh"),
+            // A positional's fixed values only at its place (e2e4-ci step 1).
+            ("ob completion zsh ''", ""),
             ("ob operation ''", "add example list remove rename show"),
             ("ob show -", "--format --help -F -h"),
         ] {
@@ -2142,6 +2235,10 @@ fn completion_offers_only_what_each_word_can_be() {
             "ob fetch ",
             "ob validate x.json --exa",
             "ob validate x.json -",
+            "ob validate x.json --input @x",
+            "ob invoke x.json op --context x",
+            "ob schema add x.json k @x",
+            "ob invoke x.json op --context ",
         ];
         let run = Command::new("python3")
             .arg(concat!(
@@ -2171,5 +2268,118 @@ fn completion_offers_only_what_each_word_can_be() {
             shown[1]
         );
         assert!(shown[2].contains("--kinds"), "{}", shown[2]);
+        // A value given as @FILE completes file names after its @, and an
+        // option whose value is always @FILE offers them with it (e2e4-ci).
+        for shown in &shown[3..6] {
+            assert!(shown.contains("@x.json"), "{shown}");
+        }
+        assert!(
+            shown[6].contains("--context @") && shown[6].contains("x.json"),
+            "{}",
+            shown[6]
+        );
     }
+}
+
+#[test]
+fn the_output_topic_names_where_the_report_schemas_are() {
+    let s = Install::new();
+    let page = text(&s.call(&["help", "output"], 0).stdout).to_owned();
+    assert!(!page.contains("published with ob's source"), "{page}");
+    for dir in ["schemas/reports/1", "schemas/reports/v1", "docs/reports/v1"] {
+        assert!(page.contains(dir), "{dir}: {page}");
+        let schemas = fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap();
+        assert!(
+            schemas
+                .map(|entry| entry.unwrap().file_name())
+                .any(|name| name.to_string_lossy().ends_with(".json")),
+            "{dir}"
+        );
+    }
+}
+
+#[test]
+fn the_interfaces_topic_lists_every_code_ob_emits() {
+    fn visit(dir: &std::path::Path, codes: &mut std::collections::BTreeSet<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with("contracts") {
+                continue;
+            } else if path.is_dir() {
+                visit(&path, codes);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                for piece in source.split("\"ERR_").skip(1) {
+                    let name: String = piece
+                        .chars()
+                        .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                        .collect();
+                    if piece[name.len()..].starts_with('"') {
+                        codes.insert(format!("ERR_{name}"));
+                    }
+                }
+            }
+        }
+    }
+    let mut codes = std::collections::BTreeSet::new();
+    visit(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut codes,
+    );
+    assert!(codes.contains("ERR_DOCUMENT_UNREADABLE"), "{codes:?}");
+    let s = Install::new();
+    let page = text(&s.call(&["help", "interfaces"], 0).stdout).to_owned();
+    let missing: Vec<_> = codes
+        .iter()
+        .filter(|c| !page.contains(c.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn the_root_summary_is_a_cut_of_the_root_page() {
+    let s = Install::new();
+    let short = text(&s.call(&["-h"], 0).stdout).to_owned();
+    let full = text(&s.call(&["--help"], 0).stdout).to_owned();
+    assert!(full.contains("Print help (see a summary with '-h')"));
+    assert!(short.contains("Print help (see more with '--help')"));
+    // The commands and topics stay; the examples and the later paragraph
+    // print only with --help (e2e4-newcomer C-o, choice 42).
+    for kept in [
+        "Usage: ob <command>",
+        "Documents:",
+        "  init ",
+        "Help topics:",
+        "Run 'ob",
+    ] {
+        assert!(short.contains(kept), "{kept}: {short}");
+    }
+    for cut in ["Start here:", "Edit a document in any editor"] {
+        assert!(full.contains(cut) && !short.contains(cut), "{cut}");
+    }
+    let mut rest = full.lines();
+    for line in short.lines().filter(|l| !l.contains("Print help")) {
+        assert!(
+            rest.any(|l| l == line),
+            "{line} is not on the page in order"
+        );
+    }
+}
+
+#[test]
+fn the_obi_topic_gives_the_route_to_publish_a_document() {
+    let s = Install::new();
+    let page = text(&s.call(&["help", "obi"], 0).stdout).replace('\n', " ");
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fetch = text(&s.call(&["fetch", "--help"], 0).stdout).to_owned();
+    let fetch = fetch.split_whitespace().collect::<Vec<_>>().join(" ");
+    // In the fetch page's words (e2e4-provider F4).
+    for words in [
+        "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
+        "find it from the origin alone",
+    ] {
+        assert!(fetch.contains(words), "fetch: {words}");
+        assert!(page.contains(words), "obi: {words}");
+    }
+    assert!(page.contains("publish one serve it at"), "{page}");
 }

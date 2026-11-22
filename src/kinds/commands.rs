@@ -24,7 +24,21 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let registry = match crate::installed_kinds::registry() {
+    // ob kind list needs every delegate's answer; describe only those that
+    // could decide which provider serves the kind.
+    let kind = if id == CommandId::KindList {
+        None
+    } else {
+        Some(
+            args.get_one::<String>("kind")
+                .ok_or_else(|| io::Error::other("missing kind"))?,
+        )
+    };
+    let installed = match kind {
+        Some(kind) => crate::installed_kinds::registry_for_kinds(None, std::slice::from_ref(kind)),
+        None => crate::installed_kinds::registry(),
+    };
+    let registry = match installed {
         Ok(r) => r,
         Err(e) => {
             crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
@@ -36,17 +50,15 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
         .is_some_and(|s| s == "json");
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
-    let status = if id == CommandId::KindList {
-        let filter = args
-            .get_one::<String>("supports")
-            .and_then(|s| OPS.iter().find(|(name, _)| name == s))
-            .map(|p| p.1);
-        runtime.block_on(list(&registry, filter, json, &mut out, &mut err))?
-    } else {
-        let kind = args
-            .get_one::<String>("kind")
-            .ok_or_else(|| io::Error::other("missing kind"))?;
-        runtime.block_on(describe(&registry, kind, json, &mut out, &mut err))?
+    let status = match kind {
+        Some(kind) => runtime.block_on(describe(&registry, kind, json, &mut out, &mut err))?,
+        None => {
+            let filter = args
+                .get_one::<String>("supports")
+                .and_then(|s| OPS.iter().find(|(name, _)| name == s))
+                .map(|p| p.1);
+            runtime.block_on(list(&registry, filter, json, &mut out, &mut err))?
+        }
     };
     Ok(status.code())
 }
@@ -230,16 +242,11 @@ async fn describe(
                 render_description(out, &d, provider.origin(), provider.preview(), as_json)?;
                 return Ok(Status::Done);
             }
-            Err(_) if provider.origin() != "built-in" => {
-                crate::output::diagnostic(
-                    err,
-                    "error",
-                    format_args!(
-                        "could not describe {} through {}",
-                        visible(kind),
-                        origin(provider.origin())
-                    ),
-                )?;
+            Err(e) if provider.origin() != "built-in" => {
+                let (message, hint) =
+                    crate::install::bridge::undescribed(provider.origin(), kind, &e);
+                crate::output::diagnostic(err, "error", message)?;
+                crate::output::diagnostic(err, "hint", hint)?;
                 return Ok(Status::NoVerdict);
             }
             Err(_) => {

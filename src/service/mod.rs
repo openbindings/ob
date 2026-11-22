@@ -44,8 +44,8 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
     if id == CommandId::Invoke {
         // The delegates registered for invoke are asked under the call's
         // deadline, so --timeout bounds them too.
-        let result = invoke::run(m, async || {
-            Ok(crate::installed_kinds::registry_within("invoke").await?)
+        let result = invoke::run(m, async |kinds: Vec<String>| {
+            Ok(crate::installed_kinds::registry_within("invoke", &kinds).await?)
         });
         return Some(finish(id, m, result));
     }
@@ -60,7 +60,7 @@ pub(crate) fn run_using(
     use CommandId::*;
     let result = match id {
         Fetch => fetch::run(m),
-        Invoke => invoke::run(m, async || Ok(registry())),
+        Invoke => invoke::run(m, async |_| Ok(registry())),
         ContextSet | ContextList | ContextShow | ContextRemove => context::run(id, m),
         _ => return None,
     };

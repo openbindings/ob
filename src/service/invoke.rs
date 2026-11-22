@@ -98,9 +98,13 @@ async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocumen
     )
     .hint(format!("ob validate {} lists the findings", copyable(name))))
 }
-/// `kinds` gives the registry the call selects from; asking delegates for it
-/// is part of what the deadline and Ctrl-C cover.
-pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>) -> Result<u8> {
+/// `kinds` gives the registry the call selects from, for the kinds the
+/// document's sources name; asking delegates for it is part of what the
+/// deadline and Ctrl-C cover.
+pub(super) fn run(
+    m: &ArgMatches,
+    kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
+) -> Result<u8> {
     let opts = Options::new(m);
     let duration = m
         .get_one::<String>("timeout")
@@ -141,10 +145,9 @@ pub(super) fn run(m: &ArgMatches, kinds: impl AsyncFnOnce() -> Result<Registry>)
 async fn call(
     opts: &Options<'_>,
     deadline: &Deadline,
-    kinds: impl AsyncFnOnce() -> Result<Registry>,
+    kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
     control: &CancellationToken,
 ) -> Result<u8> {
-    let registry = kinds().await?;
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
     let proof = conformant(opts.doc, deadline).await;
@@ -175,6 +178,9 @@ async fn call(
         e
     })?;
     references::check(&op, opts.doc)?;
+    // Asked once the document is read, only the delegates that could decide
+    // which provider serves one of its kinds are asked at all.
+    let registry = kinds(crate::installed_kinds::source_kinds(proof.value())).await?;
     execute(opts, op, &registry, control, deadline).await
 }
 /// The keys of the dependencies that consume the operation, in document order.
@@ -1102,7 +1108,7 @@ mod tests {
                 .try_get_matches_from(["ob", "invoke", doc.to_str().unwrap()])
                 .unwrap();
             let (_, invoke) = matches.subcommand().unwrap();
-            let error = run(invoke, async || Ok(Registry::default())).unwrap_err();
+            let error = run(invoke, async |_| Ok(Registry::default())).unwrap_err();
             assert_eq!(
                 (error.status, error.message, error.details),
                 (2, message, details.iter().map(|d| d.to_string()).collect())
@@ -1124,8 +1130,16 @@ mod tests {
     /// never answers while ob builds the registry ends with the deadline.
     #[test]
     fn the_deadline_covers_asking_delegates() {
+        // ob asks delegates once it has read the document.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.obi.json");
+        std::fs::write(
+            &path,
+            include_str!("../../tests/fixtures/validate/tasks.obi.json"),
+        )
+        .unwrap();
         for (preflight, status) in [(false, 1), (true, 4)] {
-            let mut args = vec!["ob", "invoke", "tasks.obi.json", "listTasks"];
+            let mut args = vec!["ob", "invoke", path.to_str().unwrap(), "listTasks"];
             args.extend(["--timeout", "50ms"]);
             if preflight {
                 args.push("--preflight");
@@ -1133,7 +1147,7 @@ mod tests {
             let matches = crate::commands::root().try_get_matches_from(args).unwrap();
             let (_, invoke) = matches.subcommand().unwrap();
             let started = Instant::now();
-            let error = run(invoke, async || {
+            let error = run(invoke, async |_| {
                 std::future::pending::<Result<Registry>>().await
             })
             .unwrap_err();

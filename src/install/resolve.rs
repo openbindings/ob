@@ -119,13 +119,43 @@ impl Observation {
         Ok(())
     }
 }
+/// Whether built-in support covers `job` for `kind`.
+fn built_in(builtins: &Registry, job: &str, kind: &str) -> bool {
+    builtins.iter().any(|p| {
+        p.kind() == kind
+            && if job == "pull" {
+                p.puller().is_some()
+            } else {
+                p.invoker().is_some()
+            }
+    })
+}
+/// Whether the delegate's answer could decide which provider serves one of
+/// `kinds`, by the job's rule (ob delegate jobs): for some job it is
+/// registered for, built-in support does not cover one of the kinds, or
+/// the delegate's preference ranks it above built-in support's fixed 0.
+/// Otherwise built-in support outranks it for every one of them, winning
+/// at an equal preference, whatever the delegate would answer.
+fn could_decide(builtins: &Registry, row: &Registration, kinds: &[String]) -> bool {
+    let zero = Decimal::parse("0");
+    row.settings.jobs.iter().any(|job| {
+        Decimal::parse(preference(row, job)).compare(&zero) == std::cmp::Ordering::Greater
+            || kinds.iter().any(|kind| !built_in(builtins, job, kind))
+    })
+}
 /// Built-in support and the delegates registered for `job`, or for any job.
-/// Only those delegates are asked which kinds they support.
+/// Only those delegates are asked which kinds they support; given `kinds`,
+/// only those whose answer could decide which provider serves one of them.
+/// The registry then answers for those kinds alone.
 pub(crate) async fn installed(
     builtins: Registry,
     job: Option<&str>,
+    kinds: Option<&[String]>,
 ) -> Result<(Registry, Vec<String>)> {
-    let found = registrations(job)?;
+    let mut found = registrations(job)?;
+    if let Some(kinds) = kinds {
+        found.rows.retain(|row| could_decide(&builtins, row, kinds));
+    }
     let (mut registry, warnings) = assemble(builtins, found.rows).await?;
     // A record ob cannot read might have supported a kind: like a delegate
     // that cannot be asked, it leaves no verdict where it might have.

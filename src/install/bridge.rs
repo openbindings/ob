@@ -56,11 +56,13 @@ pub(crate) enum Unasked {
     /// The built-in kind carrying the call got no complete response: the
     /// delegate could not be reached.
     Unreached(Failure),
-    /// The call failed with this code, from the kind carrying it or from
-    /// the delegate.
-    Failed(Failure),
+    /// The call to the operation failed with this code, from the kind
+    /// carrying it or from the delegate.
+    Failed(&'static str, Failure),
     /// The answer is not a list of kinds with unique names.
     Invalid,
+    /// The describeKind answer is not a description of the kind asked.
+    NotDescribed,
 }
 /// A failed listKinds call: its code and, when it gave one, its message.
 pub(crate) struct Failure {
@@ -93,12 +95,12 @@ impl std::fmt::Display for Failure {
     }
 }
 impl Unasked {
-    fn failed(error: &InvocationError) -> Self {
+    fn failed(op: &'static str, error: &InvocationError) -> Self {
         let failure = Failure::new(error);
         if failure.code == NO_RESPONSE {
             Self::Unreached(failure)
         } else {
-            Self::Failed(failure)
+            Self::Failed(op, failure)
         }
     }
     /// The warning about registration `id`: it could not be reached, or it
@@ -131,10 +133,46 @@ impl std::fmt::Display for Unasked {
             ),
             Self::Late => write!(f, "it did not answer within {} seconds", DEADLINE.as_secs()),
             Self::Unreached(failure) => write!(f, "it could not be reached{failure}"),
-            Self::Failed(failure) => write!(f, "its {LIST_KINDS} call failed{failure}"),
+            Self::Failed(op, failure) => write!(f, "its {op} call failed{failure}"),
             Self::Invalid => f.write_str("its answer is not a list of kinds with unique names"),
+            Self::NotDescribed => write!(
+                f,
+                "its {DESCRIBE_KIND} answer is not a description of the kind"
+            ),
         }
     }
+}
+
+/// ob's error for `kind`, which delegate `id` could not describe, and the
+/// hint that shows the registration: the describeKind call's failure as
+/// the binding carrying it reported it (S4), its deadline, or an answer
+/// that describes no kind. ob cancels the query only at that deadline, so
+/// a cancelled call is a late one.
+pub(crate) fn undescribed(
+    id: &str,
+    kind: &str,
+    error: &KindError<std::io::Error>,
+) -> (String, String) {
+    use crate::text::{shell, visible};
+    let call = match error {
+        KindError::Provider(e) => crate::kinds::invocation_error(e),
+        _ => None,
+    };
+    let cause = match call {
+        Some(e) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
+        Some(e) if e.code() != InvocationError::frame_protocol().code() => {
+            Unasked::failed(DESCRIBE_KIND, e)
+        }
+        _ => Unasked::NotDescribed,
+    };
+    (
+        format!(
+            "could not describe {} through delegate {}: {cause}",
+            visible(kind),
+            visible(id)
+        ),
+        format!("ob delegate show {}", shell(id)),
+    )
 }
 
 #[derive(Clone)]
@@ -250,7 +288,7 @@ impl Delegate {
             Ok(Err(KindError::Provider(e)))
                 if e.code() != InvocationError::frame_protocol().code() =>
             {
-                return Err(Unasked::failed(&e));
+                return Err(Unasked::failed(LIST_KINDS, &e));
             }
             Ok(Err(_)) => return Err(Unasked::Invalid),
         };
