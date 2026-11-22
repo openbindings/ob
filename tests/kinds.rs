@@ -60,13 +60,14 @@ fn j27_description_and_j29_builtin_table() {
         ("openapi", "hint: did you mean example.openapi@1?\n"),
         ("example.openapi", "hint: did you mean example.openapi@1?\n"),
     ] {
+        // A definite no is the report, with no error line (S1, S13).
         let result = ob(&["kind", "describe", unknown]);
         assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
         assert_eq!(
-            String::from_utf8(result.stderr).unwrap(),
-            format!("error: nothing supports {unknown}\n{hint}")
+            String::from_utf8(result.stdout).unwrap(),
+            format!("{unknown}\n\nSupports   none\n")
         );
+        assert_eq!(String::from_utf8(result.stderr).unwrap(), hint);
     }
 }
 
@@ -416,10 +417,7 @@ fn parser_and_help_cover_the_published_surface() {
         assert!(page.contains("Exit status:") && out(&["kind", name, "-h"]).len() < page.len());
     }
     let result = ob(&["kind", "describe", "x\n\u{1b}[2J"]);
-    assert_eq!(
-        result.stderr,
-        b"error: nothing supports x\\u000a\\u001b[2J\n"
-    );
+    assert_eq!(result.stdout, b"x\\u000a\\u001b[2J\n\nSupports   none\n");
 }
 
 #[test]
@@ -448,7 +446,7 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
         String::from_utf8(result.stdout).unwrap(),
         "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": []\n}\n"
     );
-    assert_eq!(result.stderr, b"error: nothing supports example.grpc@1\n");
+    assert!(result.stderr.is_empty());
 }
 
 #[test]

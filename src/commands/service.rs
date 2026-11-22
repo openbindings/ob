@@ -742,9 +742,13 @@ statuses are outputs).
 description, supports, check, pull and invoke, each with description and
 executes and present exactly when supports names its operation,
 sourceData, bindingData) with provider added: built-in, or the delegate's
-registration ID, and preview: true for a preview kind. For a kind nothing
-supports, it prints the kind with supports empty, and exits 1; the text
-error suggests a supported kind whose name is close.
+registration ID, and preview: true for a preview kind. A kind nothing
+supports is a definite no, not an error: ob prints the kind with nothing
+in its supports (Supports none, or supports empty in JSON) and exits 1,
+with a hint naming a supported kind whose name is close. When nothing
+that could be asked supports it but a registered delegate could not be
+asked, ob cannot answer: it prints no report, warns about the delegate,
+and exits 4 with an error.
 
 Arguments:
   <kind>    The exact kind, such as example.openapi@1
