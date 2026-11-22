@@ -776,6 +776,48 @@ hint: ob validate deep.obi.json lists the findings
     );
 }
 
+/// e2e4-ci F10: one finding for each rule at each place. The derived
+/// schema's required, which the SDK reports once for each member missing,
+/// is one finding naming every member; two rules at one place stay two,
+/// since section 10 (and section 8.1's table for a missing openbindings)
+/// makes both.
+#[test]
+fn one_finding_for_each_rule_at_each_place() {
+    let dir = Dir::new();
+    dir.write("package.obi.json", "{\n  \"name\": \"not-an-obi\"\n}\n");
+    dir.write(
+        "parts.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"do thing":{}},"bindings":{"b":{}}}"#,
+    );
+    let run = dir.run(&["validate", "package.obi.json", "parts.obi.json"]);
+    assert_eq!(
+        run.stdout,
+        r#"package.obi.json:1:1: OBI-02: the document needs the fields "openbindings" and "operations" (at /)
+package.obi.json:1:1: OBI-03: the document has no field "openbindings", which declares its version (at /)
+package.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)
+parts.obi.json:1:39: OBI-02: the key "do thing" does not match the derived JSON Schema's pattern for names (at /operations/do thing)
+parts.obi.json:1:39: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /operations/do thing)
+parts.obi.json:1:70: OBI-02: a binding needs the fields "operation" and "source" (at /bindings/b)
+parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)
+"#
+    );
+    assert_eq!(run.code, 1);
+    let json = dir.run(&["validate", "package.obi.json", "-F", "json"]).json();
+    let findings: Vec<_> = json["documents"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("{} {}", f["rule"], f["message"]))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            r#""OBI-02" "the document needs the fields \"openbindings\" and \"operations\"""#,
+            r#""OBI-03" "the document has no field \"openbindings\", which declares its version""#,
+        ]
+    );
+}
+
 #[test]
 fn values_and_examples_need_a_conformant_document() {
     let dir = Dir::new();

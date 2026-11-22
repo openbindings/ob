@@ -292,7 +292,7 @@ fn document_entry(
         if let Some(place) = &shown.place {
             members.push(("location", location(place)));
         }
-        members.push(("message", Json::string(&shown.message)));
+        members.push(("message", Json::string(findings::run_message(run))));
         if let Some(hint) = &shown.hint {
             members.push(("operation", Json::string(&hint.operation)));
         }

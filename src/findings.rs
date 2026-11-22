@@ -43,18 +43,18 @@ pub(crate) struct AliasHint {
 impl Shown<'_> {
     /// `<document>:<line>:<column>: <rule>: <message> (at <pointer>)`.
     pub(crate) fn line(&self, document: &str) -> String {
-        self.line_for(document, self.finding.rule)
+        self.line_for(document, self.finding.rule, &self.message)
     }
 
     /// The finding's line, naming `rule`: one rule, or several that report
-    /// the same thing at the same place.
-    fn line_for(&self, document: &str, rule: &str) -> String {
+    /// the same thing at the same place; `message` is the run's.
+    fn line_for(&self, document: &str, rule: &str, message: &str) -> String {
         let Some(place) = &self.place else {
-            return format!("{document}: {rule}: {}", self.message);
+            return format!("{document}: {rule}: {message}");
         };
         let mut line = format!(
-            "{document}:{}:{}: {rule}: {}",
-            place.line, place.column, self.message
+            "{document}:{}:{}: {rule}: {message}",
+            place.line, place.column
         );
         if let Some(pointer) = &place.pointer {
             line.push_str(&format!(" (at {})", text::at(pointer)));
@@ -63,16 +63,24 @@ impl Shown<'_> {
     }
 }
 
-/// A document's findings as ob counts them: a run of findings that differ
-/// only in their rule, as when a document past an admission limit is
-/// inconclusive under every rule for one reason, is one finding (e2e2-ci saw
-/// fourteen identical lines, e2e3-ci fourteen identical JSON findings). The
-/// report's rule evidence still gives each rule.
+/// A document's findings as ob counts them, one for each rule at each place
+/// (e2e4-ci F10). A run of findings that differ only in their rule, as when
+/// a document past an admission limit is inconclusive under every rule for
+/// one reason, is one finding (e2e2-ci saw fourteen identical lines, e2e3-ci
+/// fourteen identical JSON findings); the report's rule evidence still
+/// gives each rule. The derived schema's required, which the SDK reports
+/// once for each member it misses, is one finding at its object naming
+/// every member, as JSON Schema's one keyword is. Two rules at one place,
+/// such as OBI-02 and OBI-04 for a key outside the name grammar, stay two
+/// findings: section 10 makes both.
 pub(crate) fn runs<'a>(shown: &'a [Shown<'a>]) -> impl Iterator<Item = &'a [Shown<'a>]> {
     let same = |a: &Shown<'_>, b: &Shown<'_>| {
         a.finding.status == b.finding.status
             && a.finding.code == b.finding.code
-            && a.message == b.message
+            && (a.message == b.message
+                || (a.finding.rule == b.finding.rule
+                    && required(a).is_some()
+                    && required(b).is_some()))
             && a.hint.as_ref().map(|h| &h.message) == b.hint.as_ref().map(|h| &h.message)
             && match (&a.place, &b.place) {
                 (Some(x), Some(y)) => x.offset == y.offset && x.pointer == y.pointer,
@@ -83,8 +91,31 @@ pub(crate) fn runs<'a>(shown: &'a [Shown<'a>]) -> impl Iterator<Item = &'a [Show
     shown.chunk_by(move |a, b| same(a, b))
 }
 
+/// The member a finding of the derived schema's required says is missing.
+fn required<'a>(shown: &'a Shown<'_>) -> Option<&'a str> {
+    match (shown.finding.keyword, &shown.finding.details) {
+        (Some("required"), Some(ValueProblemDetails::Required { member })) => Some(member),
+        _ => None,
+    }
+}
+
+/// A run's message: its first finding's, or for the members one required
+/// misses, each of them in one sentence.
+pub(crate) fn run_message<'a>(run: &'a [Shown<'a>]) -> std::borrow::Cow<'a, str> {
+    let mut members: Vec<String> = run.iter().filter_map(required).map(quoted).collect();
+    members.dedup();
+    let pointer = run[0].place.as_ref().and_then(|p| p.pointer.as_ref());
+    let at = pointer.map_or_else(|| Some(Vec::new()), segments);
+    match (members.split_last(), at.as_deref().and_then(subject)) {
+        (Some((last, rest)), Some(subject)) if !rest.is_empty() => {
+            format!("{subject} needs the fields {} and {last}", rest.join(", ")).into()
+        }
+        _ => run[0].message.as_str().into(),
+    }
+}
+
 /// The lines for a document's findings, with the hint each carries: one line
-/// for each run, naming each of its rules, `OBI-01 to OBI-14` for
+/// for each run, naming each of its rules once, `OBI-01 to OBI-14` for
 /// consecutive rules.
 pub(crate) fn lines<'a>(
     shown: &'a [Shown<'a>],
@@ -92,11 +123,10 @@ pub(crate) fn lines<'a>(
 ) -> Vec<(String, Option<&'a AliasHint>)> {
     runs(shown)
         .map(|run| {
-            let rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
-            (
-                run[0].line_for(document, &rule_list(&rules)),
-                run[0].hint.as_ref(),
-            )
+            let mut rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
+            rules.dedup();
+            let line = run[0].line_for(document, &rule_list(&rules), &run_message(run));
+            (line, run[0].hint.as_ref())
         })
         .collect()
 }
