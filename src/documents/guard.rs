@@ -102,6 +102,7 @@ impl<'a> Guard<'a> {
             *prior.entry(self.identity(item, true)).or_insert(0usize) += 1;
         }
         let mut lines = Vec::new();
+        let mut hinted = Hinted::new(before);
         for item in shown.iter().filter(|s| unmet(s.finding.status)) {
             if let Some(left) = prior.get_mut(&self.identity(item, false))
                 && *left > 0
@@ -110,7 +111,12 @@ impl<'a> Guard<'a> {
                 continue;
             }
             lines.push(format!("warning: {}", self.line(item, &after.name)));
-            lines.extend(hints(item, doc).into_iter().map(|h| format!("hint: {h}")));
+            lines.extend(
+                hinted
+                    .new_hints(item, doc)
+                    .into_iter()
+                    .map(|h| format!("hint: {h}")),
+            );
         }
         if new.findings_truncated {
             lines.push(
@@ -162,13 +168,14 @@ impl<'a> Guard<'a> {
             self.noun,
             effects.join(" and ")
         );
+        let mut hinted = Hinted::new(before);
         for item in shown
             .iter()
             .filter(|s| unmet(s.finding.status) && broken.iter().any(|(r, _)| *r == s.finding.rule))
         {
             message.push_str("\n  ");
             message.push_str(&self.refused_line(item, before, after));
-            for hint in hints(item, doc) {
+            for hint in hinted.new_hints(item, doc) {
                 message.push_str(&format!("\nhint: {hint}"));
             }
         }
@@ -394,10 +401,42 @@ fn unmet(evidence: Evidence) -> bool {
     matches!(evidence, Evidence::Violated | Evidence::Inconclusive)
 }
 
+/// The hints a guard's findings take, each given once, after the first
+/// finding it explains (STYLE S2, S6): one remedy for several findings is
+/// one next step (e2e3-newcomer F9).
+struct Hinted<'a> {
+    /// The document before the edit.
+    before: Option<&'a Document>,
+    given: std::collections::HashSet<String>,
+}
+
+impl<'a> Hinted<'a> {
+    fn new(before: &'a Loaded) -> Self {
+        Self {
+            before: before.validation.document(),
+            given: std::collections::HashSet::new(),
+        }
+    }
+
+    /// The hints for `item` not given yet.
+    fn new_hints(&mut self, item: &findings::Shown<'_>, doc: Option<&Document>) -> Vec<String> {
+        hints(item, doc, self.before)
+            .into_iter()
+            .filter(|hint| self.given.insert(hint.clone()))
+            .collect()
+    }
+}
+
 /// The alias hint (R3); for a field the specification does not define, the
 /// extension a field of the author's own would be; and for a reference to a
-/// named schema the document lacks, the closest one it has (R4).
-fn hints(item: &findings::Shown<'_>, doc: Option<&Document>) -> Vec<String> {
+/// named schema the document lacks, the closest one it has (R4), unless the
+/// edit removed the schema it names: a reference left behind by a
+/// deliberate removal is not a typo for a near name (e2e3-newcomer F9).
+fn hints(
+    item: &findings::Shown<'_>,
+    doc: Option<&Document>,
+    before: Option<&Document>,
+) -> Vec<String> {
     let mut hints: Vec<_> = item.hint.iter().map(|h| h.message.clone()).collect();
     if item.finding.keyword == Some("additionalProperties")
         && let Some(p) = item
@@ -413,16 +452,17 @@ fn hints(item: &findings::Shown<'_>, doc: Option<&Document>) -> Vec<String> {
         ));
     }
     if let Some(doc) = doc
-        && let Some(hint) = schema_suggestion(doc, item.finding)
+        && let Some(hint) = schema_suggestion(doc, before, item.finding)
     {
         hints.push(hint);
     }
     hints
 }
 
-/// For a reference to a named schema the document lacks, the reference to
-/// the closest name it has, such as #/schemas/Task for #/schemas/Tsk.
-fn schema_suggestion(doc: &Document, finding: &Finding) -> Option<String> {
+/// For a reference to a named schema the document lacks, and lacked
+/// nothing of before the edit, the reference to the closest name it has,
+/// such as #/schemas/Task for #/schemas/Tsk.
+fn schema_suggestion(doc: &Document, before: Option<&Document>, finding: &Finding) -> Option<String> {
     if finding.code != "reference-target" {
         return None;
     }
@@ -437,7 +477,13 @@ fn schema_suggestion(doc: &Document, finding: &Finding) -> Option<String> {
         .map_or((inside, ""), |i| inside.split_at(i));
     let name = unescape(token);
     let schemas = doc.value().get("schemas");
-    if schemas.and_then(|s| s.get(&name)).is_some() {
+    let named = |d: &Document| {
+        d.value()
+            .get("schemas")
+            .and_then(|s| s.get(&name))
+            .is_some()
+    };
+    if named(doc) || before.is_some_and(named) {
         return None;
     }
     let keys = schemas
@@ -599,5 +645,31 @@ mod tests {
             message.ends_with("\nhint: did you mean #/schemas/Task?"),
             "{message}"
         );
+    }
+
+    // Round four (e2e3-newcomer F9): one remedy for several findings is
+    // given once, and a reference the edit left by removing its schema is
+    // not a typo for the nearest name.
+    #[test]
+    fn a_hint_is_given_once_and_never_for_a_schema_the_edit_removed() {
+        let doc = |schemas: &str, to: &str| {
+            format!(
+                r##"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{{"$ref":"#/schemas/{to}"}}}},"b":{{"input":{{"$ref":"#/schemas/{to}"}}}}}},"schemas":{{{schemas}}}}}"##
+            )
+        };
+        let before = loaded(&doc(r#""TaskId":{},"Task":{}"#, "TaskId"));
+        let refusal = |after: &str| {
+            let Err(Error::Command(_, message)) =
+                Guard::patch().check(&before, &Document::parse(after).unwrap())
+            else {
+                panic!("a dangling reference was written");
+            };
+            message
+        };
+        let removed = refusal(&doc(r#""Task":{}"#, "TaskId"));
+        assert!(!removed.contains("hint:"), "{removed}");
+        let typo = refusal(&doc(r#""TaskId":{},"Task":{}"#, "Tsk"));
+        assert_eq!(typo.matches("\nhint: did you mean #/schemas/Task?").count(), 1, "{typo}");
+        assert!(typo.ends_with("(at /operations/b/input/$ref)"), "{typo}");
     }
 }
