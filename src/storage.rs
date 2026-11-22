@@ -12,18 +12,26 @@ use tempfile::Builder;
 /// inode before its predecessor renamed the file; retry on the new inode.
 fn lock_current(path: &str) -> io::Result<Handle> {
     loop {
-        if !fs::metadata(path)?.is_file() {
-            return Err(io::Error::other("expected a regular file"));
-        }
+        regular(&fs::metadata(path)?)?;
         let file = fs::File::open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("expected a regular file"));
-        }
+        regular(&file.metadata()?)?;
         file.lock()?;
         let locked = Handle::from_file(file)?;
         if locked == Handle::from_path(path)? {
             return Ok(locked);
         }
+    }
+}
+
+/// A file an edit can replace, or why not, in the words every read failure
+/// uses (STYLE S4): a directory reads as it does when ob validate reads it.
+fn regular(meta: &fs::Metadata) -> io::Result<()> {
+    if meta.is_dir() {
+        Err(io::ErrorKind::IsADirectory.into())
+    } else if !meta.is_file() {
+        Err(io::Error::other("it is not a regular file"))
+    } else {
+        Ok(())
     }
 }
 
