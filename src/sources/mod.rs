@@ -375,18 +375,22 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
             .collect(),
     )
 }
-/// A kind's operational failure, with the kind's own reason. Kinds keep
-/// that reason fixed and free of credentials; ob shows it as text.
-fn failed(message: String, reason: &impl std::fmt::Display, kind: &str) -> Error {
-    let reason = reason.to_string();
-    let message = if reason.trim().is_empty() {
+/// A provider's operational failure, after ob's sentence `message` (S4):
+/// the kind's own reason, which kinds keep fixed and free of credentials,
+/// then the code a built-in kind gave it.
+fn failed(message: String, error: &io::Error, provider: &Provider, _op: &'static str) -> Error {
+    let reason = error.to_string();
+    let mut message = if reason.trim().is_empty() {
         message
     } else {
         format!("{message}: {}", text::visible(&reason))
     };
+    if let Some(code) = crate::kinds::kind_code(error) {
+        message.push_str(&format!(" ({})", text::visible(code)));
+    }
     Error::usage(message).hint(format!(
         "ob kind describe {} shows what the kind reads",
-        text::shell(kind)
+        text::shell(provider.kind())
     ))
 }
 fn runtime() -> Result<tokio::runtime::Runtime> {

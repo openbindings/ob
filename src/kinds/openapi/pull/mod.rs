@@ -36,8 +36,8 @@ impl<T: Transport> SourcePuller for OpenApi<T> {
                 .await
                 .map_err(|e| match e {
                     LoadError::Invalid(p) => PullFailure::Operational(p.into()),
-                    LoadError::Operational(_, message) => {
-                        PullFailure::Operational(io::Error::other(message))
+                    LoadError::Operational(p, message) => {
+                        PullFailure::Operational(p.failed(message))
                     }
                     LoadError::Challenge(c) => PullFailure::ContextRequired(c),
                 })?;

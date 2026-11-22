@@ -234,21 +234,20 @@ fn a_source_that_cannot_be_read_says_why() {
     let mut doc = s.json("missing.json");
     doc["sources"]["httpApi"]["data"]["origin"] = json!(server.url("/missing.json"));
     s.put_json("missing.json", &doc);
+    // The kind's reason follows ob's sentence, and the kind's code closes
+    // the line (S4), as it does for ob invoke.
+    let at = server.origin.trim_start_matches("http://");
+    let hint = "hint: ob kind describe example.openapi@1 shows what the kind reads\n";
     let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
-    let (_, reason) = r
-        .stderr
-        .split_once("could not read source httpApi: ")
-        .unwrap_or_else(|| panic!("{}", r.stderr));
-    assert!(!reason.trim().is_empty());
-    assert!(
-        r.stderr
-            .contains("hint: ob kind describe example.openapi@1"),
-        "{}",
-        r.stderr
+    assert_eq!(
+        r.stderr,
+        format!(
+            "error: example.openapi@1 could not read source httpApi: {at} answered HTTP 404 \
+             instead of serving the OpenAPI document. (example.openapi.acquisition)\n{hint}"
+        )
     );
-    let data = json!({"origin": server.url("/missing.json")}).to_string();
-    let r = s
-        .ob(&[
+    let add = |data: Value| {
+        s.ob(&[
             "source",
             "add",
             "missing.json",
@@ -256,17 +255,29 @@ fn a_source_that_cannot_be_read_says_why() {
             "--kind",
             "example.openapi@1",
             "--data",
-            &data,
+            &data.to_string(),
         ])
-        .code(2);
-    assert!(
-        r.stderr.contains("could not check the source: "),
-        "{}",
-        r.stderr
+        .code(2)
+        .stderr
+    };
+    assert_eq!(
+        add(json!({"origin": server.url("/missing.json")})),
+        format!(
+            "error: example.openapi@1 could not check the source: {at} answered HTTP 404 \
+             instead of serving the OpenAPI document. (example.openapi.acquisition)\n{hint}"
+        )
     );
-    assert!(
-        r.stderr
-            .contains("hint: ob kind describe example.openapi@1")
+    // A host nothing listens on.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert_eq!(
+        add(json!({"fetch": format!("http://{closed}/openapi.json")})),
+        format!(
+            "error: example.openapi@1 could not check the source: Could not connect to \
+             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n{hint}"
+        )
     );
 }
 

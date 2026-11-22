@@ -125,6 +125,41 @@ impl ProviderError for InvocationError {
 pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
     error.get_ref()?.downcast_ref()
 }
+
+/// A built-in kind's unsuccessful completion: a message a person can read
+/// and the code the kind defines for it (Kind Descriptor, checkSource).
+/// The error's text is the message alone; ob relays the code after it, as
+/// the final parenthesis of its error line (S4).
+#[derive(Debug)]
+pub struct KindFailure {
+    code: &'static str,
+    message: String,
+}
+
+impl KindFailure {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl std::fmt::Display for KindFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KindFailure {}
+
+/// The code a built-in kind gave the failure `error` carries, if any.
+pub fn kind_code(error: &io::Error) -> Option<&'static str> {
+    Some(error.get_ref()?.downcast_ref::<KindFailure>()?.code())
+}
 impl Provider {
     pub fn new<D>(kind: &str, origin: &str, descriptor: Rc<D>) -> Self
     where

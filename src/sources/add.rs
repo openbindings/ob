@@ -538,7 +538,8 @@ fn checked(
                 return Err(failed(
                     format!("{} could not check the source", text::visible(kind)),
                     &e,
-                    kind,
+                    provider,
+                    openbindings_kind_description::CHECK_SOURCE,
                 ));
             }
             Err(_) => {

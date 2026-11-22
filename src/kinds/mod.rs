@@ -33,7 +33,8 @@ mod provider;
 
 pub use input::{InputMismatch, Takes};
 pub use provider::{
-    BindingCheck, BindingProblem, Carrier, Provider, ProviderError, Unchecked, invocation_error,
+    BindingCheck, BindingProblem, Carrier, KindFailure, Provider, ProviderError, Unchecked,
+    invocation_error, kind_code,
 };
 
 #[derive(Clone, Default)]

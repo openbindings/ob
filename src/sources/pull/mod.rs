@@ -510,7 +510,8 @@ fn observe(
                         text::visible(key)
                     ),
                     &e,
-                    kind,
+                    provider,
+                    openbindings_source_pull::PULL_SOURCE,
                 )));
             }
             Err(_) => {

@@ -136,7 +136,12 @@ struct Problem(&'static str, &'static str);
 
 impl Problem {
     fn operational(self) -> io::Error {
-        io::Error::other(self.1)
+        self.failed(self.1)
+    }
+    /// This code with a message naming what happened, as an operational
+    /// failure that carries the code along.
+    fn failed(self, message: impl Into<String>) -> io::Error {
+        io::Error::other(super::KindFailure::new(self.0, message))
     }
     fn invocation(self) -> openbindings_invocation::InvocationError {
         self.detailed(self.1)
