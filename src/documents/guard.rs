@@ -116,7 +116,10 @@ impl<'a> Guard<'a> {
                 *left -= 1;
                 continue;
             }
-            lines.push(format!("warning: {}", self.line(item, &after.name)));
+            lines.push(format!(
+                "warning: {}",
+                self.line(item, &text::name(&after.name))
+            ));
             lines.extend(
                 hinted
                     .new_hints(item, doc)
@@ -204,7 +207,7 @@ impl<'a> Guard<'a> {
             return line;
         }
         let Some(pointer) = item.place.as_ref().and_then(|p| p.pointer.as_ref()) else {
-            return item.line(&after.name);
+            return item.line(&text::name(&after.name));
         };
         let now = after
             .validation
@@ -222,7 +225,7 @@ impl<'a> Guard<'a> {
             let place = findings::Place::new(&before.text, &was.location());
             return format!(
                 "{}:{}:{}: {}: {} (at {})",
-                before.name,
+                text::name(&before.name),
                 place.line,
                 place.column,
                 item.finding.rule,
@@ -232,7 +235,7 @@ impl<'a> Guard<'a> {
         }
         format!(
             "{} after the {}: {}: {} (at {})",
-            after.name,
+            text::name(&after.name),
             self.noun,
             item.finding.rule,
             item.message,

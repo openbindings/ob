@@ -1069,6 +1069,43 @@ fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
     assert_ne!(d.get("draft.json"), original);
 }
 
+/// An edit's finding warnings name the document as validate's findings do,
+/// a backslash doubled (STYLE S3), so one name reads the same in both.
+#[test]
+fn an_edits_finding_warnings_name_the_document_as_validate_does() {
+    let d = Dir::new();
+    let name = r"dr\aft.json";
+    d.put(
+        name,
+        r#"{"openbindings":"0.2.0","x":{"a":1,"a":2},"summary":"s","operations":{}}"#,
+    );
+    let r = d.run(
+        &["patch", name, "-"],
+        r#"[{"op":"replace","path":"/x","value":{}}]"#,
+    );
+    r.code(0);
+    let warned: Vec<_> = r
+        .err()
+        .lines()
+        .filter(|l| l.starts_with("warning: "))
+        .map(|l| l.trim_start_matches("warning: ").to_owned())
+        .collect();
+    assert_eq!(warned.len(), 2, "{}", r.err());
+    assert!(
+        warned.iter().all(|l| l.starts_with(r"dr\\aft.json:1:")),
+        "{}",
+        r.err()
+    );
+    let v = d.run(&["validate", name], "");
+    let found: Vec<_> = v
+        .out()
+        .lines()
+        .filter(|l| l.contains(": OBI-02: "))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(warned, found, "{}", v.out());
+}
+
 #[test]
 fn guard_checks_examples_against_an_edited_referenced_schema() {
     let d = Dir::new();
