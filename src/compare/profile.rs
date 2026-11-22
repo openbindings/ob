@@ -3,7 +3,8 @@ use super::*;
 use openbindings::{JsonRef, ReferenceReport, ReferenceResolution};
 use openbindings_schema_comparison as sdk;
 pub(super) use sdk::{
-    ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, Verdict,
+    ComparisonContext, OperationRole as Role, PROFILE_IDENTIFIER as PROFILE, PROFILE_VERSION,
+    Verdict,
 };
 use std::{cell::OnceCell, collections::HashMap};
 
@@ -118,9 +119,55 @@ pub(super) fn status(verdict: Verdict) -> Status {
 
 pub(super) struct Issue {
     pub kind: &'static str,
+    /// The slot compared, input or output; none for a missing operation.
+    pub slot: Option<&'static str>,
+    /// The position the profile names, as a JSON Pointer into the slot's
+    /// schema ("" at its root); none when the issue names no such position.
+    pub pointer: Option<String>,
+    /// The issue in plain words, the documents named: the text after the
+    /// slot, and the JSON detail, say the same thing.
     pub detail: String,
-    pub text: String,
     pub role: Option<Role>,
+    /// Where the issue is, in each document where ob can locate it.
+    pub locations: Vec<Location>,
+}
+impl Issue {
+    /// The issue's text line: its slot, then its detail.
+    pub fn text(&self) -> String {
+        match self.slot {
+            Some(slot) => format!("{slot}: {}", self.detail),
+            None => self.detail.clone(),
+        }
+    }
+    /// Whether the profile established the incompatibility, rather than
+    /// leaving the comparison undecided.
+    pub fn definite(&self) -> bool {
+        matches!(
+            self.kind,
+            "missing" | "input-incompatible" | "output-incompatible"
+        )
+    }
+}
+/// A place in one of the two documents.
+pub(super) struct Location {
+    pub document: String,
+    pub pointer: String,
+    pub line: usize,
+    pub column: usize,
+    pub offset: usize,
+}
+impl Location {
+    fn new(side: &Side, pointer: &str) -> Option<Self> {
+        let document = side.doc.document();
+        let at = document.value().locate(&pointer.parse().ok()?)?;
+        Some(Self {
+            document: side.name.clone(),
+            pointer: pointer.into(),
+            line: at.line,
+            column: text::column(document.as_bytes(), &at),
+            offset: at.byte_offset,
+        })
+    }
 }
 pub(super) struct Row {
     /// The shared contract operation's key.
@@ -167,9 +214,56 @@ impl Row {
             .collect::<Vec<_>>()
             .join(", ")
     }
+    /// The row's detail lines, as compat, merge and --onto print them: for
+    /// each side the pair was checked as, whose callers its issues break,
+    /// then those issues, indented under it. Checked as realized, the
+    /// operation of `provided` serves the callers of `required`'s; checked
+    /// as consumed, an implementation of `required`'s operation serves the
+    /// callers of `provided`'s. A definite issue breaks them; an undecided
+    /// one may.
+    pub fn lines(&self, required: &Side, provided: &Side) -> Vec<String> {
+        let (required, provided) = (text::visible(&required.name), text::visible(&provided.name));
+        let mut lines = Vec::new();
+        if self.provided.is_none() {
+            lines.push(format!(
+                "no operation of {provided} carries it, so this breaks callers of {required} served by {provided}"
+            ));
+            return lines;
+        }
+        for role in [Role::Realized, Role::Consumed, Role::Both] {
+            let issues: Vec<_> = self
+                .issues
+                .iter()
+                .filter(|i| i.role == Some(role))
+                .collect();
+            if issues.is_empty() {
+                continue;
+            }
+            let (callers, server) = if role == Role::Consumed {
+                (&provided, &required)
+            } else {
+                (&required, &provided)
+            };
+            let verb = if issues.iter().any(|i| i.definite()) {
+                "breaks"
+            } else {
+                "may break"
+            };
+            lines.push(format!(
+                "this {verb} callers of {callers} served by {server} (checked as {}):",
+                role_name(role)
+            ));
+            lines.extend(
+                issues
+                    .into_iter()
+                    .map(|i| format!("  {}", text::visible(&i.text()))),
+            );
+        }
+        lines
+    }
     fn add(
         &mut self,
-        slot: &str,
+        slot: &'static str,
         result: &std::result::Result<sdk::Comparison, sdk::ComparisonFailure>,
         pair: &Pair<'_>,
         role: Role,
@@ -179,28 +273,36 @@ impl Row {
             Ok(c) => (c.verdict(), issue(slot, c, pair, role)),
             Err(error) => {
                 self.error = true;
+                let side = failing(error, pair, role);
                 let detail = if let Some((cause, hint)) = external(error, pair, role) {
                     self.hints.push(hint);
-                    format!("{slot}: {cause}")
+                    cause
                 } else {
                     // Both documents have the same pointers: name the one
                     // the failure is in, when the SDK says which.
-                    let document = failing(error, pair, role)
+                    let document = side
                         .map(|side| format!(" in {}", text::visible(&side.name)))
                         .unwrap_or_default();
                     let origin = error
                         .origin()
                         .map(|o| format!(" at {}{document}", text::at(&o.pointer)))
                         .unwrap_or_default();
-                    format!("{slot}: {error}{origin}")
+                    format!("{error}{origin}")
                 };
+                let locations = side
+                    .zip(error.origin().filter(|o| o.retrieval_uri.is_none()))
+                    .and_then(|(side, o)| Location::new(side, &o.pointer.to_string()))
+                    .into_iter()
+                    .collect();
                 (
                     Verdict::Indeterminate,
                     Issue {
                         kind: "comparison-error",
+                        slot: Some(slot),
+                        pointer: None,
                         role: Some(role),
-                        text: detail.clone(),
                         detail,
+                        locations,
                     },
                 )
             }
@@ -259,9 +361,13 @@ pub(super) fn interface(
             row.verdict = Verdict::Incompatible;
             row.issues.push(Issue {
                 kind: "missing",
+                slot: None,
+                pointer: None,
                 role: None,
                 detail: format!("no operation of {} carries {}", provided.name, row.required),
-                text: String::new(),
+                locations: Location::new(required, &entry("operations", &row.required))
+                    .into_iter()
+                    .collect(),
             });
             continue;
         };
@@ -289,7 +395,8 @@ pub(super) fn interface(
             row.published = name.to_owned();
         }
         row.roles.push(role);
-        for (slot, res) in [("output", checked.output()), ("input", checked.input())] {
+        // Input before output, as an operation states them, for every role.
+        for (slot, res) in [("input", checked.input()), ("output", checked.output())] {
             if let Some(res) = res {
                 row.add(slot, res, &pair, role);
             }
@@ -320,8 +427,8 @@ pub(super) fn explicit(
         }
         row.roles.push(flow);
         for (slot, direction) in [
-            ("output", sdk::Direction::Output),
             ("input", sdk::Direction::Input),
+            ("output", sdk::Direction::Output),
         ] {
             let (Some(t), Some(c)) = (
                 pair.target.value().get(slot),
@@ -407,7 +514,7 @@ fn failing<'a>(error: &sdk::ComparisonFailure, pair: &Pair<'a>, role: Role) -> O
     })
 }
 
-fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue {
+fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue {
     let reason = c.reason().unwrap_or("the profile supplied no reason");
     let flow = Flow::new(slot, pair, role);
     let (pointer, rest) = position(reason);
@@ -428,40 +535,41 @@ fn issue(slot: &str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -> Issue 
         }
         at(sentence)
     };
-    if c.verdict() == Verdict::Incompatible {
+    let (kind, detail) = if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
             "input-incompatible"
         } else {
             "output-incompatible"
         };
-        return Issue {
-            kind,
-            role: Some(role),
-            detail: verbatim(reason),
-            text: format!("{slot}: {}", plain()),
-        };
-    }
-    let (detail, plain) = boundary_wording(slot, reason, pair)
-        .or_else(|| {
-            let [detail, text] = forbidden(slot, &pointer, &flow)?;
-            Some((
-                format!("{slot}, at {pointer}: {detail}"),
-                at(format!("{text}; the profile does not decide this")),
-            ))
-        })
-        .unwrap_or_else(|| {
-            let detail = if pointer.is_empty() {
-                format!("{slot}: {rest}")
-            } else {
-                format!("{slot}, at {pointer}: {rest}")
-            };
-            (detail, plain())
-        });
+        (kind, plain())
+    } else {
+        let detail = boundary_wording(slot, reason, pair)
+            .or_else(|| {
+                let text = forbidden(slot, &pointer, &flow)?;
+                Some(at(format!("{text}; the profile does not decide this")))
+            })
+            .unwrap_or_else(plain);
+        (c.finding().unwrap_or("unresolved"), detail)
+    };
+    // The same position in each operation's slot, where each document
+    // states it: the target's first, as the row names it.
+    let locations = [
+        (pair.required, &pair.target),
+        (pair.provided, &pair.candidate),
+    ]
+    .into_iter()
+    .filter_map(|(side, op)| {
+        let (_, at) = schema_at((side, op), slot, &pointer)?;
+        Location::new(side, &at)
+    })
+    .collect();
     Issue {
-        kind: c.finding().unwrap_or("unresolved"),
+        kind,
+        slot: Some(slot),
+        pointer: Some(pointer),
         role: Some(role),
         detail,
-        text: format!("{slot}: {plain}"),
+        locations,
     }
 }
 
@@ -504,8 +612,8 @@ impl<'a> Flow<'a> {
     }
 }
 
-/// The profile's reason in plain words, for the text output (JSON keeps its
-/// words, as the compat page says). "candidate" and "target" become the
+/// The profile's reason in plain words, for the text and the JSON detail
+/// alike. "candidate" and "target" become the
 /// documents they stand for, a variant counts from 1 as an alternative
 /// (R7) and the deciding keyword joins the sentence, so no profile code
 /// name reads as prose. `rest` is the reason after its position.
@@ -593,7 +701,8 @@ fn reference_only(schema: JsonRef<'_>) -> bool {
 }
 
 /// The schema an operation's slot holds at a position the profile names
-/// (`/properties/<name>`, `/items`, `/additionalProperties` steps). A
+/// (`/properties/<name>`, `/items`, `/additionalProperties` steps), and
+/// the pointer where the document holds it. A
 /// schema that is only a reference stands for the target the SDK locates
 /// for it in the same document, and every schema passed on the way is
 /// literal, so nothing beside it adds to what holds below.
@@ -601,7 +710,7 @@ fn schema_at<'s>(
     (side, op): (&'s Side, &Operation),
     slot: &str,
     pointer: &str,
-) -> Option<JsonRef<'s>> {
+) -> Option<(JsonRef<'s>, String)> {
     let root = side.doc.document().value();
     let mut at = format!("{}/{slot}", entry("operations", op.key()));
     let mut node = root.at(&at)?;
@@ -617,7 +726,7 @@ fn schema_at<'s>(
             node = root.at(&at)?;
         }
         let Some(segment) = segments.next() else {
-            return Some(node);
+            return Some((node, at));
         };
         if !literal(node) {
             return None;
@@ -647,7 +756,7 @@ fn holder<'s>(
 ) -> Option<(JsonRef<'s>, String)> {
     let (object, name) = pointer.rsplit_once('/')?;
     let object = object.strip_suffix("/properties")?;
-    let node = schema_at(operation, slot, object).filter(|node| literal(*node))?;
+    let (node, _) = schema_at(operation, slot, object).filter(|(node, _)| literal(*node))?;
     Some((node, name.replace("~1", "/").replace("~0", "~")))
 }
 
@@ -659,9 +768,8 @@ fn declares(object: JsonRef<'_>, name: &str) -> bool {
 /// it out: it lists no such property and sets additionalProperties to
 /// false. The profile leaves a schema against `false` undecided, so the
 /// difference itself is what to judge (e2e2-contracts: a property added
-/// under additionalProperties: false). The cause for the JSON detail and
-/// for the text, which differ only in how they spell the documents.
-fn forbidden(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<[String; 2]> {
+/// under additionalProperties: false).
+fn forbidden(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
     let (sender, receiver) = (flow.sender(), flow.receiver());
     let (sent, name) = holder(sender, slot, pointer)?;
     let (taken, _) = holder(receiver, slot, pointer)?;
@@ -676,19 +784,12 @@ fn forbidden(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<[String; 2]> 
         .and_then(|r| r.elements())
         .is_some_and(|mut names| names.any(|n| n.as_str() == Some(name.as_str())));
     let verb = if required { "requires" } else { "allows" };
-    let say = |from: &str, to: &str| {
-        format!(
-            "{from} {verb} the property {}, which {to} forbids with additionalProperties: false",
-            crate::json::quoted(&name)
-        )
-    };
-    Some([
-        say(&sender.0.name, &receiver.0.name),
-        say(
-            &text::visible(&sender.0.name),
-            &text::visible(&receiver.0.name),
-        ),
-    ])
+    Some(format!(
+        "{} {verb} the property {}, which {} forbids with additionalProperties: false",
+        text::visible(&sender.0.name),
+        crate::json::quoted(&name),
+        text::visible(&receiver.0.name)
+    ))
 }
 
 /// The sending object does not declare the property and leaves
@@ -753,18 +854,6 @@ fn position(reason: &str) -> (String, &str) {
         }
     }
     (pointer, rest)
-}
-
-/// The profile's reason for the JSON detail: its words verbatim, with the
-/// path its prefixes spell (`properties["x"]: items: `) given as the JSON
-/// Pointer the text and every JSON location use, after `at`.
-fn verbatim(reason: &str) -> String {
-    let (pointer, rest) = position(reason);
-    if pointer.is_empty() {
-        rest.into()
-    } else {
-        format!("at {pointer}: {rest}")
-    }
 }
 
 /// The two documents a comparison's reason speaks of.
@@ -938,7 +1027,7 @@ fn undecided(why: &str) -> String {
 
 /// Expand the SDK's boundary message only when the reported position is
 /// directly present and its sole outside-profile keyword is unambiguous.
-fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String, String)> {
+fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String> {
     let (pointer, reason) = position(reason);
     if reason != "outside-profile: differing position has no profile decision rule" {
         return None;
@@ -948,7 +1037,7 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
         (pair.required, &pair.target),
         (pair.provided, &pair.candidate),
     ] {
-        let position = schema_at(operation, slot, &pointer)?;
+        let (position, _) = schema_at(operation, slot, &pointer)?;
         for m in position.members()? {
             let key = m.name.as_str()?;
             match key {
@@ -968,12 +1057,9 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
     }
     let why = format!("{} is outside the profile", outside.first()?);
     Some(if pointer.is_empty() {
-        (format!("{slot}: {why}"), why)
+        why
     } else {
-        (
-            format!("{slot}, at {pointer}: {why}"),
-            format!("{why}, at {pointer}"),
-        )
+        format!("{why}, at {pointer}")
     })
 }
 

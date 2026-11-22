@@ -98,10 +98,12 @@ fn reaches_callers(c: &Change) -> bool {
 /// may, point to the check that answers that. compat takes the new document
 /// first and the old one as the shared contract, the reverse of diff's
 /// order, so the hint says which document serves which. compat checks an
-/// operation with neither bindings nor a dependency both ways unless told,
-/// and a new version serves the old one's callers as realized, so for such
-/// an operation the command says so (compat's page; e2e2-contracts found
-/// --check-as realized only there).
+/// operation with neither bindings nor a dependency both ways unless told:
+/// whether <after> serves the callers of <before>, and whether an
+/// implementation of <before> serves the callers of <after>. The hint gives
+/// that default, so it hides neither break (a narrowed output breaks only
+/// the second, e2e3-dogfood); compat itself says whose callers each row
+/// breaks, and when --check-as realized asks the narrower question.
 fn compat_hint(
     before: (&str, &str),
     after: (&str, &str),
@@ -111,18 +113,17 @@ fn compat_hint(
     if !changes.iter().any(reaches_callers) {
         return Ok(());
     }
-    let check_as = if unbound(document, changes) {
-        " --check-as realized"
+    let (old, new) = (text::visible(before.1), text::visible(after.1));
+    let both = if unbound(document, changes) {
+        format!(", and an implementation of {old} the callers of {new}")
     } else {
-        ""
+        String::new()
     };
     writeln!(
         io::stderr().lock(),
-        "hint: ob compat {} {}{check_as} checks whether {} still serves the callers of {}",
+        "hint: ob compat {} {} checks whether {new} still serves the callers of {old}{both}",
         validate::operand(after.0, "<after>"),
         validate::operand(before.0, "<before>"),
-        text::visible(after.1),
-        text::visible(before.1)
     )
 }
 

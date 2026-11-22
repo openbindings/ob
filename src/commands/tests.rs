@@ -634,8 +634,8 @@ fn command_pages_use_plain_words_and_stay_short() {
 /// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
 /// file's input values are checked before the call opens, an error
 /// frame carries no message of ob's, context set lists sources instead
-/// of hinting ob source add, compat's JSON detail starts at a JSON
-/// Pointer, and validate shares one line among rules.
+/// of hinting ob source add, compat's JSON issue carries its pointer, and
+/// validate shares one line among rules.
 #[test]
 fn pages_describe_the_merged_service_and_compare_behaviour() {
     let invoke = page_text(&["invoke"]);
@@ -654,12 +654,17 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     let set = page_text(&["context", "set"]);
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
+    // Round four: compat's JSON issue says what the text says, with its
+    // parts as members, and each side names whose callers it breaks;
+    // diff's hint gives compat's default, which hides no break.
     let compat = page_text(&["compat"]);
     assert!(!compat.contains("detail carries it verbatim"));
-    assert!(compat.contains("  at /properties/due: type: candidate does not allow \"array\""));
+    assert!(!compat.contains("candidate does not allow"));
+    assert!(compat.contains("detail (the words the text prints)"));
+    assert!(compat.contains("breaks the callers of <shared-contract> served by <obi>"));
     assert!(compat.contains("input-incompatible"));
     assert!(page_text(&["validate"]).contains("such as OBI-01 to OBI-14"));
-    assert!(page_text(&["diff"]).contains("add --check-as realized"));
+    assert!(!page_text(&["diff"]).contains("add --check-as realized"));
 }
 
 /// The pages describe what the round-three safety, kinds and sources

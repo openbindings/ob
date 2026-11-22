@@ -453,11 +453,12 @@ repetition (a repeated tag adds nothing), is reported as reordered, not
 changed. --patch still turns <before> into <after> exactly.
 
 ob diff reports differences only, not whether they matter to anyone who
-calls the operations. To check whether <after> still serves the callers
-of <before>, run ob compat <after> <before>, which treats <before> as the
-shared contract; when a change reaches an operation of <after> that no
-binding or dependency names, add --check-as realized. When a change may
-matter to callers, a hint after the differences gives that command.
+calls the operations. ob compat <after> <before> checks that, treating
+<before> as the shared contract: whether <after> still serves the callers
+of <before>, and, for an operation that no binding or dependency names,
+also whether an implementation of <before> serves the callers of <after>.
+It says whose callers each difference breaks. When a change may matter to
+callers, a hint after the differences gives that command.
 
 --patch prints the differences as an RFC 6902 JSON Patch that turns
 <before> into <after>; ob patch applies it to this or another document.
@@ -546,27 +547,34 @@ contract's operations it names.
 Each pair is checked the way <obi> uses its operation:
 
   realized   it has bindings: it must accept every input the shared
-             contract allows, and return only outputs it allows
+             contract allows, and return only outputs it allows, or it
+             breaks the callers of <shared-contract> served by <obi>
   consumed   a dependency names it: it must send only inputs the
-             shared contract accepts, and take every output it allows
+             shared contract accepts, and take every output it allows,
+             or it breaks the callers of <obi> served by an
+             implementation of <shared-contract>
 
 An operation with both bindings and dependencies is checked both ways;
 one with neither, as --check-as says: realized, consumed, or both (the
 default). A side for which either operation states no schema is not
-compared.
+compared. A row that is not compatible says, for each side, whose
+callers it breaks or may break, then that side's differences; in an
+<obi> with bindings, a row notes an operation with no binding.
 
-Any OBI can serve as the shared contract. To check whether a new version
-of a document breaks the callers of the old one, compare the new with
-the old: ob compat new.obi.json old.obi.json. An operation renamed with
-its old key kept as an alias still corresponds. When <obi>'s operations
-have neither bindings nor dependencies, as in an unbound shared
-contract, add --check-as realized: checked both ways, an addition such
-as a new optional property can leave the comparison indeterminate.
+Any OBI can serve as the shared contract. To check a new version of a
+document, compare the new with the old: ob compat new.obi.json
+old.obi.json. An operation renamed with its old key kept as an alias
+still corresponds. An unbound contract's operations are checked both
+ways by default: as realized, whether the new version serves existing
+callers; as consumed, whether existing implementations serve callers of
+the new one. When only the second fails, a hint gives --check-as
+realized, which asks the first alone.
 
 An operation of the shared contract that no operation of <obi> carries is
-missing, and counts as incompatible. When <obi> is a path, ob prints the
-two ways to claim it as hints: copy the operation in without its
-bindings, or give one of your operations its published name as an alias.
+missing, and counts as incompatible: it breaks the callers of
+<shared-contract> served by <obi>, even if removed on purpose. When <obi>
+is a path, ob prints the two ways to serve it as hints: copy the
+operation in without its bindings, or alias one of yours to its name.
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
   ob merge <obi> <shared-contract> --operation <name> --onto <operation>
@@ -584,18 +592,21 @@ positions are compatible, whatever keywords they use). What the profile
 treats as an error rather than a verdict (a reference cycle, an external
 schema, which ob never fetches, or an allOf no value can satisfy) ob
 reports as error, apart from indeterminate, naming the cause; it counts
-as indeterminate does. The text says each difference in plain words,
-at the JSON Pointer where it was found, and names its cause where the
-documents give one, such as a property one side requires and the other
-forbids with additionalProperties: false.
+as indeterminate does. Each difference is said in plain words, at the
+JSON Pointer where it was found, with its cause where the documents give
+one, such as a property one side requires and the other forbids with
+additionalProperties: false; an indeterminate pair's hint shows the two
+operations, to judge by hand.
 
-With -F json, each issue is missing, input-incompatible,
+With -F json, the report adds profileVersion, and each identified
+operation's entry adds unbound, true when it has neither bindings nor a
+dependency. Each issue is missing, input-incompatible,
 output-incompatible, outside-profile, unresolved or comparison-error,
-and its detail gives the place first, as a JSON Pointer into the schema
-(none at its root), then the keyword that decided it and the profile's
-own words; an undecided comparison's detail starts with its side:
-
-  at /properties/due: type: candidate does not allow "array"
+with checkedAs (the side, as above), slot (input or output), pointer
+(the position as a JSON Pointer into the slot's schema, "" at its root),
+detail (the words the text prints) and locations: where each document
+states that position, or where the shared contract states a missing
+operation, each a location (ob help output) with the document's name.
 
 A missing operation's JSON entry carries the two merge commands as
 remedies, each as command, the display string quoted for the shell, and
@@ -629,7 +640,8 @@ kinds when stated, and answer: serves, cannot-serve or no-verdict, which
 decides the exit status), and each operation's entry adds serving (the
 same three values) and its bindings (key, source, kind, meetsKinds). The
 top-level verdict stays the profile's summary of the comparisons, which
-is not the dependency's answer: scripts read dependency.answer. There
+is not the dependency's answer: scripts read dependency.answer, and the
+text prints the answer line in place of the verdict line. There
 are no merge hints or remedies here: they would edit the candidate. The
 check reads only the two documents; whether this ob can invoke such a
 binding is a question for ob kind list. --dependency does not combine

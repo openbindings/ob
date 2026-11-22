@@ -201,8 +201,12 @@ fn j10_diff_groups_pointer_changes_and_patch_replays() {
 /// compat hint carries --check-as realized, as compat's page says a new
 /// version of an unbound contract is checked (e2e2-contracts found it only
 /// there); bound operations are checked as their use says (J10 above).
+/// diff's hint gives compat's default, which checks an unbound operation
+/// both ways, so it hides no break: --check-as realized would miss a
+/// narrowed output, which breaks only the callers of the new version served
+/// by an implementation of the old (e2e3-dogfood F2).
 #[test]
-fn diff_hint_checks_unbound_operations_as_realized() {
+fn diff_hint_points_at_the_check_that_hides_no_break() {
     let f = Files::sample();
     f.acme_next();
     let out = f.run(
@@ -211,18 +215,28 @@ fn diff_hint_checks_unbound_operations_as_realized() {
     );
     assert_eq!(
         stderr(&out),
-        "hint: ob compat acme-tasks-next.obi.json acme-tasks.obi.json --check-as realized checks whether acme-tasks-next.obi.json still serves the callers of acme-tasks.obi.json\n"
+        "hint: ob compat acme-tasks-next.obi.json acme-tasks.obi.json checks whether acme-tasks-next.obi.json still serves the callers of acme-tasks.obi.json, and an implementation of acme-tasks.obi.json the callers of acme-tasks-next.obi.json\n"
     );
-    // The command it gives decides what both ways cannot (J31).
     f.run(
-        &[
-            "compat",
-            "acme-tasks-next.obi.json",
-            "acme-tasks.obi.json",
-            "--check-as",
-            "realized",
-        ],
+        &["compat", "acme-tasks-next.obi.json", "acme-tasks.obi.json"],
         4,
+    );
+    // A narrowed output: compatible as realized, a break as consumed, and
+    // the hint's command reports it.
+    let v1 = doc(json!({"get":{"output":{"type":"object","properties":{"a":{"type":"string"}}}}}));
+    let mut v2 = v1.clone();
+    v2["operations"]["get"]["output"]["required"] = json!(["a"]);
+    f.two(v1, v2);
+    let hint = stderr(&f.run(&["diff", "a", "b"], 0)).to_owned();
+    assert!(!hint.contains("--check-as"), "{hint}");
+    f.run(&["compat", "b", "a", "--check-as", "realized"], 0);
+    let out = f.run(&["compat", "b", "a"], 1);
+    assert!(
+        stdout(&out).contains(
+            "\n  this breaks callers of b served by a (checked as consumed):\n    output: "
+        ),
+        "{}",
+        stdout(&out)
     );
     // A named schema may serve any operation: one unbound operation is enough.
     let mut v1 = doc(json!({"get":{"output":{"$ref":"#/schemas/T"}},"put":{}}));
@@ -232,7 +246,10 @@ fn diff_hint_checks_unbound_operations_as_realized() {
     let mut v2 = v1.clone();
     v2["schemas"]["T"] = json!({"type":"number"});
     f.two(v1.clone(), v2);
-    assert!(stderr(&f.run(&["diff", "a", "b"], 0)).contains(" b a --check-as realized checks"));
+    assert!(
+        stderr(&f.run(&["diff", "a", "b"], 0))
+            .contains(" b a checks whether b still serves the callers of a, and an implementation of a the callers of b\n")
+    );
     // Every operation bound: the hint is as before.
     v1["bindings"]["put.s"] = json!({"operation":"put","source":"s"});
     let mut v2 = v1.clone();
@@ -309,9 +326,13 @@ fn j31_pattern_boundary_is_no_verdict() {
     let out = f.run(&cmd, 4);
     assert_eq!(stdout(&out), include_str!("fixtures/compare/j31.txt"));
     let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 4);
+    let issues = &report(&out)["operations"][2]["issues"];
+    assert_eq!(issues[0]["issue"], "outside-profile");
+    assert_eq!(issues[0]["slot"], "input");
+    assert_eq!(issues[0]["pointer"], "/properties/id");
     assert_eq!(
-        report(&out)["operations"][1]["issues"],
-        json!([{"issue":"outside-profile","detail":"input, at /properties/id: pattern is outside the profile"}])
+        issues[0]["detail"],
+        "pattern is outside the profile, at /properties/id"
     );
     f.run(&["validate", "acme-tasks-next.obi.json"], 0);
 }
@@ -731,14 +752,15 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
         &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
         1,
     ));
+    // In the shared contract's order (both, empty, public), input first.
     let ops = r["operations"].as_array().unwrap();
     assert_eq!(ops[0]["checkedAs"], json!(["realized", "consumed"]));
     assert_eq!(ops[0]["issues"].as_array().unwrap().len(), 2);
     assert_eq!(ops[1]["verdict"], "compatible");
     assert_eq!(ops[1]["issues"], json!([]));
     assert_eq!(ops[2]["verdict"], "incompatible");
-    assert_eq!(ops[2]["issues"][0]["issue"], "comparison-error");
-    assert_eq!(ops[2]["issues"][1]["issue"], "input-incompatible");
+    assert_eq!(ops[2]["issues"][0]["issue"], "input-incompatible");
+    assert_eq!(ops[2]["issues"][1]["issue"], "comparison-error");
     f.two(
         doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
         doc(json!({"x":{"input":{"type":"string"}}})),
@@ -768,10 +790,12 @@ fn external_schema_error_names_the_resource() {
         json!({"openbindings":"0.2.0","name":"I","version":"1.0.0",
             "operations":{"c":{"input":{"type":"object"}}}}),
     );
-    let cause = "input: c.json references the external schema https://example.com/s.json at /operations/c/input/$ref, and ob does not fetch it";
+    let cause = "c.json references the external schema https://example.com/s.json at /operations/c/input/$ref, and ob does not fetch it";
     let out = f.run(&["compat", "i.json", "c.json"], 4);
     assert!(
-        stdout(&out).contains(&format!("\n  {cause} (checked as realized)\n")),
+        stdout(&out).contains(&format!(
+            "\n  this may break callers of c.json served by i.json (checked as realized):\n    input: {cause}\n"
+        )),
         "{}",
         stdout(&out)
     );
@@ -779,8 +803,12 @@ fn external_schema_error_names_the_resource() {
     let r = report(&f.run(&["compat", "i.json", "c.json", "-F", "json"], 4));
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "comparison-error");
     assert_eq!(r["operations"][0]["issues"][0]["detail"], cause);
+    assert_eq!(
+        r["operations"][0]["issues"][0]["locations"],
+        json!([{"document":"c.json","pointer":"/operations/c/input/$ref","line":1,"column":71,"offset":70}])
+    );
     let out = f.run(&["merge", "i.json", "c.json"], 3);
-    assert!(stderr(&out).contains(&format!("\n  {cause} (error under")));
+    assert!(stderr(&out).contains(&format!("\n    input: {cause}\n")));
     assert!(stderr(&out).contains("\nhint: ob schema bundle c.json embeds it\n"));
 }
 #[test]
@@ -1017,11 +1045,15 @@ fn merge_lists_independent_conflicts_and_never_swaps_a_sources_data() {
         stderr(&out),
         "error: 2 conflicts between a and b, so nothing was written
   x in b conflicts with x in a
-    input: a does not allow the type \"string\", which b allows (incompatible under OB-2020-12, checked as realized)
-    input: b does not allow the type \"number\", which a allows (incompatible under OB-2020-12, checked as consumed)
+    this breaks callers of b served by a (checked as realized):
+      input: a does not allow the type \"string\", which b allows
+    this breaks callers of a served by b (checked as consumed):
+      input: b does not allow the type \"number\", which a allows
   y in b conflicts with y in a
-    output: a may produce the type \"null\", which b does not allow (incompatible under OB-2020-12, checked as realized)
-    output: b may produce the type \"boolean\", which a does not allow (incompatible under OB-2020-12, checked as consumed)
+    this breaks callers of b served by a (checked as realized):
+      output: a may produce the type \"null\", which b does not allow
+    this breaks callers of a served by b (checked as consumed):
+      output: b may produce the type \"boolean\", which a does not allow
 hint: keep what a has with --ours, or take what b has with --theirs
 "
     );
@@ -1076,6 +1108,60 @@ fn merge_onto_rejects_incompatible_and_ambiguous_names() {
     );
     let out = f.run(&["merge", "a", "b", "--theirs"], 3);
     assert!(stderr(&out).contains("taken, x"));
+}
+/// --onto with a name <obi> already gives another operation says what the
+/// name is there, its key or an alias, never "x already identifies x"
+/// (e2e3-newcomer #34).
+#[test]
+fn merge_onto_says_what_a_taken_name_already_is() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{},"taken":{},"other":{"aliases":["nick"]}})),
+        doc(json!({"taken":{},"nick":{}})),
+    );
+    let out = f.run(
+        &["merge", "a", "b", "--operation", "taken", "--onto", "x"],
+        3,
+    );
+    assert_eq!(
+        stderr(&out),
+        "error: taken is already the key of another operation in a; nothing was written\nhint: ob operation show a taken\n"
+    );
+    let out = f.run(
+        &["merge", "a", "b", "--operation", "nick", "--onto", "x"],
+        3,
+    );
+    assert_eq!(
+        stderr(&out),
+        "error: nick is already an alias of other in a; nothing was written\nhint: ob operation show a nick\n"
+    );
+}
+/// --theirs settles a conflict that lies only in a schema an operation
+/// reaches: the summary names the schema it replaced, and says nothing of
+/// replacing the operation, whose entry is unchanged, as the JSON replaced
+/// array says (e2e3-contracts C2).
+#[test]
+fn merge_theirs_reports_only_what_it_replaced() {
+    let f = Files::new();
+    let ours = |t: Value| {
+        let mut d = doc(json!({"get":{"output":{"$ref":"#/schemas/T"}}}));
+        d["schemas"] = json!({"T": t});
+        d
+    };
+    f.two(
+        ours(json!({"type":"string"})),
+        ours(json!({"type":"number"})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(stderr(&out), "replaced schema T\n");
+    let r = report(&out);
+    let replaced: Vec<_> = r["replaced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["pointer"].clone())
+        .collect();
+    assert_eq!(replaced, vec![json!("/schemas/T")]);
 }
 #[test]
 fn merge_preserves_retained_bytes_and_permissions() {
@@ -1571,7 +1657,7 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     let f = Files::sample();
     let out = f.stdin(&["compat", "tasks.obi.json", "-", "-F", "json"], ACME, 1);
     let r = report(&out);
-    let remedies = &r["operations"][1]["remedies"];
+    let remedies = &r["operations"][2]["remedies"];
     assert_eq!(remedies[0]["argv"][3], "<shared-contract>");
     assert_eq!(
         remedies[1]["command"],
@@ -1579,15 +1665,17 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     );
     assert_eq!(
         stderr(&out),
-        "hint: copy it in: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\nhint: or claim it for an existing operation: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --onto <operation>\n"
+        "hint: to serve it, copy it in: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\nhint: or claim it for an existing operation: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --onto <operation>\n"
     );
 }
 
-/// The text output says the profile's reasons in plain words: documents in
-/// place of "candidate" and "target", and no code name such as
-/// outside-profile as prose, while JSON keeps the profile's words. An
-/// undecided comparison gets a next step; for a new version of an unbound
-/// contract, the realized check (the contracts user test).
+/// The output says the profile's reasons in plain words: documents in place
+/// of "candidate" and "target", and no code name such as outside-profile as
+/// prose, in the text and the JSON detail alike (e2e3-contracts C3). An
+/// undecided comparison gets a next step: for a new version of an unbound
+/// contract whose consumed side alone fails, the realized check, named by
+/// the question it answers; otherwise the two operations side by side
+/// (e2e3-contracts F2: ob diff compares by key and leads back to compat).
 #[test]
 fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let f = Files::new();
@@ -1603,14 +1691,14 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "v2", "v1"], 4);
     assert!(
         stdout(&out).contains(
-            "\n  input: v2 allows the property \"consistent\", which v1 forbids with additionalProperties: false; the profile does not decide this, at /properties/consistent (checked as consumed)\n"
+            "\n  this may break callers of v2 served by v1 (checked as consumed):\n    input: v2 allows the property \"consistent\", which v1 forbids with additionalProperties: false; the profile does not decide this, at /properties/consistent\n"
         ),
         "{}",
         stdout(&out)
     );
     assert_eq!(
         stderr(&out),
-        "hint: ob compat v2 v1 --check-as realized checks unbound operations as realized only\n"
+        "hint: ob compat v2 v1 --check-as realized checks only whether v2 serves the callers of v1\n"
     );
     f.run(&["compat", "v2", "v1", "--check-as", "realized"], 0);
     // An explicit --check-as is the user's choice: the other next step,
@@ -1618,11 +1706,11 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "v1", "v2", "--check-as", "realized"], 4);
     assert_eq!(
         stderr(&out),
-        "hint: ob diff v2 v1 lists the differences to judge by hand\n"
+        "hint: ob operation show v1 get and ob operation show v2 get show the two operations to judge by hand\n"
     );
     let r = report(&f.run(&["compat", "v2", "v1", "-F", "json"], 4));
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "outside-profile");
-    // Incompatibilities name the documents in text; JSON stays verbatim.
+    // Incompatibilities name the documents, in text and JSON.
     f.json("n", doc(json!({"get":{"input":{"type":"number"}}})));
     f.json(
         "s",
@@ -1634,14 +1722,15 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     );
     let out = f.run(&["compat", "n", "s", "--check-as", "realized"], 1);
     assert!(
-        stdout(&out).contains("\n  input: n does not allow the type \"string\", which s allows\n"),
+        stdout(&out)
+            .contains("\n    input: n does not allow the type \"string\", which s allows\n"),
         "{}",
         stdout(&out)
     );
     let out = f.run(&["compat", "o", "s", "--check-as", "realized"], 1);
     assert!(
         stdout(&out)
-            .contains("\n  output: o may produce the type \"object\", which s does not allow\n"),
+            .contains("\n    output: o may produce the type \"object\", which s does not allow\n"),
         "{}",
         stdout(&out)
     );
@@ -1651,7 +1740,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     ));
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "type: candidate may produce \"object\" which target does not allow"
+        "o may produce the type \"object\", which s does not allow"
     );
     // Both documents have the same pointers: an error names the one it is in.
     f.json(
@@ -1681,11 +1770,13 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     }
 }
 
-/// The JSON detail spells a nested position as the JSON Pointer the text
-/// gives (e2e2-contracts read `properties["x"]` beside `/properties/x`), and
-/// names a keyword the profile repeats as position and rule once.
+/// A JSON issue says what the text line says, with its parts as members:
+/// the side it was checked as, the slot, the position as a JSON Pointer
+/// into the slot's schema, and where each document states that position
+/// (e2e3-contracts F7, e2e3-dogfood F4). A keyword the profile repeats as
+/// position and rule is named once.
 #[test]
-fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
+fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     let f = Files::new();
     f.json(
         "shared",
@@ -1703,7 +1794,7 @@ fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n  output: mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at\n  input: mine forbids additional properties, which shared allows, at /properties/meta\n"
+            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at\n"
         ),
         "{}",
         stdout(&out)
@@ -1712,8 +1803,14 @@ fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
     assert_eq!(
         r["operations"][0]["issues"],
         json!([
-            {"issue":"output-incompatible","detail":"at /properties/at: type: candidate may produce \"array\" which target does not allow"},
-            {"issue":"input-incompatible","detail":"at /properties/meta: additionalProperties: candidate forbids but target allows"}
+            {"issue":"input-incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
+             "detail":"mine forbids additional properties, which shared allows, at /properties/meta",
+             "locations":[
+                {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
+                {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
+            {"issue":"output-incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
+             "detail":"mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at",
+             "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
     );
     // A position the profile does not decide: the slot, then the pointer.
@@ -1733,9 +1830,14 @@ fn compat_json_detail_spells_the_text_pointer_and_one_keyword() {
         ],
         4,
     ));
+    assert_eq!(r["operations"][0]["issues"][0]["issue"], "outside-profile");
+    assert_eq!(
+        r["operations"][0]["issues"][0]["pointer"],
+        "/properties/meta"
+    );
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "input, at /properties/meta: outside-profile: differing position has no profile decision rule"
+        "the schemas differ in a way the profile does not decide, at /properties/meta"
     );
 }
 
@@ -1768,20 +1870,22 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
     let out = f.run(&cmd, 1);
     assert_eq!(
         stdout(&out),
-        "new: 1 operation, profile OB-2020-12
+        "new: 1 operation, profile OB-2020-12 0.1
 
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 revoke           revoke      key             realized     incompatible
-  output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
-  input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
+  this breaks callers of new served by old (checked as realized):
+    input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
+    output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
 
 verdict: incompatible (1 incompatible)
 "
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(r["operations"][0]["issues"][0]["issue"], "outside-profile");
     assert_eq!(
-        r["operations"][0]["issues"][1],
-        json!({"issue":"outside-profile","detail":"input, at /properties/reason: new requires the property \"reason\", which old forbids with additionalProperties: false"})
+        r["operations"][0]["issues"][0]["detail"],
+        "new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason"
     );
     // The undecided input alone, with the next step for two versions.
     old["schemas"] = new["schemas"].clone();
@@ -1789,7 +1893,7 @@ verdict: incompatible (1 incompatible)
     let out = f.run(&cmd, 4);
     assert_eq!(
         stderr(&out),
-        "hint: ob diff new old lists the differences to judge by hand\n"
+        "hint: ob operation show old revoke and ob operation show new revoke show the two operations to judge by hand\n"
     );
     // An outside keyword behind a reference is named as at a literal one.
     let mut pinned = old.clone();
@@ -1799,7 +1903,8 @@ verdict: incompatible (1 incompatible)
     f.json("pinned", pinned);
     let out = f.run(&["compat", "old", "pinned", "--check-as", "realized"], 4);
     assert!(
-        stdout(&out).contains("\n  input: pattern is outside the profile, at /properties/token\n"),
+        stdout(&out)
+            .contains("\n    input: pattern is outside the profile, at /properties/token\n"),
         "{}",
         stdout(&out)
     );
@@ -1812,7 +1917,7 @@ verdict: incompatible (1 incompatible)
     f.json("old", old);
     let out = f.run(&cmd, 1);
     assert!(
-        stdout(&out).contains("\n  output: old may produce the type \"array\", which new does not allow, at /properties/issuer\n"),
+        stdout(&out).contains("\n    output: old may produce the type \"array\", which new does not allow, at /properties/issuer\n"),
         "{}",
         stdout(&out)
     );
@@ -1820,7 +1925,9 @@ verdict: incompatible (1 incompatible)
 
 /// PUBLISHED NAME is the name that identified the operation, as IDENTIFIED
 /// BY says how (e2e2-newcomer saw the shared contract's key beside "key"
-/// when the match was its alias), in that name's order.
+/// when the match was its alias). Rows follow the shared contract's
+/// document order (adopt, gone, zz as written), as every other list does
+/// (e2e3-dogfood C6), not the published names' order.
 #[test]
 fn compat_shows_the_published_name_that_matched() {
     let f = Files::new();
@@ -1832,12 +1939,13 @@ fn compat_shows_the_published_name_that_matched() {
     let out = f.run(&cmd, 1);
     assert_eq!(
         stdout(&out),
-        "b: 3 operations, profile OB-2020-12
+        "b: 3 operations, profile OB-2020-12 0.1
 
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
-aa               x           alias           realized     compatible
 adoptPet         adoptPet    key             realized     compatible
 gone             -           -               -            missing
+  no operation of a carries it, so this breaks callers of b served by a
+aa               x           alias           realized     compatible
 
 verdict: incompatible (2 compatible, 1 missing)
 "
@@ -1858,15 +1966,17 @@ verdict: incompatible (2 compatible, 1 missing)
     assert_eq!(
         rows,
         vec![
-            (json!("aa"), json!("x"), json!("alias")),
             (json!("adoptPet"), json!("adoptPet"), json!("key")),
             (json!("gone"), Value::Null, Value::Null),
+            (json!("aa"), json!("x"), json!("alias")),
         ]
     );
 }
 
 /// --dependency never answers no beside a compatible verdict without saying
 /// why (the newcomer user test), and shows an operation with no bindings.
+/// Its answer is the one result line: no verdict line beside it disagrees
+/// (e2e3-provider F10).
 #[test]
 fn dependency_answer_says_why_an_operation_cannot_serve() {
     let f = Files::sample();
@@ -1884,7 +1994,7 @@ fn dependency_answer_says_why_an_operation_cannot_serve() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).ends_with(
-            "  bindings   none\n\nverdict: compatible (1 compatible)\nanswer: no operation can serve assigneeNotifier, because send has no binding\n"
+            "  bindings   none\n\nanswer: no operation can serve assigneeNotifier, because send has no binding\n"
         ),
         "{}",
         stdout(&out)
@@ -2079,6 +2189,6 @@ fn hints_for_standard_input_name_the_placeholder() {
         stderr(&out)
     );
     assert!(stderr(&out).contains(
-        "\n  input: <stdin> does not allow the type \"integer\", which pi allows (checked as realized)\n"
+        "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows\n"
     ));
 }
