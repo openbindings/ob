@@ -229,6 +229,35 @@ fn no_check(
         text::shell(&patch)
     ))
 }
+/// The command that makes this attempt again, as given (STYLE S6): the
+/// data inline or as @FILE, as typed, and `<data>` for data read from
+/// standard input, which cannot be read twice; and each option that
+/// decides what the attempt writes.
+fn attempt(m: &ArgMatches, kind: &str) -> String {
+    let mut command = format!(
+        "ob source add {} {} --kind {}",
+        hint_document(one(m, "obi")),
+        text::shell(one(m, "key")),
+        text::shell(kind)
+    );
+    if let Some(data) = arg(m, "data") {
+        let data = if data == "-" {
+            "<data>".into()
+        } else {
+            text::shell(data)
+        };
+        command.push_str(&format!(" --data {data}"));
+    }
+    if let Some(description) = arg(m, "description") {
+        command.push_str(&format!(" --description {}", text::shell(description)));
+    }
+    for option in ["replace", "yes", "dry-run"] {
+        if flag(m, option) {
+            command.push_str(&format!(" --{option}"));
+        }
+    }
+    command
+}
 fn taken(key: &str) -> Error {
     Error::refuse(format!(
         "source {} already exists; give --replace to replace it",
@@ -476,10 +505,8 @@ fn checked(
             Err(KindError::Provider(CheckFailure::ContextRequired(c))) => {
                 let hint = if provider.origin() == "built-in" {
                     format!(
-                        "ob source add {} {} --kind {} --context @FILE supplies context for this attempt",
-                        hint_document(one(m, "obi")),
-                        text::shell(key),
-                        text::shell(kind)
+                        "to supply context for this attempt:\n    {} --context @FILE",
+                        attempt(m, kind)
                     )
                 } else {
                     format!(

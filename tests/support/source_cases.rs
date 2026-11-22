@@ -746,6 +746,65 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
     .code(0);
     s.cmd(&["pull", "doc", "d", "--context", "@ctx"]).code(0);
 }
+/// e2e4-newcomer F3: the context hint of add is the attempt again, data
+/// and all, so copying it (with a file for @FILE) works without a terminal.
+#[test]
+fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    s.put("data.json", r#"{"origin":"https://example.com/a b"}"#);
+    let hint = |r: Reply| {
+        r.code(3)
+            .stderr
+            .split_once("hint: to supply context for this attempt:\n    ")
+            .unwrap_or_else(|| panic!("no hint"))
+            .1
+            .to_owned()
+    };
+    let inline = r#"{"origin":"https://example.com/a b"}"#;
+    let r = s.cmd(&["add", "doc", "p", "--kind", "private@1", "--data", inline]);
+    assert_eq!(
+        hint(r),
+        "ob source add doc p --kind private@1 --data '{\"origin\":\"https://example.com/a b\"}' --context @FILE\n"
+    );
+    let r = s.cmd(&[
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "@data.json",
+        "--description",
+        "Tasks API",
+    ]);
+    let copied = hint(r);
+    assert_eq!(
+        copied,
+        "ob source add doc p --kind private@1 --data @data.json --description 'Tasks API' --context @FILE\n"
+    );
+    // Data read from standard input cannot be read again: a placeholder.
+    let r = s.stdin(
+        &["add", "doc", "p", "--kind", "private@1", "--data", "-"],
+        inline,
+    );
+    assert_eq!(
+        hint(r),
+        "ob source add doc p --kind private@1 --data <data> --context @FILE\n"
+    );
+    // The copied command, with a file for @FILE, adds the source.
+    let words: Vec<&str> = copied.trim_end().split(' ').collect();
+    assert_eq!(&words[..2], ["ob", "source"]);
+    let mut args: Vec<&str> = words[2..]
+        .iter()
+        .map(|w| if *w == "@FILE" { "@ctx" } else { *w })
+        .collect();
+    let at = args.iter().position(|w| *w == "'Tasks").unwrap();
+    args.splice(at..at + 2, ["Tasks API"]);
+    s.cmd(&args).code(0);
+    assert_eq!(s.doc()["sources"]["p"]["description"], "Tasks API");
+}
 #[test]
 fn prune_and_check_use_the_role_completeness_test() {
     let s = Session::new();
