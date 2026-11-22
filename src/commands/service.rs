@@ -324,9 +324,11 @@ schema describes, naming it by its schema title, or, for a property the
 schema marks oauth2, offers to sign in through your browser. It offers to
 store the answer for the source, beside what is already stored for it: the
 members it acquired are added, and only those it asked for again are
-replaced, as its summary says. Then it tries the call again. Without a
-terminal it stops (exit 3) and gives the ob context set command, with the
-schema ob invoke --preflight prints, or --context for one call.
+replaced, as its summary says. An answer you decline to store serves that
+run alone, and a warning says so, with the ob context set command that
+stores it. Then it tries the call again. Without a terminal it stops
+(exit 3) and gives the ob context set command, with the schema ob invoke
+--preflight prints, or --context for one call.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's path,

@@ -624,14 +624,21 @@ impl Call<'_> {
         if self.opts.context.is_some() {
             return None;
         }
-        let names: Vec<_> = context::members(context?)
-            .into_iter()
-            .map(|(name, _)| text::visible(&name).into_owned())
-            .collect();
-        match names.as_slice() {
-            [] => None,
-            [one] => Some(format!("the stored member {one}")),
-            _ => Some(format!("the stored members {}", names.join(", "))),
+        kept_members(context?)
+    }
+    /// The ob context set command that stores what the source needs; it
+    /// replaces the stored object, so it names the stored members to keep.
+    fn set_stores(&self, members: Option<String>) -> String {
+        let set = format!(
+            "ob context set {} {} -",
+            copyable(self.opts.doc),
+            text::shell(self.binding.source_key())
+        );
+        match members {
+            Some(members) => {
+                format!("{set} stores it in place of the stored object, so include {members}")
+            }
+            None => format!("{set} stores it"),
         }
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
@@ -823,21 +830,10 @@ impl Call<'_> {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
-                let set = format!(
-                    "ob context set {} {} -",
-                    copyable(self.opts.doc),
-                    text::shell(self.binding.source_key())
-                );
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    // ob context set replaces the stored object: keep what it holds.
-                    None => match self.stored_members(context) {
-                        Some(members) => format!(
-                            "{set} stores it in place of the stored object, so include {members}"
-                        ),
-                        None => format!("{set} stores it"),
-                    },
+                    None => self.set_stores(self.stored_members(context)),
                 };
                 format!(
                     "{} --preflight prints what to supply; {supply}",
@@ -880,23 +876,53 @@ impl Call<'_> {
             )?,
         }
         let value = prompt::acquire(ch, self.binding.document()).await?;
-        if let Some(key) = self.key()?
-            && prompt::confirm(
-                &format!(
-                    "Store this for {} in the context store? [Y/n] ",
-                    text::visible(&key.source)
-                ),
-                true,
-            )
-            .await?
-        {
-            context::stored_message(
-                &store::Store::configured()?.merge(&key, &value)?,
-                self.opts.doc,
-                &key.source,
-            )?;
+        if let Some(key) = self.key()? {
+            let store = store::Store::configured()?;
+            let question = format!(
+                "Store this for {} in the context store? [Y/n] ",
+                text::visible(&key.source)
+            );
+            if prompt::confirm(&question, true).await? {
+                context::stored_message(&store.merge(&key, &value)?, self.opts.doc, &key.source)?;
+            } else {
+                self.unstored(&store, &key)?;
+            }
         }
         context::merged(context, &value)
+    }
+    /// An answer the person chose not to store serves this attempt alone,
+    /// for a call and --preflight alike: say so, since the next call needs
+    /// it again, and give the command that stores it (e2e5 consumer F4).
+    /// What the store holds now decides the members the command must keep.
+    fn unstored(&self, store: &store::Store, key: &store::Key) -> Result<()> {
+        let members = match store.lookup(key)? {
+            store::Lookup::Found(stored) => kept_members(&stored),
+            store::Lookup::OtherEntry | store::Lookup::Absent => None,
+        };
+        let mut err = io::stderr().lock();
+        crate::output::diagnostic(
+            &mut err,
+            "warning",
+            format_args!(
+                "the answer for source {} was not stored, so the next call needs it again",
+                text::visible(&key.source)
+            ),
+        )?;
+        crate::output::diagnostic(&mut err, "hint", self.set_stores(members))?;
+        Ok(())
+    }
+}
+/// The members of stored context a hint names: ob context set stores a
+/// whole object in place of what is stored, so they must be given again.
+fn kept_members(context: &Context) -> Option<String> {
+    let names: Vec<_> = context::members(context)
+        .into_iter()
+        .map(|(name, _)| text::visible(&name).into_owned())
+        .collect();
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(format!("the stored member {one}")),
+        _ => Some(format!("the stored members {}", names.join(", "))),
     }
 }
 

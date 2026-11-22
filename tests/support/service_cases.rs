@@ -469,6 +469,51 @@ fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
         "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n"
     );
 }
+/// e2e5 consumer F4: an answer the person declines to store serves this
+/// attempt alone. --preflight, whose JSON and exit stay as documented, and
+/// a call say so alike, with the command that stores it; that command
+/// names what the store holds, since ob context set replaces it.
+#[cfg(unix)]
+#[test]
+fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
+    let d = Dir::new();
+    let steps = [
+        ("> ", "2"),
+        ("not echoed):", "private-fixture-key"),
+        ("[Y/n] ", "n"),
+    ];
+    let asked = "listTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  API key (apiKey; Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] n\n";
+    let warning = "warning: the answer for source httpApi was not stored, so the next call needs it again\nhint: ob context set tasks.obi.json httpApi - stores it\n";
+    terminal(
+        &d,
+        &["invoke", "tasks.obi.json", "listTasks", "--preflight"],
+        &steps,
+    )
+    .exact(
+        0,
+        "{\"binding\":\"listTasks.http\",\"source\":\"httpApi\",\"challenge\":null}\n",
+        &format!("{asked}{warning}"),
+    );
+    terminal(&d, &["invoke", "tasks.obi.json", "listTasks"], &steps).exact(
+        0,
+        LIST,
+        &format!("using binding listTasks.http\n{asked}{warning}"),
+    );
+    assert!(!d.path("config").exists());
+    d.echo("region", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"apiKey":"private-kept"}"#,
+    )
+    .exact(0, "", "stored context for echo s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n"), "{}", r.err);
+}
 
 #[test]
 fn context_matches_only_its_document_source_kind_and_exact_data() {
@@ -1564,7 +1609,7 @@ fn only_a_write_only_value_is_typed_without_echo() {
     r.exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\n",
+        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// A prompt names a member as its schema does: by the member's title, or
@@ -1584,7 +1629,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
     .exact(
         0,
         "[\"bearerAuth\"]\n",
-        "using binding b\nb needs context: Sign in to the service.\n  Access token (bearerAuth; not echoed):\nStore this for s in the context store? [Y/n] n\n",
+        "using binding b\nb needs context: Sign in to the service.\n  Access token (bearerAuth; not echoed):\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
     d.echo("titled-members", "fixture.echo", "");
     terminal(
@@ -1599,7 +1644,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
     .exact(
         0,
         "[\"token\",\"region\"]\n",
-        "using binding b\nb needs context: Sign in to the service.\n  Personal token (token; The token alone, without the Bearer prefix; not echoed):\n  region: eu\nStore this for s in the context store? [Y/n] n\n",
+        "using binding b\nb needs context: Sign in to the service.\n  Personal token (token; The token alone, without the Bearer prefix; not echoed):\n  region: eu\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// An answer that fails the schema its challenge gives it, here an empty or
@@ -1653,7 +1698,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     .exact(
         0,
         "1\n",
-        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\n",
+        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// Storing at a prompt adds what was acquired to what is stored, saying which
