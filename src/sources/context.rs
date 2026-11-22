@@ -6,7 +6,16 @@ use openbindings_context::Context;
 use std::{fs, io::Read};
 
 pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
-    let not_json = |e: openbindings::InputError| Error::usage(format!("{option} is not JSON: {e}"));
+    let not_json = |e: openbindings::InputError| {
+        let label = crate::values::label(option, None, arg);
+        let error = Error::usage(crate::values::not_json(&label, &e, 0));
+        match crate::values::hint(option, arg, crate::values::Takes::Object)
+            .filter(|_| arg != "-" && !arg.starts_with('@'))
+        {
+            Some(hint) => error.hint(hint),
+            None => error,
+        }
+    };
     let reader: Box<dyn Read> = if arg == "-" {
         Box::new(std::io::stdin())
     } else if let Some(path) = arg.strip_prefix('@') {

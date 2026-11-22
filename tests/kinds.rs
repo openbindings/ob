@@ -331,7 +331,7 @@ fn kind_data_failures_name_the_expected_form() {
     );
     assert_eq!(
         binding(r##"{"target":"#/paths/~1tasks/get","url":"x"}"##),
-        format!("{head}  at /url: the kind's schema has no member named \"url\"\n")
+        format!("{head}  at /url: member \"url\" is not allowed\n")
     );
     // Source data names the accepted forms, or explains the form aimed at.
     let source = |data: &str| {

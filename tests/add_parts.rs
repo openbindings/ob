@@ -1179,3 +1179,46 @@ fn an_added_name_another_operation_has_says_whose_it_is() {
     let out = w.run(&["operation", "add", "doc", "c", "--alias", "a"], "", 0);
     assert!(err(&out).starts_with("warning: doc:"), "{}", err(&out));
 }
+
+// e2e3 newcomer F10 and C13: a bare path given as a value gets the @ hint, on
+// an option and on <schema>; a bare word given as an example value gets the
+// JSON string hint, which a schema never gets.
+#[test]
+fn a_bare_path_or_word_given_as_a_value_gets_a_hint() {
+    let w = Workspace::new(SAMPLE);
+    w.write("schema.json", r#"{"type":"string"}"#);
+    let hint = |args: &[&str]| err(&w.run(args, "", 2)).to_owned();
+    assert_eq!(
+        hint(&["schema", "add", "doc", "Note", "schema.json"]),
+        "error: <schema> is not JSON: expected a JSON value at byte 0\nhint: @schema.json reads the file\n"
+    );
+    assert_eq!(
+        hint(&["schema", "add", "doc", "Note", "string"]),
+        "error: <schema> is not JSON: expected a JSON value at byte 0\n"
+    );
+    assert_eq!(
+        hint(&[
+            "operation",
+            "add",
+            "doc",
+            "noteIt",
+            "--input",
+            "schema.json"
+        ]),
+        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input @schema.json reads the file\n"
+    );
+    assert_eq!(
+        hint(&[
+            "operation",
+            "example",
+            "add",
+            "doc",
+            "named",
+            "--operation",
+            "createTask",
+            "--output",
+            "done",
+        ]),
+        "error: --output is not JSON: expected a JSON value at byte 0\nhint: --output '\"<text>\"' gives a JSON string\n"
+    );
+}

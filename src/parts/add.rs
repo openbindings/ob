@@ -1,6 +1,6 @@
 //! Shared inputs and duplicate-key checks for adding named parts.
 use super::*;
-use crate::{documents, json::quoted};
+use crate::{documents, json::quoted, values::Takes};
 use edit::Change;
 use openbindings::{JsonLimits, JsonValue};
 use std::{
@@ -12,6 +12,16 @@ use std::{
 /// A value option's JSON: inline, `@FILE` or `-` (spine, R5), each failure
 /// in the words every value option uses (STYLE S4).
 pub(super) fn read_value(argument: &str, option: &str) -> Result<JsonValue> {
+    read(argument, option, Takes::Object)
+}
+
+/// An option that takes an operation's input or output value, which may be
+/// a string, read as [read_value] reads JSON.
+pub(super) fn read_operation_value(argument: &str, option: &str) -> Result<JsonValue> {
+    read(argument, option, Takes::Value)
+}
+
+fn read(argument: &str, option: &str, takes: Takes) -> Result<JsonValue> {
     let (parsed, from) = if argument == "-" {
         let text = obi::admitted(io::stdin().lock()).map_err(|error| {
             Error::usage(format!(
@@ -39,7 +49,16 @@ pub(super) fn read_value(argument: &str, option: &str) -> Result<JsonValue> {
     } else {
         (JsonValue::parse(argument), String::new())
     };
-    parsed.map_err(|error| Error::usage(format!("{option}{from} is not JSON: {error}")))
+    parsed.map_err(|error| {
+        let mut message = crate::values::not_json(&format!("{option}{from}"), &error, 0);
+        if from.is_empty()
+            && argument != "-"
+            && let Some(hint) = crate::values::hint(option, argument, takes)
+        {
+            message.push_str(&format!("\nhint: {hint}"));
+        }
+        Error::usage(message)
+    })
 }
 
 /// A value ob would prompt for, missing where it cannot prompt.

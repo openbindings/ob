@@ -1521,7 +1521,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     .exact(
         0,
         "1\n",
-        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 members; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\n",
+        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\n",
     );
 }
 /// Storing at a prompt adds what was acquired to what is stored, saying which
@@ -1792,7 +1792,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     assert_eq!(syntax.code, 1);
     assert_eq!(
         syntax.err,
-        "using binding b\nerror: value 3 in standard input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input 1 is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
     );
     assert!(
         syntax
@@ -1804,7 +1804,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "@values"], "").exact(
         2,
         "",
-        "error: value 2 in values is not JSON: expected a JSON value at byte 5; nothing was sent\n",
+        "error: --input file values is not JSON: expected a JSON value at byte 5; nothing was sent\n",
     );
     d.echo(
         "invalid-output",
@@ -1896,7 +1896,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "1", "--input", "@bad.json"], "").exact(
         2,
         "",
-        "error: value 2 in bad.json is not JSON: expected a JSON value at byte 7; nothing was sent\n",
+        "error: --input file bad.json is not JSON: expected a JSON value at byte 7; nothing was sent\n",
     );
     echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
     // With no input schema, every value is read for its syntax alone.
@@ -1905,7 +1905,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "@glued.json"], "").exact(
         2,
         "",
-        "error: value 2 in glued.json needs whitespace before it, at byte 3; nothing was sent\n",
+        "error: --input file glued.json needs whitespace between its values, at byte 3; nothing was sent\n",
     );
 }
 /// ob reads a regular file given as @FILE before the call opens, so a value
@@ -2234,4 +2234,25 @@ fn the_deadline_stops_while_a_person_answers() {
     d.echo("wait", "fixture.echo", "");
     let timed = d.run(&["invoke", "echo", "echo", "--timeout", "20ms"], "");
     assert_eq!(timed.code, 1);
+}
+/// e2e3 consumer F6: an inline --input that is not JSON is a bad argument
+/// with a hint: the word as a JSON string, or @ before a file of that name.
+#[test]
+fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"string"}"#);
+    fs::write(d.path("t1.json"), "\"t1\"").unwrap();
+    for (argument, hint) in [
+        ("t1", r#"--input '"<text>"' gives a JSON string"#),
+        ("t1.json", "--input @t1.json reads the file"),
+    ] {
+        d.run(&["invoke", "echo", "echo", "--input", argument], "")
+            .exact(
+                2,
+                "",
+                &format!(
+                    "error: --input 1 is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
+                ),
+            );
+    }
 }

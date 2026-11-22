@@ -551,7 +551,7 @@ mod tests {
             Guard::edit().check(&before, &after).unwrap(),
             [
                 "warning: example e of o: the edit added its input value, which fails the input schema",
-                "  at /notes: falseSchema: no value is allowed here",
+                "  at /notes: falseSchema: member \"notes\" is not allowed",
                 "warning: example f of p: the edit added its input value, which fails the input schema",
                 "  at /: type: 5 is not a string",
             ]
@@ -573,7 +573,7 @@ mod tests {
             Guard::patch().check(&before, &after).unwrap(),
             [
                 "warning: example e of o: the patch changed the schema for its input value, which now fails the input schema",
-                "  at /notes: falseSchema: no value is allowed here",
+                "  at /notes: falseSchema: member \"notes\" is not allowed",
             ]
         );
         let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();
