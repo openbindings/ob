@@ -719,11 +719,15 @@ mod tests {
         };
         assert_eq!(
             hint(r#"{"type":"string"}"#, r#"{"taskId":"private-t1"}"#).as_deref(),
-            Some(r#"the input of get is the string itself, not an object holding it: --input '"<text>"'"#)
+            Some(
+                r#"the input of get is the string itself, not an object holding it: --input '"<text>"'"#
+            )
         );
         assert_eq!(
             hint(r#"{"type":"integer"}"#, "{}").as_deref(),
-            Some("the input of get is the integer itself, not an object holding it: --input <integer>")
+            Some(
+                "the input of get is the integer itself, not an object holding it: --input <integer>"
+            )
         );
         for (schema, value) in [
             // Not an object, more than one type, or a problem below the root.
