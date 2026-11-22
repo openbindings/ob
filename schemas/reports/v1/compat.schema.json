@@ -15,6 +15,9 @@
     "profile": {
       "const": "OB-2020-12"
     },
+    "profileVersion": {
+      "type": "string"
+    },
     "verdict": {
       "enum": [
         "compatible",
@@ -48,6 +51,9 @@
               ]
             }
           },
+          "unbound": {
+            "type": "boolean"
+          },
           "verdict": {
             "enum": [
               "compatible",
@@ -71,19 +77,62 @@
                     "comparison-error"
                   ]
                 },
-                "detail": {
-                  "type": "string"
-                },
                 "checkedAs": {
                   "enum": [
                     "realized",
                     "consumed"
                   ]
+                },
+                "slot": {
+                  "enum": [
+                    "input",
+                    "output"
+                  ]
+                },
+                "pointer": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "locations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "document": {
+                        "type": "string"
+                      },
+                      "pointer": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "column": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "document",
+                      "pointer",
+                      "line",
+                      "column",
+                      "offset"
+                    ]
+                  }
                 }
               },
               "required": [
                 "issue",
-                "detail"
+                "detail",
+                "locations"
               ]
             }
           },
@@ -150,7 +199,8 @@
         "dependentRequired": {
           "operation": [
             "identifiedBy",
-            "checkedAs"
+            "checkedAs",
+            "unbound"
           ],
           "serving": [
             "bindings",
@@ -194,6 +244,7 @@
     "document",
     "sharedContract",
     "profile",
+    "profileVersion",
     "verdict",
     "operations"
   ]

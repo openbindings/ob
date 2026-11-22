@@ -56,14 +56,28 @@ struct Entry {
     remedies: Vec<Remedy>,
     bindings: Vec<BindingRow>,
     serving: Option<Answer>,
+    /// The identified operation has no binding and no dependency names it.
+    unbound: bool,
 }
 impl Entry {
-    fn new(row: Row, doc: &Side, dep: Option<&Dependency>, args: &ArgMatches) -> Self {
+    fn new(
+        row: Row,
+        doc: &Side,
+        roles: &Roles,
+        dep: Option<&Dependency>,
+        args: &ArgMatches,
+    ) -> Self {
+        let unbound = row
+            .provided
+            .as_deref()
+            .and_then(|key| doc.doc.operation(key))
+            .is_some_and(|op| roles.defaulted(&op));
         let mut result = Self {
             row,
             remedies: vec![],
             bindings: vec![],
             serving: None,
+            unbound,
         };
         if let Some(d) = dep {
             if let Some(op) = result
@@ -165,30 +179,12 @@ impl Entry {
                     "checkedAs",
                     report::strings(r.roles.iter().copied().map(role_name)),
                 ),
+                ("unbound", Json::Bool(self.unbound)),
             ]);
         }
         object.extend([
             ("verdict", Json::string(r.label())),
-            (
-                "issues",
-                Json::Array(
-                    r.issues
-                        .iter()
-                        .map(|i| {
-                            let mut fields = vec![
-                                ("issue", Json::string(i.kind)),
-                                ("detail", Json::string(&i.detail)),
-                            ];
-                            if let Some(role) = i.role
-                                && r.roles.len() > 1
-                            {
-                                fields.push(("checkedAs", Json::string(role_name(role))));
-                            }
-                            Json::Object(fields)
-                        })
-                        .collect(),
-                ),
-            ),
+            ("issues", Json::Array(r.issues.iter().map(issue).collect())),
         ]);
         if !self.remedies.is_empty() {
             object.push((
@@ -218,6 +214,39 @@ impl Entry {
         }
         Json::Object(object)
     }
+}
+
+/// An issue in JSON: what the text line says, with its parts as members.
+fn issue(i: &Issue) -> Json {
+    let mut fields = vec![("issue", Json::string(i.kind))];
+    if let Some(role) = i.role {
+        fields.push(("checkedAs", Json::string(role_name(role))));
+    }
+    if let Some(slot) = i.slot {
+        fields.push(("slot", Json::string(slot)));
+    }
+    if let Some(pointer) = &i.pointer {
+        fields.push(("pointer", Json::string(pointer)));
+    }
+    fields.push(("detail", Json::string(&i.detail)));
+    fields.push((
+        "locations",
+        Json::Array(
+            i.locations
+                .iter()
+                .map(|l| {
+                    Json::Line(vec![
+                        ("document", Json::string(&l.document)),
+                        ("pointer", Json::string(&l.pointer)),
+                        ("line", Json::Number(l.line)),
+                        ("column", Json::Number(l.column)),
+                        ("offset", Json::Number(l.offset)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    Json::Object(fields)
 }
 
 fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
@@ -267,14 +296,31 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     }
     let roles = Roles::new(&provided.doc, arg(args, "check-as"));
     let mut rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
-    // In published-name order (section 5), now that a row shows the name
-    // that identified its operation (an alias of the shared contract's
-    // operation sorts under that alias).
-    rows.sort_by(|a, b| (&a.published, &a.provided).cmp(&(&b.published, &b.provided)));
+    // In the shared contract's document order, as every other list is
+    // (STYLE S12); several operations of <obi> identified by one operation
+    // follow <obi>'s document order.
+    let order = |doc: &ConformantDocument| -> std::collections::HashMap<String, usize> {
+        let root = doc.document().value().view();
+        root.get("operations")
+            .and_then(|ops| ops.members())
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.name.as_str().map(str::to_owned))
+            .enumerate()
+            .map(|(i, key)| (key, i))
+            .collect()
+    };
+    let (theirs, ours) = (order(&required.doc), order(&provided.doc));
+    rows.sort_by_key(|r| {
+        (
+            theirs.get(&r.required).copied(),
+            r.provided.as_ref().and_then(|key| ours.get(key)).copied(),
+        )
+    });
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()
-        .map(|r| Entry::new(r, &provided, dep.as_ref(), args))
+        .map(|r| Entry::new(r, &provided, &roles, dep.as_ref(), args))
         .collect();
     let answer = entries
         .iter()
@@ -299,13 +345,20 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             answer,
         ))?;
     } else {
-        show(&required, &entries, verdict, dep.as_ref(), answer)?;
+        show(
+            &provided,
+            &required,
+            &entries,
+            verdict,
+            dep.as_ref(),
+            answer,
+        )?;
     }
     let mut err = io::stderr().lock();
     for e in &entries {
         for (i, remedy) in e.remedies.iter().enumerate() {
             let label = if i == 0 {
-                "copy it in"
+                "to serve it, copy it in"
             } else {
                 "or claim it for an existing operation"
             };
@@ -318,62 +371,66 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             writeln!(err, "hint: {hint}")?;
         }
     }
-    for hint in undecided_hints(args, &provided, &roles, &entries, dep.is_some()) {
+    for hint in undecided_hints(args, (&provided, &required), &entries, dep.is_some()) {
         writeln!(err, "hint: {hint}")?;
     }
     Ok(status)
 }
 
-/// The next step for comparisons the profile cannot decide (e2e user
-/// tests). An unbound operation is checked both ways by default; when only
-/// the consumed side is undecided, a new version of a shared contract is
-/// checked as its implementations use it, as realized (J31). Any other
-/// undecided difference is judged by hand, with ob diff to list them.
+/// The next step after a result that is not compatible. An unbound
+/// operation is checked both ways by default, and the rows say whose
+/// callers each side breaks. When only the consumed side (callers of <obi>
+/// served by an implementation of <shared-contract>) fails, --check-as
+/// realized asks the narrower question a new version is often checked for:
+/// whether <obi> serves the callers of <shared-contract> (J31). The hint
+/// names that question, so it hides no break the default found. Any other
+/// undecided pair is judged by hand, with the two operations side by side.
 fn undecided_hints(
     args: &ArgMatches,
-    provided: &Side,
-    roles: &Roles,
+    sides: (&Side, &Side),
     entries: &[Entry],
     dependency: bool,
 ) -> Vec<String> {
+    let (provided, required) = sides;
     let defaulted = !dependency
         && args.value_source("check-as") != Some(clap::parser::ValueSource::CommandLine);
-    let (mut realized, mut other) = (false, false);
-    for entry in entries.iter().filter(|e| e.row.label() == "indeterminate") {
+    let (obi, shared) = (
+        validate::operand(arg(args, "obi"), "<obi>"),
+        validate::operand(arg(args, "shared-contract"), "<shared-contract>"),
+    );
+    let mut realized = false;
+    let mut hints = Vec::new();
+    for entry in entries
+        .iter()
+        .filter(|e| e.row.provided.is_some() && e.row.verdict != Verdict::Compatible)
+    {
         let consumed_only = entry
             .row
             .issues
             .iter()
             .all(|i| i.role == Some(Role::Consumed));
-        let unbound = entry
-            .row
-            .provided
-            .as_deref()
-            .and_then(|key| provided.doc.operation(key))
-            .is_some_and(|op| roles.defaulted(&op));
-        if defaulted && unbound && consumed_only {
+        if defaulted && entry.unbound && consumed_only {
             realized = true;
-        } else {
-            other = true;
+        } else if entry.row.label() == "indeterminate" {
+            // Each row already names the position and, where the documents
+            // say, the cause. What is left is the judgement, also between
+            // two versions of a document (e2e3-contracts).
+            hints.push(format!(
+                "ob operation show {obi} {} and ob operation show {shared} {} show the two operations to judge by hand",
+                text::visible(&text::shell(entry.row.provided.as_deref().unwrap_or_default())),
+                text::visible(&text::shell(&entry.row.required))
+            ));
         }
     }
-    let mut hints = Vec::new();
     if realized {
-        hints.push(format!(
-            "ob compat {} {} --check-as realized checks unbound operations as realized only",
-            validate::operand(arg(args, "obi"), "<obi>"),
-            validate::operand(arg(args, "shared-contract"), "<shared-contract>")
-        ));
-    }
-    // Each row already names the position and, where the documents say, the
-    // cause. What is left is the judgement, also between two versions of a
-    // document, where neither can change to match (e2e2-contracts).
-    if other {
-        hints.push(format!(
-            "ob diff {} {} lists the differences to judge by hand",
-            validate::operand(arg(args, "shared-contract"), "<shared-contract>"),
-            validate::operand(arg(args, "obi"), "<obi>")
-        ));
+        hints.insert(
+            0,
+            format!(
+                "ob compat {obi} {shared} --check-as realized checks only whether {} serves the callers of {}",
+                text::visible(&provided.name),
+                text::visible(&required.name)
+            ),
+        );
     }
     hints
 }
@@ -390,6 +447,7 @@ fn json(
         ("document", Json::string(&provided.name)),
         ("sharedContract", Json::string(&required.name)),
         ("profile", Json::string(PROFILE)),
+        ("profileVersion", Json::string(PROFILE_VERSION)),
         ("verdict", Json::string(name(verdict))),
         (
             "operations",
@@ -410,6 +468,7 @@ fn json(
     Json::Object(object)
 }
 fn show(
+    provided: &Side,
     required: &Side,
     entries: &[Entry],
     verdict: Verdict,
@@ -438,7 +497,7 @@ fn show(
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "{}{title}: {scope}, profile {PROFILE}",
+        "{}{title}: {scope}, profile {PROFILE} {PROFILE_VERSION}",
         text::visible(&required.name)
     )?;
     if let Some(d) = dep {
@@ -452,7 +511,7 @@ fn show(
         }
         writeln!(out)?;
     }
-    show_operations(&mut out, entries)?;
+    show_operations(&mut out, provided, required, entries)?;
     let counts: Vec<_> = [
         "compatible",
         "incompatible",
@@ -471,8 +530,13 @@ fn show(
     } else {
         counts.join(", ")
     };
-    writeln!(out, "\nverdict: {} ({count})", name(verdict))?;
+    // With --dependency the answer decides, so it is the one result line;
+    // each row still shows its own verdict (and JSON keeps the summary).
+    if dep.is_none() {
+        writeln!(out, "\nverdict: {} ({count})", name(verdict))?;
+    }
     if let Some(d) = dep {
+        writeln!(out)?;
         let key = text::visible(d.key());
         if let Some(entry) = entries.iter().find(|e| e.serving == Some(Answer::Serves)) {
             let bindings = entry
@@ -534,7 +598,22 @@ fn why(entries: &[Entry]) -> String {
         .collect();
     reasons.join("; ")
 }
-fn show_operations(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
+fn show_operations(
+    out: &mut impl Write,
+    provided: &Side,
+    required: &Side,
+    entries: &[Entry],
+) -> io::Result<()> {
+    // A document with bindings describes software that serves operations;
+    // one of its operations without a binding is one it does not serve.
+    let serves = provided
+        .doc
+        .document()
+        .value()
+        .view()
+        .get("bindings")
+        .and_then(|b| b.members())
+        .is_some_and(|mut m| m.next().is_some());
     let header = [
         "PUBLISHED NAME",
         "OPERATION",
@@ -550,15 +629,15 @@ fn show_operations(out: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     writeln!(out, "\n{}", crate::output::row(&rows[0], &widths))?;
     for (entry, cells) in entries.iter().zip(&rows[1..]) {
         writeln!(out, "{}", crate::output::row(cells, &widths))?;
-        for issue in &entry.row.issues {
-            if !issue.text.is_empty() {
-                let role = issue
-                    .role
-                    .filter(|_| entry.row.roles.len() > 1)
-                    .map(|r| format!(" (checked as {})", role_name(r)))
-                    .unwrap_or_default();
-                writeln!(out, "  {}{role}", text::visible(&issue.text))?;
-            }
+        if entry.unbound && serves && entry.serving.is_none() {
+            writeln!(
+                out,
+                "  {} has no binding that carries its calls",
+                text::visible(&provided.name)
+            )?;
+        }
+        for line in entry.row.lines(required, provided) {
+            writeln!(out, "  {line}")?;
         }
         if entry.serving.is_some() && entry.bindings.is_empty() {
             writeln!(out, "  bindings   none")?;

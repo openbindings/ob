@@ -1,3 +1,4 @@
 error: acme.tasks.deleteTask in acme-tasks-next.obi.json conflicts with deleteTask in tasks.obi.json, which carries it as an alias; nothing was written
-  input: pattern is outside the profile, at /properties/id (indeterminate under OB-2020-12, checked as realized)
+  this may break callers of acme-tasks-next.obi.json served by tasks.obi.json (checked as realized):
+    input: pattern is outside the profile, at /properties/id
 hint: keep what tasks.obi.json has with --ours, or take what acme-tasks-next.obi.json has with --theirs

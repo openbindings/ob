@@ -35,9 +35,16 @@ struct Edits {
     selected: BTreeSet<String>,
 }
 impl Edits {
-    fn set(&mut self, map: &'static str, key: &str, v: JsonValue, previous: Option<JsonRef<'_>>) {
+    /// Record an entry's new value; whether that changes the entry.
+    fn set(
+        &mut self,
+        map: &'static str,
+        key: &str,
+        v: JsonValue,
+        previous: Option<JsonRef<'_>>,
+    ) -> bool {
         if previous.is_some_and(|p| p.to_owned().semantic_eq(&v) == Some(true)) {
-            return;
+            return false;
         }
         let dropped: Vec<String> = match (previous.and_then(|p| p.members()), map) {
             (Some(members), "operations" | "sources" | "bindings") => members
@@ -63,6 +70,7 @@ impl Edits {
                 self.added.push(entry(map, key));
             }
         }
+        true
     }
     fn conflict(&mut self, conflict: Conflict) {
         if !self.conflicts.iter().any(|c| c.message == conflict.message) {
@@ -250,10 +258,19 @@ impl Merge<'_> {
         if let Some(existing) = &existing
             && existing.key() != kept.key()
         {
+            // No name may identify two operations (OBI-05): say what the
+            // name already is in <obi>, an operation's key or an alias.
+            let what = if existing.key() == published {
+                "the key of another operation".to_owned()
+            } else {
+                format!("an alias of {}", text::visible(existing.key()))
+            };
             return Err(refused(format!(
-                "{} already identifies {}; nothing was written",
+                "{} is already {what} in {}; nothing was written\nhint: ob operation show {} {}",
                 text::visible(published),
-                text::visible(existing.key())
+                text::visible(&self.ours.name),
+                validate::operand(path, "<obi>"),
+                text::visible(&text::shell(published))
             )));
         }
         let key = kept.key();
@@ -262,7 +279,7 @@ impl Merge<'_> {
         let check = format!("checked as {}", profile::role_name(role));
         let op = text::visible(key);
         let alias = text::visible(published);
-        let reasons = details(&row);
+        let reasons = details(&row, self.from, self.ours);
         if row.verdict == Verdict::Incompatible {
             let aliases = kept.aliases().is_some();
             let pointer = format!(
@@ -499,17 +516,6 @@ impl Merge<'_> {
                 } else {
                     ", identified by a published name".into()
                 };
-                let note = |issue: &profile::Issue| {
-                    let role = issue
-                        .role
-                        .filter(|_| row.roles.len() > 1)
-                        .map_or_else(|| row.checked_as(), |r| profile::role_name(r).into());
-                    format!(
-                        " ({} under {}, checked as {role})",
-                        row.label(),
-                        profile::PROFILE
-                    )
-                };
                 // Name both documents: the two operations often share a key
                 // (the newcomer user test read "createTask conflicts with
                 // createTask").
@@ -518,11 +524,9 @@ impl Merge<'_> {
                     text::visible(&self.from.name),
                     text::visible(&self.ours.name)
                 ));
-                conflict.details = row
-                    .issues
-                    .iter()
-                    .map(|i| format!("{}{}", text::visible(&i.text), note(i)))
-                    .collect();
+                // The lines compat prints for the pair: whose callers each
+                // side breaks, then that side's issues.
+                conflict.details = row.lines(self.from, self.ours);
                 conflict.hints = row
                     .hints
                     .iter()
@@ -575,7 +579,11 @@ impl Merge<'_> {
                     ),
                 )?
             };
-        e.set("operations", key, replacement, Some(local.value()));
+        if !e.set("operations", key, replacement, Some(local.value())) {
+            // The operation is already what <from> has: what conflicted was
+            // a schema it reaches, which the summary names as replaced.
+            return Ok(());
+        }
         let added = if initial == aliases.len() {
             "added no alias".into()
         } else {
@@ -705,19 +713,14 @@ impl Merge<'_> {
         );
     }
 }
-/// A comparison's issues as detail lines, each with the side it was checked
-/// as when there are two, as compat shows them, then its hints.
-fn details(row: &Row) -> String {
-    let issues = row.issues.iter().map(|i| {
-        let role = i
-            .role
-            .filter(|_| row.roles.len() > 1)
-            .map(|r| format!(" (checked as {})", profile::role_name(r)))
-            .unwrap_or_default();
-        format!("\n  {}{role}", text::visible(&i.text))
-    });
+/// A comparison's detail lines, as compat shows them, then its hints.
+fn details(row: &Row, from: &Side, ours: &Side) -> String {
+    let lines = row
+        .lines(from, ours)
+        .into_iter()
+        .map(|line| format!("\n  {line}"));
     let hints = row.hints.iter().collect::<BTreeSet<_>>();
-    issues
+    lines
         .chain(hints.into_iter().map(|h| format!("\nhint: {h}")))
         .collect()
 }
