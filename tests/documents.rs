@@ -490,7 +490,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
 #[test]
 fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
     let d = Dir::new();
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json after the patch: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json after the patch: OBI-02: \"owner\" is not a field OpenBindings defines for the document (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
     assert_eq!(d.get("tasks.obi.json"), TASKS);
     d.run(
         &["patch", "tasks.obi.json", "-"],
@@ -595,6 +595,68 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
         "",
         "error: -F json needs --check or --dry-run when an <obi> is -: standard output carries the document\nhint: ob fmt --help shows the syntax\n",
     );
+}
+
+/// e2e4-newcomer F8: the help said `ob fmt *.json` "never rewrites other
+/// JSON files", which read as safe for a CI gate, while such a file makes
+/// the run exit 3. The page says what the run does, and the run does it.
+#[test]
+fn fmt_help_says_a_glob_holding_other_json_exits_3() {
+    let d = Dir::new();
+    let package = "{\"name\":\"x\"}";
+    d.put("package.json", package);
+    let r = d.run(&["fmt", "--check", "package.json", "tasks.obi.json"], "");
+    r.code(3);
+    assert_eq!(r.out(), "");
+    assert_eq!(d.get("package.json"), package);
+    let help = d.run(&["fmt", "--help"], "");
+    help.code(0);
+    let page = help.out().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!page.contains("never rewrites other JSON files"), "{page}");
+    assert!(
+        page.contains(
+            "A glob that also matches such a file, as *.json may, therefore makes the run exit 3"
+        ),
+        "{page}"
+    );
+}
+
+/// e2e4-ci F11, C8: a directory read `it is a directory` in validate but
+/// `expected a regular file` in fmt and edits. Every command that reads a
+/// document gives STYLE S4's other-read-failure sentence, and a cause the
+/// system words reads in plain words, without its "(os error N)".
+#[cfg(unix)]
+#[test]
+fn every_document_read_failure_reads_one_way() {
+    let d = Dir::new();
+    fs::create_dir(d.0.path().join("services")).unwrap();
+    let directory = "error: cannot read services: it is a directory\n";
+    for args in [
+        &["validate", "services"][..],
+        &["fmt", "services"],
+        &["fmt", "--check", "services"],
+        &["fmt", "--dry-run", "services"],
+        &["show", "services"],
+        &["operation", "add", "services", "ping"],
+        &["patch", "services", "[]"],
+    ] {
+        let r = d.run(args, "");
+        r.code(2);
+        assert_eq!(r.err().lines().next(), directory.lines().next(), "{args:?}");
+    }
+    std::os::unix::fs::symlink("loop.obi.json", d.0.path().join("loop.obi.json")).unwrap();
+    for args in [
+        &["validate", "loop.obi.json"][..],
+        &["fmt", "loop.obi.json"],
+    ] {
+        let r = d.run(args, "");
+        r.code(2);
+        assert_eq!(
+            r.err().lines().next(),
+            Some("error: cannot read loop.obi.json: too many levels of symbolic links"),
+            "{args:?}"
+        );
+    }
 }
 
 /// e2e3-provider C5: over several files every summary names its document

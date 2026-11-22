@@ -24,6 +24,9 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     } else {
         overview(&input, doc, &mut io::stdout().lock())?;
     }
+    if let Some(route) = openapi_hint(&input, path) {
+        crate::output::diagnostic(&mut io::stderr().lock(), "hint", route)?;
+    }
     Ok(Status::Done)
 }
 
@@ -42,7 +45,7 @@ fn warn(input: &Loaded, path: &str) -> Result<()> {
     writeln!(
         io::stderr().lock(),
         "warning: {} {state} ({}); {}",
-        input.name,
+        text::name(&input.name),
         rules.join(", "),
         hint(path)
     )?;
@@ -58,7 +61,7 @@ fn unreadable(input: &Loaded, value: JsonRef<'_>) -> String {
         .unwrap_or_else(|| "/".to_owned());
     format!(
         "unreadable: {}:{}:{} (at {pointer})",
-        input.name,
+        text::name(&input.name),
         at.line,
         text::column(&input.text, &at)
     )

@@ -153,7 +153,7 @@ fn check_document(
     }
     let report = loaded.validation.report();
     let shown = findings::shown(&loaded);
-    for (line, hint) in findings::lines(&shown, &loaded.name) {
+    for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
         output.line(&line)?;
         if let Some(hint) = hint {
             output.note("hint", &hint.message)?;
@@ -161,7 +161,10 @@ fn check_document(
     }
     let skipped = kinds.then_some("kind data not checked");
     let count = findings::runs(&shown).count();
-    output.line(&result(&loaded.name, report, count, skipped))?;
+    output.line(&result(&text::name(&loaded.name), report, count, skipped))?;
+    if let Some(route) = crate::documents::openapi_hint(&loaded, argument) {
+        output.note("hint", &route)?;
+    }
     let failing = match loaded.validation.conformant() {
         Some(document) => warn_about_examples(argument, &document, output)?,
         None => 0,
@@ -200,7 +203,7 @@ fn check_kind_data(
     );
     let status = checks.status();
     output.line(&result(
-        &loaded.name,
+        &text::name(&loaded.name),
         loaded.validation.report(),
         0,
         Some(&summary),
@@ -293,7 +296,7 @@ fn document_entry(
         if let Some(place) = &shown.place {
             members.push(("location", location(place)));
         }
-        members.push(("message", Json::string(&shown.message)));
+        members.push(("message", Json::string(findings::run_message(run))));
         if let Some(hint) = &shown.hint {
             members.push(("operation", Json::string(&hint.operation)));
         }
@@ -412,13 +415,13 @@ fn require_conformant(
         Conformance::NonConformant => (
             Status::Refused,
             "ERR_DOCUMENT_NON_CONFORMANT",
-            format!("{} is non-conformant", loaded.name),
+            format!("{} is non-conformant", text::name(&loaded.name)),
             Evidence::Violated,
         ),
         _ => (
             Status::NoVerdict,
             "ERR_DOCUMENT_UNDETERMINED",
-            format!("{} is undetermined", loaded.name),
+            format!("{} is undetermined", text::name(&loaded.name)),
             Evidence::Inconclusive,
         ),
     };
@@ -465,7 +468,7 @@ pub(crate) fn operation(
         format!(
             "no operation named {} in {}",
             quoted(name),
-            obi::name(argument)
+            text::name(obi::name(argument))
         ),
     );
     Err(match suggestion(document, name) {
@@ -543,6 +546,13 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
 
 /// The edit distance names are suggested by (crate::names).
 pub(crate) use crate::names::distance;
+
+/// The conclusion of an entry whose values or examples were checked, which
+/// only a conformant document allows: every validate entry carries one, as
+/// a document that was not checked carries not-checked (e2e4-ci C2).
+fn conformant_entry() -> (&'static str, Json) {
+    ("conclusion", Json::string("conformant"))
+}
 
 /// One value checked: what labels it, and its result.
 struct Checked {
@@ -626,7 +636,7 @@ fn check_values(
     } else {
         output.line(&format!("{key} (identified by its alias {name})"))?;
     }
-    print(output, &checked, width(&checked))?;
+    print(output, &checked, width(&checked), None)?;
     bundle_hint(output, &checked, argument)?;
     // A whole value given as an object where the schema takes the value
     // itself: one hint per side, after the results.
@@ -643,6 +653,7 @@ fn check_values(
     output.entry(|| {
         Json::Object(vec![
             ("document", Json::string(argument)),
+            conformant_entry(),
             ("operation", Json::string(key)),
             ("identifiedBy", Json::string(identified)),
             ("results", results(checked.iter())),
@@ -674,24 +685,28 @@ impl Listed {
         self.groups.iter().flat_map(|(_, checked)| checked)
     }
 
-    /// The document's lines, each naming the document when the run checks
-    /// several, as fmt names each document then (e2e3-newcomer C3), and its
-    /// hint.
+    /// The document's lines, each operation naming the document when the
+    /// run checks several, as fmt names each document then (e2e3-newcomer
+    /// C3), and its hint. A line about the whole document, that it has no
+    /// examples, names it as the document check's result line does, and a
+    /// failing value's problem is located in it as a finding is (e2e4-ci F9,
+    /// e2e4-contracts C5).
     fn print(&self, output: &Output, several: bool, width: usize) -> io::Result<()> {
+        let name = text::name(obi::name(&self.argument));
         let prefix = if several {
-            format!("{}: ", obi::name(&self.argument))
+            format!("{name}: ")
         } else {
             String::new()
         };
         if self.groups.is_empty() {
-            output.line(&format!("{prefix}{}", self.empty))?;
+            output.line(&format!("{name}: {}", self.empty))?;
         }
         for (key, checked) in &self.groups {
             output.line(&format!("{prefix}{}", text::visible(key)))?;
             if checked.is_empty() {
                 output.line(&format!("  {}", self.empty))?;
             }
-            print(output, checked, width)?;
+            print(output, checked, width, Some(&name))?;
         }
         bundle_hint(output, self.checked(), &self.argument)
     }
@@ -771,6 +786,7 @@ fn check_examples(
     output.entry(|| {
         Json::Object(vec![
             ("document", Json::string(argument)),
+            conformant_entry(),
             ("results", results(listed.checked())),
         ])
     })?;
@@ -813,11 +829,15 @@ fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {
 }
 
 /// Each result on a line, label then word, with a failing value's problems
-/// beneath its word.
+/// beneath its word: at a JSON Pointer into the value (J6), and for a value
+/// the document holds, an example's, at its line and column in `document`
+/// first, in the finding form (STYLE S3), so an editor or a CI annotation
+/// finds it as it finds the document check's.
 fn print<'a>(
     output: &Output,
     checked: impl IntoIterator<Item = &'a Checked>,
     width: usize,
+    document: Option<&str>,
 ) -> io::Result<()> {
     for c in checked {
         let pad = width - c.label.chars().count();
@@ -842,14 +862,15 @@ fn print<'a>(
         output.line(&line)?;
         if let Outcome::Fails(problems) = &c.outcome {
             for problem in problems {
-                output.line(&format!(
-                    "{:indent$}at {}: {}: {}",
-                    "",
-                    text::at(&problem.pointer),
-                    text::visible(&problem.code),
-                    problem.message,
-                    indent = 2 + width
-                ))?;
+                let (at, code) = (text::at(&problem.pointer), text::visible(&problem.code));
+                let detail = match (document, &problem.place) {
+                    (Some(document), Some(place)) => format!(
+                        "{document}:{}:{}: {code}: {} (at {at})",
+                        place.line, place.column, problem.message
+                    ),
+                    _ => format!("at {at}: {code}: {}", problem.message),
+                };
+                output.line(&format!("{:indent$}{detail}", "", indent = 2 + width))?;
             }
         }
     }

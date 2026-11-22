@@ -105,7 +105,7 @@ impl Run {
 
 // ---- The sessions, byte for byte
 
-const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: an operation has no field "summary" (at /operations/createTask/summary)
+const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: "summary" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)
 draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
 draft.obi.json:27:20: OBI-06: "createTsk" is not a key in operations (at /bindings/createTask.http/operation)
@@ -141,7 +141,7 @@ const DRAFT_JSON: &str = r##"{
           "status": "violated",
           "code": "schema-mismatch",
           "location": { "pointer": "/operations/createTask/summary", "line": 6, "column": 7, "offset": 99 },
-          "message": "an operation has no field \"summary\""
+          "message": "\"summary\" is not a field OpenBindings defines for an operation"
         },
         {
           "rule": "OBI-12",
@@ -346,7 +346,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
             "createTask
   example basic, input    satisfies
   example basic, output   fails
-                          at /: anyOf: the value satisfies none of the alternatives
+                          tasks.obi.json:21:21: anyOf: the value satisfies none of the alternatives (at /)
 "
             .to_owned(),
             1
@@ -531,7 +531,7 @@ fn examples_report_every_word_and_no_schema_leaves_the_status() {
         text,
         "b
   example two, input     fails
-                         at /: type: null is not an integer
+                         examples.obi.json:6:39: type: null is not an integer (at /)
   example one, input     satisfies
   example one, output    no-schema
 a
@@ -603,7 +603,7 @@ fn examples_label_and_align_one_way_across_documents() {
     );
     assert_eq!(
         dir.console(&["validate", "none.obi.json", "--examples"]),
-        ("no examples\n".to_owned(), 0)
+        ("none.obi.json: no examples\n".to_owned(), 0)
     );
     let (text, code) = dir.console(&[
         "validate",
@@ -774,6 +774,94 @@ wide.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision
 hint: ob validate deep.obi.json lists the findings
 "
     );
+}
+
+/// e2e4-ci F10: one finding for each rule at each place. The derived
+/// schema's required, which the SDK reports once for each member missing,
+/// is one finding naming every member; two rules at one place stay two,
+/// since section 10 (and section 8.1's table for a missing openbindings)
+/// makes both.
+#[test]
+fn one_finding_for_each_rule_at_each_place() {
+    let dir = Dir::new();
+    dir.write("package.obi.json", "{\n  \"name\": \"not-an-obi\"\n}\n");
+    dir.write(
+        "parts.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"do thing":{}},"bindings":{"b":{}}}"#,
+    );
+    let run = dir.run(&["validate", "package.obi.json", "parts.obi.json"]);
+    assert_eq!(
+        run.stdout,
+        r#"package.obi.json:1:1: OBI-02: the document needs the fields "openbindings" and "operations" (at /)
+package.obi.json:1:1: OBI-03: the document has no field "openbindings", which declares its version (at /)
+package.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)
+parts.obi.json:1:39: OBI-02: the key "do thing" does not match the derived JSON Schema's pattern for names (at /operations/do thing)
+parts.obi.json:1:39: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /operations/do thing)
+parts.obi.json:1:70: OBI-02: a binding needs the fields "operation" and "source" (at /bindings/b)
+parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)
+"#
+    );
+    assert_eq!(run.code, 1);
+    let json = dir
+        .run(&["validate", "package.obi.json", "-F", "json"])
+        .json();
+    let findings: Vec<_> = json["documents"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("{} {}", f["rule"], f["message"]))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            r#""OBI-02" "the document needs the fields \"openbindings\" and \"operations\"""#,
+            r#""OBI-03" "the document has no field \"openbindings\", which declares its version""#,
+        ]
+    );
+}
+
+/// e2e4-newcomer F4: a field the part's table does not list read "has no
+/// field", as if it were missing; and an OpenAPI description given to
+/// validate or show gave no direction, where fetch gives the route.
+#[test]
+fn an_openapi_description_gets_fetchs_route_and_its_fields_read_as_undefined() {
+    let dir = Dir::new();
+    let mail = "{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\"title\": \"Mail\", \"version\": \"1.0.0\"},\n  \"paths\": {}\n}\n";
+    dir.write("mail-openapi.json", mail);
+    let route = |file: &str| {
+        format!(
+            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{artifact: .}}' {file} | ob source add <obi> <key> --kind example.openapi@1 --data -\n"
+        )
+    };
+    let run = dir.run(&["validate", "mail-openapi.json"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stdout,
+        r#"mail-openapi.json:1:1: OBI-02: the document needs the fields "openbindings" and "operations" (at /)
+mail-openapi.json:1:1: OBI-03: the document has no field "openbindings", which declares its version (at /)
+mail-openapi.json:2:3: OBI-02: "openapi" is not a field OpenBindings defines for the document (at /openapi)
+mail-openapi.json:3:3: OBI-02: "info" is not a field OpenBindings defines for the document (at /info)
+mail-openapi.json:4:3: OBI-02: "paths" is not a field OpenBindings defines for the document (at /paths)
+mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision c1419c9)
+"#
+    );
+    assert_eq!(run.stderr, route("mail-openapi.json"));
+    assert_eq!(dir.run(&["validate", "-q", "mail-openapi.json"]).stderr, "");
+    let run = dir.run(&["show", "mail-openapi.json"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stderr.ends_with(&route("mail-openapi.json")),
+        "{}",
+        run.stderr
+    );
+    let run = dir.run_with(&["show", "-"], mail.as_bytes());
+    assert!(run.stderr.ends_with(&route("<file>")), "{}", run.stderr);
+    // A document that declares a version is an OBI, however it is wrong.
+    dir.write(
+        "hybrid.obi.json",
+        r#"{"openbindings":"0.2.0","openapi":"3.1.0","operations":{}}"#,
+    );
+    assert_eq!(dir.run(&["validate", "hybrid.obi.json"]).stderr, "");
 }
 
 #[test]
@@ -1293,6 +1381,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             "formatVersion": 1,
             "documents": [{
                 "document": "tasks.obi.json",
+                "conclusion": "conformant",
                 "operation": "createTask",
                 "identifiedBy": "key",
                 "results": [{
@@ -1308,6 +1397,24 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             }]
         })
     );
+    // e2e4-ci C2: every entry carries a conclusion, as a document that was
+    // not checked carries not-checked, so a script reads one member in
+    // every mode.
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "missing.obi.json",
+        "--examples",
+        "-F",
+        "json",
+    ]);
+    let conclusions: Vec<_> = run.json()["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["conclusion"].clone())
+        .collect();
+    assert_eq!(conclusions, ["conformant", "not-checked"]);
     for (args, code) in [
         (&["validate", "draft.obi.json", "-q", "-F", "json"][..], 1),
         (&["validate", "tasks.obi.json", "--examples", "-q"], 0),
@@ -1656,6 +1763,50 @@ fn example_hint_quotes_an_option_like_document_as_a_path() {
         "warning: an example value fails its schema; ob validate ./-record --examples lists it\n"
     );
     assert_eq!(dir.run(&["validate", "./-record", "--examples"]).code, 1);
+}
+
+/// e2e4-ci F16: a newline in a name printed as \u000a while a backslash
+/// printed raw, so a file named with the six characters \u000a read like
+/// one holding a newline. A name escapes its backslash too, in every line
+/// that names a document: findings, results, fmt's list and summaries, and
+/// read failures.
+#[cfg(unix)]
+#[test]
+fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
+    let dir = Dir::new();
+    let (newline, literal) = ("a\nb.obi.json", r"a\u000ab.obi.json");
+    for name in [newline, literal] {
+        dir.write(
+            name,
+            r#"{"openbindings":"0.2.0","operations":{"do thing":{}}}"#,
+        );
+    }
+    let run = dir.run(&["validate", newline, literal, r"missing\x.json"]);
+    let names: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.contains(": non-conformant"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            r"a\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)",
+            r"a\\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)",
+        ]
+    );
+    assert!(
+        run.stdout.starts_with(r"a\u000ab.obi.json:1:39: OBI-02:"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.stderr, "error: missing\\\\x.json does not exist\n");
+    let run = dir.run(&["fmt", "--check", newline, literal]);
+    assert_eq!(run.stdout, "a\\u000ab.obi.json\na\\\\u000ab.obi.json\n");
+    let run = dir.run(&["fmt", literal]);
+    assert_eq!(run.stderr, "formatted a\\\\u000ab.obi.json\n");
+    // JSON gives each name exactly.
+    let run = dir.run(&["validate", literal, "-F", "json"]);
+    assert_eq!(run.json()["documents"][0]["document"], literal);
 }
 
 #[test]

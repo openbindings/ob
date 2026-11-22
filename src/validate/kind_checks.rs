@@ -140,7 +140,7 @@ impl Checks {
                                 "warning",
                                 &text::visible(&format!(
                                     "{}: {}; ob kind describe {} shows the input mapping",
-                                    loaded.name,
+                                    text::name(&loaded.name),
                                     mismatch.sentence(&format!("binding {key}'s target")),
                                     text::shell(&kind)
                                 )),
@@ -186,7 +186,7 @@ impl Checks {
                 let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                 output.line(&format!(
                     "{}:{}:{}: {kind}: {part} data: no verdict ({reason}): {message} (at {pointer})",
-                    loaded.name, at.line, at.column
+                    text::name(&loaded.name), at.line, at.column
                 ))?;
                 fields.push(("outcome", Json::string("no-verdict")));
                 fields.push(("reason", Json::string(reason)));
@@ -283,7 +283,9 @@ fn report_problems(
         let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         output.line(&format!(
             "{}:{}:{}: {kind}: {part} data: {message} (at {pointer})",
-            loaded.name, at.line, at.column
+            text::name(&loaded.name),
+            at.line,
+            at.column
         ))?;
         if output.report.is_some() {
             rows.push(Json::Object(vec![

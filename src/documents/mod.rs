@@ -173,6 +173,17 @@ fn hint(path: &str) -> String {
     )
 }
 
+/// For a document that declares no version and is an OpenAPI description,
+/// the route fetch gives for one: a source of an OBI can stand for it
+/// (e2e4-newcomer F4).
+pub(crate) fn openapi_hint(input: &Loaded, argument: &str) -> Option<String> {
+    let doc = input.validation.document()?;
+    if declares_version(doc) {
+        return None;
+    }
+    crate::service::openapi_route(&input.validation, argument)
+}
+
 /// Whether a text declares a version, by §8.1's test: an object with exactly
 /// one `openbindings` member, a string that is a SemVer version. One that
 /// declares a version outside the 0.2 line was refused when it was read (R2).
@@ -226,12 +237,12 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
     let detail = at_member("OBI-03").or_else(|| at_member("OBI-01"));
     let mut message = format!(
         "{} declares no OpenBindings version ({}), so {consequence} (ERR_DOCUMENT_NON_CONFORMANT)",
-        text::visible(&input.name),
+        text::name(&input.name),
         detail.map_or("OBI-03", |item| item.finding.rule)
     );
     if let Some(item) = detail {
         message.push_str("\n  ");
-        message.push_str(&item.line(&input.name));
+        message.push_str(&item.line(&text::name(&input.name)));
     }
     message.push_str(&format!(
         "\nhint: an OBI declares its version, such as \"openbindings\": \"{}\"; ob init <file> writes a new one",
@@ -286,7 +297,10 @@ fn init(m: &ArgMatches) -> Result<Status> {
     let bytes = layout::format(&doc)?;
     storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
     if path != "-" {
-        crate::output::summary(&mut io::stderr().lock(), format_args!("wrote {path}"))?;
+        crate::output::summary(
+            &mut io::stderr().lock(),
+            format_args!("wrote {}", text::name(path)),
+        )?;
     }
     if arg(m, "format") == "json" {
         report(path, &doc)?;

@@ -236,8 +236,7 @@ OBI-14, and with --kinds its sources' and bindings' data against their
 kinds' schemas; or, with --operation, values against an operation's
 input and output schemas; or, with --examples, the examples.
 
-Checking documents, the default. The result for each document is one
-of:
+Checking documents, the default. The result for each document is one of:
 
   conformant                  every rule is met
   non-conformant              some rule is violated
@@ -304,11 +303,11 @@ each document, or with --operation, of that one. An example claims that
 each value it gives satisfies the schema for its side; a value given as
 null is checked like any other. Each value is reported in the words
 above, in one column, labelled by operation, example and side; with
-several documents, each line names its document first. Where the
-operation states no schema for a side, the example makes no claim there:
-the value is listed as no-schema and does not affect the exit status. A
-failing value's problem is given at a JSON Pointer into the value; with
--F json, its location also gives the document's line, column and offset.
+several documents, each operation's line names its document first. Where
+the operation states no schema for a side, the example makes no claim
+there: the value is listed as no-schema and does not affect the exit
+status. A failing value's problem is a finding line, its keyword in place
+of the rule and <pointer> a JSON Pointer into the value.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind gives
@@ -337,18 +336,19 @@ The document and examples checks take any number of documents, at most
 one of them -, and check each in turn; --operation takes one (exit 2
 otherwise), because values belong to one operation.
 
--q prints no report, warning or hint and answers through the exit
-status; an error that stops a check still prints its error: line. -F json
-prints one report whose documents array holds one entry per document, in
-the order given, even for one, so a script reads the same shape however
-many documents a glob matches (see 'ob help output'). A no-verdict
-result carries reason, the SDK's category (unsupported-capability,
-conservative-preparation, resource-unavailable, limit-exceeded,
-cancelled or evaluator-failure, a set the SDK may grow, so a script
-treats one it does not know as no verdict for a cause it cannot name),
-and code, the SDK's detail code, such as pattern-search-work-limit or
-evaluation-work-limit. With --kinds, the entry of each document that
-conforms adds kinds, one result per source and binding.
+-q prints no report, warning or hint and answers through the exit status;
+an error that stops a check still prints its error: line. -F json prints
+one report whose documents array holds one entry per document, in the
+order given, even for one, each with a conclusion, so a script reads the
+same shape however many documents a glob matches (see 'ob help output').
+A no-verdict result carries reason, the SDK's category
+(unsupported-capability, conservative-preparation, resource-unavailable,
+limit-exceeded, cancelled or evaluator-failure, a set the SDK may grow,
+so a script treats one it does not know as no verdict for a cause it
+cannot name), and code, the SDK's detail code, such as
+pattern-search-work-limit or evaluation-work-limit. With --kinds, the
+entry of each document that conforms adds kinds, one result per source
+and binding.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with
@@ -1057,8 +1057,11 @@ exactly. --check lists the documents that would change, and --canonical
 prints the RFC 8785 form of one.
 
 ob formats OBIs only: a file that declares no OpenBindings version, such
-as a package.json or a tsconfig.json, is refused (exit 3), so ob fmt
-*.json never rewrites other JSON files.
+as a package.json or a tsconfig.json, is refused (exit 3) and left as it
+is. A glob that also matches such a file, as *.json may, therefore makes
+the run exit 3, as ob validate finds the file non-conformant; for a CI
+gate, give ob fmt the OBIs alone, such as with a glob that matches only
+their names.
 
 The root object, and each of its top-level maps that is not empty
 (operations, sources, bindings, dependencies, schemas), always puts its

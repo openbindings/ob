@@ -150,7 +150,8 @@ pub(crate) fn judge(
             Status::Refused,
             "ERR_UNSUPPORTED_VERSION",
             format!(
-                "{name} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
+                "{} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
+                text::name(&name),
                 text::visible(refusal.declared())
             ),
         )
@@ -196,20 +197,35 @@ fn unreadable(argument: &str, error: &io::Error) -> Problem {
     };
     // A missing file reads one way in every command (J19, STYLE S4).
     let message = if error.kind() == io::ErrorKind::NotFound && argument != "-" {
-        format!("{} does not exist", text::visible(argument))
+        format!("{} does not exist", text::name(argument))
     } else {
-        format!("cannot read {source}: {}", reason(error))
+        format!("cannot read {}: {}", text::name(source), reason(error))
     };
     Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
 }
 
-/// Why a file could not be read, in a few words.
+/// Why a file could not be read, in a few words (STYLE S4): the system's
+/// own description otherwise, without its "(os error N)", which would read
+/// as a code in the final parenthesis.
 pub(crate) fn reason(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::NotFound => "no such file".to_owned(),
         io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
         io::ErrorKind::IsADirectory => "it is a directory".to_owned(),
-        _ => error.to_string(),
+        _ => {
+            let text = error.to_string();
+            let Some(code) = error.raw_os_error() else {
+                return text;
+            };
+            // The system's sentence starts with a capital: ob's text does not.
+            let text = text
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&text);
+            let mut chars = text.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_lowercase().chain(chars).collect()
+            })
+        }
     }
 }
 
