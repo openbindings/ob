@@ -1286,8 +1286,24 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
     let b = doc(json!({"x":{"input":{"type":"string"},"examples":{"e":{"input":2}}}}));
     f.two(a, b);
     let out = f.run(&["merge", "a", "b", "--theirs"], 0);
-    assert!(stderr(&out).contains("warning: example e of x now fails its input schema"));
-    f.run(&["validate", "a", "--examples"], 1);
+    // As every edit warns, its problem located as ob validate --examples
+    // locates it (round five follow-up).
+    let problem = "a:3:37: type: 2 is not a string (at /)";
+    assert!(
+        stderr(&out).contains(&format!(
+            "warning: example e of x: the merge changed the schema for its input value, which now fails the input schema\n  {problem}\n"
+        )),
+        "{}",
+        stderr(&out)
+    );
+    let examples = f.run(&["validate", "a", "--examples"], 1);
+    assert!(
+        String::from_utf8_lossy(&examples.stdout)
+            .lines()
+            .any(|line| line.trim_start() == problem),
+        "{:?}",
+        examples
+    );
 }
 
 #[test]

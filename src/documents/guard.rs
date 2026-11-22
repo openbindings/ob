@@ -18,7 +18,8 @@ type Locate<'a> = &'a dyn Fn(&findings::Shown<'_>) -> Option<String>;
 
 /// One edit command's change, as the guard needs to know it.
 pub(crate) struct Guard<'a> {
-    /// What messages call the change: "patch" for ob patch, "edit" otherwise.
+    /// What messages call the change: "patch" for ob patch, "merge" for ob
+    /// merge, "edit" otherwise.
     noun: &'static str,
     /// A part the edit renamed, as its pointers before and after: findings
     /// under the old pointer moved with it, and so did its examples.
@@ -34,6 +35,11 @@ impl<'a> Guard<'a> {
     }
     pub(crate) fn edit() -> Self {
         Self::named("edit")
+    }
+    /// ob merge judges rules itself, since both its documents conform, and
+    /// asks the guard only for its example warnings.
+    pub(crate) fn merge() -> Self {
+        Self::named("merge")
     }
     fn named(noun: &'static str) -> Self {
         Self {
@@ -293,6 +299,21 @@ impl<'a> Guard<'a> {
             return unescape(from).into();
         }
         key.into()
+    }
+
+    /// The lines for the examples a change of `old` into `new` makes fail,
+    /// each warning followed by its problems, as [`Guard::check`] gives
+    /// them: for ob merge, which judges rules itself. `name` is the
+    /// document as given, or `<stdin>`.
+    pub(crate) fn example_warnings(
+        &self,
+        old: &ConformantDocument,
+        new: &ConformantDocument,
+        name: &str,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        self.examples(old, (new, &text::name(name)), &mut lines);
+        lines
     }
 
     /// The warnings for examples the edit makes fail; `name` is the edited

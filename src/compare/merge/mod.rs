@@ -20,6 +20,9 @@ struct Edits {
     skipped: Vec<String>,
     bindings_skipped: Vec<String>,
     messages: Vec<String>,
+    /// The guard's lines for the examples the merge makes fail, each
+    /// warning followed by its problems, printed before the other warnings.
+    examples: Vec<String>,
     warnings: Vec<String>,
     hints: BTreeSet<String>,
     conflicts: Vec<Conflict>,
@@ -187,7 +190,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     };
     let (mut edits, result, checked) = merge.candidate(args)?;
     if !edits.maps.is_empty() {
-        example_warnings(&ours.doc, &checked, &mut edits.warnings);
+        // Every edit warns about an example it makes fail in one form.
+        edits.examples =
+            crate::documents::Guard::merge().example_warnings(&ours.doc, &checked, &ours.name);
     }
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
@@ -898,62 +903,6 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
     }
     Err(refused(error))
 }
-fn example_warnings(
-    old: &ConformantDocument,
-    new: &ConformantDocument,
-    warnings: &mut Vec<String>,
-) {
-    use crate::values::{Outcome, Side};
-    for op in new.operations() {
-        let Some(examples) = op.examples() else {
-            continue;
-        };
-        let old_op = old.operation(op.key());
-        for (side, prepare) in [
-            ("input", Side::input as fn(&Operation) -> Side),
-            ("output", Side::output),
-        ] {
-            let checked = prepare(&op);
-            let before = old_op.as_ref().map(prepare);
-            for ex in &examples {
-                let v = if side == "input" {
-                    ex.input()
-                } else {
-                    ex.output()
-                };
-                let Some(v) = v else { continue };
-                if let Outcome::Fails(problems) = checked.check(&v, new) {
-                    let old_value =
-                        old_op
-                            .as_ref()
-                            .and_then(|o| o.example(ex.key()))
-                            .and_then(|x| {
-                                if side == "input" {
-                                    x.input()
-                                } else {
-                                    x.output()
-                                }
-                            });
-                    if let (Some(s), Some(v)) = (&before, old_value)
-                        && !matches!(s.check(&v, old), Outcome::Satisfies)
-                    {
-                        continue;
-                    }
-                    for p in problems {
-                        warnings.push(format!(
-                            "example {} of {} now fails its {side} schema: {} (at {})",
-                            text::visible(ex.key()),
-                            text::visible(op.key()),
-                            p.message,
-                            text::at(&p.pointer)
-                        ));
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) -> Result<Status> {
     let path = arg(args, "obi");
     let dry = args.get_flag("dry-run");
@@ -1000,6 +949,9 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
         writeln!(err, "{}", text::visible(&line))?;
     }
     // Summary lines, then warnings, then hints (STYLE S2).
+    for line in &e.examples {
+        writeln!(err, "{line}")?;
+    }
     for w in &e.warnings {
         crate::output::diagnostic(&mut err, "warning", w)?;
     }
