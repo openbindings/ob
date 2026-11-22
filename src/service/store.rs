@@ -130,6 +130,28 @@ pub(super) fn document_name(name: &str) -> Result<String> {
         .into_string()
         .map_err(|_| Error::usage("the absolute document path is not UTF-8"))
 }
+const READ: &str = "read";
+const WRITE: &str = "write";
+/// A failure to read or write the store at `path`, in STYLE S4's form, with
+/// where the directory came from when OB_CONFIG_DIR chose it, as the
+/// delegate store says it.
+fn failed<'a>(path: &'a Path, access: &'static str) -> impl FnOnce(io::Error) -> Error + 'a {
+    move |error| {
+        let shown = |p: &Path| text::visible(&p.to_string_lossy()).into_owned();
+        let err = Error::usage(format!(
+            "cannot {access} {}: {}",
+            shown(path),
+            obi::reason(&error)
+        ));
+        match crate::install::state_dir() {
+            Ok((base, true)) => err.hint(format!(
+                "OB_CONFIG_DIR chose {}; point it at a directory ob can {access}",
+                shown(&base)
+            )),
+            _ => err,
+        }
+    }
+}
 fn damaged() -> Error {
     Error::usage("cannot read the stored context record")
 }
@@ -154,13 +176,18 @@ impl Store {
         })
     }
     fn lock(&self, create: bool) -> Result<Option<File>> {
+        let access = if create { WRITE } else { READ };
         if create {
             private_dir(&self.dir)?;
         }
-        if !create && !self.dir.try_exists()? {
+        if !create && !self.dir.try_exists().map_err(failed(&self.dir, READ))? {
             return Ok(None);
         }
-        check_private(&fs::symlink_metadata(&self.dir)?, &self.dir, true)?;
+        check_private(
+            &fs::symlink_metadata(&self.dir).map_err(failed(&self.dir, access))?,
+            &self.dir,
+            true,
+        )?;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&self.dir))?;
         let mut options = OpenOptions::new();
@@ -175,11 +202,15 @@ impl Store {
         #[cfg(windows)]
         no_reparse(&mut options);
         let lock = self.dir.join(".lock");
-        let file = options.open(&lock)?;
+        let file = options.open(&lock).map_err(failed(&self.dir, access))?;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&lock))?;
-        check_private(&file.metadata()?, &lock, false)?;
-        file.lock()?;
+        check_private(
+            &file.metadata().map_err(failed(&self.dir, access))?,
+            &lock,
+            false,
+        )?;
+        file.lock().map_err(failed(&self.dir, access))?;
         Ok(Some(file))
     }
 
@@ -199,9 +230,9 @@ impl Store {
         let file = match options.open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(failed(&path, READ)(e)),
         };
-        let meta = file.metadata()?;
+        let meta = file.metadata().map_err(failed(&path, READ))?;
         check_private(&meta, &path, false)?;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&path))?;
@@ -212,7 +243,9 @@ impl Store {
             return Err(damaged());
         }
         let mut bytes = vec![];
-        file.take(limit + 1).read_to_end(&mut bytes)?;
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed(&path, READ))?;
         if bytes.len() as u64 > limit {
             return Err(damaged());
         }
@@ -384,12 +417,14 @@ impl Store {
         Ok(true)
     }
     fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
-        let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
+        let write = || failed(&self.dir, WRITE);
+        let mut temp = tempfile::NamedTempFile::new_in(&self.dir).map_err(write())?;
         #[cfg(windows)]
         windows::private(&wide_path(temp.path()))?;
-        temp.write_all(bytes)?;
-        temp.as_file().sync_all()?;
-        temp.persist(self.dir.join(id)).map_err(|e| e.error)?;
+        temp.write_all(bytes).map_err(write())?;
+        temp.as_file().sync_all().map_err(write())?;
+        temp.persist(self.dir.join(id))
+            .map_err(|e| write()(e.error))?;
         Ok(())
     }
 
@@ -400,8 +435,8 @@ impl Store {
             return Ok(vec![]);
         };
         let mut entries = vec![];
-        for file in fs::read_dir(&self.dir)? {
-            let name = file?.file_name();
+        for file in fs::read_dir(&self.dir).map_err(failed(&self.dir, READ))? {
+            let name = file.map_err(failed(&self.dir, READ))?.file_name();
             if let Some(id) = name.to_str()
                 && id.len() == 64
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -504,7 +539,7 @@ impl Store {
         if present {
             backend.remove(&id)?;
         }
-        fs::remove_file(self.dir.join(id))?;
+        fs::remove_file(self.dir.join(id)).map_err(failed(&self.dir, WRITE))?;
         Ok(present)
     }
 }
@@ -516,10 +551,14 @@ fn private_dir(dir: &Path) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir)?;
+    builder.create(dir).map_err(failed(dir, WRITE))?;
     #[cfg(windows)]
     {
-        check_private(&fs::symlink_metadata(dir)?, dir, true)?;
+        check_private(
+            &fs::symlink_metadata(dir).map_err(failed(dir, WRITE))?,
+            dir,
+            true,
+        )?;
         windows::private(&wide_path(dir))?;
     }
     Ok(())
