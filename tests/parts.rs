@@ -2122,3 +2122,90 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
         "error: no operation named \"zzzzzz\" in many.obi.json\nhint: ob operation list many.obi.json lists them\n"
     );
 }
+
+// Round four (e2e3-dogfood F10, e2e3-contracts C10): edits follow the
+// document's own container layout where it is uniform. Here every object
+// and array ob fmt would put on one line is expanded, so what operation
+// add, rename --keep-alias and binding add write is expanded too.
+#[test]
+fn edits_expand_containers_where_the_document_expands_every_one() {
+    let w = Work::new();
+    let doc = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"x\"\n                ]\n            }\n        }\n    },\n    \"sources\": {\n        \"s\": {\n            \"kind\": \"x@1\"\n        }\n    }\n}\n";
+    w.write("doc.json", doc);
+    status(
+        &w.run(&[
+            "operation",
+            "add",
+            "doc.json",
+            "b",
+            "--input",
+            r#"{"type":"object","required":["y"]}"#,
+        ]),
+        0,
+    );
+    status(
+        &w.run(&["operation", "rename", "doc.json", "a", "c", "--keep-alias"]),
+        0,
+    );
+    status(
+        &w.run(&[
+            "binding",
+            "add",
+            "doc.json",
+            "c.s",
+            "--operation",
+            "c",
+            "--source",
+            "s",
+            "--data",
+            r#"{"tool":"t"}"#,
+        ]),
+        0,
+    );
+    assert_eq!(
+        w.read("doc.json"),
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"c\": {\n            \"aliases\": [\n                \"a\"\n            ],\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"x\"\n                ]\n            }\n        },\n        \"b\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"y\"\n                ]\n            }\n        }\n    },\n    \"sources\": {\n        \"s\": {\n            \"kind\": \"x@1\"\n        }\n    },\n    \"bindings\": {\n        \"c.s\": {\n            \"operation\": \"c\",\n            \"source\": \"s\",\n            \"data\": {\n                \"tool\": \"t\"\n            }\n        }\n    }\n}\n"
+    );
+    // Objects and arrays are judged apart: a document that puts its arrays
+    // on one line keeps new arrays on one line; one container on one line
+    // where ob fmt puts it there leaves the kind to ob's layout.
+    let mixed = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\"x\"]\n            }\n        }\n    }\n}\n";
+    w.write("mixed.json", mixed);
+    status(
+        &w.run(&[
+            "operation",
+            "add",
+            "mixed.json",
+            "b",
+            "--input",
+            r#"{"type":"object","required":["y"]}"#,
+        ]),
+        0,
+    );
+    assert!(
+        w.read("mixed.json").ends_with(
+            "        \"b\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\"y\"]\n            }\n        }\n    }\n}\n"
+        ),
+        "{}",
+        w.read("mixed.json")
+    );
+    let compact = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"a\": { \"input\": { \"type\": \"object\" } }\n    }\n}\n";
+    w.write("compact.json", compact);
+    status(
+        &w.run(&[
+            "operation",
+            "add",
+            "compact.json",
+            "b",
+            "--input",
+            r#"{"type":"object","required":["y"]}"#,
+        ]),
+        0,
+    );
+    assert!(
+        w.read("compact.json")
+            .contains("\"b\": { \"input\": { \"type\": \"object\", \"required\": [\"y\"] } }"),
+        "{}",
+        w.read("compact.json")
+    );
+}

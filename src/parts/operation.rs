@@ -328,7 +328,7 @@ fn add_alias(
     } else {
         // A new aliases array goes where ob fmt puts it, before input, so
         // a document in ob's layout stays in it (e2e-newcomer).
-        let raw = format!("[{quoted}]");
+        let raw = edits.array(entry, &quoted);
         match crate::documents::next_operation_field(entry, "aliases") {
             Some(next) => edits.before_member(entry, next, "aliases", &raw),
             None => edits.append(entry, Some("aliases"), &raw)?,

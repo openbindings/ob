@@ -114,11 +114,18 @@ struct BindingLayout {
     newline: &'static str,
     indent: String,
     expanded: bool,
+    /// The containers the document lays out one member or element to a
+    /// line wherever they hold any (write::Style, e2e3-dogfood F10).
+    every: crate::documents::Expanded,
 }
 impl BindingLayout {
     fn at(parts: &Parts<'_>, map: Option<JsonRef<'_>>) -> Self {
         let doc = parts.root();
-        let crate::documents::Style { indent, newline } = crate::documents::Style::of(parts.doc);
+        let crate::documents::Style {
+            indent,
+            newline,
+            expanded: every,
+        } = crate::documents::Style::of(parts.doc);
         let expanded = map
             .and_then(|m| m.members())
             .and_then(|m| m.last())
@@ -128,6 +135,7 @@ impl BindingLayout {
             newline,
             indent,
             expanded,
+            every,
         }
     }
     fn object(&self, fields: &[(&str, Field<'_>)], depth: usize) -> String {
@@ -161,11 +169,18 @@ impl BindingLayout {
     }
 
     /// A supplied value in ob's layout (draft choice 27): on one line when that
-    /// line is at most 80 columns, otherwise one member per line. Every token
-    /// is kept as written.
+    /// line is at most 80 columns, otherwise one member per line; in a
+    /// document that lays out every object, or every array, one member or
+    /// element to a line, so too. Every token is kept as written.
     fn value(&self, v: JsonRef<'_>, depth: usize, column: usize, trail: usize) -> String {
         let line = inline(v);
-        if !self.expanded || column + line.chars().count() + trail <= 80 {
+        let every = v.is_empty() == Some(false)
+            && match v.kind() {
+                openbindings::JsonKind::Object => self.every.objects,
+                openbindings::JsonKind::Array => self.every.arrays,
+                _ => false,
+            };
+        if !self.expanded || (!every && column + line.chars().count() + trail <= 80) {
             return line;
         }
         let inner = self.indent.repeat(depth + 1);

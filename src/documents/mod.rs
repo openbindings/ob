@@ -17,6 +17,7 @@ use crate::{
     error::{Error, Result},
     storage,
 };
+pub(crate) use layout::Expanded;
 pub(crate) use write::{Splices, Style, write};
 
 use crate::{
@@ -114,7 +115,7 @@ pub(crate) fn report_value(
 ) -> crate::json::Json {
     // A role with no field order keeps the value's members as written.
     let role: &[&str] = if document { &[] } else { &["x-value"] };
-    layout::fragment_in(value, role, column, false, "  ", "\n")
+    layout::fragment_in(value, role, column, false, &Style::report())
         .ok()
         .and_then(|laid| JsonValue::parse(laid).ok())
         .map_or_else(

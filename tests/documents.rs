@@ -357,7 +357,9 @@ fn patch_keeps_a_formatted_document_formatted() {
 "#
     );
     // A replaced value and an inserted element follow the document too,
-    // whatever whitespace the patch file holds.
+    // whatever whitespace the patch file holds; in a document that puts
+    // every member and element on a line of its own where ob fmt would
+    // not, so does what the patch writes (round four, e2e3-dogfood F10).
     let revoke = "{\n    \"openbindings\": \"0.2.0\",\n    \"operations\": {\n        \"revoke\": {\n            \"input\": {\n                \"type\": \"object\",\n                \"required\": [\n                    \"token\"\n                ],\n                \"properties\": {\n                    \"token\": {\n                        \"type\": \"string\"\n                    }\n                }\n            }\n        }\n    }\n}\n";
     d.put("revoke", revoke);
     d.put(
@@ -374,7 +376,7 @@ fn patch_keeps_a_formatted_document_formatted() {
             )
             .replace(
                 "                    }\n                }",
-                "                    },\n                    \"reason\": { \"type\": \"string\" }\n                }"
+                "                    },\n                    \"reason\": {\n                        \"type\": \"string\"\n                    }\n                }"
             )
     );
     d.put("revoke", revoke);
@@ -387,7 +389,7 @@ fn patch_keeps_a_formatted_document_formatted() {
         d.get("revoke"),
         revoke.replace(
             "[\n                    \"token\"\n                ]",
-            "[\"token\", \"reason\"]"
+            "[\n                    \"token\",\n                    \"reason\"\n                ]"
         )
     );
 }

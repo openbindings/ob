@@ -942,7 +942,9 @@ Like every edit, ob patch changes <obi> in place, keeping every byte the
 patch does not touch, or filters - to standard output (with <patch> then
 a file or inline); --dry-run prints the change instead of writing it. A
 value it adds or replaces is laid out as ob fmt lays it out, in the
-document's own indent unit; a value copied or moved to the same depth
+document's own indent unit, with each object's members or each array's
+elements on lines of their own where the document lays out every one
+that way; a value copied or moved to the same depth
 keeps its text, and a member moved to a new key in the same object is
 renamed where it stands. A finding inside what the patch wrote reads
 <doc> after the patch, with its pointer. The summary tallies what

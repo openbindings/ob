@@ -410,15 +410,8 @@ impl Batch {
     fn lay(&self, v: JsonRef<'_>, path: &str, column: usize, comma: bool) -> String {
         let segments: Vec<String> = path.split('/').skip(1).map(decode).collect();
         let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-        layout::fragment_in(
-            v,
-            &segments,
-            column,
-            comma,
-            &self.style.indent,
-            self.style.newline,
-        )
-        .unwrap_or_else(|_| v.text().to_owned())
+        layout::fragment_in(v, &segments, column, comma, &self.style)
+            .unwrap_or_else(|_| v.text().to_owned())
     }
 
     fn remove(&mut self, path: &str, n: usize) -> Result<()> {

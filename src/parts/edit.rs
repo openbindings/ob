@@ -149,6 +149,21 @@ impl<'a> ByteEdits<'a> {
             ),
         ))
     }
+    /// A new array holding the one element `raw`, for a member of `parent`:
+    /// its element on a line of its own, one unit deeper than `parent`'s
+    /// members, where the document lays out every array so (write::Style,
+    /// e2e3-dogfood F10); otherwise on one line.
+    pub fn array(&self, parent: JsonRef<'_>, raw: &str) -> String {
+        let style = crate::documents::Style::of(self.doc);
+        let first = parent.members().and_then(|mut m| m.next());
+        let (Some(first), true) = (first, style.expanded.arrays) else {
+            return format!("[{raw}]");
+        };
+        let source = std::str::from_utf8(self.doc.as_bytes()).expect("admitted UTF-8");
+        let line = indent_before(source, first.name.location().byte_offset);
+        let (unit, newline) = (&style.indent, style.newline);
+        format!("[{newline}{line}{unit}{raw}{newline}{line}]")
+    }
     /// Insert a member before an existing name without moving any original bytes.
     pub fn before_member(&mut self, parent: JsonRef<'_>, next: JsonRef<'_>, name: &str, raw: &str) {
         let start = next.location().byte_offset;
