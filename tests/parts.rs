@@ -964,7 +964,7 @@ fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
     status(&out, 0);
     assert_eq!(
         stdout(&out),
-        "a\nFirst.\n\nSecond \\u001b[31mred\nthird.\n\nAliases           none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
+        "a\nFirst.\n\nSecond \\u001b[31mred\nthird.\n\nAliases           none\nTags              none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
     );
     let out = w.input(&["dependency", "show", "-", "d"], d);
     status(&out, 0);
@@ -1082,7 +1082,7 @@ fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
     status(&show, 0);
     assert_eq!(
         stdout(&show),
-        "a\nunreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
+        "a\nunreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nTags              none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
     );
     let example = w.input(&["operation", "show", "-", "a", "--example", "g"], d);
     assert_eq!(

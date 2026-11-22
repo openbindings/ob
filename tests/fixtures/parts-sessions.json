@@ -16,7 +16,7 @@
   {
     "session": "J3",
     "command": "operation show tasks.obi.json createTask",
-    "stdout": "createTask\nCreate a new task.\n\nAliases           acme.tasks.createTask\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
+    "stdout": "createTask\nCreate a new task.\n\nAliases           acme.tasks.createTask\nTags              none\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
     "stderr": "",
     "status": 0
   },
@@ -65,7 +65,7 @@
   {
     "session": "J4",
     "command": "operation show tasks.obi.json acme.tasks.listTasks",
-    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\nList all tasks.\n\nAliases           acme.tasks.listTasks\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
+    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\nList all tasks.\n\nAliases           acme.tasks.listTasks\nTags              none\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
     "stderr": "",
     "status": 0
   },
