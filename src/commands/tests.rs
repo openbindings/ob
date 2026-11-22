@@ -662,6 +662,34 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(page_text(&["diff"]).contains("add --check-as realized"));
 }
 
+/// The pages describe what the round-four service seat changed: an error
+/// ends with a code only when it has one (consumer C4), list and show
+/// judge staleness alike (consumer F4, C12), fetch says orphaned context
+/// once (consumer C6) and warns about a media type HTTP Discovery does
+/// not name (provider F6).
+#[test]
+fn pages_describe_the_round_four_service_behaviour() {
+    let words = |path: &[&str]| {
+        page_text(path)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let invoke = words(&["invoke"]);
+    assert!(invoke.contains("when the failure has a code, ends with it"));
+    assert!(!invoke.contains("and ends with its code"));
+    assert!(invoke.contains("the hint names the stored members to keep"));
+    let list = words(&["context", "list"]);
+    assert!(list.contains("STALE says whether a call would still use each record"));
+    assert!(list.contains("not checked for a URL"));
+    let show = words(&["context", "show"]);
+    assert!(show.contains("ob context show shows any record ob context list lists"));
+    assert!(show.contains("0 shown, a stale record included"));
+    let fetch = words(&["fetch"]);
+    assert!(!fetch.contains("the summary ends with the sources"));
+    assert!(fetch.contains("serves the document as another media type, or names none"));
+}
+
 /// The pages describe what the round-three safety, kinds and sources
 /// seats changed: edits and fmt refuse a file that declares no version,
 /// ob patch keeps the document's indent unit and tallies its summary,
