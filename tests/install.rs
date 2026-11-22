@@ -2295,3 +2295,41 @@ fn the_output_topic_names_where_the_report_schemas_are() {
         );
     }
 }
+
+#[test]
+fn the_interfaces_topic_lists_every_code_ob_emits() {
+    fn visit(dir: &std::path::Path, codes: &mut std::collections::BTreeSet<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with("contracts") {
+                continue;
+            } else if path.is_dir() {
+                visit(&path, codes);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                for piece in source.split("\"ERR_").skip(1) {
+                    let name: String = piece
+                        .chars()
+                        .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                        .collect();
+                    if piece[name.len()..].starts_with('"') {
+                        codes.insert(format!("ERR_{name}"));
+                    }
+                }
+            }
+        }
+    }
+    let mut codes = std::collections::BTreeSet::new();
+    visit(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut codes,
+    );
+    assert!(codes.contains("ERR_DOCUMENT_UNREADABLE"), "{codes:?}");
+    let s = Install::new();
+    let page = text(&s.call(&["help", "interfaces"], 0).stdout).to_owned();
+    let missing: Vec<_> = codes
+        .iter()
+        .filter(|c| !page.contains(c.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}

@@ -13,8 +13,9 @@ lists the version of each that this ob follows.
              Source Puller's: proposal, stale, unmatched, unassessed,
              reused, omitted, conflict, exhaustive and complete pull
   invoke     One call through one binding: the Binding Invoker's
-             invokeBinding and its preflight. CONTEXT_REQUIRED and
-             ERR_REFUSED are its codes
+             invokeBinding and its preflight, whose codes are
+             CONTEXT_REQUIRED, ERR_REFUSED, ERR_EXECUTION_FAILED,
+             ERR_FRAME_PROTOCOL, ERR_TRANSPORT_CLOSED and ERR_CANCELLED
   kinds      The Kind Descriptor's listKinds and describeKind: ob kind
              list and ob kind describe, and the source-data and
              binding-data schemas ob source add and ob binding add
@@ -37,10 +38,15 @@ lists the version of each that this ob follows.
              whether two schemas are compatible: ob compat, and ob merge
              where it checks before it writes
 
-ob's own codes, for refusals no interface defines, are
+ob's own codes, for failures no interface defines, are
 ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
-ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA. A kind may define codes
-of its own, such as example.openapi.status.
+ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA for refusals;
+ERR_DOCUMENT_UNREADABLE for a document ob could not read;
+ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI;
+ERR_UNKNOWN_OPERATION for an operation validate --operation names that
+the document lacks; and ERR_DELEGATE for delegate registrations ob could
+not use. A kind may define codes of its own, such as
+example.openapi.status.
 
 The specification's sections, for the words the pages use:
 
