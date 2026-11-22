@@ -1991,6 +1991,13 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         "",
         &format!("error: value 2 in bad.json {fails}"),
     );
+    // provider F8, ci F18: an object where the whole input is one scalar
+    // hints the value itself, with a placeholder.
+    echo(&["--input", r#"{"id":"private-t1"}"#], "").exact(
+        3,
+        "",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the object is not an integer\nhint: the input of echo is the integer itself, not an object holding it: --input <integer>\n",
+    );
     d.echo(
         "echo",
         "fixture.echo",

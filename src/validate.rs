@@ -619,6 +619,17 @@ fn check_values(
     }
     print(output, &checked, width(&checked))?;
     bundle_hint(output, &checked, argument)?;
+    // A whole value given as an object where the schema takes the value
+    // itself: one hint per side, after the results.
+    for side in ["input", "output"] {
+        let hint = checked
+            .iter()
+            .filter(|c| c.label.starts_with(side))
+            .find_map(|c| values::scalar_hint(&c.outcome, side, key));
+        if let Some(hint) = hint {
+            output.note("hint", &hint)?;
+        }
+    }
     let identified = if key == name { "key" } else { "alias" };
     output.entry(|| {
         Json::Object(vec![

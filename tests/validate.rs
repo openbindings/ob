@@ -1948,3 +1948,44 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
         format!("error: --input 1 {second}")
     );
 }
+
+/// provider F8, ci F18: a value given as an object where the operation's
+/// whole input or output is one scalar gets a hint after the results, with a
+/// placeholder for the value itself; the value typed is never repeated.
+#[test]
+fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
+    let dir = Dir::new();
+    dir.write(
+        "get.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"getTask":{"input":{"type":"string"},"output":{"type":"boolean"}}}}"#,
+    );
+    let run = dir.run(&[
+        "validate",
+        "get.obi.json",
+        "--operation",
+        "getTask",
+        "--input",
+        r#"{"taskId":"private-t1"}"#,
+        "--input",
+        "{}",
+        "--output",
+        r#"{"done":true}"#,
+    ]);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stderr,
+        "hint: the input of getTask is the string itself, not an object holding it: --input '\"<text>\"'\nhint: the output of getTask is the boolean itself, not an object holding it: --output <boolean>\n"
+    );
+    assert!(!run.stderr.contains("private-t1"));
+    // -q prints no hints (STYLE S11).
+    let run = dir.run(&[
+        "validate",
+        "get.obi.json",
+        "--operation",
+        "getTask",
+        "--input",
+        "{}",
+        "-q",
+    ]);
+    assert_eq!((run.code, run.stderr.as_str()), (1, ""));
+}

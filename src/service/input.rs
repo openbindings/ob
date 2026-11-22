@@ -144,6 +144,8 @@ fn check(schema: &Side, value: &JsonValue, name: &str, operation: &Operation) ->
         code,
         format!("{name} {problem} the input schema of {op}; nothing was sent"),
     );
+    err.hints
+        .extend(values::scalar_hint(&outcome, "input", operation.key()));
     err.details = details(outcome);
     Err(err)
 }
