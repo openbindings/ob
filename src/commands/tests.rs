@@ -738,3 +738,23 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(rename.contains("contextMoved") && !rename.contains("contextRemoved"));
     assert!(page_text(&["source", "add"]).contains("did-you-mean"));
 }
+
+/// The pages describe what the round-five edits seat changed: ob patch
+/// says which forms <patch> takes without claiming every value argument
+/// takes a path (e2e4-newcomer C-f), explains when an add warns, and sets
+/// the version label with a replace, which never warns (e2e4-newcomer F6).
+#[test]
+fn pages_describe_the_round_five_edits_behaviour() {
+    let words = |path: &[&str]| {
+        page_text(path)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let patch = words(&["patch"]);
+    assert!(!patch.contains("every value argument"));
+    assert!(patch.contains("A value option such as --data takes a file only as @FILE"));
+    assert!(patch.contains("a replace expects a value there and never warns"));
+    assert!(patch.contains(r#"'[{"op":"replace","path":"/version","value":"1.5.0"}]'"#));
+    assert!(!patch.contains(r#""op":"add","path":"/version""#));
+}

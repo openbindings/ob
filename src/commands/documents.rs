@@ -923,11 +923,13 @@ const PAGE_PATCH: &str = r####"Apply a JSON Patch
 
 Usage: ob patch [options] <obi> <patch>
 
-Apply an RFC 6902 JSON Patch to a document. <patch> takes it as every
-value argument takes JSON: a file (a path, or @FILE), - for standard
-input, or the patch itself inline. Its paths are JSON Pointers into the
-document (RFC 6901), such as /bindings/createTask.http/preference; a /
-inside a key is written ~1.
+Apply an RFC 6902 JSON Patch to a document. The patch is read from the
+file <patch>, given as a path or as @FILE, or from standard input when
+<patch> is -; an argument that starts with [ is the patch itself, inline.
+A value option such as --data takes a file only as @FILE, since a bare
+name could be JSON too; a patch is always an array, so <patch> can take
+a path. Its paths are JSON Pointers into the document (RFC 6901), such
+as /bindings/createTask.http/preference; a / inside a key is written ~1.
 
 The patch applies whole or not at all. If any of its operations fails,
 nothing is written. A test operation that does not hold is a definite no
