@@ -1,6 +1,7 @@
 use super::add::{answer, read_value};
 use super::*;
 use crate::json::quoted;
+use crate::kinds::BindingCheck;
 use clap::parser::ValueSource;
 use edit::{ByteEdits, Change};
 use openbindings::{JsonValue, ValueOutcome};
@@ -35,10 +36,14 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         return Ok(change);
     }
     let data = binding_data(
-        kind,
-        entry.get("data").map(|d| d.to_owned()).as_ref(),
+        parts,
+        &NewBinding {
+            key,
+            operation: &operation,
+            source,
+        },
+        (kind, entry.get("data").map(|d| d.to_owned()).as_ref()),
         m.get_one::<String>("data").map(String::as_str),
-        (parts.root(), &operation),
         &mut change.warnings,
     )?;
     let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
@@ -211,11 +216,18 @@ impl BindingLayout {
     }
 }
 
+/// The binding an add writes: its key, and the operation and source it names.
+struct NewBinding<'a> {
+    key: &'a str,
+    operation: &'a str,
+    source: &'a str,
+}
+
 fn binding_data(
-    kind: &str,
-    source_data: Option<&JsonValue>,
+    parts: &Parts<'_>,
+    new: &NewBinding<'_>,
+    (kind, source_data): (&str, Option<&JsonValue>),
     arg: Option<&str>,
-    (document, operation): (JsonRef<'_>, &str),
     warnings: &mut Vec<String>,
 ) -> Result<Option<JsonValue>> {
     #[cfg(test)]
@@ -277,17 +289,33 @@ fn binding_data(
     validate_data(kind, schema, &data)?;
     // The kind's rule beyond its schema, such as a target the source's
     // embedded document must hold: the check ob validate --kinds makes.
-    if let Some(problem) = provider.binding_problem(source_data, &data) {
-        return Err(Error::usage(format!(
-            "{}: binding data does not satisfy the kind\n  at {}: {}",
-            text::visible(kind),
-            problem.at,
-            text::visible(&problem.message)
-        )));
+    match provider.check_binding(source_data, &data) {
+        BindingCheck::Met => {}
+        BindingCheck::Problem(problem) => {
+            return Err(Error::usage(format!(
+                "{}: binding data does not satisfy the kind\n  at {}: {}",
+                text::visible(kind),
+                problem.at,
+                text::visible(&problem.message)
+            )));
+        }
+        // Written, as the data satisfies the kind's schema, with what was
+        // left unchecked and the command that checks it.
+        BindingCheck::NotChecked(unchecked) => warnings.push(format!(
+            "warning: {}",
+            crate::validate::unchecked_binding(
+                parts.argument,
+                new.source,
+                &[new.key],
+                &unchecked,
+                provider.puller().is_some()
+            )
+        )),
     }
     // A target that takes nothing the operation's input admits: written,
     // since the kind's input mapping may change, but no call can succeed.
-    if let Some(mismatch) = provider.input_mismatch(source_data, &data, document, operation) {
+    if let Some(mismatch) = provider.input_mismatch(source_data, &data, parts.root(), new.operation)
+    {
         warnings.push(format!(
             "warning: {}; ob kind describe {} shows the input mapping",
             text::visible(&mismatch.sentence("the target")),

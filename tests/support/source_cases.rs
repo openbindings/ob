@@ -705,6 +705,18 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
             && r.stderr.contains("--context @FILE")
             && r.stderr.contains("writeOnly")
     );
+    // The schema to supply is a detail line of the error, indented (S2),
+    // on add and on pull alike.
+    let detail = |stderr: &str| {
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert!(lines[0].ends_with("(CONTEXT_REQUIRED)"), "{stderr}");
+        assert!(
+            lines[1].starts_with("  {") && lines[1].contains("writeOnly"),
+            "{stderr}"
+        );
+        assert!(lines[2].starts_with("hint: "), "{stderr}");
+    };
+    detail(&r.stderr);
     let r = s
         .cmd(&[
             "add",
@@ -722,6 +734,7 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
     assert!(!s.text("doc").contains("test-secret"));
     let r = s.cmd(&["pull", "doc", "p"]).code(3);
     assert!(r.stderr.contains("ob context set doc p @FILE"));
+    detail(&r.stderr);
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
         .code(4)

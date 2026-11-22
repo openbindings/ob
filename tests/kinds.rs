@@ -96,10 +96,11 @@ fn bound(targets: &[&str]) -> Value {
 fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
     let registry = kinds::registry();
     let provider = registry.get(KIND).unwrap();
-    let problem = |source: Value, target: &str| {
-        provider
-            .binding_problem(Some(&value(&source)), &value(&json!({"target":target})))
-            .map(|p| (p.at, p.message))
+    let problem = |source: Value, target: &str| match provider
+        .check_binding(Some(&value(&source)), &value(&json!({"target":target})))
+    {
+        kinds::BindingCheck::Problem(p) => Some((p.at, p.message)),
+        _ => None,
     };
     assert_eq!(
         problem(data(), "#/paths/~1nope/get"),
@@ -115,15 +116,40 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
             "the embedded OpenAPI document has no PUT operation at /tasks".to_owned()
         ))
     );
-    assert_eq!(problem(data(), "#/paths/~1tasks/get"), None);
-    // A document at a URL is not read to check a binding.
+    let check = |source: Option<Value>, target: &str| {
+        provider.check_binding(
+            source.as_ref().map(value).as_ref(),
+            &value(&json!({"target":target})),
+        )
+    };
     assert_eq!(
-        problem(
-            json!({"origin":"https://api.example.com/openapi.json"}),
-            "#/paths/~1nope/get"
-        ),
-        None
+        check(Some(data()), "#/paths/~1tasks/get"),
+        kinds::BindingCheck::Met
     );
+    // A document at a URL is not read to check a binding: its target is
+    // not checked, and the check says why, as for a document it cannot read.
+    let unchecked = |why| {
+        kinds::BindingCheck::NotChecked(kinds::Unchecked {
+            at: "/target",
+            what: "target",
+            why,
+        })
+    };
+    for (source, why) in [
+        (
+            Some(json!({"origin":"https://api.example.com/openapi.json"})),
+            "references its OpenAPI document instead of embedding it",
+        ),
+        (
+            Some(
+                json!({"artifact":{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{}}}),
+            ),
+            "embeds an OpenAPI document this kind does not admit",
+        ),
+        (None, "has no data"),
+    ] {
+        assert_eq!(check(source, "#/paths/~1nope/get"), unchecked(why));
+    }
 
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let doc = dir.path().join("tasks.obi.json");
@@ -168,6 +194,77 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
         "error: example.openapi@1: binding data does not satisfy the kind\n  at /target: the embedded OpenAPI document has no path /nope\n"
     );
     assert_eq!(std::fs::read(&doc).unwrap(), before);
+}
+
+#[test]
+fn a_target_in_a_referenced_document_is_written_with_a_warning_that_it_went_unchecked() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let doc = dir.path().join("notes.obi.json");
+    let origin = json!({"openbindings":"0.2.0","operations":{"getNote":{}},
+        "sources":{"notesApi":{"kind":KIND,"data":{"origin":"https://api.example.com/openapi.json"}}}});
+    std::fs::write(&doc, serde_json::to_string_pretty(&origin).unwrap()).unwrap();
+    let warning = "binding getNote.http's target was not checked: source notesApi references \
+                   its OpenAPI document instead of embedding it; ob source pull notes.obi.json \
+                   notesApi --check checks it";
+    let result = ob_at(
+        dir.path(),
+        &[
+            "binding",
+            "add",
+            "notes.obi.json",
+            "getNote.http",
+            "--operation",
+            "getNote",
+            "--source",
+            "notesApi",
+            "--data",
+            r##"{"target":"#/paths/~1nope/get"}"##,
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        format!("added binding getNote.http\nwarning: {warning}\n")
+    );
+    // validate --kinds names the same target, with the same command; the
+    // data satisfies the kind's schema, so the result stands.
+    let result = ob_at(dir.path(), &["validate", "notes.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        format!("warning: notes.obi.json: {warning}\n")
+    );
+    let result = ob_at(
+        dir.path(),
+        &["validate", "notes.obi.json", "--kinds", "-F", "json"],
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = &report["documents"][0]["kinds"][1];
+    assert_eq!(row["outcome"], "satisfies", "{report}");
+    assert_eq!(
+        row["warnings"][0]["message"],
+        "the target was not checked: source notesApi references its OpenAPI document instead of embedding it"
+    );
+    assert_eq!(
+        row["warnings"][0]["location"]["pointer"],
+        "/bindings/getNote.http/data/target"
+    );
+    // Several such bindings of one source share one warning, with the
+    // command once, and a detail line locating each (S2).
+    let mut doc_value: Value = serde_json::from_slice(&std::fs::read(&doc).unwrap()).unwrap();
+    doc_value["bindings"]["listNotes.http"] =
+        json!({"operation":"getNote","source":"notesApi","data":{"target":"#/paths/~1notes/get"}});
+    std::fs::write(&doc, serde_json::to_string_pretty(&doc_value).unwrap()).unwrap();
+    let result = ob_at(dir.path(), &["validate", "notes.obi.json", "--kinds"]);
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        "warning: notes.obi.json: the target of each of 2 bindings was not checked: source \
+         notesApi references its OpenAPI document instead of embedding it; ob source pull \
+         notes.obi.json notesApi --check checks them\n  \
+         binding getNote.http (at /bindings/getNote.http/data/target)\n  \
+         binding listNotes.http (at /bindings/listNotes.http/data/target)\n"
+    );
 }
 
 #[test]

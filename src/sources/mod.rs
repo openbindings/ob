@@ -375,18 +375,33 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
             .collect(),
     )
 }
-/// A kind's operational failure, with the kind's own reason. Kinds keep
-/// that reason fixed and free of credentials; ob shows it as text.
-fn failed(message: String, reason: &impl std::fmt::Display, kind: &str) -> Error {
-    let reason = reason.to_string();
-    let message = if reason.trim().is_empty() {
+/// A provider's operational failure of its `op` call, after ob's sentence
+/// `message` (S4). A built-in kind's: its own reason, which kinds keep
+/// fixed and free of credentials, then its code. A delegate's: the failure
+/// as the binding carrying the call reported it, with the registration to
+/// look at, as for a kind a delegate could not describe.
+fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
+    if let Some(call) = crate::kinds::invocation_error(error) {
+        let id = provider.origin();
+        return Error::usage(format!(
+            "{message} through delegate {}: {}",
+            text::visible(id),
+            crate::install::bridge::call_failed(op, call)
+        ))
+        .hint(format!("ob delegate show {}", text::shell(id)));
+    }
+    let reason = error.to_string();
+    let mut message = if reason.trim().is_empty() {
         message
     } else {
         format!("{message}: {}", text::visible(&reason))
     };
+    if let Some(code) = crate::kinds::kind_code(error) {
+        message.push_str(&format!(" ({})", text::visible(code)));
+    }
     Error::usage(message).hint(format!(
         "ob kind describe {} shows what the kind reads",
-        text::shell(kind)
+        text::shell(provider.kind())
     ))
 }
 fn runtime() -> Result<tokio::runtime::Runtime> {

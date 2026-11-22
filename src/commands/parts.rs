@@ -671,9 +671,12 @@ one ob kind describe shows), for the schema it prompts from and checks
 the data against. Without one, --data is recorded unchecked, with a
 warning; or write the binding in your editor and run ob validate. The
 built-in kind also refuses a target that the description its source
-embeds does not have, and warns, without refusing, when the operation's
-input and what the target takes share no JSON type, such as an object
-input for a target whose single path parameter is the input itself.
+embeds does not have. A description the source references is not read,
+so such a target is written with a warning that it was not checked,
+which names the ob source pull --check command that checks it. The kind
+also warns, without refusing, when the operation's input and what the
+target takes share no JSON type, such as an object input for a target
+whose single path parameter is the input itself.
 
 Like every edit, it changes <obi> in place, or filters - to standard
 output, keeps the bytes it does not change, refuses a result that breaks

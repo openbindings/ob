@@ -22,7 +22,7 @@ type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
-type BindingCheck = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<BindingProblem>>;
+type BindingRule = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> BindingCheck>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 
@@ -48,6 +48,40 @@ pub struct BindingProblem {
     pub message: String,
 }
 
+/// A kind's answer for binding data against its rule beyond the
+/// descriptor's schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingCheck {
+    /// The data meets the rule, or the kind states no such rule.
+    Met,
+    /// The data breaks it.
+    Problem(BindingProblem),
+    /// The kind could not tell without reading what the check does not
+    /// read, such as a document its source references rather than embeds.
+    NotChecked(Unchecked),
+}
+
+/// What a binding check left unchecked, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unchecked {
+    /// A JSON Pointer into the binding's data, at what was not checked.
+    pub at: &'static str,
+    /// What was not checked, in ob's words, such as `target`.
+    pub what: &'static str,
+    /// Why, in ob's words, said of the binding's source: lowercase, no
+    /// final period, such as `references its OpenAPI document instead of
+    /// embedding it`.
+    pub why: &'static str,
+}
+
+impl Unchecked {
+    /// The sentence about `subject`, such as `binding getNote.http's
+    /// target`, with source `source`: lowercase, no final period.
+    pub fn sentence(&self, subject: &str, source: &str) -> String {
+        format!("{subject} was not checked: source {source} {}", self.why)
+    }
+}
+
 #[derive(Clone)]
 pub struct Provider {
     kind: String,
@@ -59,7 +93,7 @@ pub struct Provider {
     pull: Option<(Decimal, Call<PullRequest, Pull>)>,
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
-    binding_check: Option<BindingCheck>,
+    binding_check: Option<BindingRule>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     preview: bool,
@@ -87,6 +121,41 @@ impl ProviderError for InvocationError {
 /// error came from such a call.
 pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
     error.get_ref()?.downcast_ref()
+}
+
+/// A built-in kind's unsuccessful completion: a message a person can read
+/// and the code the kind defines for it (Kind Descriptor, checkSource).
+/// The error's text is the message alone; ob relays the code after it, as
+/// the final parenthesis of its error line (S4).
+#[derive(Debug)]
+pub struct KindFailure {
+    code: &'static str,
+    message: String,
+}
+
+impl KindFailure {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl std::fmt::Display for KindFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KindFailure {}
+
+/// The code a built-in kind gave the failure `error` carries, if any.
+pub fn kind_code(error: &io::Error) -> Option<&'static str> {
+    Some(error.get_ref()?.downcast_ref::<KindFailure>()?.code())
 }
 impl Provider {
     pub fn new<D>(kind: &str, origin: &str, descriptor: Rc<D>) -> Self
@@ -174,22 +243,19 @@ impl Provider {
     /// Attach the check of a built-in kind's binding data against its
     /// source. No interface carries one, so a delegate's provider has none.
     #[must_use]
-    pub(super) fn with_binding_check(mut self, check: BindingCheck) -> Self {
+    pub(super) fn with_binding_check(mut self, check: BindingRule) -> Self {
         self.binding_check = Some(check);
         self
     }
 
     /// The kind's rule for binding data beyond its descriptor's schema,
-    /// given the data of the binding's source: a problem, or None when the
-    /// data meets it or the provider cannot tell without reading the source.
-    pub fn binding_problem(
-        &self,
-        source_data: Option<&JsonValue>,
-        data: &JsonValue,
-    ) -> Option<BindingProblem> {
+    /// given the data of the binding's source: met, a problem, or not
+    /// checked and why. A provider with no such rule, as a delegate's is,
+    /// answers met: its interface carries no further check.
+    pub fn check_binding(&self, source_data: Option<&JsonValue>, data: &JsonValue) -> BindingCheck {
         self.binding_check
             .as_ref()
-            .and_then(|check| check(source_data, data))
+            .map_or(BindingCheck::Met, |check| check(source_data, data))
     }
 
     /// Attach what a built-in kind's binding target takes as input, given
