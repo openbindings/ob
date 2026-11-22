@@ -1677,10 +1677,33 @@ fn rename_names_the_binding_keys_that_still_spell_the_old_key() {
         "doc",
         &json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"httpApi":{"kind":"x@1"}},"bindings":{"op.httpApi":{"operation":"op","source":"httpApi"},"plain":{"operation":"op","source":"httpApi"}}}).to_string(),
     );
+    let doc = s.text("doc");
     let r = s.cmd(&["rename", "doc", "httpApi", "restApi"]).code(0);
+    // Round four: the hint gives the patch that renames them, as operation
+    // rename's does; a new key another binding has, which the move would
+    // replace, leaves the names to the author; standard input is <obi>.
     assert_eq!(
         r.stderr,
-        "renamed source httpApi to restApi; updated 2 bindings\nhint: binding keys are names, so op.httpApi still says httpApi; change it in your editor or with ob patch\n"
+        "renamed source httpApi to restApi; updated 2 bindings\nhint: binding keys are names, so op.httpApi still says httpApi; to rename it to op.restApi:\n    ob patch doc '[{\"op\":\"move\",\"from\":\"/bindings/op.httpApi\",\"path\":\"/bindings/op.restApi\"}]'\n"
+    );
+    let r = s.stdin(&["rename", "-", "httpApi", "plain"], &doc).code(0);
+    assert!(
+        r.stderr.ends_with(
+            "to rename it to op.plain:\n    ob patch <obi> '[{\"op\":\"move\",\"from\":\"/bindings/op.httpApi\",\"path\":\"/bindings/op.plain\"}]'\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let taken = doc.replace("\"plain\":", "\"op.restApi\":");
+    let r = s
+        .stdin(&["rename", "-", "httpApi", "restApi"], &taken)
+        .code(0);
+    assert!(
+        r.stderr.ends_with(
+            "hint: binding keys are names, so op.httpApi still says httpApi; change it in your editor or with ob patch\n"
+        ),
+        "{}",
+        r.stderr
     );
 }
 #[test]
