@@ -1057,10 +1057,9 @@ const PAGE_FMT: &str = r####"Format documents
 
 Usage: ob fmt [options] <obi>...
 
-Rewrite each document in ob's layout, the one ob's edits write:
-two-space indentation and ob's field order, with every value kept
-exactly. --check lists the documents that would change, and --canonical
-prints the RFC 8785 form of one.
+Rewrite each document in ob's layout: two-space indentation and ob's
+field order, with every value kept exactly. --check lists the documents
+that would change, and --canonical prints the RFC 8785 form of one.
 
 ob formats OBIs only: a file that declares no OpenBindings version, such
 as a package.json or a tsconfig.json, is refused (exit 3) and left as it
@@ -1086,6 +1085,11 @@ for dependencies and examples. Unknown fields, such as extensions,
 follow in the order they had. Map entries (operations, sources,
 bindings and the other maps) keep their order, and so do the members of
 schemas, data and every other value.
+
+ob init writes this layout. The edits do not reformat a document: they
+keep its own indent unit and lay out only what they insert as ob fmt
+does, in that unit (see 'ob help documents'). ob fmt is what brings a
+whole document into ob's layout.
 
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
