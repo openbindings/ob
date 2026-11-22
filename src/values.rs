@@ -108,8 +108,9 @@ pub(crate) enum Takes {
 
 /// The hint after inline text that is not JSON: when a file of that name
 /// exists, the argument that reads it; otherwise, for an option that takes
-/// a value, the text as a JSON string, when it does not begin as an object,
-/// an array or a string would. A positional argument is shown alone.
+/// a value, how a JSON string is written, when the text does not begin as an
+/// object, an array or a string would. The text itself is never repeated: a
+/// value can be a secret. A positional argument is shown alone.
 pub(crate) fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
     let flag = if option.starts_with("--") {
         format!("{option} ")
@@ -122,7 +123,7 @@ pub(crate) fn hint(option: &str, argument: &str, takes: Takes) -> Option<String>
     }
     let begun = argument.trim_start().starts_with(['{', '[', '"']);
     (matches!(takes, Takes::Value) && !begun).then(|| {
-        let string = crate::text::shell(&quoted(argument)).into_owned();
+        let string = crate::text::shell("\"<text>\"").into_owned();
         format!("{flag}{string} gives a JSON string")
     })
 }
@@ -703,7 +704,7 @@ mod tests {
             unread("t1"),
             (
                 "--input 2 is not JSON: expected true, false or null at byte 1".to_owned(),
-                Some(r#"--input '"t1"' gives a JSON string"#.to_owned())
+                Some(r#"--input '"<text>"' gives a JSON string"#.to_owned())
             )
         );
         assert_eq!(

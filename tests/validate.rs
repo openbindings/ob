@@ -758,7 +758,7 @@ fn bad_values_and_names_are_bad_arguments() {
         ),
         (
             &["--input", "{}", "--input", "nope"][..],
-            "error: --input 2 is not JSON: expected true, false or null at byte 1\n",
+            "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n",
         ),
         (
             &["--output", "@absent.json"][..],
@@ -1803,7 +1803,7 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     };
     assert_eq!(
         validate("Plan", b""),
-        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input '\"Plan\"' gives a JSON string\n"
+        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
     assert_eq!(
         validate("value.json", b""),

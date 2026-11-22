@@ -2243,7 +2243,7 @@ fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
     d.echo("echo", "fixture.echo", r#""input":{"type":"string"}"#);
     fs::write(d.path("t1.json"), "\"t1\"").unwrap();
     for (argument, hint) in [
-        ("t1", r#"--input '"t1"' gives a JSON string"#),
+        ("t1", r#"--input '"<text>"' gives a JSON string"#),
         ("t1.json", "--input @t1.json reads the file"),
     ] {
         d.run(&["invoke", "echo", "echo", "--input", argument], "")

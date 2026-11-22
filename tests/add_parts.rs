@@ -1219,6 +1219,6 @@ fn a_bare_path_or_word_given_as_a_value_gets_a_hint() {
             "--output",
             "done",
         ]),
-        "error: --output is not JSON: expected a JSON value at byte 0\nhint: --output '\"done\"' gives a JSON string\n"
+        "error: --output is not JSON: expected a JSON value at byte 0\nhint: --output '\"<text>\"' gives a JSON string\n"
     );
 }
