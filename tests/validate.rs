@@ -642,10 +642,10 @@ hint: ob help documents says which versions this ob reads
 "
     );
     assert!(run.stdout.ends_with(
-        "deep.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)\n"
+        "deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, c1419c9)\n"
     ));
     assert!(run.stdout.starts_with(
-        "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests containers deeper than the 10000 levels admitted\n"
+        "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels\n"
     ));
     // In JSON, a document not checked keeps its place with its error.
     let run = dir.run(&["validate", "missing.obi.json", "v03.obi.json", "-F", "json"]);
@@ -663,8 +663,11 @@ hint: ob help documents says which versions this ob reads
 }
 
 /// A document past an admission limit is inconclusive under every rule for
-/// one reason: one line names the rules, not fourteen identical lines
-/// (e2e2-ci). The count and the JSON keep one finding per rule.
+/// one reason: one finding, on one line that names the rules, not fourteen
+/// identical lines (e2e2-ci) or JSON findings (e2e3-ci F5); the rules member
+/// still gives each rule's evidence. The limit reads as ob help documents
+/// gives it (e2e3-ci C11), and every command that cannot read the document
+/// says so in one sentence (e2e3-ci C7).
 #[test]
 fn one_cause_under_every_rule_is_one_line() {
     let dir = Dir::new();
@@ -677,17 +680,24 @@ fn one_cause_under_every_rule_is_one_line() {
     let run = dir.run(&["validate", "deep.obi.json", "wide.obi.json"]);
     assert_eq!(
         run.stdout,
-        "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests containers deeper than the 10000 levels admitted
-deep.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)
-wide.obi.json:1:2000038: OBI-01 to OBI-14: the document exceeds the admission limit of 1000000 JSON nodes
-wide.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c9)
+        "deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels
+deep.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, c1419c9)
+wide.obi.json:1:2000038: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values
+wide.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, c1419c9)
 "
     );
     assert_eq!(run.code, 4);
     let json = dir.run(&["validate", "wide.obi.json", "-F", "json"]).json();
-    let findings = json["documents"][0]["findings"].as_array().unwrap();
-    assert_eq!(findings.len(), 14);
-    assert!(findings.iter().all(|f| f["code"] == "node-limit"));
+    let entry = &json["documents"][0];
+    let findings = entry["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        (&findings[0]["rule"], &findings[0]["code"]),
+        (&"OBI-01".into(), &"node-limit".into())
+    );
+    let rules = entry["rules"].as_object().unwrap();
+    assert_eq!(rules.len(), 14);
+    assert!(rules.values().all(|status| status == "inconclusive"));
     // Findings that differ in more than their rule stay apart (J5).
     let run = dir.run(&["validate", "draft.obi.json"]);
     assert_eq!(run.stdout.lines().count(), 5, "{}", run.stdout);
@@ -695,8 +705,8 @@ wide.obi.json: conformance undetermined, 14 findings (OpenBindings 0.2.0, c1419c
     let run = dir.run(&["diff", "deep.obi.json", "tasks.obi.json"]);
     assert_eq!(
         run.stderr,
-        "error: cannot read deep.obi.json as a JSON object meeting OBI-01
-  deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests containers deeper than the 10000 levels admitted
+        "error: cannot read deep.obi.json as an OpenBindings document
+  deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels
 hint: ob validate deep.obi.json lists the findings
 "
     );
@@ -1083,7 +1093,7 @@ fn columns_count_characters_and_text_from_the_document_stays_on_one_line() {
     assert_eq!(
         run.stdout,
         r##"unicode.obi.json:1:73: OBI-12: "#/schemas/Nope" identifies no schema (at /operations/a/input/$ref)
-unicode.obi.json:1:105: OBI-02: value violates the fixed normative schema (at /bindings/b\u000ac)
+unicode.obi.json:1:105: OBI-02: the key "b\nc" does not match the derived JSON Schema's pattern for names (at /bindings/b\u000ac)
 unicode.obi.json:1:105: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /bindings/b\u000ac)
 unicode.obi.json:1:125: OBI-06: "z" is not a key in operations (at /bindings/b\u000ac/operation)
 unicode.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, c1419c9)
@@ -1101,6 +1111,55 @@ unicode.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, c1419c9)
     );
 }
 
+/// e2e3-ci F9, e2e3-newcomer F12, e2e3-dogfood F6 and C4: findings say what
+/// failed in the document's words and the specification's terms. OBI-02
+/// names the derived JSON Schema (§10) and, where ob has no words for its
+/// keyword, the keyword; OBI-05 names the operation the alias repeats; the
+/// absent openbindings field reads alike under OBI-02 and OBI-03.
+#[test]
+fn findings_name_what_failed_in_the_specifications_words() {
+    let dir = Dir::new();
+    dir.write(
+        "names.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"list":{"aliases":["fetchAll"]},"fetchAll":{},"u":{"aliases":["v","v"]},"w":{"aliases":["v"]},"bad key":{},"three":{"input":{"$schema":"http://json-schema.org/draft-07/schema#"}}}}"#,
+    );
+    let run = dir.run(&["validate", "names.obi.json"]);
+    assert_eq!(
+        run.stdout,
+        r#"names.obi.json:1:58: OBI-05: "fetchAll" is also the key of operation fetchAll (at /operations/list/aliases/0)
+names.obi.json:1:100: OBI-02: an operation's field "aliases" repeats "v" (at /operations/u/aliases)
+names.obi.json:1:105: OBI-05: "v" is also an alias of operation u (at /operations/u/aliases/1)
+names.obi.json:1:127: OBI-05: "v" is also an alias of operation u (at /operations/w/aliases/0)
+names.obi.json:1:133: OBI-02: the key "bad key" does not match the derived JSON Schema's pattern for names (at /operations/bad key)
+names.obi.json:1:133: OBI-04: a name must be a nonempty ASCII string: start with a letter, digit or underscore; then use letters, digits, underscores, dots or hyphens (at /operations/bad key)
+names.obi.json:1:163: OBI-02: an operation's field "input" does not satisfy the derived JSON Schema's anyOf (at /operations/three/input)
+names.obi.json:1:174: OBI-09: contained schemas must name the 2020-12 dialect (at /operations/three/input/$schema)
+names.obi.json: non-conformant, 8 findings (OpenBindings 0.2.0, c1419c9)
+"#
+    );
+    assert!(!run.stdout.contains("fixed normative"));
+}
+
+/// e2e3-newcomer #35 and F13: a file holding words, not JSON, says so in
+/// plain words before the parser's, at the position where it stopped.
+#[test]
+fn a_text_that_is_not_json_says_so_first() {
+    let dir = Dir::new();
+    dir.write("nj.obi.json", "not json\n");
+    let run = dir.run(&["validate", "nj.obi.json"]);
+    assert_eq!(
+        run.stdout,
+        "nj.obi.json:1:2: OBI-01: the text is not JSON: expected true, false or null\nnj.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, c1419c9)\n"
+    );
+    let finding = &run_json(&dir, "nj.obi.json")["documents"][0]["findings"][0];
+    assert_eq!(finding["code"], "literal");
+    assert_eq!(finding["location"]["offset"], 1);
+}
+
+fn run_json(dir: &Dir, document: &str) -> serde_json::Value {
+    dir.run(&["validate", document, "-F", "json"]).json()
+}
+
 #[test]
 fn text_that_is_not_json_is_non_conformant_and_the_root_shows_as_slash() {
     let dir = Dir::new();
@@ -1112,10 +1171,10 @@ fn text_that_is_not_json_is_non_conformant_and_the_root_shows_as_slash() {
     let run = dir.run(&["validate", "syntax.json", "bare.json"]);
     assert_eq!(
         run.stdout,
-        "syntax.json:2:18: OBI-01: expected a quoted object member name
+        "syntax.json:2:18: OBI-01: the text is not JSON: expected a quoted object member name
 syntax.json: non-conformant, 1 finding (OpenBindings 0.2.0, c1419c9)
 bare.json:1:1: OBI-02: the document needs the field \"openbindings\" (at /)
-bare.json:1:1: OBI-03: required openbindings member is absent (at /)
+bare.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)
 bare.json: non-conformant, 2 findings (OpenBindings 0.2.0, c1419c9)
 "
     );

@@ -248,28 +248,7 @@ fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
 }
 
 fn unreadable_document(input: &Loaded, path: &str) -> Error {
-    let mut message = format!("cannot read {} as an OpenBindings document", input.name);
-    // A limit the text exceeds is one fact the SDK reports under every
-    // rule: show each place and message once (e2e2-ci).
-    let shown = findings::shown(input);
-    let mut seen = Vec::new();
-    for item in shown
-        .iter()
-        .filter(|item| {
-            let fact = (item.place.as_ref().map(|p| p.offset), item.message.as_str());
-            let new = !seen.contains(&fact);
-            if new {
-                seen.push(fact);
-            }
-            new
-        })
-        .take(3)
-    {
-        message.push_str("\n  ");
-        message.push_str(&item.line(&input.name));
-    }
-    message.push_str(&format!("\nhint: {}", hint(path)));
-    Error::usage(message)
+    Error::usage(findings::unreadable(input, &text::hint_document(path)))
 }
 fn init(m: &ArgMatches) -> Result<Status> {
     let path = arg(m, "obi");

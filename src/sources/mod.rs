@@ -235,13 +235,9 @@ fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
     {
         return Ok(doc);
     }
-    let line = findings::shown(loaded).first().map_or_else(
-        || format!("{} must be a JSON object", loaded.name),
-        |s| s.line(&loaded.name),
-    );
-    Err(Error::usage(line).hint(format!(
-        "ob validate {} lists the findings",
-        hint_document(arg)
+    Err(Error::usage(findings::unreadable(
+        loaded,
+        &hint_document(arg),
     )))
 }
 /// The usage hint every source command's command-line errors end with.

@@ -63,16 +63,12 @@ impl Shown<'_> {
     }
 }
 
-/// The lines for a document's findings, with the hint each carries. A run
-/// of findings that differ only in their rule, as when a document past an
-/// admission limit is inconclusive under every rule for one reason
-/// (e2e2-ci saw fourteen identical lines), is one line naming each rule:
-/// `OBI-01 to OBI-14` for consecutive rules. The JSON report keeps one
-/// finding per rule.
-pub(crate) fn lines<'a>(
-    shown: &'a [Shown<'a>],
-    document: &str,
-) -> Vec<(String, Option<&'a AliasHint>)> {
+/// A document's findings as ob counts them: a run of findings that differ
+/// only in their rule, as when a document past an admission limit is
+/// inconclusive under every rule for one reason, is one finding (e2e2-ci saw
+/// fourteen identical lines, e2e3-ci fourteen identical JSON findings). The
+/// report's rule evidence still gives each rule.
+pub(crate) fn runs<'a>(shown: &'a [Shown<'a>]) -> impl Iterator<Item = &'a [Shown<'a>]> {
     let same = |a: &Shown<'_>, b: &Shown<'_>| {
         a.finding.status == b.finding.status
             && a.finding.code == b.finding.code
@@ -84,8 +80,17 @@ pub(crate) fn lines<'a>(
                 _ => false,
             }
     };
-    shown
-        .chunk_by(|a, b| same(a, b))
+    shown.chunk_by(move |a, b| same(a, b))
+}
+
+/// The lines for a document's findings, with the hint each carries: one line
+/// for each run, naming each of its rules, `OBI-01 to OBI-14` for
+/// consecutive rules.
+pub(crate) fn lines<'a>(
+    shown: &'a [Shown<'a>],
+    document: &str,
+) -> Vec<(String, Option<&'a AliasHint>)> {
+    runs(shown)
         .map(|run| {
             let rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
             (
@@ -94,6 +99,24 @@ pub(crate) fn lines<'a>(
             )
         })
         .collect()
+}
+
+/// The refusal of a text that is not a JSON object meeting OBI-01, in one
+/// sentence for every command that needs one (e2e3-ci C7): its first
+/// findings, a line for each run, and the command that lists them all.
+/// `operand` is the document as a copyable command names it.
+pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> String {
+    let mut message = format!(
+        "cannot read {} as an OpenBindings document",
+        text::visible(&loaded.name)
+    );
+    let shown = shown(loaded);
+    for (line, _) in lines(&shown, &loaded.name).into_iter().take(3) {
+        message.push_str("\n  ");
+        message.push_str(&line);
+    }
+    message.push_str(&format!("\nhint: ob validate {operand} lists the findings"));
+    message
 }
 
 /// Rules as a list: a run of three or more consecutive rules as its ends.
@@ -131,10 +154,67 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
                 .map(|at| Place::with_columns(&loaded.text, at, &mut columns)),
             message: document
                 .and_then(|document| message(finding, document))
+                .or_else(|| unadmitted(finding))
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
         })
         .collect()
+}
+
+/// A text the SDK could not admit as JSON. A syntax error says first, in
+/// plain words, that the text is not JSON, then where the parser stopped
+/// (e2e3-newcomer #35, F13). An admission limit reads in the words and
+/// figures ob help documents gives (e2e3-ci C11): ob admits every document
+/// under the SDK's default limits.
+fn unadmitted(finding: &Finding) -> Option<String> {
+    const SYNTAX: [&str; 13] = [
+        "colon",
+        "comma-or-close",
+        "escape",
+        "exponent",
+        "fraction",
+        "literal",
+        "number",
+        "object-key",
+        "string-control",
+        "trailing-token",
+        "unicode-escape",
+        "unterminated-string",
+        "value",
+    ];
+    if finding.rule == "OBI-01" && SYNTAX.contains(&finding.code) {
+        return Some(format!("the text is not JSON: {}", finding.message));
+    }
+    let limits = openbindings::JsonLimits::default();
+    Some(match finding.code {
+        "byte-limit" => format!(
+            "the document exceeds the admission limit of {} MiB ({} bytes)",
+            limits.max_bytes >> 20,
+            grouped(limits.max_bytes)
+        ),
+        "node-limit" => format!(
+            "the document exceeds the admission limit of {} JSON values",
+            grouped(limits.max_nodes)
+        ),
+        "depth-limit" => format!(
+            "the document nests deeper than the admission limit of {} levels",
+            grouped(limits.max_depth)
+        ),
+        _ => return None,
+    })
+}
+
+/// A count with its thousands grouped: 1,000,000.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// The finding in the document's words, from the SDK's code, keyword and
@@ -142,30 +222,114 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
 fn message(finding: &Finding, document: &Document) -> Option<String> {
     let pointer = finding.location.as_ref()?.pointer.as_ref()?;
     let at = segments(pointer)?;
-    let value = || document.value().at_pointer(pointer)?.as_str();
-    // OBI-02's fixed schema is the document's own; its parts have names.
-    let keyword = finding.keyword.filter(|_| finding.rule == "OBI-02");
-    match (finding.code, keyword, &finding.details) {
-        ("schema-mismatch", Some("additionalProperties"), _) => {
-            let (field, parent) = at.split_last()?;
-            Some(format!("{} has no field {}", part(parent)?, quoted(field)))
-        }
-        ("schema-mismatch", Some("type"), Some(ValueProblemDetails::Type { expected })) => {
-            Some(format!("{} must be {}", subject(&at)?, types(expected)))
-        }
-        ("schema-mismatch", Some("required"), Some(ValueProblemDetails::Required { member })) => {
-            Some(format!(
-                "{} needs the field {}",
-                subject(&at)?,
-                quoted(member)
-            ))
-        }
-        ("unknown-operation", ..) => {
-            Some(format!("{} is not a key in operations", quoted(value()?)))
-        }
-        ("unknown-source", ..) => Some(format!("{} is not a key in sources", quoted(value()?))),
-        ("reference-target", ..) => Some(format!("{} identifies no schema", quoted(value()?))),
+    let found = document.value().at_pointer(pointer);
+    let value = || found?.as_str();
+    if finding.rule == "OBI-02" {
+        return Some(fixed_schema(finding, &at, found));
+    }
+    match finding.code {
+        // OBI-02 words the same absence through the schema's required.
+        "missing-version" => Some(format!(
+            "the document has no field {}, which declares its version",
+            quoted("openbindings")
+        )),
+        "duplicate-operation-name" => Some(repeated_identifier(document, &at, value()?)),
+        "unknown-operation" => Some(format!("{} is not a key in operations", quoted(value()?))),
+        "unknown-source" => Some(format!("{} is not a key in sources", quoted(value()?))),
+        "reference-target" => Some(format!("{} identifies no schema", quoted(value()?))),
         _ => None,
+    }
+}
+
+/// An OBI-02 finding: the derived JSON Schema (§10) is the document's own,
+/// so its parts have names. Where ob has no words for the keyword, the
+/// finding names it and the schema.
+fn fixed_schema(
+    finding: &Finding,
+    at: &[String],
+    found: Option<openbindings::JsonRef<'_>>,
+) -> String {
+    let named = || subject(at).unwrap_or_else(|| "the value".to_owned());
+    let fallback = || match finding.keyword {
+        Some(keyword) => format!(
+            "{} does not satisfy the derived JSON Schema's {keyword}",
+            named()
+        ),
+        None => format!("{} does not satisfy the derived JSON Schema", named()),
+    };
+    let worded = match (finding.keyword, &finding.details) {
+        (Some("additionalProperties"), _) => at.split_last().and_then(|(field, parent)| {
+            Some(format!("{} has no field {}", part(parent)?, quoted(field)))
+        }),
+        (Some("type"), Some(ValueProblemDetails::Type { expected })) => {
+            subject(at).map(|subject| format!("{subject} must be {}", types(expected)))
+        }
+        (Some("required"), Some(ValueProblemDetails::Required { member })) => {
+            subject(at).map(|subject| format!("{subject} needs the field {}", quoted(member)))
+        }
+        // A map key: the schema's pattern for names, which OBI-04 states.
+        (Some("pattern"), _) if part(at).is_some() => at.last().map(|key| {
+            format!(
+                "the key {} does not match the derived JSON Schema's pattern for names",
+                quoted(key)
+            )
+        }),
+        (Some("uniqueItems"), _) => found
+            .and_then(repeat)
+            .map(|item| format!("{} repeats {item}", named())),
+        _ => None,
+    };
+    worded.unwrap_or_else(fallback)
+}
+
+/// The first item of an array that repeats an earlier one, as written. Two
+/// strings compare by their text, other items by their tokens.
+fn repeat(array: openbindings::JsonRef<'_>) -> Option<String> {
+    let items: Vec<_> = array.elements()?.collect();
+    let same = |a: &openbindings::JsonRef<'_>, b: &openbindings::JsonRef<'_>| match (
+        a.as_str(),
+        b.as_str(),
+    ) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.text() == b.text(),
+    };
+    items
+        .iter()
+        .enumerate()
+        .find(|(index, item)| items[..*index].iter().any(|earlier| same(earlier, item)))
+        .map(|(_, item)| match item.as_str() {
+            Some(text) => quoted(text),
+            None => item.text().to_owned(),
+        })
+}
+
+/// OBI-05 at an alias: the operation whose key, or whose earlier alias, the
+/// alias repeats.
+fn repeated_identifier(document: &Document, at: &[String], alias: &str) -> String {
+    let operations = document.value().get("operations").and_then(|o| o.members());
+    let mut earlier = None;
+    for operation in operations.into_iter().flatten() {
+        let Some(key) = operation.name.as_str() else {
+            continue;
+        };
+        if key == alias {
+            return format!("{} is also the key of operation {key}", quoted(alias));
+        }
+        let aliases = operation.value.get("aliases").and_then(|a| a.elements());
+        for (index, other) in aliases.into_iter().flatten().enumerate() {
+            let here =
+                at.len() == 4 && at[1] == key && at[3].parse::<usize>().is_ok_and(|i| i == index);
+            if here {
+                break;
+            }
+            if earlier.is_none() && other.as_str() == Some(alias) {
+                earlier = Some(key.to_owned());
+            }
+        }
+    }
+    match earlier {
+        Some(key) => format!("{} is also an alias of operation {key}", quoted(alias)),
+        None => format!("{} identifies more than one operation", quoted(alias)),
     }
 }
 

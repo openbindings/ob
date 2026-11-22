@@ -147,7 +147,8 @@ fn check_document(
         }
     }
     let skipped = kinds.then_some("kind data not checked");
-    output.line(&result(&loaded.name, report, skipped))?;
+    let count = findings::runs(&shown).count();
+    output.line(&result(&loaded.name, report, count, skipped))?;
     let failing = match loaded.validation.conformant() {
         Some(document) => warn_about_examples(argument, &document, output)?,
         None => 0,
@@ -187,6 +188,7 @@ fn check_kind_data(
     output.line(&result(
         &loaded.name,
         loaded.validation.report(),
+        0,
         Some(&summary),
     ))?;
     let failing = warn_about_examples(argument, document, output)?;
@@ -220,15 +222,15 @@ fn warn_about_examples(
     Ok(failing)
 }
 
-/// The last line for a document: its result, with --kinds what the kind
-/// check found, and the specification applied.
-fn result(name: &str, report: &ValidationReport, kinds: Option<&str>) -> String {
+/// The last line for a document: its result, with the number of findings
+/// shown, with --kinds what the kind check found, and the specification
+/// applied.
+fn result(name: &str, report: &ValidationReport, count: usize, kinds: Option<&str>) -> String {
     let applied = format!(
         "OpenBindings {}, {}",
         report.release,
         short(report.revision)
     );
-    let count = report.findings.len();
     let findings = format!(
         "{count} finding{}{}",
         if count == 1 { "" } else { "s" },
@@ -263,7 +265,9 @@ fn document_entry(
         Conformance::NonConformant => "non-conformant",
         Conformance::Undetermined => "undetermined",
     };
-    let findings = shown.iter().map(|shown| {
+    // One finding for each run (findings::runs), under its first rule.
+    let findings = findings::runs(shown).map(|run| {
+        let shown = &run[0];
         let finding = shown.finding;
         let mut members = vec![
             ("rule", Json::string(finding.rule)),
