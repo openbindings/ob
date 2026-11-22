@@ -787,7 +787,9 @@ fn first_difference<'a>(
                 mine.or_else(|| {
                     expects.members().into_iter().flatten().find_map(|m| {
                         let key = name(&m)?;
-                        has.get(&key).is_none().then(|| (key, None, Some(m.value)))
+                        has.get(&key)
+                            .is_none()
+                            .then_some((key, None, Some(m.value)))
                     })
                 })
             }
