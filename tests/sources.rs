@@ -488,7 +488,8 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     // proposal is the remedy.
     let r = s.ob(&["source", "pull", "c.json", "--check"]).code(1);
     assert!(
-        r.stderr.contains("warning: httpApi: conflict operations/searchTasks with schemas/Task: ")
+        r.stderr.contains("\n  conflict    operations/searchTasks with schemas/Task: ")
+            && !r.stderr.contains("warning: httpApi: conflict")
             && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs, then adds it\n"),
         "{}",
         r.stderr

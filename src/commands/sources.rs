@@ -405,9 +405,10 @@ What pull writes, and what it leaves to you:
     the document, so nothing is overwritten. An offered operation under
     a key the document has is bound to the existing one when their
     input and output schemas are equal (reused); otherwise it is left
-    out as a conflict, whose row gives the remedy: applying a proposal
-    of the same pull that writes the entry it meets (the run then pulls
-    again and adds it), ob binding add, or another key. --add
+    out as a conflict, with a row naming the entry it meets, and a hint
+    gives the remedy: applying a proposal of the same pull that writes
+    that entry (the run then pulls again and adds it), ob binding add,
+    or another key. --add
     applies only the addition it names, by its added binding
     (bindings/<key>) or its key, with the operation and schemas it
     needs, and lists the rest as what a pull would add; it takes one
@@ -456,8 +457,9 @@ alike. A proposal's row says in one line what changed, then the kind's
 judgment and, when ob compat's profile finds the operation incompatible,
 that verdict too: (proposal, breaking; compat: incompatible for getPet).
 The report lists what the source offers that pull did not represent
-(omitted), with the reason: a rule of the kind, invalid in the source, not
-supported by this ob's implementation of the kind, or a conflict. Pulling
+(omitted), with the reason: a conflict, in its row, or, in a warning
+after the closing line, a rule of the kind, invalid in the source, or not
+supported by this ob's implementation of the kind. Pulling
 again changes nothing. --no-reuse leaves out every item that would bind to
 an existing operation, listed as withheld, apart from the kind's own
 conflicts. A source key or an --apply entry that names nothing gets a

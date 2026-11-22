@@ -1,8 +1,7 @@
 use super::*;
 
 /// What a pull prints after its report and summary, in STYLE S2's order:
-/// each warning, with the hint that explains it right after it, then the
-/// next-step hints.
+/// the warnings, then the next-step hints.
 #[derive(Default)]
 pub(super) struct Notes {
     warnings: Vec<String>,
@@ -11,10 +10,6 @@ pub(super) struct Notes {
 impl Notes {
     fn warn(&mut self, text: String) {
         self.warnings.push(format!("warning: {text}"));
-    }
-    /// A hint that explains the warning before it.
-    fn explain(&mut self, text: String) {
-        self.warnings.push(format!("hint: {text}"));
     }
     pub fn hint(&mut self, text: String) {
         self.hints.push(format!("hint: {text}"));
@@ -246,6 +241,15 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
         ExistingStatus::Unassessed,
         ExistingStatus::Current,
     ] {
+        // An item left out as a conflict is drift as a stale entry is, so it
+        // has its row with them, before what is current.
+        if status == ExistingStatus::Current {
+            for loss in latest(p).omitted().into_iter().flatten() {
+                if loss.status() == OmittedStatus::Conflict {
+                    line(out, "conflict", &omission(&loss))?;
+                }
+            }
+        }
         for entry in existing.iter().filter(|e| e.status() == status) {
             existing_line(out, p, entry, mode)?;
         }
@@ -639,39 +643,21 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
     for loss in latest(p).omitted().into_iter().flatten() {
-        let item = loss.item().map(word);
-        let rule = loss
-            .rule()
-            .map(|r| format!(" ({})", word(r)))
-            .unwrap_or_default();
-        let mut what = loss.status().as_str().to_owned();
-        if let Some(item) = &item {
-            what.push(' ');
-            what.push_str(item);
-        }
+        // A conflict is a row of the report; its remedy is a next step.
         if loss.status() == OmittedStatus::Conflict {
-            // Name what the document holds that the item conflicts with.
-            if let Some(existing) = loss.existing().map(word)
-                && Some(&existing) != item.as_ref()
-            {
-                what.push_str(" with ");
-                what.push_str(&existing);
-            }
-            let through: Vec<_> = loss.through().into_iter().flatten().map(word).collect();
-            if !through.is_empty() {
-                what.push_str(" through ");
-                what.push_str(&through.join(", "));
-            }
+            conflict_remedy(notes, row, p, &loss, m);
+            continue;
         }
+        let what = match loss.item().map(word) {
+            Some(item) => format!("{} {item}", loss.status().as_str()),
+            None => loss.status().as_str().to_owned(),
+        };
         notes.warn(format!(
             "{key}: {}: {}{}",
             text::visible(&what),
             text::visible(&word(loss.message())),
-            text::visible(&rule)
+            text::visible(&rule(&loss))
         ));
-        if loss.status() == OmittedStatus::Conflict {
-            conflict_remedy(notes, row, p, &loss, m);
-        }
     }
     for (report, _) in added(p) {
         for a in report.added() {
@@ -733,6 +719,32 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
         ));
     }
 }
+/// A conflict's row: the item, what the document holds that it meets and
+/// through what, then the kind's message and rule.
+fn omission(loss: &openbindings_source_pull::OmittedEntry) -> String {
+    let item = loss.item().map(word);
+    let mut what = item.clone().unwrap_or_default();
+    if let Some(existing) = loss.existing().map(word)
+        && Some(&existing) != item.as_ref()
+    {
+        if !what.is_empty() {
+            what.push(' ');
+        }
+        what.push_str("with ");
+        what.push_str(&existing);
+    }
+    let through: Vec<_> = loss.through().into_iter().flatten().map(word).collect();
+    if !through.is_empty() {
+        what.push_str(" through ");
+        what.push_str(&through.join(", "));
+    }
+    format!("{what}: {}{}", word(loss.message()), rule(loss))
+}
+fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
+    loss.rule()
+        .map(|r| format!(" ({})", word(r)))
+        .unwrap_or_default()
+}
 /// The remedy for a conflict. When a proposal of the same pull writes what
 /// the item conflicts with, applying it lets the pull add the item, in the
 /// same run. An operation already under the item's name is bound by hand
@@ -751,7 +763,7 @@ fn conflict_remedy(
     let proposal = p.proposals.iter().find(|q| super::resolves(loss, q));
     if let Some(proposal) = proposal {
         if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
-            notes.explain(format!(
+            notes.hint(format!(
                 "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then adds it",
                 proposal.label,
                 text::visible(&item)
@@ -765,12 +777,12 @@ fn conflict_remedy(
             .or_else(|| rest.strip_suffix("/output"))
             .unwrap_or(rest)
     }) {
-        notes.explain(format!(
+        notes.hint(format!(
             "ob binding add {doc} <binding> --operation {} --source {key} binds it by hand",
             text::shell(operation),
         ));
     } else {
-        notes.explain(format!(
+        notes.hint(format!(
             "ob source pull {doc} {key} --check -F json shows the schema the source offers, as offered"
         ));
     }
