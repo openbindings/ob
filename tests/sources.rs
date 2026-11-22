@@ -564,17 +564,17 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
 fn a_check_that_finds_nothing_says_what_it_compared() {
     let s = Session::new();
     embedded(&s, "e.json", V1);
-    // e2e-provider: an embedded description is compared with itself. The
-    // kind's own words say what its form reads. One hint on a passing
-    // check, never two (e2e2-ci), and no pipeline that is noise for a live
-    // reference (e2e2-newcomer): ob cannot tell the forms apart without
-    // reading the kind's data, and the help shows how to check a newer
-    // description.
+    // e2e-provider: an embedded description is compared with itself. One
+    // hint on a passing check, never two (e2e2-ci), says in plain words what
+    // was compared, with the kind's own words for the form, and gives the
+    // pipeline that checks a newer description (e2e3-provider F2,
+    // e2e3-contracts F9). ob reads no URL from the kind's data, so the
+    // pipeline holds a placeholder for it.
     let r = s.ob(&["source", "pull", "e.json", "--check"]).code(0);
     assert!(
         r.stderr
             .contains("\nfound nothing stale, unmatched or in conflict\n")
-            && r.stderr.ends_with("\nhint: httpApi holds its data in its kind's form: Embed a document you have (The document is the source. Nothing is fetched.)\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form Embed a document you have (The document is the source. Nothing is fetched.); to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json | ob source pull - httpApi --check\n"),
         "{}",
         r.stderr
     );

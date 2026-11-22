@@ -2223,6 +2223,25 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
 }
 
 #[test]
+fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
+    // e2e3-provider F2: a passing check names what it compared and gives the
+    // pipeline for other data, here with no titled form to name, and with
+    // <obi> for a document read from standard input (STYLE S6).
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    let r = s
+        .stdin(&["pull", "-", "s", "--check"], &s.text("doc"))
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
+    );
+}
+
+#[test]
 fn pull_reports_lay_out_the_role_report() {
     let s = Session::new();
     s.put("doc", &proposal_only_doc().to_string());

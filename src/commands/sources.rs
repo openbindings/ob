@@ -260,6 +260,15 @@ only --description changes. A newer API description is new data, so the
 context stored for the old entry is removed with it, and the summary says
 so; whoever calls through the source acquires it again.
 
+The form of the data decides what ob source pull --check compares the
+bindings with. With example.openapi@1, a source in the form Reference
+the document at a URL is read from the URL on every pull, so --check
+sees the API as it is now. Embed the document fetched from a URL and
+Embed a document you have store the document in the source, and the URL
+of a fetched one is not kept, so --check compares with that copy, and a
+job that checks such a source against the API re-adds it first
+(ob source pull --help). ob kind describe lists each kind's forms.
+
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
 support the kind for check, built in or through a delegate: the descriptor
@@ -460,11 +469,14 @@ line says what it found. What a pull would add does not fail it, so a
 document that binds part of a source passes. An unassessed entry gives no
 verdict (exit 4), and so, in a pull that is not complete, does an
 unmatched one; a stale entry still fails, and a definite failure anywhere
-in the run outranks no verdict. For a source embedded in the document,
---check compares the bindings with the description the document holds; to
-catch the API itself drifting, re-add the source from its description
-first, as the last example does. A --check that passes says what it
-compared, with at most one hint. --dry-run writes nothing and prints only
+in the run outranks no verdict. --check compares the bindings with the
+source data the document holds: for a source embedded in the document,
+that is the copy it holds, so to catch the API itself drifting, re-add
+the source from its description first, as the last example does
+(ob source add --help says how the forms of a kind's data differ). A
+--check that passes says, in one hint per source, what it compared, in
+the kind's words for the form of the data, and gives that pipeline with
+<data> for the data to compare. --dry-run writes nothing and prints only
 the unified diff of what a pull would apply on standard output; its
 report, ending with a would apply line, goes to standard error.
 

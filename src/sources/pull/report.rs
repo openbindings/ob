@@ -541,17 +541,27 @@ impl Steps {
         if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
             self.prune.push(key.clone());
         }
-        if mode == Mode::Check
-            && super::verdict(&p.report) == Status::Done
-            && let Some(form) = &p.form
-        {
-            let mut words = text::visible(&form.title).into_owned();
-            if let Some(description) = &form.description {
-                words.push_str(&format!(" ({})", text::visible(description)));
-            }
-            self.compared.push(format!(
-                "{} holds its data in its kind's form: {words}",
+        // A check that passes says what it compared, in the kind's words for
+        // the form of the data, and how to check data the document does not
+        // hold. ob reads no URL from the data, so <data> stands for it.
+        if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
+            let mut what = format!(
+                "the check compared {}'s bindings with the source data the document holds",
                 text::visible(&row.key)
+            );
+            if let Some(form) = &p.form {
+                what.push_str(&format!(
+                    ", in the kind's form {}",
+                    text::visible(&form.title)
+                ));
+                if let Some(description) = &form.description {
+                    what.push_str(&format!(" ({})", text::visible(description)));
+                }
+            }
+            let doc = hint_document(one(m, "obi"));
+            self.compared.push(format!(
+                "{what}; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
+                text::shell(&row.kind)
             ));
         }
     }
