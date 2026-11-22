@@ -451,7 +451,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     assert!(set.stdout.is_empty());
     assert_eq!(
         text(&set.stderr),
-        format!("updated registration {id}: set the invoke preference to 10\n")
+        format!("updated registration {id}; set the invoke preference to 10\n")
     );
     let set = s.call(
         &[
@@ -468,7 +468,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     assert_eq!(
         text(&set.stderr),
         format!(
-            "updated registration {id}: set the invoke preference to 0; removed the explicit pull preference\n"
+            "updated registration {id}; set the invoke preference to 0; removed the explicit pull preference\n"
         )
     );
     s.call(&["delegate", "set", &id, "--preference", "pull=-1.5"], 0);
@@ -508,7 +508,7 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     );
     assert!(
         text(&change.stderr).contains(&format!(
-            "updated registration {id}: replaced its OBI with Source Puller with Kind Descriptor; removed job invoke\n"
+            "updated registration {id}; replaced its OBI with Source Puller with Kind Descriptor; removed job invoke\n"
         )),
         "{}",
         text(&change.stderr)
@@ -520,6 +520,42 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
         changed["delegate"]["interface"],
         serde_json::from_str::<Value>(PULL).unwrap()
     );
+    // delegate add prints the ID as its result, and its summary (S1, S7),
+    // with -F json too; a warning follows the summary (S2).
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        PULL.as_bytes(),
+        0,
+    );
+    let other = text(&added.stdout).trim().to_owned();
+    assert!(
+        text(&added.stderr).starts_with(&format!(
+            "added registration {other} (Source Puller with Kind Descriptor)\n\
+             warning: ob cannot ask this delegate"
+        )),
+        "{}",
+        text(&added.stderr)
+    );
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "invoke", "-F", "json"],
+        INVOKE.as_bytes(),
+        0,
+    );
+    let third = serde_json::from_slice::<Value>(&added.stdout).unwrap()["delegate"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        text(&added.stderr).starts_with(&format!(
+            "added registration {third} (Binding Invoker with Kind Descriptor)\n\
+             warning: ob cannot ask this delegate"
+        )),
+        "{}",
+        text(&added.stderr)
+    );
+    for added in [other, third] {
+        s.call(&["delegate", "remove", &added], 0);
+    }
     let removed = s.call(&["delegate", "remove", &id], 0);
     assert!(removed.stdout.is_empty());
     assert_eq!(
@@ -539,6 +575,29 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
     s.call(&["delegate", "set", &id, "--preference", "pull=9"], 2);
     s.call(&["delegate", "show", &id], 2);
     assert_ne!(s.add(PULL, "pull"), id);
+}
+
+#[test]
+fn an_admission_refusal_names_every_missing_operation() {
+    let s = Install::new();
+    let empty = r#"{"openbindings":"0.2.0","operations":{}}"#;
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        empty.as_bytes(),
+        3,
+    );
+    assert!(
+        text(&refused.stderr).starts_with(
+            "error: cannot register for invoke: missing operations \
+             openbindings.binding-invoker.invokeBinding, \
+             openbindings.binding-invoker.preflightBinding, \
+             openbindings.kind-descriptor.describeKind and \
+             openbindings.kind-descriptor.listKinds\n\
+             hint: compare the OBI"
+        ),
+        "{}",
+        text(&refused.stderr)
+    );
 }
 
 #[test]
@@ -1553,7 +1612,8 @@ fn registration_says_when_ob_could_never_ask_the_delegate() {
     );
     assert_eq!(
         text(&unbound.stderr),
-        "warning: ob cannot ask this delegate which kinds it supports: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n\
+        "added registration d_0001 (Binding Invoker with Kind Descriptor)\n\
+         warning: ob cannot ask this delegate which kinds it supports: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n\
          warning: ob cannot ask this delegate to describe a kind: no binding of its openbindings.kind-descriptor.describeKind uses a kind this ob invokes built in\n\
          hint: ob reaches a delegate only through a kind it invokes built in without executing anything; ob describe lists the built-in kinds\n"
     );
@@ -1573,7 +1633,11 @@ fn registration_says_when_ob_could_never_ask_the_delegate() {
         reachable().to_string().as_bytes(),
         0,
     );
-    assert!(fine.stderr.is_empty(), "{}", text(&fine.stderr));
+    assert!(
+        !text(&fine.stderr).contains("warning:"),
+        "{}",
+        text(&fine.stderr)
+    );
     // Only --obi changes what can be reached; other edits do not recheck it.
     let back = s.input(
         &["delegate", "set", &id, "--obi", "-"],

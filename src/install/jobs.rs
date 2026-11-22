@@ -139,15 +139,30 @@ pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<Stri
         .ok_or_else(|| trouble("the built-in delegate job interface is invalid"))?;
     let target = ComparisonContext::new(required.value().to_owned());
     let candidate = ComparisonContext::new(document.value().to_owned());
+    // Admission matches precisely each key, including aliases on the
+    // provider only, and names every one the OBI lacks.
+    let missing = required
+        .operations()
+        .into_iter()
+        .filter(|expected| document.resolve_operation(expected.key()).is_none())
+        .map(|expected| expected.key().to_owned())
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let noun = if missing.len() == 1 {
+            "operation"
+        } else {
+            "operations"
+        };
+        return Err(refused(format!(
+            "cannot register for {job}: missing {noun} {}",
+            and(&missing)
+        )));
+    }
     let mut warnings = Vec::new();
     for expected in required.operations() {
-        // Admission matches precisely this key, including aliases on the provider only.
-        let actual = document.resolve_operation(expected.key()).ok_or_else(|| {
-            refused(format!(
-                "cannot register for {job}: missing operation {}",
-                expected.key()
-            ))
-        })?;
+        let Some(actual) = document.resolve_operation(expected.key()) else {
+            continue;
+        };
         for (direction, left, right) in [
             (Direction::Input, expected.input(), actual.input()),
             (Direction::Output, expected.output(), actual.output()),
