@@ -542,10 +542,13 @@ fn check_values(
         for (index, value) in strings(matches, side).iter().enumerate() {
             match values::read(value, &format!("--{side}"), index + 1) {
                 Ok(read) => values.extend(read),
-                Err(message) => {
+                Err(unread) => {
                     // A bad argument, before any document was read: the run
                     // prints no report (STYLE S12), as for a usage error.
-                    output.error(&message)?;
+                    output.error(&unread.message)?;
+                    if let Some(hint) = &unread.hint {
+                        output.note("hint", hint)?;
+                    }
                     output.report = None;
                     return Ok(Status::Trouble);
                 }

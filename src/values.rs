@@ -14,6 +14,13 @@ use openbindings::{
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
 use std::io::{self, Read};
 
+/// A value argument ob could not read: why, in the words every value
+/// option uses (STYLE S4), and the hint that follows the error, if any.
+pub(crate) struct Unread {
+    pub(crate) message: String,
+    pub(crate) hint: Option<String>,
+}
+
 /// The values one `--input` or `--output` argument gives: inline JSON, or the
 /// whitespace-separated values of `@FILE` or `-`. `option` names the flag and
 /// `position` its place among that flag's arguments, from 1, so messages say
@@ -22,29 +29,115 @@ pub(crate) fn read(
     argument: &str,
     option: &str,
     position: usize,
-) -> Result<Vec<JsonValue>, String> {
+) -> Result<Vec<JsonValue>, Unread> {
+    let label = label(option, Some(position), argument);
+    let unread = |message| Unread {
+        message,
+        hint: None,
+    };
     if argument == "-" {
-        return sequence(io::stdin().lock(), "standard input");
+        return sequence(io::stdin().lock(), "standard input", &label).map_err(unread);
     }
     if let Some(path) = argument.strip_prefix('@').filter(|p| !p.is_empty()) {
-        let file = std::fs::File::open(path).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
-            _ => format!("cannot read {path}: {}", obi::reason(&error)),
+        let file = std::fs::File::open(path).map_err(|error| {
+            unread(match error.kind() {
+                io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
+                _ => format!("cannot read {path}: {}", obi::reason(&error)),
+            })
         })?;
-        return sequence(file, path);
+        return sequence(file, path, &label).map_err(unread);
     }
     JsonValue::parse(argument)
         .map(|value| vec![value])
-        .map_err(|error| admission(&format!("{option} {position}"), &error))
+        .map_err(|error| Unread {
+            message: not_json(&label, &error, 0),
+            hint: hint(option, argument, Takes::Value),
+        })
+}
+
+/// How a message names a value argument (STYLE S4): the option, with its
+/// place among that option's arguments when it repeats (`--input 2`), for
+/// inline text and standard input; for `@FILE`, the option and the file
+/// (`--input file tasks.json`), as a missing file is named.
+pub(crate) fn label(option: &str, position: Option<usize>, argument: &str) -> String {
+    match (
+        argument.strip_prefix('@').filter(|p| !p.is_empty()),
+        position,
+    ) {
+        (Some(path), _) => format!("{option} file {}", crate::text::visible(path)),
+        (None, Some(position)) => format!("{option} {position}"),
+        (None, None) => option.to_owned(),
+    }
+}
+
+/// Why a value argument's text is not JSON (STYLE S4), its byte counted from
+/// the start of that text: `start` is where the value began in it, as in a
+/// file or stream that holds several values.
+pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> String {
+    if error.kind() == InputErrorKind::Limit {
+        return over_limit(label, error.code());
+    }
+    let reason = error.to_string();
+    let reason = match reason.strip_suffix(&format!(" at byte {}", error.byte_offset())) {
+        Some(what) => format!("{what} at byte {}", start + error.byte_offset()),
+        None => reason,
+    };
+    format!("{label} is not JSON: {reason}")
+}
+
+/// A value too large or deep for ob to admit, by the SDK's limit code.
+pub(crate) fn over_limit(label: &str, code: &str) -> String {
+    format!("{label} exceeds the JSON admission limit ({code})")
+}
+
+/// Two values in a file or stream with nothing between them; `at` is the
+/// byte, from the start of the text, where the second begins.
+pub(crate) fn unseparated(label: &str, at: usize) -> String {
+    format!("{label} needs whitespace between its values, at byte {at}")
+}
+
+/// What a value option takes, which decides the hint after inline text that
+/// is not JSON.
+#[derive(Clone, Copy)]
+pub(crate) enum Takes {
+    /// An operation's input or output value, which may be a string.
+    Value,
+    /// A schema, kind data or a context object, which a string never is.
+    Object,
+}
+
+/// The hint after inline text that is not JSON: when a file of that name
+/// exists, the argument that reads it; otherwise, for an option that takes
+/// a value, the text as a JSON string, when it does not begin as an object,
+/// an array or a string would. A positional argument is shown alone.
+pub(crate) fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
+    let flag = if option.starts_with("--") {
+        format!("{option} ")
+    } else {
+        String::new()
+    };
+    if std::path::Path::new(argument).is_file() {
+        let file = crate::text::shell(&format!("@{argument}")).into_owned();
+        return Some(format!("{flag}{file} reads the file"));
+    }
+    let begun = argument.trim_start().starts_with(['{', '[', '"']);
+    (matches!(takes, Takes::Value) && !begun).then(|| {
+        let string = crate::text::shell(&quoted(argument)).into_owned();
+        format!("{flag}{string} gives a JSON string")
+    })
 }
 
 /// Frame input with a per-value byte allowance. Completed values own their
 /// individual bytes. Geometric retries keep prefix parsing linear per value.
-fn sequence(mut reader: impl Read, source: &str) -> Result<Vec<JsonValue>, String> {
+/// `source` names the text for a read failure, `label` the argument for a
+/// value that is not JSON, whose byte counts from the start of the text.
+fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<JsonValue>, String> {
     let limit = JsonLimits::default().max_bytes;
     let read_error = |error| format!("cannot read {source}: {}", obi::reason(&error));
     let mut buffer = Vec::new();
     let mut values = Vec::new();
+    // The bytes of the text dropped from the front of the buffer.
+    let mut dropped = 0;
     let mut start = 0;
     let mut eof = false;
     let mut needs_separator = false;
@@ -59,19 +152,16 @@ fn sequence(mut reader: impl Read, source: &str) -> Result<Vec<JsonValue>, Strin
             if eof {
                 break;
             }
+            dropped += buffer.len();
             buffer.clear();
             start = 0;
             eof = read_more(&mut reader, &mut buffer, limit + 1, 1).map_err(read_error)?;
             continue;
         }
         if needs_separator {
-            return Err(format!(
-                "the values in {source} need whitespace between them, after value {}",
-                values.len()
-            ));
+            return Err(unseparated(label, dropped + start));
         }
 
-        let label = || format!("value {} in {source}", values.len() + 1);
         match JsonValue::parse_prefix(&buffer[start..]) {
             Ok((value, end)) => {
                 values.push(value);
@@ -80,29 +170,29 @@ fn sequence(mut reader: impl Read, source: &str) -> Result<Vec<JsonValue>, Strin
             }
             Err(JsonPrefixError::Incomplete) if eof => {
                 let value = JsonValue::parse(&buffer[start..])
-                    .map_err(|error| admission(&label(), &error))?;
+                    .map_err(|error| not_json(label, &error, dropped + start))?;
                 values.push(value);
                 break;
             }
             Err(JsonPrefixError::Incomplete) => {
                 buffer.drain(..start);
+                dropped += start;
                 start = 0;
                 let minimum = buffer.len();
                 if minimum > limit {
-                    return Err(format!(
-                        "{} exceeds the JSON admission limit (byte-limit)",
-                        label()
-                    ));
+                    return Err(over_limit(label, "byte-limit"));
                 }
                 eof =
                     read_more(&mut reader, &mut buffer, limit + 1, minimum).map_err(read_error)?;
             }
-            Err(JsonPrefixError::Invalid(error)) => return Err(admission(&label(), &error)),
-            Err(error) => return Err(format!("{} is not JSON: {error}", label())),
+            Err(JsonPrefixError::Invalid(error)) => {
+                return Err(not_json(label, &error, dropped + start));
+            }
+            Err(error) => return Err(format!("{label} is not JSON: {error}")),
         }
     }
     if values.is_empty() {
-        return Err(format!("{source} holds no JSON value"));
+        return Err(format!("{label} holds no JSON value"));
     }
     Ok(values)
 }
@@ -125,16 +215,6 @@ fn read_more(
         }
     }
     Ok(false)
-}
-
-fn admission(label: &str, error: &InputError) -> String {
-    match error.kind() {
-        InputErrorKind::Limit => format!(
-            "{label} exceeds the JSON admission limit ({})",
-            error.code()
-        ),
-        _ => format!("{label} is not JSON: {error}"),
-    }
 }
 
 /// One value's result, in the words of the page.
@@ -606,9 +686,82 @@ mod tests {
         }
     }
 
+    // e2e3 consumer F6, newcomer F10: inline text that is not JSON gets a
+    // hint: @ before a file of that name, or the text as a JSON string for an
+    // option that takes a value; text begun as JSON gets none.
+    #[test]
+    fn inline_text_that_is_not_json_hints_a_file_or_a_string() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("schema.json");
+        std::fs::write(&file, "{}").unwrap();
+        let file = file.to_str().unwrap();
+        let unread = |argument: &str| {
+            let error = read(argument, "--input", 2).expect_err("not JSON");
+            (error.message, error.hint)
+        };
+        assert_eq!(
+            unread("t1"),
+            (
+                "--input 2 is not JSON: expected true, false or null at byte 1".to_owned(),
+                Some(r#"--input '"t1"' gives a JSON string"#.to_owned())
+            )
+        );
+        assert_eq!(
+            unread(file).1,
+            Some(format!("--input @{file} reads the file"))
+        );
+        for begun in ["{type:string}", "[1,", r#""t1"#, " {"] {
+            assert_eq!(unread(begun).1, None, "{begun}");
+        }
+        // A schema or kind data is never a string; a positional is shown alone.
+        assert_eq!(hint("--data", "target", Takes::Object), None);
+        assert_eq!(
+            hint("<schema>", file, Takes::Object),
+            Some(format!("@{file} reads the file"))
+        );
+    }
+
+    // e2e3 consumer C3: a value that is not JSON is named by its argument
+    // (STYLE S4), `--input 2` or `--input file <path>`, its byte counted from
+    // the start of the argument's text, as ob invoke counts it.
+    #[test]
+    fn a_value_that_is_not_json_is_named_by_its_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("values.json");
+        let argument = format!("@{}", path.to_str().unwrap());
+        let label = format!("--input file {}", path.to_str().unwrap());
+        for (text, message) in [
+            (
+                "{} {",
+                format!("{label} is not JSON: expected a quoted object member name at byte 4"),
+            ),
+            (
+                "1 [2,,3]",
+                format!("{label} is not JSON: expected a JSON value at byte 5"),
+            ),
+            (
+                "[1][2]",
+                format!("{label} needs whitespace between its values, at byte 3"),
+            ),
+            (" ", format!("{label} holds no JSON value")),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let error = read(&argument, "--input", 1).expect_err("unread");
+            assert_eq!((error.message, error.hint), (message, None), "{text:?}");
+        }
+        let error = sequence(&b"1 2 {x"[..], "standard input", "--input 3").unwrap_err();
+        assert_eq!(
+            error,
+            "--input 3 is not JSON: expected a quoted object member name at byte 5"
+        );
+    }
+
     #[test]
     fn a_decisive_bad_value_does_not_wait_for_end_of_input() {
-        let error = sequence(FirstChunk(Some(b"1 \n}")), "pipe").unwrap_err();
-        assert!(error.starts_with("value 2 in pipe is not JSON"));
+        let error = sequence(FirstChunk(Some(b"1 \n}")), "pipe", "--input 1").unwrap_err();
+        assert_eq!(
+            error,
+            "--input 1 is not JSON: expected a JSON value at byte 3"
+        );
     }
 }

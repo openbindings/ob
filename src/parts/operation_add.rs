@@ -1,6 +1,6 @@
 //! Author operations and their named examples with the same guarded edit as binding add.
 use super::*;
-use add::{answer, read_value};
+use add::{answer, read_operation_value, read_value};
 use clap::parser::ValueSource;
 use edit::Change;
 use json::quoted;
@@ -133,7 +133,9 @@ pub(super) fn example(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         if let Some(arg) = m.get_one::<String>(side) {
             fields.push((
                 side,
-                read_value(arg, &format!("--{side}"))?.text().to_owned(),
+                read_operation_value(arg, &format!("--{side}"))?
+                    .text()
+                    .to_owned(),
             ));
         }
     }

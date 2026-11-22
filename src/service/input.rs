@@ -1,6 +1,6 @@
 use super::*;
-use crate::values::{Outcome, Side};
-use openbindings::{InputError, InputErrorKind, JsonLimits, JsonValue, Operation};
+use crate::values::{self, Outcome, Side, Takes};
+use openbindings::{InputError, JsonLimits, JsonValue, Operation};
 use openbindings_invocation::InvocationInput;
 use std::{
     cell::Cell,
@@ -30,13 +30,18 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
     let mut before = Some(0);
     for (i, arg) in args.iter().enumerate() {
         let option = format!("--input {}", i + 1);
+        // How a value that is not JSON names the argument (STYLE S4).
+        let label = values::label("--input", Some(i + 1), arg);
         let input = if arg == "-" {
             before = None;
-            Input::Stream(Stream::new(if prompt::interactive() {
-                Source::Terminal
-            } else {
-                Source::Open(None)
-            }))
+            Input::Stream(Stream::new(
+                if prompt::interactive() {
+                    Source::Terminal
+                } else {
+                    Source::Open(None)
+                },
+                label,
+            ))
         } else if let Some(path) = arg.strip_prefix('@').filter(|p| !p.is_empty()) {
             let meta = std::fs::metadata(path).map_err(|e| unreadable(path, &e))?;
             if meta.is_dir() {
@@ -46,7 +51,7 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
                 )));
             }
             if meta.is_file() {
-                let count = scan(path, |n, value| {
+                let count = scan(path, &label, |n, value| {
                     let name = match before {
                         Some(earlier) => format!("input {}", earlier + n),
                         None => format!("value {n} in {}", text::visible(path)),
@@ -58,9 +63,15 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
             } else {
                 before = None;
             }
-            Input::Stream(Stream::new(Source::Open(Some(path.into()))))
+            Input::Stream(Stream::new(Source::Open(Some(path.into())), label))
         } else {
-            let v = JsonValue::parse(arg).map_err(|e| Error::usage(admission(&option, &e)))?;
+            let v = JsonValue::parse(arg).map_err(|e| {
+                let error = Error::usage(values::not_json(&label, &e, 0));
+                match values::hint("--input", arg, Takes::Value) {
+                    Some(hint) => error.hint(hint),
+                    None => error,
+                }
+            })?;
             let name = match before {
                 Some(n) => format!("input {}", n + 1),
                 None => option,
@@ -82,18 +93,16 @@ fn unreadable(path: &str, e: &io::Error) -> Error {
         format!("cannot read {path}: {}", obi::reason(e))
     })
 }
-/// An argument or value that is not JSON, in `ob validate`'s words.
-fn admission(label: &str, e: &InputError) -> String {
-    if e.kind() == InputErrorKind::Limit {
-        return format!("{label} exceeds the JSON admission limit ({})", e.code());
-    }
-    format!("{label} is not JSON: {e}")
-}
 /// Read a regular file before the call opens, handing `each` every value in
 /// order with its place in the file, counting from 1, and count them; it is
 /// read again, as a stream, during the call. The file is read on a worker,
-/// so Ctrl-C and the deadline still end a read that blocks.
-async fn scan(path: &str, mut each: impl FnMut(usize, &JsonValue) -> Result<()>) -> Result<usize> {
+/// so Ctrl-C and the deadline still end a read that blocks. `name` is the
+/// argument as a value that is not JSON names it.
+async fn scan(
+    path: &str,
+    name: &str,
+    mut each: impl FnMut(usize, &JsonValue) -> Result<()>,
+) -> Result<usize> {
     let mut chunks = start_reader(Some(path.into()))?;
     let label = text::visible(path).into_owned();
     let mut values = Splitter::default();
@@ -106,9 +115,9 @@ async fn scan(path: &str, mut each: impl FnMut(usize, &JsonValue) -> Result<()>)
             .unwrap_or_default();
         let earlier = values.count;
         let (complete, problem) = if bytes.is_empty() {
-            values.end(&label)
+            values.end(name)
         } else {
-            values.feed(&bytes, &label)
+            values.feed(&bytes, name)
         };
         // A value is judged before a later one ob cannot read.
         for (i, value) in complete.iter().enumerate() {
@@ -199,9 +208,11 @@ pub(super) struct Stream {
     cache: Option<File>,
     /// Standard input, or the file's path, for messages.
     label: String,
+    /// The argument, as a value that is not JSON names it (STYLE S4).
+    name: String,
 }
 impl Stream {
-    fn new(source: Source) -> Self {
+    fn new(source: Source, name: String) -> Self {
         let label = match &source {
             Source::Open(Some(path)) => text::visible(&path.to_string_lossy()).into_owned(),
             _ => "standard input".into(),
@@ -210,6 +221,7 @@ impl Stream {
             source,
             cache: None,
             label,
+            name,
         }
     }
     async fn next(&mut self) -> Result<Vec<u8>> {
@@ -269,9 +281,9 @@ impl Stream {
             };
             // The values before a problem are written before ob stops.
             let (complete, problem) = if bytes.is_empty() {
-                values.end(&self.label)
+                values.end(&self.name)
             } else {
-                values.feed(&bytes, &self.label)
+                values.feed(&bytes, &self.name)
             };
             for value in complete {
                 if sink.send(value).await.is_err() {
@@ -289,8 +301,8 @@ impl Stream {
     }
 }
 /// Splits a stream of bytes into its whitespace-separated JSON values,
-/// counting them and the bytes read, so a problem names its value by its
-/// place in the stream and its byte from the start of the stream.
+/// counting them and the bytes read, so a problem names the byte, from the
+/// start of the stream, where it is.
 #[derive(Default)]
 struct Splitter {
     frame: Frame,
@@ -311,19 +323,18 @@ impl Splitter {
             }
             let done = match self.frame.push(b) {
                 Ok(done) => done,
-                Err(problem) => {
-                    let at = self.offset;
-                    return (
-                        complete,
-                        Some(self.problem(label, &format!("{problem}, at byte {at}"))),
-                    );
+                Err(Stop::Unseparated) => {
+                    return (complete, Some(values::unseparated(label, self.offset)));
+                }
+                Err(Stop::Limit) => {
+                    return (complete, Some(values::over_limit(label, "byte-limit")));
                 }
             };
             self.offset += 1;
             if done {
                 match self.frame.finish() {
                     Ok(value) => complete.push(value),
-                    Err(e) => return (complete, Some(self.not_json(label, &e))),
+                    Err(e) => return (complete, Some(values::not_json(label, &e, self.start))),
                 }
                 self.count += 1;
                 self.frame.separator = !space(b);
@@ -341,29 +352,8 @@ impl Splitter {
                 self.count += 1;
                 (vec![value], None)
             }
-            Err(e) => (vec![], Some(self.not_json(label, &e))),
+            Err(e) => (vec![], Some(values::not_json(label, &e, self.start))),
         }
-    }
-    /// The value being read, by its place in this stream, as `ob validate`
-    /// names a value in a file.
-    fn problem(&self, label: &str, what: &str) -> String {
-        format!("value {} in {label} {what}", self.count + 1)
-    }
-    /// The SDK's reason, with its byte counted from the start of the stream
-    /// rather than of the value.
-    fn not_json(&self, label: &str, e: &InputError) -> String {
-        if e.kind() == InputErrorKind::Limit {
-            return self.problem(
-                label,
-                &format!("exceeds the JSON admission limit ({})", e.code()),
-            );
-        }
-        let reason = e.to_string();
-        let reason = match reason.strip_suffix(&format!(" at byte {}", e.byte_offset())) {
-            Some(what) => format!("{what} at byte {}", self.start + e.byte_offset()),
-            None => reason,
-        };
-        self.problem(label, &format!("is not JSON: {reason}"))
     }
 }
 fn start_reader(path: Option<PathBuf>) -> Result<mpsc::Receiver<Result<Vec<u8>>>> {
@@ -397,6 +387,13 @@ fn copy_chunks(mut reader: impl Read, tx: &mpsc::Sender<Result<Vec<u8>>>) -> io:
 fn space(b: u8) -> bool {
     matches!(b, b' ' | b'\n' | b'\r' | b'\t')
 }
+/// Why a byte cannot continue the stream's values.
+enum Stop {
+    /// A value begins right after another, with no whitespace between.
+    Unseparated,
+    /// The value has reached the JSON admission limit's size.
+    Limit,
+}
 // Find token boundaries incrementally; the SDK alone admits the exact value.
 // A complete container can be submitted while the peer keeps its pipe open.
 #[derive(Default)]
@@ -409,20 +406,20 @@ struct Frame {
 }
 impl Frame {
     /// Whether the value is complete, or why the byte cannot continue it.
-    fn push(&mut self, b: u8) -> std::result::Result<bool, &'static str> {
+    fn push(&mut self, b: u8) -> std::result::Result<bool, Stop> {
         if self.bytes.is_empty() {
             if space(b) {
                 self.separator = false;
                 return Ok(false);
             }
             if self.separator {
-                return Err("needs whitespace before it");
+                return Err(Stop::Unseparated);
             }
         } else if !self.string && self.depth == 0 && space(b) {
             return Ok(true);
         }
         if self.bytes.len() >= JsonLimits::default().max_bytes {
-            return Err("exceeds the JSON value size limit");
+            return Err(Stop::Limit);
         }
         self.bytes.push(b);
         if self.string {

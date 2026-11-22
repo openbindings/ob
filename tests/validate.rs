@@ -1049,14 +1049,14 @@ fn values_come_from_text_files_and_standard_input() {
         serde_json::json!({"pointer": "/title", "line": 1, "column": 10, "offset": 9})
     );
     for (text, error) in [
-        ("", "error: empty.json holds no JSON value\n"),
+        ("", "error: --input file empty.json holds no JSON value\n"),
         (
             "{}{}",
-            "error: the values in empty.json need whitespace between them, after value 1\n",
+            "error: --input file empty.json needs whitespace between its values, at byte 2\n",
         ),
         (
             "{} {",
-            "error: value 2 in empty.json is not JSON: expected a quoted object member name at byte 1\n",
+            "error: --input file empty.json is not JSON: expected a quoted object member name at byte 4\n",
         ),
     ] {
         dir.write("empty.json", text);
@@ -1774,4 +1774,48 @@ fn validate_short_help_is_also_available_through_ob_help() {
     assert_eq!(via_help.code, 0);
     assert_eq!(via_help.stdout, direct.stdout);
     assert!(via_help.stderr.is_empty());
+}
+
+// e2e3 consumer F6 and C3, newcomer F10: a bare word or a bare path given as
+// a value gets a hint, and a value that is not JSON is named by its argument,
+// its byte counted from the start of the text, on standard input as in a file.
+#[test]
+fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
+    let dir = Dir::new();
+    dir.write("value.json", r#"{"title":"Plan"}"#);
+    dir.write("values.json", "{\"title\":\"Plan\"}\n{\"title\":}");
+    let validate = |argument: &str, stdin: &[u8]| {
+        let run = dir.run_with(
+            &[
+                "validate",
+                "tasks.obi.json",
+                "--operation",
+                "createTask",
+                "--output",
+                "{}",
+                "--input",
+                argument,
+            ],
+            stdin,
+        );
+        assert_eq!((run.code, run.stdout.as_str()), (2, ""), "{argument}");
+        run.stderr
+    };
+    assert_eq!(
+        validate("Plan", b""),
+        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input '\"Plan\"' gives a JSON string\n"
+    );
+    assert_eq!(
+        validate("value.json", b""),
+        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input @value.json reads the file\n"
+    );
+    let second = "is not JSON: expected a JSON value at byte 26\n";
+    assert_eq!(
+        validate("@values.json", b""),
+        format!("error: --input file values.json {second}")
+    );
+    assert_eq!(
+        validate("-", b"{\"title\":\"Plan\"}\n{\"title\":}"),
+        format!("error: --input 1 {second}")
+    );
 }
