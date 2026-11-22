@@ -132,8 +132,51 @@ fn decode(token: &str) -> String {
 }
 
 fn existing<'a>(doc: &'a Document, path: &str, n: usize) -> Result<JsonRef<'a>> {
-    lookup(doc, path, n)?
-        .ok_or_else(|| invalid(n, &format!("{} does not exist", display_path(path))))
+    lookup(doc, path, n)?.ok_or_else(|| {
+        let mut message = format!(
+            "patch operation {n}: {} does not exist; nothing was written",
+            display_path(path)
+        );
+        if let Some(hint) = alias_hint(doc, path) {
+            message.push_str(&format!("\nhint: {hint}"));
+        }
+        Error::usage(message)
+    })
+}
+
+/// For a path through an operation's alias, which names nothing in the
+/// operations map, the path through its key, in the words the OBI-06
+/// refusal's hint uses (R3, e2e3-contracts F8).
+fn alias_hint(doc: &Document, path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/operations/")?;
+    let (token, below) = match rest.split_once('/') {
+        Some((token, below)) => (token, Some(below)),
+        None => (rest, None),
+    };
+    let name = decode(token);
+    let operations = doc.value().get("operations")?;
+    if operations.get(&name).is_some() {
+        return None;
+    }
+    let key = operations.members()?.find_map(|m| {
+        let aliases = m.value.get("aliases")?.elements()?;
+        aliases
+            .into_iter()
+            .any(|a| a.as_str() == Some(&name))
+            .then(|| m.name.as_str())
+            .flatten()
+    })?;
+    let mut fixed = format!("/operations/{}", key.replace('~', "~0").replace('/', "~1"));
+    if let Some(below) = below {
+        fixed.push('/');
+        fixed.push_str(below);
+    }
+    Some(format!(
+        "{} is an alias of {}; patch paths name operations by key: {}",
+        text::visible(&name),
+        text::visible(key),
+        display_path(&fixed)
+    ))
 }
 
 pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Changes<'a>> {
@@ -700,13 +743,16 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
         }
         None => "the path does not exist".to_owned(),
     };
-    Err(Error::Command(
-        Status::No,
-        format!(
-            "test failed at {}: {detail}; nothing was written",
-            display_path(path)
-        ),
-    ))
+    let mut message = format!(
+        "test failed at {}: {detail}; nothing was written",
+        display_path(path)
+    );
+    if actual.is_none()
+        && let Some(hint) = doc.and_then(|d| alias_hint(d, path))
+    {
+        message.push_str(&format!("\nhint: {hint}"));
+    }
+    Err(Error::Command(Status::No, message))
 }
 
 /// How many characters of a value a message shows (text::excerpt).

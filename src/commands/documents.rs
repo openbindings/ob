@@ -928,8 +928,10 @@ break of a rule it already breaks is written, with a warning for each
 new finding. When it refuses a binding or dependency that names its
 operation by an alias, the hint gives the key that alias identifies:
 "hint: acme.tasks.listTasks is an alias of listTasks; bindings name
-operations by key". Like every edit, it also warns about an example it
-makes fail, and writes the change anyway.
+operations by key". A patch path names an operation by its key too, so
+a path through an alias, which does not exist, gets the same hint with
+the path through the key. Like every edit, it also warns about an
+example it makes fail, and writes the change anyway.
 
 ob patch is for scripts, and for changes no other command makes: setting
 the interface-version label in a release pipeline, deprecating a

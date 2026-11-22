@@ -1813,3 +1813,41 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         );
     }
 }
+
+// Round four (e2e3-contracts F8): a patch path through an operation's
+// alias names nothing, so the error's hint gives the path through the key,
+// in the words of the OBI-06 refusal's hint; a test there says so too.
+#[test]
+fn a_patch_path_through_an_alias_hints_the_key() {
+    let d = Dir::new();
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"add","path":"/operations/acme.tasks.listTasks/input/properties/limit","value":{}}]"#,
+    )
+    .expect(
+        2,
+        "",
+        "error: patch operation 1: /operations/acme.tasks.listTasks/input/properties does not exist; nothing was written\nhint: acme.tasks.listTasks is an alias of listTasks; patch paths name operations by key: /operations/listTasks/input/properties\n",
+    );
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"test","path":"/operations/acme.tasks.createTask/description","value":"x"}]"#,
+    )
+    .expect(
+        1,
+        "",
+        "error: test failed at /operations/acme.tasks.createTask/description: the path does not exist; nothing was written\nhint: acme.tasks.createTask is an alias of createTask; patch paths name operations by key: /operations/createTask/description\n",
+    );
+    // A missing path through a key, or through no operation at all, has no
+    // alias to name.
+    d.run(
+        &["patch", "tasks.obi.json", "-"],
+        r#"[{"op":"remove","path":"/operations/nope"}]"#,
+    )
+    .expect(
+        2,
+        "",
+        "error: patch operation 1: /operations/nope does not exist; nothing was written\n",
+    );
+    assert_eq!(d.get("tasks.obi.json"), TASKS);
+}
