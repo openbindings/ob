@@ -2333,3 +2333,33 @@ fn the_interfaces_topic_lists_every_code_ob_emits() {
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+#[test]
+fn the_root_summary_is_a_cut_of_the_root_page() {
+    let s = Install::new();
+    let short = text(&s.call(&["-h"], 0).stdout).to_owned();
+    let full = text(&s.call(&["--help"], 0).stdout).to_owned();
+    assert!(full.contains("Print help (see a summary with '-h')"));
+    assert!(short.contains("Print help (see more with '--help')"));
+    // The commands and topics stay; the examples and the later paragraph
+    // print only with --help (e2e4-newcomer C-o, choice 42).
+    for kept in [
+        "Usage: ob <command>",
+        "Documents:",
+        "  init ",
+        "Help topics:",
+        "Run 'ob",
+    ] {
+        assert!(short.contains(kept), "{kept}: {short}");
+    }
+    for cut in ["Start here:", "Edit a document in any editor"] {
+        assert!(full.contains(cut) && !short.contains(cut), "{cut}");
+    }
+    let mut rest = full.lines();
+    for line in short.lines().filter(|l| !l.contains("Print help")) {
+        assert!(
+            rest.any(|l| l == line),
+            "{line} is not on the page in order"
+        );
+    }
+}
