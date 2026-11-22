@@ -1849,7 +1849,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     assert_eq!(syntax.code, 1);
     assert_eq!(
         syntax.err,
-        "using binding b\nerror: --input 1 is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
     );
     assert!(
         syntax
@@ -1942,7 +1942,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", r#"{"x":"#], "").exact(
         2,
         "",
-        "error: --input 1 is not JSON: expected a JSON value at byte 5\n",
+        "error: --input is not JSON: expected a JSON value at byte 5\n",
     );
     echo(&["--input", "@nope.json"], "").exact(
         2,
@@ -2334,10 +2334,21 @@ fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
                 2,
                 "",
                 &format!(
-                    "error: --input 1 is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
+                    "error: --input is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
                 ),
             );
     }
+    // newcomer F11: given once, the option alone, since "--input 1" reads as
+    // the value 1; repeated, its place among the --input arguments.
+    d.run(
+        &["invoke", "echo", "echo", "--input", "\"a\"", "--input", "t1"],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n",
+    );
 }
 
 /// Two sources of one kind, written in an order that is not their keys'

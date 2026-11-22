@@ -23,14 +23,14 @@ pub(crate) struct Unread {
 
 /// The values one `--input` or `--output` argument gives: inline JSON, or the
 /// whitespace-separated values of `@FILE` or `-`. `option` names the flag and
-/// `position` its place among that flag's arguments, from 1, so messages say
-/// `--input 2`; a value is never repeated back.
+/// `position` its place among that flag's arguments, from 1, when the flag
+/// repeats, so messages say `--input 2`; a value is never repeated back.
 pub(crate) fn read(
     argument: &str,
     option: &str,
-    position: usize,
+    position: Option<usize>,
 ) -> Result<Vec<JsonValue>, Unread> {
-    let label = label(option, Some(position), argument);
+    let label = label(option, position, argument);
     let unread = |message| Unread {
         message,
         hint: None,
@@ -58,7 +58,9 @@ pub(crate) fn read(
 /// How a message names a value argument (STYLE S4): the option, with its
 /// place among that option's arguments when it repeats (`--input 2`), for
 /// inline text and standard input; for `@FILE`, the option and the file
-/// (`--input file tasks.json`), as a missing file is named.
+/// (`--input file tasks.json`), as a missing file is named. Given once, the
+/// option alone: `--input 1` would read as the value 1 (newcomer F11).
+/// [`position`] gives the place when it is needed.
 pub(crate) fn label(option: &str, position: Option<usize>, argument: &str) -> String {
     match (
         argument.strip_prefix('@').filter(|p| !p.is_empty()),
@@ -68,6 +70,12 @@ pub(crate) fn label(option: &str, position: Option<usize>, argument: &str) -> St
         (None, Some(position)) => format!("{option} {position}"),
         (None, None) => option.to_owned(),
     }
+}
+
+/// An argument's place among `count` arguments of one option, from 1, for
+/// [`label`]: none when the option is given once.
+pub(crate) fn position(index: usize, count: usize) -> Option<usize> {
+    (count > 1).then_some(index + 1)
 }
 
 /// Why a value argument's text is not JSON (STYLE S4), its byte counted from
@@ -780,7 +788,7 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         let file = file.to_str().unwrap();
         let unread = |argument: &str| {
-            let error = read(argument, "--input", 2).expect_err("not JSON");
+            let error = read(argument, "--input", Some(2)).expect_err("not JSON");
             (error.message, error.hint)
         };
         assert_eq!(
@@ -830,7 +838,7 @@ mod tests {
             (" ", format!("{label} holds no JSON value")),
         ] {
             std::fs::write(&path, text).unwrap();
-            let error = read(&argument, "--input", 1).expect_err("unread");
+            let error = read(&argument, "--input", None).expect_err("unread");
             assert_eq!((error.message, error.hint), (message, None), "{text:?}");
         }
         let error = sequence(&b"1 2 {x"[..], "standard input", "--input 3").unwrap_err();

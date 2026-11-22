@@ -828,7 +828,7 @@ fn bad_values_and_names_are_bad_arguments() {
     for (args, error) in [
         (
             &["--input", r#"{"title":"secret-value""#][..],
-            "error: --input 1 is not JSON: expected a comma or the end of the container at byte 23\n",
+            "error: --input is not JSON: expected a comma or the end of the container at byte 23\n",
         ),
         (
             &["--input", "{}", "--input", "nope"][..],
@@ -1932,11 +1932,11 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     };
     assert_eq!(
         validate("Plan", b""),
-        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
+        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
     assert_eq!(
         validate("value.json", b""),
-        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input @value.json reads the file\n"
+        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input @value.json reads the file\n"
     );
     let second = "is not JSON: expected a JSON value at byte 26\n";
     assert_eq!(
@@ -1945,7 +1945,25 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     );
     assert_eq!(
         validate("-", b"{\"title\":\"Plan\"}\n{\"title\":}"),
-        format!("error: --input 1 {second}")
+        format!("error: --input {second}")
+    );
+    // newcomer F11, consumer C4: given once, the option alone, since
+    // "--input 1" reads as the value 1; repeated, its place.
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "createTask",
+        "--input",
+        "{}",
+        "--input",
+        "n1",
+        "--output",
+        "n1",
+    ]);
+    assert_eq!(
+        run.stderr,
+        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
 }
 

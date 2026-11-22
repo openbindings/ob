@@ -29,9 +29,10 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
     // stream's count is known only once it has been read during the call.
     let mut before = Some(0);
     for (i, arg) in args.iter().enumerate() {
-        let option = format!("--input {}", i + 1);
+        let position = values::position(i, args.len());
+        let option = values::label("--input", position, "");
         // How a value that is not JSON names the argument (STYLE S4).
-        let label = values::label("--input", Some(i + 1), arg);
+        let label = values::label("--input", position, arg);
         let input = if arg == "-" {
             before = None;
             Input::Stream(Stream::new(

@@ -558,8 +558,10 @@ fn check_values(
     let mut sides = Vec::new();
     for side in ["input", "output"] {
         let mut values = Vec::new();
-        for (index, value) in strings(matches, side).iter().enumerate() {
-            match values::read(value, &format!("--{side}"), index + 1) {
+        let arguments = strings(matches, side);
+        for (index, value) in arguments.iter().enumerate() {
+            let position = values::position(index, arguments.len());
+            match values::read(value, &format!("--{side}"), position) {
                 Ok(read) => values.extend(read),
                 Err(unread) => {
                     // A bad argument, before any document was read: the run
