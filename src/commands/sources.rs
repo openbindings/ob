@@ -593,8 +593,8 @@ that names it to name the new key. Bindings are the only parts of a
 document that name a source. The source is the same entry under a new key,
 so context stored for it (ob context set) moves with it, and the summary
 says so. Binding keys are names, not references: a hint names each binding
-whose key still spells the old key, to change in your editor or with
-ob patch.
+whose key still spells the old key, and gives the ob patch command that
+renames it.
 
 It refuses a <new-key> that another source already has, or one that does
 not match the name grammar (OBI-04).

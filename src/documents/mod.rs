@@ -10,7 +10,7 @@ mod layout;
 pub(crate) use layout::format;
 pub(crate) use layout::{next_operation_field, next_root_field};
 mod patch;
-pub(crate) use patch::renames_command;
+pub(crate) use patch::stale_binding_keys;
 mod show;
 mod write;
 use crate::{

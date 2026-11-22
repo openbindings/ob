@@ -359,19 +359,12 @@ fn rename(old: &str, bindings: &[&str], m: &ArgMatches, plan: &mut Plan) -> Resu
         .filter(|k| k.contains(old))
         .collect();
     if !stale.is_empty() {
-        let (verb, pronoun) = if stale.len() == 1 {
-            ("says", "it")
-        } else {
-            ("say", "them")
-        };
-        let names: Vec<String> = stale
-            .iter()
-            .map(|k| text::visible(k).into_owned())
-            .collect();
-        result.hints.push(format!(
-            "binding keys are names, so {} still {verb} {}; change {pronoun} in your editor or with ob patch",
-            series(&names),
-            text::visible(old)
+        result.hints.push(crate::documents::stale_binding_keys(
+            one(m, "obi"),
+            &plan.doc,
+            &stale,
+            old,
+            new,
         ));
     }
     Ok(result)
