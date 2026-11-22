@@ -419,10 +419,15 @@ fn j17_claim_then_resolve_an_alias_conflict() {
         include_str!("fixtures/compare/j17-conflict.txt")
     );
     assert_eq!(before, f.read("tasks.obi.json"));
+    // deleteTask.httpApi was written for deleteTask's input before the
+    // pattern (e2e4-contracts F4), a warning the draft's J17 predates; and
+    // the summary omits the draft's "added no alias", a non-event (STYLE
+    // S7, e2e4-contracts C6).
     let out = f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
     assert_eq!(
         stderr(&out),
-        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases; added no alias\n"
+        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases\n\
+         warning: binding deleteTask.httpApi may no longer match source httpApi, because --theirs changed deleteTask's input; ob source pull tasks.obi.json httpApi --check shows whether it does\n"
     );
     let after: Value = serde_json::from_str(&f.read("tasks.obi.json")).unwrap();
     assert_eq!(
@@ -1126,7 +1131,7 @@ fn merge_onto_says_what_a_taken_name_already_is() {
     );
     assert_eq!(
         stderr(&out),
-        "error: taken is already the key of another operation in a; nothing was written\nhint: ob operation show a taken\n"
+        "error: taken is already the key of another operation in a; nothing was written\nhint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n"
     );
     let out = f.run(
         &["merge", "a", "b", "--operation", "nick", "--onto", "x"],
@@ -1134,8 +1139,51 @@ fn merge_onto_says_what_a_taken_name_already_is() {
     );
     assert_eq!(
         stderr(&out),
-        "error: nick is already an alias of other in a; nothing was written\nhint: ob operation show a nick\n"
+        "error: nick is already an alias of other in a; nothing was written\nhint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n"
     );
+}
+/// The refusal gives the ways on as commands (e2e4-contracts F1): an
+/// unbound copy of the contract's operation is removed, or bound where the
+/// claim would have gone; an operation a binding names is renamed, so its
+/// binding stays. Each command does what the hint says.
+#[test]
+fn merge_onto_gives_the_ways_past_a_taken_name() {
+    let f = Files::new();
+    f.json(
+        "a",
+        json!({"openbindings":"0.2.0",
+            "operations":{"x":{},"taken":{},"bound":{},"other":{"aliases":["nick"]}},
+            "sources":{"api":{"kind":"example.test@1"}},
+            "bindings":{"x.api":{"operation":"x","source":"api"},
+                "bound.api":{"operation":"bound","source":"api"}}}),
+    );
+    f.json("b", doc(json!({"taken":{},"bound":{},"nick":{}})));
+    let claim = |name| ["merge", "a", "b", "--operation", name, "--onto", "x"];
+    assert_eq!(
+        stderr(&f.run(&claim("taken"), 3)),
+        "error: taken is already the key of another operation in a; nothing was written\n\
+         hint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n\
+         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api\n"
+    );
+    assert_eq!(
+        stderr(&f.run(&claim("bound"), 3)),
+        "error: bound is already the key of another operation in a; nothing was written\n\
+         hint: to claim it for x, give that operation another key, then run this merge again: ob operation rename a bound <new-key>\n"
+    );
+    assert_eq!(
+        stderr(&f.run(&claim("nick"), 3)),
+        "error: nick is already an alias of other in a; nothing was written\n\
+         hint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n\
+         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api\n"
+    );
+    f.run(&["operation", "remove", "a", "taken"], 0);
+    f.run(&claim("taken"), 0);
+    f.run(&["operation", "rename", "a", "bound", "served"], 0);
+    let out = f.run(&claim("bound"), 0);
+    assert!(stderr(&out).starts_with("added alias bound to x"));
+    let a: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(a["operations"]["x"]["aliases"], json!(["taken", "bound"]));
+    assert_eq!(a["bindings"]["bound.api"]["operation"], json!("served"));
 }
 /// --theirs settles a conflict that lies only in a schema an operation
 /// reaches: the summary names the schema it replaced, and says nothing of
@@ -1163,6 +1211,51 @@ fn merge_theirs_reports_only_what_it_replaced() {
         .map(|l| l["pointer"].clone())
         .collect();
     assert_eq!(replaced, vec![json!("/schemas/T")]);
+}
+/// A binding <obi> keeps was written for its operation as it was: where
+/// --theirs changes what that operation takes or returns, by replacing it
+/// or a schema it reaches, merge warns after the summary, once per source,
+/// with the pull check (e2e4-contracts F4). A binding taken from <from>
+/// with the operation, or one whose operation's contract is unchanged,
+/// gets no warning.
+#[test]
+fn merge_theirs_warns_that_kept_bindings_may_no_longer_match() {
+    let f = Files::new();
+    let sources = json!({"api":{"kind":"example.test@1"},"mcp":{"kind":"example.other@1"}});
+    let mut a = doc(json!({
+        "x":{"aliases":["pub"],"output":{"type":"string"}},
+        "y":{"output":{"$ref":"#/schemas/S"}},
+        "z":{"output":{"type":"string"}}}));
+    a["schemas"] = json!({"S":{"type":"string"}});
+    a["sources"] = sources.clone();
+    a["bindings"] = json!({
+        "x.api":{"operation":"x","source":"api"},
+        "x.mcp":{"operation":"x","source":"mcp"},
+        "y.api":{"operation":"y","source":"api"},
+        "z.api":{"operation":"z","source":"api"}});
+    let mut b = doc(json!({
+        "pub":{"output":{"type":"integer"}},
+        "y":{"output":{"$ref":"#/schemas/S"}},
+        "z":{"description":"Changed words only.","output":{"type":"string"}}}));
+    b["schemas"] = json!({"S":{"type":"integer"}});
+    b["sources"] = sources;
+    b["bindings"] = json!({"x.mcp":{"operation":"pub","source":"mcp"}});
+    f.two(a, b);
+    let out = f.run(
+        &["merge", "a", "b", "--theirs", "--check-as", "realized"],
+        0,
+    );
+    let lines: Vec<_> = stderr(&out).lines().collect();
+    assert!(
+        lines[0].starts_with("replaced x with pub from b"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[1..],
+        [
+            "warning: bindings x.api, y.api may no longer match source api, because --theirs changed x's output, y's output; ob source pull a api --check shows whether they do"
+        ]
+    );
 }
 #[test]
 fn merge_preserves_retained_bytes_and_permissions() {
@@ -1390,7 +1483,69 @@ fn deep_extension_patch_keeps_exact_json_without_a_serde_recursion_limit() {
     f.write("a", before);
     f.write("b", &before.replace("null", &literal));
     let out = f.run(&["diff", "a", "b", "--patch", "--exit-code"], 1);
-    assert!(stdout(&out).contains(&literal));
+    // Laid out as every patch value is, every token as spelled.
+    let tokens: String = stdout(&out).split_whitespace().collect();
+    assert!(tokens.contains(&literal));
+    f.write("patch", stdout(&out));
+    f.run(&["patch", "a", "patch"], 0);
+    f.run(&["diff", "a", "b", "--exit-code"], 0);
+}
+/// A patch has one layout, its values laid out as ob patch -F json lays
+/// them out, whatever indentation the documents use (e2e4-dogfood F14,
+/// e2e4-contracts F9), and diff's JSON report and merge's report patch the
+/// same.
+#[test]
+fn diff_patch_lays_out_values_as_the_patch_does() {
+    let f = Files::new();
+    f.write(
+        "a",
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"version\": \"1\",\n    \"operations\": {}\n}\n",
+    );
+    f.write(
+        "b",
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"version\": \"2\",\n    \"operations\": {\n        \"x\": {\n            \"description\": \"An operation whose description is long enough to need a line of its own.\",\n            \"tags\": [\n                \"t\"\n            ]\n        }\n    }\n}\n",
+    );
+    let out = f.run(&["diff", "a", "b", "--patch"], 0);
+    assert_eq!(
+        stdout(&out),
+        r#"[
+  {
+    "op": "test",
+    "path": "/version",
+    "value": "1"
+  },
+  {
+    "op": "replace",
+    "path": "/version",
+    "value": "2"
+  },
+  {
+    "op": "add",
+    "path": "/operations/x",
+    "value": {
+      "description": "An operation whose description is long enough to need a line of its own.",
+      "tags": ["t"]
+    }
+  }
+]
+"#
+    );
+    let out = f.run(&["diff", "a", "b", "-F", "json"], 0);
+    assert!(
+        stdout(&out).contains(
+            "      \"newValue\": {\n        \"description\": \"An operation whose description is long enough to need a line of its own.\",\n        \"tags\": [\"t\"]\n      }\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let out = f.run(&["merge", "a", "b", "--dry-run", "-F", "json"], 0);
+    assert!(
+        stdout(&out).contains(
+            "      \"value\": {\n        \"description\": \"An operation whose description is long enough to need a line of its own.\",\n        \"tags\": [\"t\"]\n      }\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
 }
 #[test]
 fn credential_bearing_urls_are_refused_before_io() {
@@ -1670,6 +1825,74 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     );
 }
 
+/// Several missing operations share the two hints, so they do not grow
+/// with their number (e2e4-newcomer C-n, e2e4-contracts F8): one command
+/// copies them all in, and it runs; the other claims the one named for
+/// <name>. Each JSON entry keeps its own two remedies.
+#[test]
+fn several_missing_operations_share_two_hints() {
+    let f = Files::new();
+    f.two(doc(json!({"mine":{}})), doc(json!({"x":{},"y":{},"z":{}})));
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert_eq!(
+        stderr(&out),
+        "hint: to serve them, copy them in:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n\
+         hint: or claim one for an existing operation: ob merge a b --operation <name> --onto <operation>\n"
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    for (i, name) in ["x", "y", "z"].iter().enumerate() {
+        assert_eq!(
+            r["operations"][i]["remedies"][1]["command"],
+            format!("ob merge a b --operation {name} --onto <operation>")
+        );
+    }
+    let out = f.stdin(&["compat", "a", "-"], &f.read("b"), 1);
+    assert!(
+        stderr(&out)
+            .contains("ob merge a <shared-contract> --operation <name> --onto <operation>\n"),
+        "{}",
+        stderr(&out)
+    );
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--operation",
+            "x",
+            "--operation",
+            "y",
+            "--operation",
+            "z",
+            "--no-bindings",
+        ],
+        0,
+    );
+    f.run(&["compat", "a", "b"], 0);
+}
+
+/// A side header says no more than the lines under it (e2e4-contracts F3):
+/// where one side has a definite issue beside an undecided one, each class
+/// gets its own header, "breaks" over the definite, "may break" over the
+/// undecided, and merge's conflict prints the same lines.
+#[test]
+fn compat_side_headers_follow_their_lines_class() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{
+            "input":{"type":"object","properties":{},"additionalProperties":false},
+            "output":{"type":"string"}}})),
+        doc(json!({"x":{
+            "input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],
+                "additionalProperties":false},
+            "output":{"type":"integer"}}})),
+    );
+    let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
+    let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 1);
+    assert!(stdout(&out).contains(lines), "{}", stdout(&out));
+    let out = f.run(&["merge", "a", "b", "--check-as", "realized"], 3);
+    assert!(stderr(&out).contains(lines), "{}", stderr(&out));
+}
 /// The output says the profile's reasons in plain words: documents in place
 /// of "candidate" and "target", and no code name such as outside-profile as
 /// prose, in the text and the JSON detail alike (e2e3-contracts C3). An
@@ -1795,7 +2018,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at\n"
+            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at\n"
         ),
         "{}",
         stdout(&out)
@@ -1810,7 +2033,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
             {"issue":"output-incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
-             "detail":"mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at",
+             "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
     );
@@ -1876,8 +2099,9 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 revoke           revoke      key             realized     incompatible
   this breaks callers of new served by old (checked as realized):
+    output: old does not declare the property \"issuer\", so the profile reads it as allowing every type there; new returns only strings, at /properties/issuer
+  this may break callers of new served by old (checked as realized):
     input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
-    output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
 
 verdict: incompatible (1 incompatible)
 "
@@ -1924,6 +2148,91 @@ verdict: incompatible (1 incompatible)
     );
 }
 
+/// Where the sending side states no type, the profile reads it as allowing
+/// every type, and the SDK's reason names the first that fails, one
+/// arbitrary type (e2e4-contracts F7): the row says what each side allows
+/// instead, in the draft's words (J8), at the slot's root and below it, for
+/// an input and an output. A sending side with types keeps the SDK's type.
+#[test]
+fn compat_says_what_each_side_allows_where_one_states_no_type() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"get":{"input":{"type":"string"},
+            "output":{"properties":{"a":{"type":"string"}}}}})),
+        doc(json!({"get":{"input":{"description":"Anything."},
+            "output":{"type":"object","properties":{"a":{"type":"string"},"x":{"type":["string","null"]}}}}})),
+    );
+    let cmd = ["compat", "a", "b", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert!(
+        stdout(&out).contains(
+            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a accepts only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b returns only objects\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    f.json(
+        "a",
+        doc(
+            json!({"get":{"output":{"type":"object","properties":{"a":{"type":"string"},"x":{}}}}}),
+        ),
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(
+        r["operations"][0]["issues"][0]["detail"],
+        "a states no type of its own there, so the profile reads it as allowing every type; b returns only strings or null, at /properties/x"
+    );
+}
+/// A oneOf stops the profile at a position where the schemas differ (rule
+/// 0a): the row names it and the document that uses it, at the position the
+/// comparison reports, where it said only that the profile does not decide
+/// (e2e4-dogfood F2). An authored allOf, which normalization may merge
+/// away, names no cause.
+#[test]
+fn compat_names_a_oneof_boundary() {
+    let f = Files::new();
+    let get = |output: Value| json!({"get":{"output":output}});
+    let one = json!({"oneOf":[{"type":"object"},{"type":"null"}],"description":"Or null."});
+    let any = json!({"anyOf":[{"type":"object"},{"type":"null"}]});
+    f.two(doc(get(any.clone())), doc(get(one.clone())));
+    let cmd = ["compat", "a", "b", "--check-as", "realized"];
+    let line = |text: &str| format!("\n    output: {text}\n");
+    let out = f.run(&cmd, 4);
+    assert!(
+        stdout(&out).contains(&line(
+            "b uses oneOf, which the profile does not decide where the schemas differ"
+        )),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 4));
+    assert_eq!(r["operations"][0]["issues"][0]["pointer"], "");
+    let nested = |inner: Value| json!({"type":"object","properties":{"doc":inner}});
+    f.two(
+        doc(get(nested(
+            json!({"oneOf":[{"type":"string"},{"type":"null"}]}),
+        ))),
+        doc(get(nested(one))),
+    );
+    assert!(stdout(&f.run(&cmd, 4)).contains(&line(
+        "both use oneOf, which the profile does not decide where the schemas differ, at /properties/doc"
+    )));
+    f.two(
+        doc(get(any)),
+        doc(get(json!({"allOf":[
+            {"type":"object","additionalProperties":false},
+            {"properties":{"x":{}}}
+        ]}))),
+    );
+    let out = f.run(&cmd, 4);
+    assert!(
+        stdout(&out).contains(&line(
+            "the schemas differ in a way the profile does not decide"
+        )),
+        "{}",
+        stdout(&out)
+    );
+}
 /// PUBLISHED NAME is the name that identified the operation, as IDENTIFIED
 /// BY says how (e2e2-newcomer saw the shared contract's key beside "key"
 /// when the match was its alias). Rows follow the shared contract's
@@ -2110,6 +2419,41 @@ fn merge_writes_copied_entries_in_the_documents_layout() {
     assert_eq!(got["schemas"], from["schemas"]);
 }
 
+/// The --theirs summary says only what happened (STYLE S7, e2e4-contracts
+/// C6): the key kept where <from>'s differs, the aliases kept where there
+/// were some, the aliases added where any were, never "added no alias".
+#[test]
+fn merge_theirs_summary_says_only_what_happened() {
+    let f = Files::new();
+    let cases = [
+        (
+            json!({"x":{"aliases":["n"]}}),
+            json!({"x":{"input":{}}}),
+            "replaced x with x from b, keeping its aliases\n",
+        ),
+        (
+            json!({"x":{}}),
+            json!({"x":{"input":{},"aliases":["n","m"]}}),
+            "replaced x with x from b; added aliases n, m\n",
+        ),
+        (
+            json!({"x":{"aliases":["pub"]}}),
+            json!({"pub":{"input":{}}}),
+            "replaced x with pub from b, keeping its key and its aliases\n",
+        ),
+        (
+            json!({"x":{"aliases":["n"]}}),
+            json!({"n":{"input":{},"aliases":["o"]}}),
+            "replaced x with n from b, keeping its key and its aliases; added alias o\n",
+        ),
+    ];
+    for (ours, theirs, summary) in cases {
+        let mut ours = doc(ours);
+        ours["operations"]["x"]["input"] = json!({"type":"string"});
+        f.two(ours, doc(theirs));
+        assert_eq!(stderr(&f.run(&["merge", "a", "b", "--theirs"], 0)), summary);
+    }
+}
 /// --theirs takes <from>'s operation whole; the summary lists the fields of
 /// the replaced one that the replacement does not have (the newcomer user
 /// test lost a description, tags, an output and an example unawares).
@@ -2130,7 +2474,7 @@ fn merge_theirs_lists_the_fields_it_drops() {
     let out = f.run(&["merge", "a", "b", "--theirs"], 0);
     assert_eq!(
         stderr(&out),
-        "replaced createTask with createTask from b, keeping its key and its aliases; added no alias; dropped 4 fields of createTask: description, tags, output, examples\n"
+        "replaced createTask with createTask from b; dropped 4 fields of createTask: description, tags, output, examples\n"
     );
     let mut a = doc(json!({"x": {}}));
     a["sources"] = json!({"s": {"kind": "k"}});

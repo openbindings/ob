@@ -220,7 +220,8 @@ impl Row {
     /// operation of `provided` serves the callers of `required`'s; checked
     /// as consumed, an implementation of `required`'s operation serves the
     /// callers of `provided`'s. A definite issue breaks them; an undecided
-    /// one may.
+    /// one may, under a header of its own, so no header says more than the
+    /// lines under it (e2e4-contracts F3).
     pub fn lines(&self, required: &Side, provided: &Side) -> Vec<String> {
         let (required, provided) = (text::visible(&required.name), text::visible(&provided.name));
         let mut lines = Vec::new();
@@ -231,33 +232,30 @@ impl Row {
             return lines;
         }
         for role in [Role::Realized, Role::Consumed, Role::Both] {
-            let issues: Vec<_> = self
-                .issues
-                .iter()
-                .filter(|i| i.role == Some(role))
-                .collect();
-            if issues.is_empty() {
-                continue;
-            }
             let (callers, server) = if role == Role::Consumed {
                 (&provided, &required)
             } else {
                 (&required, &provided)
             };
-            let verb = if issues.iter().any(|i| i.definite()) {
-                "breaks"
-            } else {
-                "may break"
-            };
-            lines.push(format!(
-                "this {verb} callers of {callers} served by {server} (checked as {}):",
-                role_name(role)
-            ));
-            lines.extend(
-                issues
-                    .into_iter()
-                    .map(|i| format!("  {}", text::visible(&i.text()))),
-            );
+            for (definite, verb) in [(true, "breaks"), (false, "may break")] {
+                let issues: Vec<_> = self
+                    .issues
+                    .iter()
+                    .filter(|i| i.role == Some(role) && i.definite() == definite)
+                    .collect();
+                if issues.is_empty() {
+                    continue;
+                }
+                lines.push(format!(
+                    "this {verb} callers of {callers} served by {server} (checked as {}):",
+                    role_name(role)
+                ));
+                lines.extend(
+                    issues
+                        .into_iter()
+                        .map(|i| format!("  {}", text::visible(&i.text()))),
+                );
+            }
         }
         lines
     }
@@ -528,6 +526,9 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     // The profile's reason in plain words, then what about the property
     // there explains it, when the documents say.
     let plain = || {
+        if let Some(sentence) = every_type(rest, slot, &pointer, &flow) {
+            return at(sentence);
+        }
         let mut sentence = plain_reason(rest, slot, &flow);
         if let Some(cause) = undeclared(slot, &pointer, &flow) {
             sentence.push_str("; ");
@@ -813,6 +814,70 @@ fn undeclared(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
     })
 }
 
+/// A type failure where the sending side states no type at the position,
+/// or leaves the property undeclared in an open object, so the profile
+/// reads it as allowing every type: the SDK names the first type that
+/// fails, one arbitrary type of all of them (e2e4-contracts F7). Say what
+/// each side allows instead, in the draft's words (J8), when the receiving
+/// side states its types there.
+fn every_type(rest: &str, slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
+    if !rest.starts_with("type: candidate may produce ")
+        && !rest.starts_with("type: candidate does not allow ")
+    {
+        return None;
+    }
+    let (sender, receiver) = (flow.sender(), flow.receiver());
+    let (taken, _) = schema_at(receiver, slot, pointer)?;
+    let types = match taken.get("type")? {
+        t if t.as_str().is_some() => vec![t.as_str()?],
+        t => t
+            .elements()?
+            .map(|e| e.as_str())
+            .collect::<Option<Vec<_>>>()?,
+    };
+    let name = text::visible(&sender.0.name);
+    let sent = if undeclared(slot, pointer, flow).is_some() {
+        let (_, property) = holder(sender, slot, pointer)?;
+        format!(
+            "{name} does not declare the property {}, so the profile reads it as allowing every type there",
+            crate::json::quoted(&property)
+        )
+    } else {
+        let (schema, _) = schema_at(sender, slot, pointer)?;
+        if !literal(schema) || schema.get("type").is_some() {
+            return None;
+        }
+        let own = if pointer.is_empty() {
+            format!("{name}'s {slot} states no type of its own")
+        } else {
+            format!("{name} states no type of its own there")
+        };
+        format!("{own}, so the profile reads it as allowing every type")
+    };
+    let plural: Vec<&str> = types
+        .iter()
+        .map(|t| match *t {
+            "object" => "objects",
+            "array" => "arrays",
+            "string" => "strings",
+            "number" => "numbers",
+            "integer" => "integers",
+            "boolean" => "booleans",
+            other => other,
+        })
+        .collect();
+    let allowed = match plural.split_last()? {
+        (last, []) => (*last).to_owned(),
+        (last, rest) => format!("{} or {last}", rest.join(", ")),
+    };
+    let verb = if flow.input { "accepts" } else { "returns" };
+    Some(format!(
+        "{sent}; {} {verb} only {}",
+        text::visible(&receiver.0.name),
+        text::visible(&allowed)
+    ))
+}
+
 /// The schema position a reason's path prefixes name, as a JSON Pointer
 /// relative to the slot's schema, and the reason that follows them.
 fn position(reason: &str) -> (String, &str) {
@@ -1026,13 +1091,17 @@ fn undecided(why: &str) -> String {
 }
 
 /// Expand the SDK's boundary message only when the reported position is
-/// directly present and its sole outside-profile keyword is unambiguous.
+/// directly present and its cause is unambiguous: a sole outside-profile
+/// keyword, or a `oneOf`, which stops the profile at any position where the
+/// schemas differ (rule 0a; e2e4-dogfood F2). The SDK's reason names the
+/// position, never the keyword, so ob reads the schemas there.
 fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String> {
     let (pointer, reason) = position(reason);
     if reason != "outside-profile: differing position has no profile decision rule" {
         return None;
     }
     let mut outside = BTreeSet::new();
+    let mut unions = Vec::new();
     for operation in [
         (pair.required, &pair.target),
         (pair.provided, &pair.candidate),
@@ -1044,6 +1113,9 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
                 "pattern" | "maxProperties" | "not" | "uniqueItems" => {
                     outside.insert(key);
                 }
+                // Normalization keeps a oneOf as written (an allOf it may
+                // merge away, so an authored allOf names no cause).
+                "oneOf" => unions.push(text::visible(&operation.0.name)),
                 // Simple schemas only: never attribute a normalized boundary
                 // to a keyword guessed at another position. A reference the
                 // SDK locates stands for its target (see `schema_at`).
@@ -1052,10 +1124,16 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
             }
         }
     }
-    if outside.len() != 1 {
-        return None;
-    }
-    let why = format!("{} is outside the profile", outside.first()?);
+    let why = match (outside.len(), unions.as_slice()) {
+        (1, []) => format!("{} is outside the profile", outside.first()?),
+        (0, [one]) => {
+            format!("{one} uses oneOf, which the profile does not decide where the schemas differ")
+        }
+        (0, [_, _]) => {
+            "both use oneOf, which the profile does not decide where the schemas differ".into()
+        }
+        _ => return None,
+    };
     Some(if pointer.is_empty() {
         why
     } else {
