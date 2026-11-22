@@ -322,30 +322,30 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
             let keys: Vec<_> = entries(doc.value().view(), "sources")
                 .map(|(k, _)| k)
                 .collect();
+            let list = format!("ob source list {}", hint_document(one(m, "obi")));
+            let there = crate::names::There {
+                holder: "it",
+                noun: ("source", "sources"),
+                names: &keys,
+                list: Some(list),
+            };
             unknown(
                 &format!("no source named {} in {name}", json::quoted(key)),
                 key,
-                &keys,
-                &format!("{name} has no sources"),
+                &there,
             )
         })
 }
-/// A name that identifies nothing: a did-you-mean hint when one name is
-/// close; otherwise each name there is, in document order, as detail lines,
-/// as ob invoke lists operations; or, when there are none, `none`.
-fn unknown(message: &str, name: &str, names: &[&str], none: &str) -> Error {
-    if let Some(candidate) = closest(name, names.iter().copied()) {
-        return Error::usage(message).hint(format!("did you mean {}?", text::visible(candidate)));
-    }
-    if names.is_empty() {
-        return Error::usage(format!("{message}; {none}"));
-    }
-    let mut message = message.to_owned();
-    for name in names {
-        message.push_str("\n  ");
-        message.push_str(&text::visible(name));
-    }
-    Error::usage(message)
+/// A name that identifies nothing, in the form every such name takes
+/// (crate::names): a did-you-mean when one name there is close; otherwise
+/// how many there are and each of them.
+fn unknown(message: &str, name: &str, there: &crate::names::There<'_>) -> Error {
+    Error::usage(crate::names::unknown(
+        message,
+        name,
+        there.names.iter().copied(),
+        there,
+    ))
 }
 fn segment(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")

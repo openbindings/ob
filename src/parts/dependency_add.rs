@@ -55,7 +55,7 @@ fn consumed(parts: &Parts<'_>, name: &str) -> Result<String> {
     let names = parts
         .entries("operations")
         .flat_map(|(k, v)| std::iter::once(k).chain(strings(v, "aliases")));
-    if parts.identifying(name).next().is_some() || document::closest(name, names).is_some() {
+    if parts.identifying(name).next().is_some() || crate::names::closest(name, names).is_some() {
         return parts.operation(name);
     }
     let key = if openbindings::is_valid_name(name) {

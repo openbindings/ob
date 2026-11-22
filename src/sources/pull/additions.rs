@@ -84,11 +84,18 @@ impl Additions {
         }
         if let Some(key) = selected.iter().find(|k| !after && !found.contains(**k)) {
             let offered: Vec<_> = report.added().map(|a| word(a.binding())).collect();
-            let mut e = Error::usage(format!("no added binding named {}", json::quoted(key)));
-            if let Some(candidate) = closest(key, offered.iter().map(String::as_str)) {
-                e = e.hint(format!("did you mean {}?", text::visible(candidate)));
-            }
-            return Err(e);
+            let offered: Vec<_> = offered.iter().map(String::as_str).collect();
+            let there = crate::names::There {
+                holder: "the pull",
+                noun: ("added binding", "added bindings"),
+                names: &offered,
+                list: None,
+            };
+            return Err(unknown(
+                &format!("no added binding named {}", json::quoted(key)),
+                key,
+                &there,
+            ));
         }
         // An addition comes with what it needs, and only that: a schema the
         // pull offers only for a proposal comes with the proposal (for_proposal).

@@ -2071,7 +2071,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
     for (args, wanted) in [
         (
             vec!["binding", "show", "tasks.obi.json", "nope"],
-            "error: no binding named \"nope\" in tasks.obi.json\n  createTask.http\n  createTask.mcp\n  listTasks.http\n  completeTask.http\n",
+            "error: no binding named \"nope\" in tasks.obi.json; it has 4 bindings\n  createTask.http\n  createTask.mcp\n  listTasks.http\n  completeTask.http\n",
         ),
         (
             vec!["binding", "show", "tasks.obi.json", "listTasks.htp"],
@@ -2079,15 +2079,15 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
         ),
         (
             vec!["dependency", "show", "tasks.obi.json", "zzz"],
-            "error: no dependency named \"zzz\" in tasks.obi.json\n  assigneeNotifier\n",
+            "error: no dependency named \"zzz\" in tasks.obi.json; it has 1 dependency\n  assigneeNotifier\n",
         ),
         (
             vec!["operation", "show", "tasks.obi.json", "zzzz"],
-            "error: no operation named \"zzzz\" in tasks.obi.json\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+            "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
         ),
         (
             vec!["operation", "rename", "tasks.obi.json", "zzzz", "y"],
-            "error: no operation named \"zzzz\" in tasks.obi.json\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+            "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
         ),
         (
             vec![
@@ -2098,11 +2098,34 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
                 "--example",
                 "zzzz",
             ],
-            "error: createTask has no example named \"zzzz\"\n  basic\n",
+            "error: createTask has no example named \"zzzz\"; it has 1 example\n  basic\n",
+        ),
+        // Round five (e2e4-dogfood F8, e2e4-newcomer C-c): a qualified key
+        // typed by its last dotted segment, where one key alone ends so;
+        // a transposed pair of letters is one edit; and the fallback says
+        // what its list is, as J23 heads the bindings it lists.
+        (
+            vec!["operation", "show", "tasks.obi.json", "send"],
+            "error: no operation named \"send\" in tasks.obi.json\nhint: did you mean notifications.send?\n",
+        ),
+        (
+            vec![
+                "operation",
+                "show",
+                "tasks.obi.json",
+                "createTask",
+                "--example",
+                "bsaic",
+            ],
+            "error: createTask has no example named \"bsaic\"\nhint: did you mean basic?\n",
+        ),
+        (
+            vec!["source", "show", "tasks.obi.json", "zzz"],
+            "error: no source named \"zzz\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n",
         ),
         (
             vec!["schema", "show", "tasks.obi.json", "Zzzzz"],
-            "error: no schema named \"Zzzzz\" in tasks.obi.json\n  Task\n  Problem\n",
+            "error: no schema named \"Zzzzz\" in tasks.obi.json; it has 2 schemas\n  Task\n  Problem\n",
         ),
     ] {
         let out = w.run(&args);
@@ -2119,7 +2142,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
     status(&out, 2);
     assert_eq!(
         stderr(&out),
-        "error: no operation named \"zzzzzz\" in many.obi.json\nhint: ob operation list many.obi.json lists them\n"
+        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations\nhint: ob operation list many.obi.json lists them\n"
     );
 }
 

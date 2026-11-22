@@ -1,6 +1,5 @@
 use super::*;
 use crate::json::quoted;
-use document::unknown;
 use std::fmt::Write as _;
 
 pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()> {
@@ -20,21 +19,26 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
                 .map(|value| (name, value))
                 .ok_or_else(|| {
                     let keys: Vec<_> = members(v.get("examples")).map(|(k, _)| k).collect();
-                    unknown(
-                        format!(
+                    let there = crate::names::There {
+                        holder: "it",
+                        noun: ("example", "examples"),
+                        names: &keys,
+                        list: Some(format!(
+                            "ob operation show {} {}",
+                            hint_document(parts.argument),
+                            text::shell(&key)
+                        )),
+                    };
+                    Error::usage(crate::names::unknown(
+                        &format!(
                             "{} has no example named {}",
                             text::visible(&key),
                             quoted(name)
                         ),
                         name,
                         keys.iter().copied(),
-                        &keys,
-                        &format!(
-                            "ob operation show {} {}",
-                            hint_document(parts.argument),
-                            text::shell(&key)
-                        ),
-                    )
+                        &there,
+                    ))
                 })
         })
         .transpose()?;

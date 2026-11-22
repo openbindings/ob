@@ -619,11 +619,16 @@ fn apply(
         .filter(|label| seen.insert(*label))
         .collect();
     if let Some(s) = flags.iter().find(|s| !s.is_empty() && !seen.contains(**s)) {
+        let there = crate::names::There {
+            holder: "the pull",
+            noun: ("proposal", "proposals"),
+            names: &offered,
+            list: None,
+        };
         return Err(unknown(
             &format!("no proposal named {}", json::quoted(s)),
             s,
-            &offered,
-            "the pull proposes nothing",
+            &there,
         ));
     }
     for row in rows {

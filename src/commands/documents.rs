@@ -923,11 +923,13 @@ const PAGE_PATCH: &str = r####"Apply a JSON Patch
 
 Usage: ob patch [options] <obi> <patch>
 
-Apply an RFC 6902 JSON Patch to a document. <patch> takes it as every
-value argument takes JSON: a file (a path, or @FILE), - for standard
-input, or the patch itself inline. Its paths are JSON Pointers into the
-document (RFC 6901), such as /bindings/createTask.http/preference; a /
-inside a key is written ~1.
+Apply an RFC 6902 JSON Patch to a document. The patch is read from the
+file <patch>, given as a path or as @FILE, or from standard input when
+<patch> is -; an argument that starts with [ is the patch itself, inline.
+A value option such as --data takes a file only as @FILE, since a bare
+name could be JSON too; a patch is always an array, so <patch> can take
+a path. Its paths are JSON Pointers into the document (RFC 6901), such
+as /bindings/createTask.http/preference; a / inside a key is written ~1.
 
 The patch applies whole or not at all. If any of its operations fails,
 nothing is written. A test operation that does not hold is a definite no
@@ -947,7 +949,11 @@ operation by an alias, the hint gives the key that alias identifies:
 operations by key". A patch path names an operation by its key too, so
 a path through an alias, which does not exist, gets the same hint with
 the path through the key. Like every edit, it also warns about an
-example it makes fail, and writes the change anyway.
+example it makes fail, and writes the change anyway. RFC 6902 lets an
+add, copy or move write over a member without testing it, so one that
+replaces a different value warns, naming the value, unless a test before
+it, or an earlier operation of the patch, gave the value there; a
+replace expects a value there and never warns.
 
 ob patch is for scripts, and for changes no other command makes: setting
 the interface-version label in a release pipeline, deprecating a
@@ -991,7 +997,7 @@ Examples:
     ob patch tasks.obi.json -
 
   # Set the interface-version label in a release pipeline
-  echo '[{"op":"add","path":"/version","value":"1.5.0"}]' |
+  echo '[{"op":"replace","path":"/version","value":"1.5.0"}]' |
     ob patch tasks.obi.json -
 
   # See what a patch would change, without writing it

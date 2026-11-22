@@ -2153,20 +2153,21 @@ fn add_and_apply_take_the_labels_the_report_shows() {
     );
     // e2e2-newcomer: with nothing close, the error lists the proposals there
     // are, as ob invoke lists operations; and the sources, for a source.
+    // Round five (e2e4-newcomer C-c): the error says what its list is.
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply=bindings/nope"])
             .code(2)
             .stderr,
-        "error: no proposal named \"bindings/nope\"\n  bindings/existing\n"
+        "error: no proposal named \"bindings/nope\"; the pull has 1 proposal\n  bindings/existing\n"
     );
     assert_eq!(
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
-        "error: no source named \"nosuch\" in doc\n  s\n"
+        "error: no source named \"nosuch\" in doc; it has 1 source\n  s\n"
     );
     s.put("doc", EMPTY);
     assert_eq!(
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
-        "error: no source named \"nosuch\" in doc; doc has no sources\n"
+        "error: no source named \"nosuch\" in doc; it has no sources\n"
     );
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
@@ -2176,7 +2177,7 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         s.cmd(&["pull", "doc", "s", "--apply=bindings/nope"])
             .code(2)
             .stderr,
-        "error: no proposal named \"bindings/nope\"; the pull proposes nothing\n"
+        "error: no proposal named \"bindings/nope\"; the pull has no proposals\n"
     );
 }
 

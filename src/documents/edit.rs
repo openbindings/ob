@@ -20,16 +20,19 @@ pub(super) struct Changes<'a> {
     /// The op of each operation that changed the document, in patch order.
     mutations: Vec<&'a str>,
     /// Each operation that wrote over a different value where it added one,
-    /// by its number, its op and its path: RFC 6902 lets an add replace a
-    /// member, and tests nothing, so the patch may not have expected it.
-    replaced: Vec<(usize, &'a str, &'a str)>,
+    /// by its number, its op, its path and the value it replaced, shown:
+    /// RFC 6902 lets an add replace a member, and tests nothing, so the
+    /// patch may not have expected it.
+    replaced: Vec<(usize, &'a str, &'a str, String)>,
 }
 impl Changes<'_> {
-    /// One warning for each value an add, copy or move replaced (e2e-contracts).
+    /// One warning for each value an add, copy or move replaced that nothing
+    /// before it in the patch required (e2e-contracts): what it replaced,
+    /// and what would have guarded it (e2e4-newcomer F6, e2e4-contracts F6).
     pub fn warnings(&self) -> impl Iterator<Item = String> + '_ {
-        self.replaced.iter().map(|(n, op, path)| {
+        self.replaced.iter().map(|(n, op, path, old)| {
             format!(
-                "warning: the {op} in patch operation {n} replaced a different value at {}; a test operation before it requires the value the patch expects",
+                "warning: the {op} in patch operation {n} replaced {old} at {}; a test operation before it would make the patch require that value",
                 display_path(path)
             )
         })
@@ -191,21 +194,27 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
         mutations: Vec::new(),
         replaced: Vec::new(),
     };
+    // The places whose values the patch knew before writing over them: a
+    // test that held there or around them, or an operation before that wrote
+    // them. An add over one of those replaced what the patch expected.
+    let mut known: Vec<&str> = Vec::new();
     for (i, item) in items.enumerate() {
         let n = i + 1;
         let path = pointer(item, "path", n)?;
         let op = field(item, "op", n)?
             .as_str()
             .ok_or_else(|| invalid(n, "op must be a string"))?;
+        let unexpected = |old: Option<String>| old.filter(|_| !within(&known, path));
         match op {
             "test" => {
                 test(batch.view(path)?, path, field(item, "value", n)?, n)?;
                 changes.tests += 1;
+                known.push(path);
                 continue;
             }
             "add" => {
-                if batch.add(path, field(item, "value", n)?, n)? {
-                    changes.replaced.push((n, op, path));
+                if let Some(old) = unexpected(batch.add(path, field(item, "value", n)?, n)?) {
+                    changes.replaced.push((n, op, path, old));
                 }
             }
             "replace" => batch.replace(path, field(item, "value", n)?, n)?,
@@ -228,6 +237,7 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                     // key renamed with a patch is (e2e2-provider).
                     if batch.rename(from, path, n)? {
                         changes.mutations.push(op);
+                        known.push(path);
                         continue;
                     }
                     batch.remove(from, n)?;
@@ -235,8 +245,8 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
                 // The document's own text of a value moved or copied to
                 // the same depth stays as it is; elsewhere it is laid out.
                 let keep = from.matches('/').count() == path.matches('/').count();
-                if batch.add_value(path, value.view(), keep, n)? {
-                    changes.replaced.push((n, op, path));
+                if let Some(old) = unexpected(batch.add_value(path, value.view(), keep, n)?) {
+                    changes.replaced.push((n, op, path, old));
                 }
             }
             _ => {
@@ -247,11 +257,20 @@ pub(super) fn apply<'a>(original: &Document, patch: &'a JsonValue) -> Result<Cha
             }
         }
         changes.mutations.push(op);
+        known.push(path);
     }
     changes.doc = batch.finish()?.ok_or_else(|| {
         Error::refused("the patch removes the document root, so nothing was written")
     })?;
     Ok(changes)
+}
+
+/// Whether `path` is one of `places` or inside one of them.
+fn within(places: &[&str], path: &str) -> bool {
+    places.iter().any(|place| {
+        path.strip_prefix(place)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 /// Bytes waiting to replace a range of the snapshot.
@@ -485,21 +504,28 @@ impl Batch {
         Ok(true)
     }
 
-    /// Add `v`, a value the patch supplies, at `path`; true when that
-    /// replaced a different value there.
-    fn add(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<bool> {
+    /// Add `v`, a value the patch supplies, at `path`; the different value
+    /// it replaced there, shown, if any.
+    fn add(&mut self, path: &str, v: JsonRef<'_>, n: usize) -> Result<Option<String>> {
         self.add_value(path, v, false, n)
     }
 
     /// Add `v` at `path`, laid out as ob fmt lays it out there unless `keep`
-    /// says to keep its text; true when that replaced a different value.
-    fn add_value(&mut self, path: &str, v: JsonRef<'_>, keep: bool, n: usize) -> Result<bool> {
+    /// says to keep its text; the different value it replaced, shown, if any.
+    fn add_value(
+        &mut self,
+        path: &str,
+        v: JsonRef<'_>,
+        keep: bool,
+        n: usize,
+    ) -> Result<Option<String>> {
         if path.is_empty() {
             let Some(doc) = self.view(path)? else {
                 self.doc = Some(Document::from_json(v.to_owned()));
-                return Ok(false);
+                return Ok(None);
             };
-            let different = differs(doc.value().view(), v);
+            let old = doc.value().view();
+            let different = differs(old, v).then(|| shown(old));
             self.replace_value(path, v, keep, n)?;
             return Ok(different);
         }
@@ -513,7 +539,7 @@ impl Batch {
             JsonKind::Object => {
                 let doc = current(&self.doc, n)?;
                 if let Some(old) = lookup(doc, path, n)? {
-                    let different = differs(old, v);
+                    let different = differs(old, v).then(|| shown(old));
                     self.replace_value(path, v, keep, n)?;
                     return Ok(different);
                 }
@@ -578,7 +604,7 @@ impl Batch {
             self.grown.insert(parent_path.to_owned());
         }
         self.splice(scope, range, text, n)?;
-        Ok(false)
+        Ok(None)
     }
 }
 

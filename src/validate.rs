@@ -473,6 +473,39 @@ pub(crate) fn operation(
     })
 }
 
+/// [operation]'s refusal, when no identifier is close, with what there is:
+/// the document's operation keys in document order, in the form every name
+/// that identifies nothing takes (crate::names). A refusal with a
+/// did-you-mean is returned as it is.
+pub(crate) fn listed(
+    mut problem: Problem,
+    document: &ConformantDocument,
+    argument: &str,
+    placeholder: &str,
+) -> Problem {
+    if !problem.hints.is_empty() {
+        return problem;
+    }
+    let keys = crate::names::keys(document.document().value().view(), "operations");
+    let there = crate::names::There {
+        holder: "it",
+        noun: ("operation", "operations"),
+        names: &keys,
+        list: Some(format!(
+            "ob operation list {}",
+            operand(argument, placeholder)
+        )),
+    };
+    let fallback = there.fallback();
+    problem.message.push_str(&fallback.clause);
+    for line in fallback.details {
+        problem.message.push('\n');
+        problem.message.push_str(&line);
+    }
+    problem.hints.extend(fallback.hint);
+    problem
+}
+
 /// The identifier closest to a mistyped name, when one is close.
 pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let len = name.chars().count();
@@ -485,57 +518,30 @@ pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -
 }
 
 fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
-    for operation in document.operations() {
-        let key = operation.key();
-        let aliases = operation.aliases().into_iter().flatten();
-        for (identifier, of) in std::iter::once((key, None)).chain(aliases.map(|a| (a, Some(key))))
-        {
-            let distance = distance(name, identifier);
-            if distance * 3 <= name.chars().count()
-                && best.as_ref().is_none_or(|(d, _)| distance < *d)
-            {
-                let shown = match of {
-                    None => text::visible(identifier).into_owned(),
-                    Some(key) => format!(
-                        "{}, an alias of {}",
-                        text::visible(identifier),
-                        text::visible(key)
-                    ),
-                };
-                best = Some((distance, shown));
-            }
-        }
-    }
-    best.map(|(_, shown)| shown)
+    // Every identifier, key or alias, with the key an alias identifies.
+    let operations: Vec<_> = document.operations().into_iter().collect();
+    let identifiers: Vec<(&str, Option<&str>)> = operations
+        .iter()
+        .flat_map(|operation| {
+            let key = operation.key();
+            let aliases = operation.aliases().into_iter().flatten();
+            std::iter::once((key, None)).chain(aliases.map(move |a| (a, Some(key))))
+        })
+        .collect();
+    let close = crate::names::closest(name, identifiers.iter().map(|(id, _)| *id))?;
+    let (identifier, of) = identifiers.iter().find(|(id, _)| *id == close)?;
+    Some(match of {
+        None => text::visible(identifier).into_owned(),
+        Some(key) => format!(
+            "{}, an alias of {}",
+            text::visible(identifier),
+            text::visible(key)
+        ),
+    })
 }
 
-/// Levenshtein distance in characters.
-pub(crate) fn distance(a: &str, b: &str) -> usize {
-    // Equal leading and trailing characters cannot affect the distance.
-    fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
-        a.zip(b)
-            .take_while(|(left, right)| left == right)
-            .map(|(ch, _)| ch.len_utf8())
-            .sum()
-    }
-    let first = matching_bytes(a.chars(), b.chars());
-    let (a, b) = (&a[first..], &b[first..]);
-    let last = matching_bytes(a.chars().rev(), b.chars().rev());
-    let a = &a[..a.len() - last];
-    let b: Vec<char> = b[..b.len() - last].chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut previous = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let substitution = previous + usize::from(ca != *cb);
-            previous = row[j + 1];
-            row[j + 1] = substitution.min(row[j] + 1).min(previous + 1);
-        }
-    }
-    row[b.len()]
-}
+/// The edit distance names are suggested by (crate::names).
+pub(crate) use crate::names::distance;
 
 /// One value checked: what labels it, and its result.
 struct Checked {
