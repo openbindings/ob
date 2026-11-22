@@ -1882,9 +1882,20 @@ fn example_add_warns_about_an_example_that_fails_its_schema() {
     status(&out, 0);
     assert_eq!(
         stderr(&out),
-        "added example bad to createTask\nwarning: example bad of createTask: the edit added its input value, which fails the input schema\n  at /: required: \"title\" is missing\n"
+        "added example bad to createTask\nwarning: example bad of createTask: the edit added its input value, which fails the input schema\n  tasks.obi.json:23:27: required: \"title\" is missing (at /)\n"
     );
     assert!(w.read("tasks.obi.json").contains("\"bad\""));
+    // The problem reads as ob validate --examples gives it for the same
+    // example, located in the document the edit wrote (round five follow-up).
+    let examples = w.run(&["validate", "tasks.obi.json", "--examples"]);
+    status(&examples, 1);
+    assert!(
+        stdout(&examples).contains(
+            "  example bad, input      fails\n                          tasks.obi.json:23:27: required: \"title\" is missing (at /)\n"
+        ),
+        "{}",
+        stdout(&examples)
+    );
 }
 
 // Round four (e2e3-provider C2): every edit prints its summary, then its
@@ -1907,8 +1918,8 @@ fn an_edit_prints_its_summary_then_its_warnings_then_its_next_step() {
         stderr(&out),
         "added operation draftTask\n\
          warning: example e of draftTask: the edit added its input value, which fails the input schema\n  \
-         at /: type: 1 is not a string\n\
-         hint: realize it: ob binding add tasks.obi.json <binding-key> --operation draftTask --source <source-key>\n\
+         tasks.obi.json:61:37: type: 1 is not a string (at /)\n\
+         hint: realize it: ob binding add tasks.obi.json <binding-key> --operation draftTask --source <source-key> --data <data>\n\
          hint: or consume it: ob dependency add tasks.obi.json <dependency-key> --operation draftTask\n"
     );
 }

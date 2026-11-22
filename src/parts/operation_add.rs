@@ -88,7 +88,10 @@ fn collisions(parts: &Parts<'_>, key: &str, m: &ArgMatches) -> Result<()> {
 /// ways (§5.3, §5.4), so both are given, as J8 gives two remedies: a
 /// binding realizes it, through the document's only source when it has
 /// one, and once it has a source at all; a dependency consumes it
-/// (e2e3-provider F9, e2e3-newcomer F6, e2e3-dogfood F9).
+/// (e2e3-provider F9, e2e3-newcomer F6, e2e3-dogfood F9). Each command runs
+/// as printed once its placeholders are filled, without a terminal too:
+/// `--kind` and `--data` are what source add and binding add would
+/// otherwise ask for (STYLE S6).
 fn next_steps(parts: &Parts<'_>, change: &Change, key: &str, m: &ArgMatches) -> Vec<String> {
     let names: Vec<&str> = std::iter::once(key)
         .chain(
@@ -117,13 +120,15 @@ fn next_steps(parts: &Parts<'_>, change: &Change, key: &str, m: &ArgMatches) -> 
     let operation = text::shell(key);
     let sources: Vec<_> = parts.entries("sources").map(|(source, _)| source).collect();
     let realize = match sources.as_slice() {
-        [] => format!("add a source to realize it through: ob source add {document} <source-key>"),
+        [] => format!(
+            "add a source to realize it through: ob source add {document} <source-key> --kind <kind> --data <data>"
+        ),
         [source] => format!(
-            "realize it: ob binding add {document} <binding-key> --operation {operation} --source {}",
+            "realize it: ob binding add {document} <binding-key> --operation {operation} --source {} --data <data>",
             text::shell(source)
         ),
         _ => format!(
-            "realize it: ob binding add {document} <binding-key> --operation {operation} --source <source-key>"
+            "realize it: ob binding add {document} <binding-key> --operation {operation} --source <source-key> --data <data>"
         ),
     };
     vec![

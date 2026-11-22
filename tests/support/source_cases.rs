@@ -1277,7 +1277,7 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert!(
         r.stderr.contains(
-            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  at /: "
+            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  doc:1:"
         ),
         "{}",
         r.stderr
@@ -1939,12 +1939,12 @@ fn report_lines_name_entries_and_say_what_is_left() {
         // A conflict is a row, as the help says, and its remedy a next
         // step (e2e3-provider C3). It is counted, never "nothing to add"
         // (e2e2-contracts).
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: ob binding add doc <binding> --operation op --source s binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: ob binding add doc <binding-key> --operation op --source s --data <data> binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nfound 1 unmatched binding and 1 conflict\nhint: ob binding add doc <binding> --operation op --source s binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nfound 1 unmatched binding and 1 conflict\nhint: ob binding add doc <binding-key> --operation op --source s --data <data> binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
 }
 #[test]

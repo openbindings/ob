@@ -1163,7 +1163,7 @@ fn merge_onto_gives_the_ways_past_a_taken_name() {
         stderr(&f.run(&claim("taken"), 3)),
         "error: taken is already the key of another operation in a; nothing was written\n\
          hint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n\
-         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api\n"
+         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api --data <data>\n"
     );
     assert_eq!(
         stderr(&f.run(&claim("bound"), 3)),
@@ -1174,7 +1174,7 @@ fn merge_onto_gives_the_ways_past_a_taken_name() {
         stderr(&f.run(&claim("nick"), 3)),
         "error: nick is already an alias of other in a; nothing was written\n\
          hint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n\
-         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api\n"
+         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api --data <data>\n"
     );
     f.run(&["operation", "remove", "a", "taken"], 0);
     f.run(&claim("taken"), 0);
@@ -1286,8 +1286,24 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
     let b = doc(json!({"x":{"input":{"type":"string"},"examples":{"e":{"input":2}}}}));
     f.two(a, b);
     let out = f.run(&["merge", "a", "b", "--theirs"], 0);
-    assert!(stderr(&out).contains("warning: example e of x now fails its input schema"));
-    f.run(&["validate", "a", "--examples"], 1);
+    // As every edit warns, its problem located as ob validate --examples
+    // locates it (round five follow-up).
+    let problem = "a:3:37: type: 2 is not a string (at /)";
+    assert!(
+        stderr(&out).contains(&format!(
+            "warning: example e of x: the merge changed the schema for its input value, which now fails the input schema\n  {problem}\n"
+        )),
+        "{}",
+        stderr(&out)
+    );
+    let examples = f.run(&["validate", "a", "--examples"], 1);
+    assert!(
+        String::from_utf8_lossy(&examples.stdout)
+            .lines()
+            .any(|line| line.trim_start() == problem),
+        "{:?}",
+        examples
+    );
 }
 
 #[test]

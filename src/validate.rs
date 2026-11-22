@@ -830,10 +830,8 @@ fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {
 }
 
 /// Each result on a line, label then word, with a failing value's problems
-/// beneath its word: at a JSON Pointer into the value (J6), and for a value
-/// the document holds, an example's, at its line and column in `document`
-/// first, in the finding form (STYLE S3), so an editor or a CI annotation
-/// finds it as it finds the document check's.
+/// beneath its word, each as [`Problem::line`](crate::values::Problem::line)
+/// gives it: located in `document` for a value the document holds.
 fn print<'a>(
     output: &Output,
     checked: impl IntoIterator<Item = &'a Checked>,
@@ -863,14 +861,7 @@ fn print<'a>(
         output.line(&line)?;
         if let Outcome::Fails(problems) = &c.outcome {
             for problem in problems {
-                let (at, code) = (text::at(&problem.pointer), text::visible(&problem.code));
-                let detail = match (document, &problem.place) {
-                    (Some(document), Some(place)) => format!(
-                        "{document}:{}:{}: {code}: {} (at {at})",
-                        place.line, place.column, problem.message
-                    ),
-                    _ => format!("at {at}: {code}: {}", problem.message),
-                };
+                let detail = problem.line(document);
                 output.line(&format!("{:indent$}{detail}", "", indent = 2 + width))?;
             }
         }

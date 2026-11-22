@@ -55,7 +55,7 @@ mod tests {
             warnings,
             [
                 "warning: example e of op: the edit changed the schema for its input value, which now fails the input schema",
-                "  at /: falseSchema: no value is allowed here",
+                "  draft.obi:1:104: falseSchema: no value is allowed here (at /)",
             ]
         );
         let after = doc.set("/schemas/Slot", &JsonValue::boolean(true)).unwrap();

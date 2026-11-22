@@ -989,7 +989,7 @@ fn an_add_hints_the_one_next_step_its_part_still_needs() {
     // (round four, e2e3-newcomer F6, e2e3-dogfood F9, e2e3-provider F9).
     assert_eq!(
         hint(&["operation", "add", "doc", "send"]),
-        "hint: add a source to realize it through: ob source add doc <source-key>\n\
+        "hint: add a source to realize it through: ob source add doc <source-key> --kind <kind> --data <data>\n\
          hint: or consume it: ob dependency add doc <dependency-key> --operation send"
     );
     // A dependency is checked against a service that could serve it.
@@ -1038,7 +1038,7 @@ fn an_add_hints_the_one_next_step_its_part_still_needs() {
     // The document's only source is the one to bind it through.
     assert_eq!(
         hint(&["operation", "add", "doc", "fresh"]),
-        "hint: realize it: ob binding add doc <binding-key> --operation fresh --source s\n\
+        "hint: realize it: ob binding add doc <binding-key> --operation fresh --source s --data <data>\n\
          hint: or consume it: ob dependency add doc <dependency-key> --operation fresh"
     );
     // Neither a binding nor an example leaves anything to do; nor does an

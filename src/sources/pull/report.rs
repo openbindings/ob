@@ -805,7 +805,7 @@ fn conflict_remedy(
             .unwrap_or(rest)
     }) {
         notes.hint(format!(
-            "ob binding add {doc} <binding> --operation {} --source {key} binds it by hand",
+            "ob binding add {doc} <binding-key> --operation {} --source {key} --data <data> binds it by hand",
             text::shell(operation),
         ));
     } else {
