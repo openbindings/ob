@@ -1885,6 +1885,8 @@ fn all_per_user_state_shares_one_base_directory() {
     run(&[("XDG_CONFIG_HOME", std::path::Path::new("relative"))], 0);
     let base = s.0.join("home/.config/ob/delegates");
     assert!(base.join("d_0001.obi").is_file() && base.join("d_0002.obi").is_file());
+    // One name for every store's lock: contexts/.lock and delegates/.lock.
+    assert!(base.join(".lock").is_file() && !base.join("lock").exists());
     let xdg = s.0.join("xdg");
     run(&[("XDG_CONFIG_HOME", &xdg)], 0);
     assert!(xdg.join("ob/delegates/d_0001.obi").is_file());
