@@ -611,7 +611,12 @@ fn add_checked_data_confirmation_and_precision() {
             "{\"reject\":true}",
         ])
         .code(2);
-    assert!(r.stderr.contains("BAD_SOURCE"));
+    // ob's sentence, then the kind's words after a colon, then its code
+    // (STYLE S4; e2e4-ci F15).
+    assert_eq!(
+        r.stderr,
+        "error: test@1 rejected the source: the description is incomplete (BAD_SOURCE)\n"
+    );
     assert_eq!(s.text("doc"), EMPTY);
     s.put(
         "data",
@@ -2331,7 +2336,8 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
 fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
     // e2e3-provider F2: a passing check names what it compared and gives the
     // pipeline for other data, here with no titled form to name, and with
-    // <obi> for a document read from standard input (STYLE S6).
+    // <obi> for a document read from standard input (STYLE S6). The route
+    // is a purpose, for other data (e2e4-provider F6).
     let s = Session::new();
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
@@ -2342,7 +2348,7 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
         .code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
+        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
     );
 }
 

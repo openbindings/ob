@@ -519,14 +519,18 @@ fn checked(
                 acquired = Some(ctx);
             }
             Err(KindError::Cancelled) => return Err(Error::cancelled()),
+            // The kind's words follow ob's sentence after a colon, and its
+            // code closes the line (STYLE S4).
             Err(KindError::Provider(CheckFailure::Rejected(r))) => {
+                let message = r.message();
+                let reason = message
+                    .as_str()
+                    .filter(|m| !m.trim().is_empty())
+                    .map(|m| format!(": {}", text::visible(m)))
+                    .unwrap_or_default();
                 return Err(Error::usage(format!(
-                    "{} ({})",
-                    text::visible(
-                        r.message()
-                            .as_str()
-                            .unwrap_or("the kind rejected the source")
-                    ),
+                    "{} rejected the source{reason} ({})",
+                    text::visible(kind),
                     text::visible(r.code().as_str().unwrap_or("rejected"))
                 )));
             }

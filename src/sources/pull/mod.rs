@@ -37,18 +37,17 @@ struct Pulled {
     /// The context the pull ran with, for a pull run again in this command.
     used: Option<Context>,
     /// The titled form of the kind's source-data schema the source's data
-    /// takes, in the kind's words, read for --check.
+    /// takes, by the kind's title, read for --check.
     form: Option<Form>,
     /// Whether the document holds data for the source, read for --check.
     holds_data: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
 }
-/// A titled alternative of the kind's source-data schema: its title and
-/// description, as the kind wrote them.
+/// A titled alternative of the kind's source-data schema: its title, as
+/// the kind wrote it.
 struct Form {
     title: String,
-    description: Option<String>,
 }
 struct After {
     report: PullReport,
@@ -542,10 +541,6 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
             }
             found = Some(Form {
                 title: title.to_owned(),
-                description: branch
-                    .get("description")
-                    .and_then(JsonRef::as_str)
-                    .map(str::to_owned),
             });
         }
     }

@@ -545,9 +545,15 @@ impl Steps {
         if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
             self.prune.push(key.clone());
         }
-        // A check that passes says what it compared, in the kind's words for
-        // the form of the data, and how to check data the document does not
-        // hold. ob reads no URL from the data, so <data> stands for it.
+        // A check that passes says what it compared: the source data the
+        // document holds, in the form the kind titles, the title quoted as
+        // the form's name so no capitalized phrase of the kind's runs inside
+        // ob's sentence. Then, in the same hint (one per next step), the way
+        // to compare with data the document does not hold. Whether the data
+        // follows the service or holds a copy is the kind's to say, and the
+        // Kind Descriptor says it only in words, so the route is a purpose
+        // the reader takes or leaves. ob reads no URL from the data, so
+        // <data> stands for it.
         if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
@@ -556,15 +562,12 @@ impl Steps {
             if let Some(form) = &p.form {
                 what.push_str(&format!(
                     ", in the kind's form {}",
-                    text::visible(&form.title)
+                    json::quoted(&form.title)
                 ));
-                if let Some(description) = &form.description {
-                    what.push_str(&format!(" ({})", text::visible(description)));
-                }
             }
             let doc = hint_document(one(m, "obi"));
             self.compared.push(format!(
-                "{what}; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
+                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
                 text::shell(&row.kind)
             ));
         }

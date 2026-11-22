@@ -261,12 +261,12 @@ context stored for the old entry is removed with it, and the summary says
 so; whoever calls through the source acquires it again.
 
 The form of the data decides what ob source pull --check compares the
-bindings with. With example.openapi@1, a source in the form Reference
-the document at a URL is read from the URL on every pull, so --check
-sees the API as it is now. Embed the document fetched from a URL and
-Embed a document you have store the document in the source, and the URL
-of a fetched one is not kept, so --check compares with that copy, and a
-job that checks such a source against the API re-adds it first
+bindings with. With example.openapi@1, a source in the form "Reference
+the document at a URL" is read from the URL on every pull, so --check
+sees the API as it is now. "Embed the document fetched from a URL" and
+"Embed a document you have" store the document in the source, and the
+URL of a fetched one is not kept, so --check compares with that copy,
+and a job that checks such a source against the API re-adds it first
 (ob source pull --help). ob kind describe lists each kind's forms.
 
 The document gains one source and no operations or bindings; ob source
