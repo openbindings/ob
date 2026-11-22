@@ -828,7 +828,7 @@ fn bad_values_and_names_are_bad_arguments() {
     for (args, error) in [
         (
             &["--input", r#"{"title":"secret-value""#][..],
-            "error: --input 1 is not JSON: expected a comma or the end of the container at byte 23\n",
+            "error: --input is not JSON: expected a comma or the end of the container at byte 23\n",
         ),
         (
             &["--input", "{}", "--input", "nope"][..],
@@ -1443,7 +1443,12 @@ fn an_origin_is_read_through_http_discovery() {
     let run = dir.run(&["validate", &absent]);
     assert_eq!(
         (run.code, run.stderr),
-        (1, format!("error: no OBI is published at {absent}\n"))
+        (
+            1,
+            format!(
+                "error: no OBI is published at {absent}: its well-known path {absent}/.well-known/openbindings answered 404 Not Found\n"
+            )
+        )
     );
     let gated = serve(401, "");
     let run = dir.run(&["validate", &gated]);
@@ -1927,11 +1932,11 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     };
     assert_eq!(
         validate("Plan", b""),
-        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
+        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
     assert_eq!(
         validate("value.json", b""),
-        "error: --input 1 is not JSON: expected a JSON value at byte 0\nhint: --input @value.json reads the file\n"
+        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input @value.json reads the file\n"
     );
     let second = "is not JSON: expected a JSON value at byte 26\n";
     assert_eq!(
@@ -1940,6 +1945,65 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
     );
     assert_eq!(
         validate("-", b"{\"title\":\"Plan\"}\n{\"title\":}"),
-        format!("error: --input 1 {second}")
+        format!("error: --input {second}")
     );
+    // newcomer F11, consumer C4: given once, the option alone, since
+    // "--input 1" reads as the value 1; repeated, its place.
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--operation",
+        "createTask",
+        "--input",
+        "{}",
+        "--input",
+        "n1",
+        "--output",
+        "n1",
+    ]);
+    assert_eq!(
+        run.stderr,
+        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n"
+    );
+}
+
+/// provider F8, ci F18: a value given as an object where the operation's
+/// whole input or output is one scalar gets a hint after the results, with a
+/// placeholder for the value itself; the value typed is never repeated.
+#[test]
+fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
+    let dir = Dir::new();
+    dir.write(
+        "get.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"getTask":{"input":{"type":"string"},"output":{"type":"boolean"}}}}"#,
+    );
+    let run = dir.run(&[
+        "validate",
+        "get.obi.json",
+        "--operation",
+        "getTask",
+        "--input",
+        r#"{"taskId":"private-t1"}"#,
+        "--input",
+        "{}",
+        "--output",
+        r#"{"done":true}"#,
+    ]);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stderr,
+        "hint: the input of getTask is the string itself, not an object holding it: --input '\"<text>\"'\nhint: the output of getTask is the boolean itself, not an object holding it: --output <boolean>\n"
+    );
+    assert!(!run.stderr.contains("private-t1"));
+    // -q prints no hints (STYLE S11).
+    let run = dir.run(&[
+        "validate",
+        "get.obi.json",
+        "--operation",
+        "getTask",
+        "--input",
+        "{}",
+        "-q",
+    ]);
+    assert_eq!((run.code, run.stderr.as_str()), (1, ""));
 }

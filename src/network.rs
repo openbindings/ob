@@ -86,6 +86,24 @@ pub(crate) struct Served {
     /// `Some("")` when the response named none.
     pub(crate) unnamed_media_type: Option<String>,
 }
+impl Served {
+    /// The warning a discovery read gives when the well-known path served
+    /// the document as a media type HTTP Discovery does not name. No rule
+    /// names one for a document at a URL of its own, so that gives none.
+    /// Every command that reads by discovery gives it, once per read.
+    pub(crate) fn media_warning(&self) -> Option<String> {
+        let (media, endpoint) = (self.unnamed_media_type.as_ref()?, self.endpoint.as_ref()?);
+        let served = if media.is_empty() {
+            "with no media type".to_owned()
+        } else {
+            format!("as {media}")
+        };
+        Some(format!(
+            "{} served the OBI {served}; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json",
+            text::public_url(endpoint)
+        ))
+    }
+}
 /// The media types HTTP Discovery names for the well-known path (DISC-S-02).
 const DISCOVERY_MEDIA_TYPES: [&str; 2] = ["application/vnd.openbindings+json", "application/json"];
 /// The response's media type when it is not one HTTP Discovery names: its
@@ -563,10 +581,16 @@ where
         | DiscoveryOutcome::Undetermined { validation } => Ok(validation),
         DiscoveryOutcome::VersionRefused { refusal } => Err(refusal),
         DiscoveryOutcome::Absent => {
+            // R1's sentence, then what was asked and what it answered, so the
+            // reader can tell a missing OBI from a wrong origin.
             return Err(Failure::new(
                 purpose,
                 Reason::NotPublished,
-                format!("no OBI is published at {}", text::public_url(url)),
+                format!(
+                    "no OBI is published at {}: its well-known path {} answered 404 Not Found",
+                    text::public_url(url),
+                    hops.place()
+                ),
             ));
         }
         DiscoveryOutcome::Gated => {
@@ -982,7 +1006,29 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error.reason, Reason::NotPublished));
+        // consumer F9: the message names the path asked and its answer.
+        assert_eq!(
+            error.message,
+            "no OBI is published at https://test: its well-known path https://test/.well-known/openbindings answered 404 Not Found"
+        );
         assert_eq!(obi::Problem::from(error).status, Status::No);
+        // After a redirect, the message says where the 404 came from.
+        let mut n = 0;
+        let error = runtime()
+            .block_on(read_document("https://test", DEADLINE, |_, _| {
+                n += 1;
+                answered(if n == 1 {
+                    response(301, Some("/moved?ticket=1"), b"")
+                } else {
+                    response(404, None, b"")
+                })
+            }))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.message,
+            "no OBI is published at https://test: its well-known path https://test/.well-known/openbindings (after a redirect to https://test/moved) answered 404 Not Found"
+        );
     }
 
     /// A request's cause in plain words (STYLE S4), never an OS error's own

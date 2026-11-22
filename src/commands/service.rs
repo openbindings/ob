@@ -68,7 +68,7 @@ URL and fetch it the same way; fetch is for keeping a copy. To publish a
 document, serve it at /.well-known/openbindings on the service's origin,
 with the media type application/vnd.openbindings+json (HTTP Discovery
 allows application/json); ob fetch, ob show and every other reader then
-find it from the origin alone. ob fetch warns when the well-known path
+find it from the origin alone, and each warns when the well-known path
 serves the document as another media type, or names none.
 
 Arguments:
@@ -404,7 +404,8 @@ or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
 and ob reads until the input ends. Storing what is already stored is
 "no change"; storing replaces the whole object, and when it replaces
-one, the summary names the members added and those removed.
+one, the summary names the members added, replaced, kept and removed,
+against what was stored, as ob invoke's does.
 
 ob gives this object, whole, to a binding of <source> when it invokes,
 and to the kind when it checks or pulls the source. Which members the
@@ -534,7 +535,8 @@ ob context show shows any record ob context list lists. A stale one, which
 no call uses since its document is gone or no longer has the source, or
 the source now has another kind or data, is shown with a warning saying
 why and a hint to store an object for the source as it is now, or to
-remove the record; -F json adds stale, as ob context list gives it.
+remove the record; -F json adds stale, as ob context list gives it. When
+nothing is stored, names are handled as ob context remove handles them.
 
 Arguments:
   <obi>       The document: a path or a URL, as ob context list shows it
@@ -584,7 +586,10 @@ const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 Usage: ob context remove <obi> <source>
 
 Remove the context object stored for one source of a document. To change
-a member, store the whole object again with ob context set.
+a member, store the whole object again with ob context set. When nothing
+is stored, a source key the document does not have gets the close key or
+the list, as ob context set gives them; otherwise a hint names ob context
+list.
 
 Arguments:
   <obi>       The document: a path or a URL, as ob context list shows it

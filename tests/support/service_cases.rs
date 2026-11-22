@@ -157,7 +157,7 @@ fn j1_j30_discovery_direct_url_and_atomic_save() {
     fetch(&["https://www.example.com"]).exact(
         1,
         "",
-        "error: no OBI is published at https://www.example.com\n",
+        "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found\n",
     );
     fetch(&["https://partners.example.com","-o","partners.obi.json"]).exact(2,"","error: https://partners.example.com/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n");
     assert!(!d.path("partners.obi.json").exists());
@@ -898,11 +898,13 @@ fn context_json_reports_validate_against_their_published_schemas() {
             "",
             "removed the context stored for tasks.obi.json httpApi\n",
         );
-    assert_eq!(
-        d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
-            .code,
-        2
-    );
+    // The record outlives its document: with neither, nothing is stored.
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            2,
+            "",
+            "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n",
+        );
 }
 
 #[cfg(unix)]
@@ -1597,6 +1599,19 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
         reveal(&d),
         serde_json::json!({"apiKey": "private-kept", "region": "eu-west"})
     );
+    // consumer C5: ob context set reaching the same end state from the same
+    // stored object says the same, computed against what was stored.
+    let set = |value: &str| d.run(&["context", "set", "echo", "s", "-"], value);
+    set(r#"{"apiKey":"private-kept"}"#).exact(
+        0,
+        "",
+        "stored context for echo s; kept 1 member: apiKey; removed 1 member: region\n",
+    );
+    set(r#"{"apiKey":"private-kept","region":"eu-west"}"#).exact(
+        0,
+        "",
+        "stored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+    );
     d.echo("pin", "fixture.echo", "");
     d.run(
         &["context", "set", "echo", "s", "-"],
@@ -1834,7 +1849,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     assert_eq!(syntax.code, 1);
     assert_eq!(
         syntax.err,
-        "using binding b\nerror: --input 1 is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 5; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
     );
     assert!(
         syntax
@@ -1927,7 +1942,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", r#"{"x":"#], "").exact(
         2,
         "",
-        "error: --input 1 is not JSON: expected a JSON value at byte 5\n",
+        "error: --input is not JSON: expected a JSON value at byte 5\n",
     );
     echo(&["--input", "@nope.json"], "").exact(
         2,
@@ -1975,6 +1990,13 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         3,
         "",
         &format!("error: value 2 in bad.json {fails}"),
+    );
+    // provider F8, ci F18: an object where the whole input is one scalar
+    // hints the value itself, with a placeholder.
+    echo(&["--input", r#"{"id":"private-t1"}"#], "").exact(
+        3,
+        "",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the object is not an integer\nhint: the input of echo is the integer itself, not an object holding it: --input <integer>\n",
     );
     d.echo(
         "echo",
@@ -2159,7 +2181,7 @@ fn an_unknown_operation_lists_the_operations_there_are() {
     d.invoke(&["addNote"]).exact(
         2,
         "",
-        "error: no operation named \"addNote\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
     );
     d.invoke(&["listTask"]).exact(
         2,
@@ -2215,10 +2237,25 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
         "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
     );
     // A name close to none: the sources there are to store context for.
-    let unknown = "error: no source named \"billing\" in tasks.obi.json\n  httpApi\n  mcpServer\n";
+    let unknown = "error: no source named \"billing\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n";
     set("tasks.obi.json", "billing").exact(2, "", unknown);
     d.run(&["context", "show", "tasks.obi.json", "billing"], "")
         .exact(2, "", unknown);
+    // consumer F10, C1, C2: remove names a source as show and set do, and
+    // nothing stored for a source the document has hints the list.
+    d.run(&["context", "remove", "tasks.obi.json", "billing"], "")
+        .exact(2, "", unknown);
+    d.run(&["context", "remove", "tasks.obi.json", "htpApi"], "")
+        .exact(
+            2,
+            "",
+            "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
+        );
+    let nothing = "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n";
+    for command in ["show", "remove"] {
+        d.run(&["context", command, "tasks.obi.json", "httpApi"], "")
+            .exact(2, "", nothing);
+    }
     fs::write(
         d.path("unbound.obi.json"),
         r#"{"openbindings":"0.2.0","operations":{}}"#,
@@ -2227,12 +2264,14 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     set("unbound.obi.json", "billing").exact(
         2,
         "",
-        "error: no source named \"billing\" in unbound.obi.json; unbound.obi.json has no sources\n",
+        "error: no source named \"billing\" in unbound.obi.json; it has no sources\n",
     );
+    // consumer C7: a binding of another operation gets the next step, the
+    // call through each of the operation's own bindings.
     d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
         2,
         "",
-        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\n",
+        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\nhint: ob invoke tasks.obi.json createTask --binding createTask.mcp\n",
     );
     fs::write(d.path("ci-context.json"), r#"{"other":"fixture"}"#).unwrap();
     d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(
@@ -2295,10 +2334,21 @@ fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
                 2,
                 "",
                 &format!(
-                    "error: --input 1 is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
+                    "error: --input is not JSON: expected true, false or null at byte 1\nhint: {hint}\n"
                 ),
             );
     }
+    // newcomer F11: given once, the option alone, since "--input 1" reads as
+    // the value 1; repeated, its place among the --input arguments.
+    d.run(
+        &["invoke", "echo", "echo", "--input", "\"a\"", "--input", "t1"],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: --input 2 is not JSON: expected true, false or null at byte 1\nhint: --input '\"<text>\"' gives a JSON string\n",
+    );
 }
 
 /// Two sources of one kind, written in an order that is not their keys'
@@ -2421,7 +2471,7 @@ fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
         .exact(
             1,
             "",
-            "error: no OBI is published at https://www.example.com, so nothing was sent\n",
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent\n",
         );
 }
 /// A response that is an OpenAPI description rather than an OBI gets the

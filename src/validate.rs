@@ -27,7 +27,7 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
     };
     let kinds = flag(matches, "kinds");
     let documents = strings(matches, "obi");
-    let mut reader = Reader::default();
+    let mut reader = Reader::default().quiet(quiet);
     let mut status = Status::Done;
     match (
         matches.get_one::<String>("operation"),
@@ -499,7 +499,7 @@ pub(crate) fn listed(
     let fallback = there.fallback();
     problem.message.push_str(&fallback.clause);
     for line in fallback.details {
-        problem.message.push('\n');
+        problem.message.push_str("\n  ");
         problem.message.push_str(&line);
     }
     problem.hints.extend(fallback.hint);
@@ -564,8 +564,10 @@ fn check_values(
     let mut sides = Vec::new();
     for side in ["input", "output"] {
         let mut values = Vec::new();
-        for (index, value) in strings(matches, side).iter().enumerate() {
-            match values::read(value, &format!("--{side}"), index + 1) {
+        let arguments = strings(matches, side);
+        for (index, value) in arguments.iter().enumerate() {
+            let position = values::position(index, arguments.len());
+            match values::read(value, &format!("--{side}"), position) {
                 Ok(read) => values.extend(read),
                 Err(unread) => {
                     // A bad argument, before any document was read: the run
@@ -625,6 +627,17 @@ fn check_values(
     }
     print(output, &checked, width(&checked))?;
     bundle_hint(output, &checked, argument)?;
+    // A whole value given as an object where the schema takes the value
+    // itself: one hint per side, after the results.
+    for side in ["input", "output"] {
+        let hint = checked
+            .iter()
+            .filter(|c| c.label.starts_with(side))
+            .find_map(|c| values::scalar_hint(&c.outcome, side, key));
+        if let Some(hint) = hint {
+            output.note("hint", &hint)?;
+        }
+    }
     let identified = if key == name { "key" } else { "alias" };
     output.entry(|| {
         Json::Object(vec![

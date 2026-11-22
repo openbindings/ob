@@ -148,6 +148,44 @@ fn invoke_timeout_bounds_reading_a_url_document() {
     );
 }
 
+/// provider C2: every command that reads a document by discovery warns, once
+/// per read, when the well-known path serves another media type (DISC-S-02),
+/// as fetch does; -q prints no warning (STYLE S11).
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn every_discovery_read_warns_about_the_media_type_once() {
+    let dir = scratch();
+    let origin = serve(&[("/.well-known/openbindings", "doc")]);
+    let warning = format!(
+        "warning: {origin}/.well-known/openbindings served the OBI with no media type; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json\n"
+    );
+    let run = |args: &[&str]| {
+        let out = ob(dir.path()).args(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    for args in [
+        &["fetch", &origin][..],
+        &["show", &origin],
+        &["validate", &origin],
+        &["operation", "list", &origin],
+    ] {
+        assert_eq!(run(args), (Some(0), warning.clone()), "{args:?}");
+    }
+    // invoke reads the document under its own deadline, by the same rule.
+    let (code, stderr) = run(&["invoke", &origin]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.starts_with(&warning), "{stderr}");
+    assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
+    // Two reads of the origin, two warnings; -q answers through the status.
+    let (code, stderr) = run(&["diff", &origin, &origin]);
+    assert_eq!((code, stderr), (Some(0), warning.repeat(2)));
+    assert_eq!(run(&["validate", "-q", &origin]), (Some(0), String::new()));
+    assert_eq!(
+        run(&["compat", "-q", &origin, &origin]),
+        (Some(0), String::new())
+    );
+}
+
 /// A fetched OBI is a public document: honour the umask, and keep the mode of
 /// a file that --force replaces.
 #[cfg(unix)]

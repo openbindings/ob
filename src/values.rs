@@ -23,14 +23,14 @@ pub(crate) struct Unread {
 
 /// The values one `--input` or `--output` argument gives: inline JSON, or the
 /// whitespace-separated values of `@FILE` or `-`. `option` names the flag and
-/// `position` its place among that flag's arguments, from 1, so messages say
-/// `--input 2`; a value is never repeated back.
+/// `position` its place among that flag's arguments, from 1, when the flag
+/// repeats, so messages say `--input 2`; a value is never repeated back.
 pub(crate) fn read(
     argument: &str,
     option: &str,
-    position: usize,
+    position: Option<usize>,
 ) -> Result<Vec<JsonValue>, Unread> {
-    let label = label(option, Some(position), argument);
+    let label = label(option, position, argument);
     let unread = |message| Unread {
         message,
         hint: None,
@@ -58,7 +58,9 @@ pub(crate) fn read(
 /// How a message names a value argument (STYLE S4): the option, with its
 /// place among that option's arguments when it repeats (`--input 2`), for
 /// inline text and standard input; for `@FILE`, the option and the file
-/// (`--input file tasks.json`), as a missing file is named.
+/// (`--input file tasks.json`), as a missing file is named. Given once, the
+/// option alone: `--input 1` would read as the value 1 (newcomer F11).
+/// [`position`] gives the place when it is needed.
 pub(crate) fn label(option: &str, position: Option<usize>, argument: &str) -> String {
     match (
         argument.strip_prefix('@').filter(|p| !p.is_empty()),
@@ -68,6 +70,12 @@ pub(crate) fn label(option: &str, position: Option<usize>, argument: &str) -> St
         (None, Some(position)) => format!("{option} {position}"),
         (None, None) => option.to_owned(),
     }
+}
+
+/// An argument's place among `count` arguments of one option, from 1, for
+/// [`label`]: none when the option is given once.
+pub(crate) fn position(index: usize, count: usize) -> Option<usize> {
+    (count > 1).then_some(index + 1)
 }
 
 /// Why a value argument's text is not JSON (STYLE S4), its byte counted from
@@ -257,6 +265,9 @@ pub(crate) struct Problem {
     pub(crate) place: Option<Place>,
     pub(crate) code: String,
     pub(crate) message: String,
+    /// The one scalar type the schema takes for the whole value, when the
+    /// evaluator reports that type problem at the root of an object.
+    scalar: Option<&'static str>,
 }
 
 /// One side of an operation, prepared once for all its values; `None` when
@@ -319,6 +330,8 @@ pub(crate) fn judged(outcome: &ValueOutcome, document: &ConformantDocument) -> O
                     code: p.code.clone(),
                     message: described(p, "the value".to_owned(), schemas(p, document))
                         .unwrap_or_else(|| p.message.clone()),
+                    // The value is not at hand to tell an object.
+                    scalar: None,
                 })
                 .collect(),
         ),
@@ -357,7 +370,48 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
         message: at
             .and_then(|at| explanation(problem, at, schemas(problem, document)))
             .unwrap_or_else(|| problem.message.clone()),
+        scalar: at.and_then(|at| scalar_in_place_of(problem, at)),
     }
+}
+
+/// The one scalar type the evaluator says the whole value must be, when the
+/// value is an object: a type problem at the root naming a single scalar.
+fn scalar_in_place_of(problem: &ValueProblem, at: JsonRef<'_>) -> Option<&'static str> {
+    let Some(ValueProblemDetails::Type { expected }) = &problem.details else {
+        return None;
+    };
+    if problem.instance.as_str() != Some("") || at.kind() != JsonKind::Object {
+        return None;
+    }
+    match expected.as_slice() {
+        [one] => ["string", "integer", "number", "boolean"]
+            .into_iter()
+            .find(|scalar| one == scalar),
+        _ => None,
+    }
+}
+
+/// The hint after a value that fails only because it is an object where the
+/// operation's `side` takes one scalar, the value itself (provider F8, ci
+/// F18): the option again, with a placeholder for that value. The value
+/// typed is never repeated, since a value can be a secret.
+pub(crate) fn scalar_hint(outcome: &Outcome, side: &str, operation: &str) -> Option<String> {
+    let Outcome::Fails(problems) = outcome else {
+        return None;
+    };
+    let [only] = problems.as_slice() else {
+        return None;
+    };
+    let (noun, placeholder) = match only.scalar? {
+        "string" => ("the string", crate::text::shell("\"<text>\"").into_owned()),
+        "integer" => ("the integer", "<integer>".to_owned()),
+        "number" => ("the number", "<number>".to_owned()),
+        _ => ("the boolean", "<boolean>".to_owned()),
+    };
+    Some(format!(
+        "the {side} of {} is {noun} itself, not an object holding it: --{side} {placeholder}",
+        crate::text::visible(operation)
+    ))
 }
 
 /// The text the problem's schema location points into: the document, unless
@@ -646,6 +700,47 @@ mod tests {
         }
     }
 
+    // provider F8, ci F18: an object given where the schema takes one scalar
+    // for the whole value gets a hint with a placeholder, never the value.
+    #[test]
+    fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
+        let hint = |schema: &str, value: &str| {
+            let text = format!(
+                r#"{{"openbindings":"0.2.0","operations":{{"get":{{"input":{schema}}}}}}}"#
+            );
+            let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
+                .loaded("doc")
+                .ok()
+                .expect("a 0.2 document");
+            let document = loaded.validation.conformant().expect("conformant");
+            let side = Side::input(&document.operations()[0]);
+            let value = JsonValue::parse(value).unwrap();
+            scalar_hint(&side.check(&value, &document), "input", "get")
+        };
+        assert_eq!(
+            hint(r#"{"type":"string"}"#, r#"{"taskId":"private-t1"}"#).as_deref(),
+            Some(
+                r#"the input of get is the string itself, not an object holding it: --input '"<text>"'"#
+            )
+        );
+        assert_eq!(
+            hint(r#"{"type":"integer"}"#, "{}").as_deref(),
+            Some(
+                "the input of get is the integer itself, not an object holding it: --input <integer>"
+            )
+        );
+        for (schema, value) in [
+            // Not an object, more than one type, or a problem below the root.
+            (r#"{"type":"string"}"#, "[1]"),
+            (r#"{"type":["string","number"]}"#, "{}"),
+            (r#"{"type":"object"}"#, "1"),
+            (r#"{"properties":{"id":{"type":"string"}}}"#, r#"{"id":{}}"#),
+            (r#"{"type":"string","minLength":1}"#, r#""""#),
+        ] {
+            assert_eq!(hint(schema, value), None, "{schema} {value}");
+        }
+    }
+
     // e2e3 ci F14: a size bound agrees in number with its unit.
     #[test]
     fn a_size_bound_agrees_in_number() {
@@ -697,7 +792,7 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         let file = file.to_str().unwrap();
         let unread = |argument: &str| {
-            let error = read(argument, "--input", 2).expect_err("not JSON");
+            let error = read(argument, "--input", Some(2)).expect_err("not JSON");
             (error.message, error.hint)
         };
         assert_eq!(
@@ -747,7 +842,7 @@ mod tests {
             (" ", format!("{label} holds no JSON value")),
         ] {
             std::fs::write(&path, text).unwrap();
-            let error = read(&argument, "--input", 1).expect_err("unread");
+            let error = read(&argument, "--input", None).expect_err("unread");
             assert_eq!((error.message, error.hint), (message, None), "{text:?}");
         }
         let error = sequence(&b"1 2 {x"[..], "standard input", "--input 3").unwrap_err();

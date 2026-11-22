@@ -275,7 +275,7 @@ fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
 }
 
 pub(super) fn run(args: &ArgMatches) -> Result<Status> {
-    let mut reader = obi::Reader::default();
+    let mut reader = obi::Reader::default().quiet(args.get_flag("quiet"));
     let compared = |placeholder| Operand {
         placeholder,
         consequence: "it cannot be compared",

@@ -81,12 +81,21 @@ impl Versioned {
 }
 
 /// Reads document arguments; the network session starts with the first URL.
+/// A discovery read that warns says so on standard error as it reads,
+/// unless the command answers through its exit status alone (`-q`).
 #[derive(Default)]
 pub(crate) struct Reader {
     network: network::Session,
+    quiet: bool,
 }
 
 impl Reader {
+    /// A reader that prints no warning, for `-q` (STYLE S11).
+    pub(crate) fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+
     pub(crate) fn read(&mut self, argument: &str) -> Result<Loaded, Problem> {
         self.versioned(argument)?.loaded(argument)
     }
@@ -94,6 +103,10 @@ impl Reader {
     pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
         if is_url(argument) {
             let served = self.network.document(argument)?;
+            if let Some(warning) = served.media_warning().filter(|_| !self.quiet) {
+                // A closed standard error leaves nothing to tell.
+                let _ = crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning);
+            }
             return Ok(Versioned {
                 text: served.bytes,
                 validation: served.validation,

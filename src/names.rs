@@ -111,7 +111,8 @@ pub(crate) struct Fallback {
     /// Joins the error's sentence, before any code: `; it has 4 operations`,
     /// or `; the pull has no proposals`.
     pub(crate) clause: String,
-    /// One detail line for each name (STYLE S2), each `  <name>`.
+    /// The names, one per detail line (STYLE S2), each visible and bare;
+    /// the caller indents them as its error prints detail lines.
     pub(crate) details: Vec<String>,
     /// The command that lists the names, for a list too long to give.
     pub(crate) hint: Option<String>,
@@ -137,7 +138,7 @@ impl There<'_> {
         } else {
             self.names
                 .iter()
-                .map(|name| format!("  {}", text::visible(name)))
+                .map(|name| text::visible(name).into_owned())
                 .collect()
         };
         Fallback {
@@ -168,7 +169,7 @@ pub(crate) fn unknown<'a>(
     } = there.fallback();
     out.push_str(&clause);
     for line in details {
-        out.push('\n');
+        out.push_str("\n  ");
         out.push_str(&line);
     }
     if let Some(hint) = hint {
