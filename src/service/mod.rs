@@ -46,7 +46,9 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
         // The delegates registered for invoke are asked under the call's
         // deadline, so --timeout bounds them too.
         let result = invoke::run(m, async |kinds: Vec<String>| {
-            Ok(crate::installed_kinds::registry_within("invoke", &kinds).await?)
+            crate::installed_kinds::registry_within("invoke", &kinds)
+                .await
+                .map_err(Error::coded)
         });
         return Some(finish(id, m, result));
     }
@@ -149,16 +151,28 @@ impl From<crate::error::Error> for Error {
         }
     }
 }
+/// A problem keeps its code only when it is a refusal (STYLE S4), except
+/// in ob invoke, which reads through [Error::coded].
 impl From<Problem> for Error {
     fn from(p: Problem) -> Self {
-        let code = if p.status == Status::Refused {
-            p.code
-        } else {
-            ""
-        };
+        let refused = p.status == Status::Refused;
+        let mut error = Self::coded(p);
+        if !refused {
+            error.code.clear();
+        }
+        error
+    }
+}
+impl Error {
+    /// A problem with its code, whatever its status. Every failure ob
+    /// invoke reports with a code ends its error line with that code and,
+    /// under --frames, its error frame carries it (ob invoke --help,
+    /// Errors), so a document ob cannot read is ERR_DOCUMENT_UNREADABLE
+    /// there, as in validate's report.
+    fn coded(p: Problem) -> Self {
         Self {
             hints: p.hints,
-            ..Self::new(p.status.code(), code, p.message)
+            ..Self::new(p.status.code(), p.code, p.message)
         }
     }
 }
@@ -200,15 +214,16 @@ fn load(name: &str) -> Result<Loaded> {
     let loaded = obi::Reader::default().read(name)?;
     admit(name, loaded)
 }
-/// Read a document within what remains of a deadline. A local file or
-/// standard input is read on a worker, so Ctrl-C and the deadline still end
-/// a read that blocks.
+/// Read a document within what remains of a deadline, as ob invoke does,
+/// keeping each failure's code ([Error::coded]). A local file or standard
+/// input is read on a worker, so Ctrl-C and the deadline still end a read
+/// that blocks.
 async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result<Loaded> {
     let loaded = if obi::is_url(name) {
         fetch::load(name, timeout).await?
     } else {
         let path = name.to_owned();
-        read_on_worker(move || Ok(obi::Reader::default().read(&path)?)).await?
+        read_on_worker(move || obi::Reader::default().read(&path).map_err(Error::coded)).await?
     };
     admit(name, loaded)
 }

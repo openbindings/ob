@@ -156,17 +156,17 @@ has a code, ends with it: one the interfaces define for the call, such as
 ERR_BINDING_NOT_FOUND or CONTEXT_REQUIRED; one the kind defines, such as
 example.openapi.unreachable when the built-in kind could not reach the
 service (exit 2, nothing sent; a hint gives each other binding ob can
-invoke); or one of ob's own refusals, such as ERR_DOCUMENT_NON_CONFORMANT.
-ob help interfaces lists them all. The binding that carried the call is
-named on standard error, so a script knows where to store context.
+invoke); or one of ob's own, such as ERR_DOCUMENT_UNREADABLE. ob help
+interfaces lists them all. Bad arguments, and input or context ob cannot
+read before the call, have none (exit 2). The binding that carried the
+call is named on standard error, so a script knows where to store context.
 
---frames prints every frame of the call on standard output instead of
-the output values, one JSON object per line, as the interfaces define
-them and with nothing added: each output, the binding closing its input
-early, and the final complete or error frame. The error frame, a
-refusal's included, carries its code and any data, such as a
-CONTEXT_REQUIRED challenge, exactly as the interface defines it; ob's
-message stays on standard error, in the error: line.
+--frames prints every frame of the call on standard output instead of the
+output values, one JSON object per line, as the interfaces define them and
+with nothing added: each output, the binding closing its input early, and
+the final complete or error frame. Every failure with a code ends with its
+error frame, carrying the code and any data, such as a CONTEXT_REQUIRED
+challenge, but not ob's message; one with none prints no frame.
 
 Choosing a binding: --binding names one; repeat it to give an ordered
 list, and ob uses the first one whose kind it can invoke and says which
@@ -324,9 +324,11 @@ schema describes, naming it by its schema title, or, for a property the
 schema marks oauth2, offers to sign in through your browser. It offers to
 store the answer for the source, beside what is already stored for it: the
 members it acquired are added, and only those it asked for again are
-replaced, as its summary says. Then it tries the call again. Without a
-terminal it stops (exit 3) and gives the ob context set command, with the
-schema ob invoke --preflight prints, or --context for one call.
+replaced, as its summary says. An answer you decline to store serves that
+run alone, and a warning says so, with the ob context set command that
+stores it. Then it tries the call again. Without a terminal it stops
+(exit 3) and gives the ob context set command, with the schema ob invoke
+--preflight prints, or --context for one call.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's path,
