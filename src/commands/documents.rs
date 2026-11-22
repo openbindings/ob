@@ -797,13 +797,14 @@ copying. It takes exactly one --operation, and adds the name given there
 as an alias of the <obi> operation that --onto names, copying nothing
 else. ob first compares the two operations' input and output schemas as
 ob compat does. It refuses when the comparison establishes that they are
-incompatible, and prints a hint with the ob patch command that adds the
-alias directly, as your own claim, which ob does not check; there is no
---force, so --onto always makes a checked claim. It goes ahead with a
-warning when the comparison is indeterminate: carrying a name is the
-author's claim, and only an established incompatibility rules it out. It
-also refuses a name that already identifies another operation of <obi>,
-since no name may identify two operations (OBI-05).
+incompatible, and prints a hint with the ob patch command, the patch
+given inline, that adds the alias directly, as your own claim, which ob
+does not check; there is no --force, so --onto always makes a checked
+claim. It goes ahead with a warning when the comparison is
+indeterminate: carrying a name is the author's claim, and only an
+established incompatibility rules it out. It also refuses a name that
+already identifies another operation of <obi>, since no name may
+identify two operations (OBI-05).
 
 --check-as has ob compat's meaning (see 'ob help compat'), and applies
 to the skip check above, to the both-ways check for bindings, and to

@@ -1063,8 +1063,9 @@ fn merge_onto_rejects_incompatible_and_ambiguous_names() {
         ],
         3,
     );
-    assert!(stderr(&out).contains("ob patch a -"));
-    assert!(stderr(&out).contains("/operations/x/aliases"));
+    assert!(stderr(&out).contains(
+        "ob patch a '[{\"op\":\"add\",\"path\":\"/operations/x/aliases\",\"value\":[\"public\"]}]'"
+    ));
     assert_eq!(f.read("a"), before);
     f.run(
         &["merge", "a", "b", "--operation", "taken", "--onto", "x"],
@@ -2073,12 +2074,30 @@ fn hints_for_standard_input_name_the_placeholder() {
         &ours,
         3,
     );
+    // Round four: the patch is given inline, so the command runs as copied.
     assert!(
-        stderr(&out).ends_with(" in <patch-file> and run ob patch <obi> <patch-file>\n"),
+        stderr(&out).ends_with(
+            "\nhint: to add the alias as your own claim: ob patch <obi> '[{\"op\":\"add\",\"path\":\"/operations/x/aliases\",\"value\":[\"p\"]}]'\n"
+        ),
         "{}",
         stderr(&out)
     );
     assert!(stderr(&out).contains(
         "\n  input: <stdin> does not allow the type \"integer\", which pi allows (checked as realized)\n"
     ));
+    f.json(
+        "ours",
+        doc(json!({"x":{"input":{"type":"string"},"aliases":["y"]}})),
+    );
+    let out = f.run(
+        &["merge", "ours", "pi", "--operation", "p", "--onto", "x"],
+        3,
+    );
+    assert!(
+        stderr(&out).ends_with(
+            "\nhint: to add the alias as your own claim: ob patch ours '[{\"op\":\"add\",\"path\":\"/operations/x/aliases/-\",\"value\":\"p\"}]'\n"
+        ),
+        "{}",
+        stderr(&out)
+    );
 }

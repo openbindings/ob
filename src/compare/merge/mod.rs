@@ -281,15 +281,13 @@ impl Merge<'_> {
                     "{op} already carries {alias}, but the comparison is incompatible ({check}); nothing was written{reasons}"
                 )));
             }
-            let invocation = if path == "-" {
-                format!("put {patch} in <patch-file> and run ob patch <obi> <patch-file>")
-            } else {
-                format!(
-                    "printf '%s\\n' {} | ob patch {} -",
-                    text::shell(&patch),
-                    text::shell(path)
-                )
-            };
+            // The patch inline, as ob patch takes one, so the command runs
+            // as copied; <obi> for a document read from standard input.
+            let invocation = format!(
+                "ob patch {} {}",
+                text::hint_document(path),
+                text::shell(&patch)
+            );
             return Err(refused(format!(
                 "{op} is incompatible with {alias} ({check}); nothing was written{reasons}\nhint: to add the alias as your own claim: {invocation}"
             )));
