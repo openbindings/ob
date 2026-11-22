@@ -2363,3 +2363,21 @@ fn the_root_summary_is_a_cut_of_the_root_page() {
         );
     }
 }
+
+#[test]
+fn the_obi_topic_gives_the_route_to_publish_a_document() {
+    let s = Install::new();
+    let page = text(&s.call(&["help", "obi"], 0).stdout).replace('\n', " ");
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fetch = text(&s.call(&["fetch", "--help"], 0).stdout).to_owned();
+    let fetch = fetch.split_whitespace().collect::<Vec<_>>().join(" ");
+    // In the fetch page's words (e2e4-provider F4).
+    for words in [
+        "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
+        "find it from the origin alone",
+    ] {
+        assert!(fetch.contains(words), "fetch: {words}");
+        assert!(page.contains(words), "obi: {words}");
+    }
+    assert!(page.contains("publish one serve it at"), "{page}");
+}

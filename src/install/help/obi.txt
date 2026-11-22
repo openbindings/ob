@@ -46,6 +46,11 @@ The jobs, and the command for each:
                          scripts; ob operation, schema and source rename
                          and remove
   tidy and sign          ob fmt; ob fmt --canonical
+  publish one            serve it at /.well-known/openbindings on the
+                         service's origin, with the media type
+                         application/vnd.openbindings+json; ob fetch and
+                         every other reader then find it from the origin
+                         alone (ob fetch --help)
   call an operation      ob invoke; ob context set for what a call needs
                          beyond its input
   this installation      ob kind list and describe; ob delegate; ob
