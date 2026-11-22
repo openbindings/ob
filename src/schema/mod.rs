@@ -184,17 +184,10 @@ fn readable<'a>(loaded: &'a Loaded, path: &str) -> Result<&'a Document> {
     {
         return Ok(doc);
     }
-    let mut error = Error::trouble(format!(
-        "cannot read {} as an OpenBindings document",
-        text::visible(&loaded.name)
-    ));
-    error.lines.extend(
-        findings::shown(loaded)
-            .iter()
-            .take(3)
-            .map(|s| format!("  {}", s.line(&loaded.name))),
-    );
-    Err(error.hint(validate_hint(path)))
+    Err(Error::trouble(findings::unreadable(
+        loaded,
+        &text::hint_document(path),
+    )))
 }
 
 fn validate_hint(path: &str) -> String {

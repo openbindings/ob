@@ -153,15 +153,8 @@ fn readable<'a>(
         validate::operand(argument, placeholder)
     );
     let Some(doc) = doc else {
-        let mut message = format!(
-            "cannot read {} as a JSON object meeting OBI-01",
-            text::visible(&loaded.name)
-        );
-        let shown = findings::shown(loaded);
-        for (line, _) in findings::lines(&shown, &loaded.name).into_iter().take(3) {
-            message.push_str(&format!("\n  {line}"));
-        }
-        return Err(trouble(format!("{message}\nhint: {hint}")));
+        let operand = validate::operand(argument, placeholder);
+        return Err(trouble(findings::unreadable(loaded, &operand)));
     };
     if report.conclusion != Conformance::Conformant {
         let affected: Vec<_> = report

@@ -202,7 +202,7 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     assert_eq!(d.get("billing.obi.json"), billing);
     d.run(&["validate", "billing.obi.json"], "").expect(
         0,
-        "billing.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n",
+        "billing.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
         "",
     );
     d.run(&["init", "billing.obi.json", "--name", "Billing"], "")
@@ -437,8 +437,13 @@ fn j18_add_an_external_reference_without_fetching_it() {
 fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
     let d = Dir::new();
     d.put("packed.obi.json", PACKED);
+    // The list is the answer; the hint says how to see each change.
     d.run(&["fmt", "--check", "tasks.obi.json", "packed.obi.json"], "")
-        .expect(1, "packed.obi.json\n", "");
+        .expect(
+            1,
+            "packed.obi.json\n",
+            "hint: --dry-run shows each change\n",
+        );
     let canonical = || {
         let r = d.run(&["fmt", "--canonical", "packed.obi.json"], "");
         r.code(0);
@@ -476,7 +481,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         .expect(
             2,
             "billing.obi.json\n",
-            "error: taks.obi.json does not exist\n",
+            "error: taks.obi.json does not exist\nhint: --dry-run shows each change\n",
         );
 }
 
@@ -499,10 +504,10 @@ fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
 }
 
 /// R6 and fmt's help keep --canonical to one document, so the refusal says
-/// how to digest several; and fmt, which prints no report, says it takes no
-/// -F rather than clap's tip to pass -F as a value (ut-docs friction 4, 5).
+/// how to digest several (ut-docs friction 4); --canonical prints bytes, not
+/// a report, so it takes no -F json.
 #[test]
-fn fmt_refuses_several_canonical_documents_and_a_format_option_helpfully() {
+fn fmt_refuses_several_canonical_documents_and_a_canonical_report() {
     let d = Dir::new();
     d.put("packed.obi.json", PACKED);
     d.run(&["fmt", "--canonical", "tasks.obi.json", "packed.obi.json"], "").expect(
@@ -510,19 +515,110 @@ fn fmt_refuses_several_canonical_documents_and_a_format_option_helpfully() {
         "",
         "error: --canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in tasks.obi.json packed.obi.json; do ob fmt --canonical \"$f\" | shasum -a 256; done\n",
     );
-    // The refusal names the option as typed (STYLE S4).
-    for (args, option) in [
-        (&["fmt", "tasks.obi.json", "-F", "json"][..], "-F"),
-        (&["fmt", "--format=json", "tasks.obi.json"], "--format"),
-    ] {
-        d.run(args, "").expect(
-            2,
+    d.run(&["fmt", "--canonical", "--format=json", "tasks.obi.json"], "").expect(
+        2,
+        "",
+        "error: --canonical cannot be used with -F json: it prints the RFC 8785 bytes, not a report\nhint: ob fmt --help shows the syntax\n",
+    );
+}
+
+/// e2e3-ci F4 and e2e3-dogfood F3: fmt --check lists names with controls
+/// escaped, so a name holding a newline and one holding the six characters
+/// \u000a read alike. -F json gives each name as a JSON string, in one
+/// report shaped like validate's, with an entry for each document it could
+/// not format; it holds no patch, since formatting changes no value.
+#[cfg(unix)]
+#[test]
+fn fmt_reports_each_document_in_json_with_its_exact_name() {
+    let d = Dir::new();
+    let (newline, escaped) = ("real\nname.obi.json", "lit\\u000aname.obi.json");
+    d.put(newline, MIN);
+    d.put(escaped, MIN);
+    d.put("package.json", "{\"name\":\"x\"}");
+    let entry = |name: &str, change: &str, applied: bool| json!({"document": name, "change": change, "applied": applied});
+    let r = d.run(
+        &[
+            "fmt",
+            "--check",
+            "-F",
+            "json",
+            newline,
+            escaped,
+            "tasks.obi.json",
+            "missing.json",
+            "package.json",
+        ],
+        "",
+    );
+    r.code(2);
+    let report: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({"formatVersion": 1, "documents": [
+            entry(newline, "changed", false),
+            entry(escaped, "changed", false),
+            entry("tasks.obi.json", "no-change", false),
+            {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist"}},
+            {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it"}},
+        ]})
+    );
+    // Standard error is unchanged by -F (STYLE S1): the errors, no list.
+    assert!(
+        r.err()
+            .starts_with("error: missing.json does not exist\nerror: package.json")
+    );
+    assert_eq!(d.get(newline), MIN);
+    // A run that writes says what it applied; standard input checks alike.
+    let r = d.run(&["fmt", "-F", "json", newline, "tasks.obi.json"], "");
+    r.code(0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&r.stdout).unwrap()["documents"],
+        json!([
+            entry(newline, "changed", true),
+            entry("tasks.obi.json", "no-change", false)
+        ])
+    );
+    assert_eq!(
+        r.err(),
+        "formatted real\\u000aname.obi.json\nno change to tasks.obi.json\n"
+    );
+    let r = d.run(&["fmt", "-", "--check", "-F", "json"], MIN);
+    r.code(1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&r.stdout).unwrap()["documents"],
+        json!([entry("-", "changed", false)])
+    );
+    d.run(&["fmt", "-", "-F", "json"], MIN).expect(
+        2,
+        "",
+        "error: -F json needs --check or --dry-run when an <obi> is -: standard output carries the document\nhint: ob fmt --help shows the syntax\n",
+    );
+}
+
+/// e2e3-provider C5: over several files every summary names its document
+/// last, as an edit's summary names its part: formatted <document>, no
+/// change to <document>.
+#[test]
+fn fmt_summaries_over_several_documents_share_one_form() {
+    let d = Dir::new();
+    d.put("packed.obi.json", PACKED);
+    d.run(&["fmt", "packed.obi.json", "tasks.obi.json"], "")
+        .expect(
+            0,
             "",
-            &format!(
-                "error: ob fmt takes no {option} option\nhint: ob fmt --help shows the syntax\n"
-            ),
+            "formatted packed.obi.json\nno change to tasks.obi.json\n",
         );
-    }
+    d.run(
+        &["fmt", "--dry-run", "packed.obi.json", "tasks.obi.json"],
+        "",
+    )
+    .expect(
+        0,
+        "",
+        "no change to packed.obi.json\nno change to tasks.obi.json\n",
+    );
+    d.run(&["fmt", "tasks.obi.json"], "")
+        .expect(0, "", "no change\n");
 }
 
 #[test]
@@ -1022,7 +1118,7 @@ fn invalid_options_and_unreadable_inputs_write_nothing() {
         vec!["fmt", "--canonical", "tasks.obi.json", "missing"],
         vec!["fmt", "--canonical", "--dry-run", "tasks.obi.json"],
         vec!["fmt", "-", "-"],
-        vec!["fmt", "-F", "text", "tasks.obi.json"],
+        vec!["fmt", "-F", "yaml", "tasks.obi.json"],
         vec!["patch", "-", "-"],
         vec!["patch", "-", "p", "-F", "json"],
         vec!["patch", "tasks.obi.json", "missing"],
@@ -1413,7 +1509,7 @@ fn fmt_says_no_change_as_every_edit_does() {
         .expect(
             0,
             "",
-            "tasks.obi.json: no change\nformatted packed.obi.json\n",
+            "no change to tasks.obi.json\nformatted packed.obi.json\n",
         );
 }
 
@@ -1542,7 +1638,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     d.put("package.json", package);
     let hint = "hint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n";
     let refused = format!(
-        "error: package.json declares no OpenBindings version, so nothing was written\n{hint}"
+        "error: package.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"
     );
     let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{}}}"#;
     for args in [
@@ -1598,7 +1694,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
         assert_eq!(d.get("package.json"), package, "{args:?}");
     }
     let unformatted = format!(
-        "error: package.json declares no OpenBindings version, so ob does not format it\n{hint}"
+        "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"
     );
     for flag in [
         None,
@@ -1615,13 +1711,13 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     d.run(&["operation", "add", "-", "foo"], package).expect(
         3,
         "",
-        &format!("error: <stdin> declares no OpenBindings version, so nothing was written\n{hint}"),
+        &format!("error: <stdin> declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"),
     );
     d.put("draft.json", r#"{"openbindings":"0.2","operations":{}}"#);
     d.run(&["operation", "add", "draft.json", "foo"], "").expect(
         3,
         "",
-        &format!("error: draft.json declares no OpenBindings version, so nothing was written\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n{hint}"),
+        &format!("error: draft.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n  draft.json:1:17: OBI-03: openbindings must be a SemVer 2.0.0 string (at /openbindings)\n{hint}"),
     );
     // JSON that is not an object is input ob cannot read, as every command
     // reads it (R3).
@@ -1789,7 +1885,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document\n  big.obi.json:1:{}: OBI-01: the document exceeds the admission limit of 1000000 JSON nodes\nhint: ob validate big.obi.json lists the findings\n",
+                "error: cannot read big.obi.json as an OpenBindings document\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob validate big.obi.json lists the findings\n",
                 values.len() + 32
             ),
             "{args:?}"

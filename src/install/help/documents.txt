@@ -32,8 +32,9 @@ http), gives up on a retrieval that has not finished within 30 seconds
 on the user's network.
 
 Limits: ob admits a document, from a file, standard input or a URL, up
-to the SDK's default limits, 32 MiB and 1,000,000 JSON values, and
-reads no further. ob validate finds a larger document's conformance
+to the SDK's default admission limits, 32 MiB (33,554,432 bytes),
+1,000,000 JSON values and 10,000 levels of nesting, and reads no
+further. ob validate finds a larger document's conformance
 undetermined (exit 4); a command that needs a conformant document stops
 as it does for any undetermined one, and the others cannot read it
 (exit 2).
@@ -66,10 +67,12 @@ refusing, when they make an example fail that passed before, or add one
 that fails. They never replace a read-only file in place (exit 2);
 --force on ob init and ob fetch does. --dry-run prints the change
 instead of writing it: a unified diff, or with -F json a report holding
-the RFC 6902 patch. An applied edit prints the same report after
-writing, except when it reads - (exit 2). ob fmt takes no -F:
-formatting changes no value. Each edit also prints a one-line summary
-of what changed on standard error, or no change.
+the RFC 6902 patch. An applied edit prints nothing on standard output
+in text; with -F json it prints that report after writing, holding the
+patch it applied, and refuses -F json when it reads - (exit 2), since
+standard output then carries the document. ob fmt's report holds no
+patch, since formatting changes no value. Each edit also prints a
+one-line summary of what changed on standard error, or no change.
 
 Names: a name that identifies no part of the document gets a did-you-mean
 when one is close; otherwise the commands that read and change parts list

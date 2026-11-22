@@ -250,21 +250,21 @@ Each finding is one line on standard output:
 
 <document> is the argument as given (<stdin> for standard input), so the
 findings of several documents stay apart; line and column count from 1,
-the column in characters, and <pointer> is a JSON Pointer to the place in
-the document. Findings that differ only in their rule share one line,
-which names the rules, such as OBI-01 to OBI-14; the count still counts
-each, and JSON keeps one finding per rule. A text that is not JSON is
-non-conformant (OBI-01), not unreadable. A document that declares another
-line, or a prerelease, is refused, not judged: see 'ob help documents'.
-When an OBI-06 or OBI-08 finding is a binding or dependency that names its
-operation by an alias, a hint follows it with the key: "hint:
-acme.tasks.listTasks is an alias of listTasks; bindings name operations by
-key".
+the column in characters, and <pointer> is a JSON Pointer to the place
+in the document. Findings that differ only in their rule, as for a
+document past an admission limit, are one finding on one line naming the
+rules, such as OBI-01 to OBI-14; JSON gives it under its first rule. A
+text that is not JSON is non-conformant (OBI-01), not unreadable. A
+document that declares another line, or a prerelease, is refused, not
+judged: see 'ob help documents'. When an OBI-06 or OBI-08 finding is a
+binding or dependency that names its operation by an alias, a hint
+follows it with the key: "hint: acme.tasks.listTasks is an alias of
+listTasks; bindings name operations by key".
 
 A last line for each document gives its result and the specification ob
 checked it against, such as:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, c1419c9)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)
 
 0.2.0 is the release of the OpenBindings specification, and c1419c9 the
 revision of its text that this ob applies, as ob describe also shows.
@@ -302,12 +302,13 @@ no-verdict.
 Checking examples. --examples checks the examples of every operation of
 each document, or with --operation, of that one. An example claims that
 each value it gives satisfies the schema for its side; a value given as
-null is checked like any other. Each value is reported in the words above,
-labelled by operation, example and side. Where the operation states no
-schema for a side, the example makes no claim there: the value is listed
-as no-schema and does not affect the exit status. A failing value's
-problem is given at a JSON Pointer into the value; with -F json, its
-location also gives the document's line, column and offset.
+null is checked like any other. Each value is reported in the words
+above, in one column, labelled by operation, example and side; with
+several documents, each line names its document first. Where the
+operation states no schema for a side, the example makes no claim there:
+the value is listed as no-schema and does not affect the exit status. A
+failing value's problem is given at a JSON Pointer into the value; with
+-F json, its location also gives the document's line, column and offset.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind gives
@@ -327,12 +328,14 @@ Values and examples need a conformant document: a non-conformant one is
 refused (exit 3), and an undetermined one gets no verdict (exit 4). For
 them, one exit status covers each document: 1 if anything fails;
 otherwise 4 if anything is undefined or no-verdict, or, when checking
-values, no-schema (nothing was checked); otherwise 0. With --kinds, a
-conformant document's status is 1 if any data fails, otherwise 4 if any
-entry got no verdict, otherwise 0. The document and examples checks take
-any number of documents, at most one of them -, and check each in turn;
---operation takes one (exit 2 otherwise), because values belong to one
-operation.
+values, no-schema; otherwise 0. A value given with --operation asks a
+question that a side with no schema leaves unanswered; an example is the
+document's own claim, so no examples, or a side with no schema, leaves
+nothing to fail. With --kinds, a conformant document's status is 1 if
+any data fails, otherwise 4 if any entry got no verdict, otherwise 0.
+The document and examples checks take any number of documents, at most
+one of them -, and check each in turn; --operation takes one (exit 2
+otherwise), because values belong to one operation.
 
 -q prints no report, warning or hint and answers through the exit
 status; an error that stops a check still prints its error: line. -F json
@@ -1024,6 +1027,10 @@ pub(super) fn cmd_fmt() -> Command {
         "Print the RFC 8785 form of one document",
     ))
     .arg(boolean("dry-run", "Write nothing; print the change"))
+    .arg(
+        format(&["text", "json"])
+            .help("Output format: text, or json for a report of each document [default: text]"),
+    )
 }
 const PAGE_FMT: &str = r####"Format documents
 
@@ -1059,15 +1066,26 @@ schemas, data and every other value.
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
 
---check changes nothing: it prints the name of each file that would change
-and exits 1 if any would. --dry-run writes nothing and prints each change
-as a unified diff. Together, --check --dry-run prints the diffs and exits
-1 if any file would change, as black --check --diff does. (fmt takes no
--F: formatting changes no value, so a JSON Patch of it would always be
-empty.) Without --check, a summary on standard error says what happened to
-each document, as every edit does: formatted <document>, or no change,
-with the document's name before it when several are given. Give - as <obi>
-to format standard input to standard output; at most one <obi> may be -.
+--check changes nothing: it prints the name of each file that would change,
+with a hint that --dry-run shows each change, and exits 1 if any would.
+--dry-run writes nothing and prints each change as a unified diff.
+Together, --check --dry-run prints the diffs and exits 1 if any file would
+change, as black --check --diff does. Without --check, a summary on
+standard error says what happened to each document, as every edit does:
+formatted <document>, or no change (no change to <document> when several
+are given). Give - as <obi> to format standard input to standard output;
+at most one <obi> may be -.
+
+-F json prints, in place of the names or diffs, one report whose
+documents array holds an entry for each document, in the order given,
+as ob validate's does: document, the argument as given; change, changed
+or no-change; and applied, whether fmt wrote it. A document fmt could not
+format has error in their place, with its message and, where ob has one,
+its code. A name in the report is a JSON string, so a file name that
+holds a newline or a backslash reads back exactly. The report holds no
+patch: formatting changes no value. -F json does not combine with
+--canonical, nor with an <obi> of - unless --check or --dry-run is given,
+since standard output then carries a document.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not
@@ -1091,6 +1109,8 @@ Options:
       --check              Change nothing; exit 1 if any file would change
       --canonical          Print the RFC 8785 form of one document
       --dry-run            Write nothing; print the change
+  -F, --format <format>    Output format: text, or json for a report of
+                           each document [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
@@ -1103,6 +1123,10 @@ Examples:
   # See what formatting would change
   ob fmt tasks.obi.json --dry-run
 
+  # In CI: the documents that need formatting, as JSON
+  ob fmt --check -F json api/*.json | jq -r '.documents[]
+    | select(.change == "changed") | .document'
+
   # A stable digest of the document's value
   ob fmt --canonical tasks.obi.json | shasum -a 256
 
@@ -1111,8 +1135,8 @@ Exit status:
        change
   1    with --check, some file would change
   2    bad arguments, such as a URL, or --canonical with more than one
-       document or with --check or --dry-run; a file that does not
-       exist; input that is not JSON
+       document or with --check, --dry-run or -F json; a file that does
+       not exist; input that is not JSON
   3    refused: --canonical on a document JCS cannot carry exactly, or a
        document that declares no OpenBindings version, or one outside
        the 0.2 line

@@ -164,6 +164,17 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                     "--canonical cannot be used with {other}: it writes nothing and prints other bytes"
                 ));
             }
+            let json = values(m, "format").first() == Some(&"json");
+            if on(m, "canonical") && json {
+                return usage(
+                    "--canonical cannot be used with -F json: it prints the RFC 8785 bytes, not a report",
+                );
+            }
+            if json && !on(m, "check") && !on(m, "dry-run") && values(m, "obi").contains(&"-") {
+                return usage(
+                    "-F json needs --check or --dry-run when an <obi> is -: standard output carries the document",
+                );
+            }
             if on(m, "canonical") && values(m, "obi").len() != 1 {
                 let documents: Vec<_> = values(m, "obi")
                     .into_iter()

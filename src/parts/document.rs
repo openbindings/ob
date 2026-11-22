@@ -50,15 +50,7 @@ impl<'a> Parts<'a> {
                     && d.value().kind() == JsonKind::Object
             })
             .ok_or_else(|| {
-                let first = findings::shown(loaded)
-                    .first()
-                    .map(|f| format!("\n  {}", f.line(&loaded.name)))
-                    .unwrap_or_default();
-                Error::usage(format!(
-                    "cannot read {} as an OpenBindings document{first}\nhint: ob validate {} lists the findings",
-                    text::visible(&loaded.name),
-                    text::hint_document(argument)
-                ))
+                Error::usage(findings::unreadable(loaded, &text::hint_document(argument)))
             })?;
         if !editing && report.conclusion != Conformance::Conformant {
             let rules = report

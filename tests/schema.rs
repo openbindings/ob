@@ -138,7 +138,7 @@ fn j31_profile_authoring_adds_no_schema_command_or_conformance_rule() {
             0
         )
         .0,
-        "acme-tasks-next.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n"
+        "acme-tasks-next.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n"
     );
     let (out, err) = output(
         ob(
@@ -471,7 +471,7 @@ fn checked_draft_edits_and_same_spelling_inside_an_identified_resource() {
         assert_eq!(out, "");
         assert_eq!(
             err,
-            "error: <stdin> declares no OpenBindings version, so nothing was written\nhint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n"
+            "error: <stdin> declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\nhint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n"
         );
     }
 }
