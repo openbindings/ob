@@ -789,7 +789,10 @@ document still identifies it. There is no option to replace the aliases
 instead: like git's -X theirs, --theirs settles only what conflicts, and
 dropping a name stays an edit of your own. The summary lists the fields of
 each replaced operation, binding or source that the entry taken from
-<from> does not have.
+<from> does not have. Where --theirs changes what an operation takes or
+returns, a binding <obi> keeps for it was written for the operation as it
+was: a warning names it, with the ob source pull --check command that
+compares it with its source.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources

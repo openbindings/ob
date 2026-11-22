@@ -68,7 +68,10 @@ document still identifies it. There is no option to replace the aliases
 instead: like git's -X theirs, --theirs settles only what conflicts, and
 dropping a name stays an edit of your own. The summary lists the fields of
 each replaced operation, binding or source that the entry taken from
-<from> does not have.
+<from> does not have. Where --theirs changes what an operation takes or
+returns, a binding <obi> keeps for it was written for the operation as it
+was: a warning names it, with the ob source pull --check command that
+compares it with its source.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
@@ -98,7 +101,9 @@ claim. It goes ahead with a warning when the comparison is
 indeterminate: carrying a name is the author's claim, and only an
 established incompatibility rules it out. It also refuses a name that
 already identifies another operation of <obi>, since no name may
-identify two operations (OBI-05).
+identify two operations (OBI-05), and hints the ways on: free the name
+by removing that operation, or renaming it when a binding or dependency
+names it, then claim again; or, when it has no binding, bind it instead.
 
 --check-as has ob compat's meaning (see 'ob help compat'), and applies
 to the skip check above, to the both-ways check for bindings, and to

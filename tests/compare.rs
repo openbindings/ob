@@ -419,10 +419,13 @@ fn j17_claim_then_resolve_an_alias_conflict() {
         include_str!("fixtures/compare/j17-conflict.txt")
     );
     assert_eq!(before, f.read("tasks.obi.json"));
+    // deleteTask.httpApi was written for deleteTask's input before the
+    // pattern (e2e4-contracts F4), a warning the draft's J17 predates.
     let out = f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
     assert_eq!(
         stderr(&out),
-        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases; added no alias\n"
+        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases; added no alias\n\
+         warning: binding deleteTask.httpApi may no longer match source httpApi, because --theirs changed deleteTask's input; ob source pull tasks.obi.json httpApi --check shows whether it does\n"
     );
     let after: Value = serde_json::from_str(&f.read("tasks.obi.json")).unwrap();
     assert_eq!(
@@ -1206,6 +1209,51 @@ fn merge_theirs_reports_only_what_it_replaced() {
         .map(|l| l["pointer"].clone())
         .collect();
     assert_eq!(replaced, vec![json!("/schemas/T")]);
+}
+/// A binding <obi> keeps was written for its operation as it was: where
+/// --theirs changes what that operation takes or returns, by replacing it
+/// or a schema it reaches, merge warns after the summary, once per source,
+/// with the pull check (e2e4-contracts F4). A binding taken from <from>
+/// with the operation, or one whose operation's contract is unchanged,
+/// gets no warning.
+#[test]
+fn merge_theirs_warns_that_kept_bindings_may_no_longer_match() {
+    let f = Files::new();
+    let sources = json!({"api":{"kind":"example.test@1"},"mcp":{"kind":"example.other@1"}});
+    let mut a = doc(json!({
+        "x":{"aliases":["pub"],"output":{"type":"string"}},
+        "y":{"output":{"$ref":"#/schemas/S"}},
+        "z":{"output":{"type":"string"}}}));
+    a["schemas"] = json!({"S":{"type":"string"}});
+    a["sources"] = sources.clone();
+    a["bindings"] = json!({
+        "x.api":{"operation":"x","source":"api"},
+        "x.mcp":{"operation":"x","source":"mcp"},
+        "y.api":{"operation":"y","source":"api"},
+        "z.api":{"operation":"z","source":"api"}});
+    let mut b = doc(json!({
+        "pub":{"output":{"type":"integer"}},
+        "y":{"output":{"$ref":"#/schemas/S"}},
+        "z":{"description":"Changed words only.","output":{"type":"string"}}}));
+    b["schemas"] = json!({"S":{"type":"integer"}});
+    b["sources"] = sources;
+    b["bindings"] = json!({"x.mcp":{"operation":"pub","source":"mcp"}});
+    f.two(a, b);
+    let out = f.run(
+        &["merge", "a", "b", "--theirs", "--check-as", "realized"],
+        0,
+    );
+    let lines: Vec<_> = stderr(&out).lines().collect();
+    assert!(
+        lines[0].starts_with("replaced x with pub from b"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines[1..],
+        [
+            "warning: bindings x.api, y.api may no longer match source api, because --theirs changed x's output, y's output; ob source pull a api --check shows whether they do"
+        ]
+    );
 }
 #[test]
 fn merge_preserves_retained_bytes_and_permissions() {

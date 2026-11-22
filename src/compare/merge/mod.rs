@@ -33,6 +33,9 @@ struct Edits {
     in_place: BTreeSet<String>,
     retained_with_bindings: Vec<(Operation, String)>,
     selected: BTreeSet<String>,
+    /// The bindings the result holds as <from> has them for an incoming
+    /// operation, brought in or already identical: <from> vouches for them.
+    from_bindings: BTreeSet<String>,
 }
 impl Edits {
     /// Record an entry's new value; whether that changes the entry.
@@ -186,6 +189,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     if !edits.maps.is_empty() {
         example_warnings(&ours.doc, &checked, &mut edits.warnings);
     }
+    if !edits.replaced.is_empty() {
+        merge.drift_warnings(&mut edits, &checked);
+    }
     finish(args, &merge, &edits, &result)
 }
 
@@ -226,18 +232,79 @@ impl Merge<'_> {
             }
         }
     }
-    fn changed_contracts(&self, edits: &Edits, checked: &ConformantDocument) -> Vec<String> {
-        if edits.copied.is_empty() || edits.retained_with_bindings.is_empty() {
-            return Vec::new();
-        }
-        let final_side = Side {
+    /// The merge's result as a comparison side, named as <obi> is.
+    fn result_side(&self, checked: &ConformantDocument) -> Side {
+        Side {
             context: profile::ComparisonContext::new(checked.document().value().clone()),
             doc: checked.clone(),
             name: self.ours.name.clone(),
             argument: self.ours.argument.clone(),
             placeholder: self.ours.placeholder,
             references: Default::default(),
-        };
+        }
+    }
+    /// A binding <obi> keeps declares a realization of its operation as
+    /// that operation was (spec §5.3). Where --theirs changed what the
+    /// operation takes or returns, by replacing it or a schema it reaches,
+    /// the binding's data may no longer carry it out: warn once per source,
+    /// with the pull check that compares them (e2e4-contracts F4).
+    fn drift_warnings(&self, e: &mut Edits, checked: &ConformantDocument) {
+        let after = self.result_side(checked);
+        let mut by_source = BTreeMap::<String, (Vec<String>, Vec<String>)>::new();
+        for binding in self.ours.doc.bindings().into_iter().flatten() {
+            if e.from_bindings.contains(binding.key()) {
+                continue;
+            }
+            let key = binding.operation_key();
+            let (Some(old), Some(new)) = (self.ours.doc.operation(key), checked.operation(key))
+            else {
+                continue;
+            };
+            let slots: Vec<&str> = ["input", "output"]
+                .into_iter()
+                .filter(
+                    |slot| match (old.value().get(slot), new.value().get(slot)) {
+                        (None, None) => false,
+                        (Some(o), Some(n)) => {
+                            !matches!(profile::identity(self.ours, o, &after, n), Ok(true))
+                        }
+                        _ => true,
+                    },
+                )
+                .collect();
+            if slots.is_empty() {
+                continue;
+            }
+            let (bindings, changes) = by_source
+                .entry(binding.source().key().to_owned())
+                .or_default();
+            bindings.push(binding.key().to_owned());
+            let change = format!("{}'s {}", key, slots.join(" and "));
+            if !changes.contains(&change) {
+                changes.push(change);
+            }
+        }
+        let document = validate::operand(&self.ours.argument, "<obi>");
+        for (source, (bindings, changes)) in by_source {
+            let (noun, pronoun, verb) = if bindings.len() == 1 {
+                ("binding", "it", "does")
+            } else {
+                ("bindings", "they", "do")
+            };
+            e.warnings.push(format!(
+                "{noun} {} may no longer match source {}, because --theirs changed {}; ob source pull {document} {} --check shows whether {pronoun} {verb}",
+                text::visible(&bindings.join(", ")),
+                text::visible(&source),
+                text::visible(&changes.join(", ")),
+                text::visible(&text::shell(&source))
+            ));
+        }
+    }
+    fn changed_contracts(&self, edits: &Edits, checked: &ConformantDocument) -> Vec<String> {
+        if edits.copied.is_empty() || edits.retained_with_bindings.is_empty() {
+            return Vec::new();
+        }
+        let final_side = self.result_side(checked);
         edits
             .retained_with_bindings
             .iter()
@@ -699,6 +766,7 @@ impl Merge<'_> {
                     Choice::Theirs => {}
                 }
             }
+            e.from_bindings.insert(binding.key().to_owned());
             e.set(
                 "bindings",
                 binding.key(),
@@ -895,9 +963,6 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
         None
     };
     let mut err = io::stderr().lock();
-    for w in &e.warnings {
-        crate::output::diagnostic(&mut err, "warning", w)?;
-    }
     if !dry {
         if path == "-" {
             io::stdout().lock().write_all(result.as_bytes())?;
@@ -929,6 +994,10 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
             many => format!("skipped {} bindings: {}", many.len(), many.join(", ")),
         };
         writeln!(err, "{}", text::visible(&line))?;
+    }
+    // Summary lines, then warnings, then hints (STYLE S2).
+    for w in &e.warnings {
+        crate::output::diagnostic(&mut err, "warning", w)?;
     }
     for hint in &e.hints {
         crate::output::diagnostic(&mut err, "hint", hint)?;
