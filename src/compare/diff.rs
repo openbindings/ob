@@ -279,15 +279,16 @@ impl Change {
         if let Some(key) = &self.key {
             object.push(("key", Json::string(key)));
         }
+        // In the report's changes array, each change's members at depth 3.
         if let Some(old) = &self.old {
-            object.push(("oldValue", Json::Indented(old.clone())));
+            object.push(("oldValue", value(old, 3, "oldValue")));
         }
         if let Some(new) = &self.new {
-            object.push(("newValue", Json::Indented(new.clone())));
+            object.push(("newValue", value(new, 3, "newValue")));
         }
         Json::Object(object)
     }
-    fn patch(&self) -> Json {
+    fn patch(&self, depth: usize) -> Json {
         let op = match self.change {
             "added" => "add",
             "removed" => "remove",
@@ -298,32 +299,43 @@ impl Change {
             ("path", Json::string(&self.pointer)),
         ];
         if let Some(new) = &self.new {
-            object.push(("value", Json::Indented(new.clone())));
+            object.push(("value", value(new, depth, "value")));
         }
         Json::Object(object)
     }
     /// RFC 6902 test of the value a replace or remove expects to find.
-    fn test(&self) -> Option<Json> {
+    fn test(&self, depth: usize) -> Option<Json> {
         let old = self.old.as_ref()?;
         Some(Json::Object(vec![
             ("op", Json::string("test")),
             ("path", Json::string(&self.pointer)),
-            ("value", Json::Indented(old.clone())),
+            ("value", value(old, depth, "value")),
         ]))
     }
 }
-/// The change as applied, as every edit's report records it.
-pub(super) fn patch(changes: &[Change]) -> Json {
-    Json::Array(changes.iter().map(Change::patch).collect())
+/// A value copied from a document, laid out as every report ob prints lays
+/// out its values, ob patch's patch included (ob fmt's layout, two spaces a
+/// level, every token as spelled), so a document's own indentation never
+/// mixes with the report's (e2e4-dogfood F14, e2e4-contracts F9; STYLE
+/// S12). `depth` is the depth of the member `name` it is the value of.
+fn value(value: &JsonValue, depth: usize, name: &str) -> Json {
+    let column = 2 * depth + name.len() + 4;
+    crate::documents::report_value(value.view(), column, false)
 }
-/// The change to carry elsewhere: each replace and remove first tests the
-/// value <before> holds there, so a copy that has diverged there fails the
-/// patch instead of being overwritten (RFC 6902 §4.6).
+/// The change as applied, as every edit's report records it: under the
+/// report's `patch` member, so each operation's members are at depth 3.
+pub(super) fn patch(changes: &[Change]) -> Json {
+    Json::Array(changes.iter().map(|c| c.patch(3)).collect())
+}
+/// The change to carry elsewhere, a patch on its own, so each operation's
+/// members are at depth 2: each replace and remove first tests the value
+/// <before> holds there, so a copy that has diverged there fails the patch
+/// instead of being overwritten (RFC 6902 §4.6).
 fn guarded(changes: &[Change]) -> Json {
     Json::Array(
         changes
             .iter()
-            .flat_map(|c| c.test().into_iter().chain([c.patch()]))
+            .flat_map(|c| c.test(2).into_iter().chain([c.patch(2)]))
             .collect(),
     )
 }

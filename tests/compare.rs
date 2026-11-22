@@ -1483,7 +1483,69 @@ fn deep_extension_patch_keeps_exact_json_without_a_serde_recursion_limit() {
     f.write("a", before);
     f.write("b", &before.replace("null", &literal));
     let out = f.run(&["diff", "a", "b", "--patch", "--exit-code"], 1);
-    assert!(stdout(&out).contains(&literal));
+    // Laid out as every patch value is, every token as spelled.
+    let tokens: String = stdout(&out).split_whitespace().collect();
+    assert!(tokens.contains(&literal));
+    f.write("patch", stdout(&out));
+    f.run(&["patch", "a", "patch"], 0);
+    f.run(&["diff", "a", "b", "--exit-code"], 0);
+}
+/// A patch has one layout, its values laid out as ob patch -F json lays
+/// them out, whatever indentation the documents use (e2e4-dogfood F14,
+/// e2e4-contracts F9), and diff's JSON report and merge's report patch the
+/// same.
+#[test]
+fn diff_patch_lays_out_values_as_the_patch_does() {
+    let f = Files::new();
+    f.write(
+        "a",
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"version\": \"1\",\n    \"operations\": {}\n}\n",
+    );
+    f.write(
+        "b",
+        "{\n    \"openbindings\": \"0.2.0\",\n    \"version\": \"2\",\n    \"operations\": {\n        \"x\": {\n            \"description\": \"An operation whose description is long enough to need a line of its own.\",\n            \"tags\": [\n                \"t\"\n            ]\n        }\n    }\n}\n",
+    );
+    let out = f.run(&["diff", "a", "b", "--patch"], 0);
+    assert_eq!(
+        stdout(&out),
+        r#"[
+  {
+    "op": "test",
+    "path": "/version",
+    "value": "1"
+  },
+  {
+    "op": "replace",
+    "path": "/version",
+    "value": "2"
+  },
+  {
+    "op": "add",
+    "path": "/operations/x",
+    "value": {
+      "description": "An operation whose description is long enough to need a line of its own.",
+      "tags": ["t"]
+    }
+  }
+]
+"#
+    );
+    let out = f.run(&["diff", "a", "b", "-F", "json"], 0);
+    assert!(
+        stdout(&out).contains(
+            "      \"newValue\": {\n        \"description\": \"An operation whose description is long enough to need a line of its own.\",\n        \"tags\": [\"t\"]\n      }\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let out = f.run(&["merge", "a", "b", "--dry-run", "-F", "json"], 0);
+    assert!(
+        stdout(&out).contains(
+            "      \"value\": {\n        \"description\": \"An operation whose description is long enough to need a line of its own.\",\n        \"tags\": [\"t\"]\n      }\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
 }
 #[test]
 fn credential_bearing_urls_are_refused_before_io() {
