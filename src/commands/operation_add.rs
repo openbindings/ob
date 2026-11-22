@@ -67,7 +67,8 @@ Usage: ob operation add [options] <obi> <key>
 Add an operation under <key> in operations: a named capability, with
 optional input and output schemas, aliases and examples. The key alone
 adds an empty operation; ob binding add then gives it a realization
-through one of the document's sources.
+through one of the document's sources, or ob dependency add declares
+that the software the document describes consumes it.
 
 <key> and each --alias follow the name grammar (OBI-04) and must not
 identify another operation (OBI-05); bindings and dependencies name the
@@ -87,8 +88,10 @@ different one is refused. To change an operation that exists, such as
 its description or its aliases, edit the document in your editor, then
 run ob validate; scripts use ob patch (see 'ob help obi').
 
-After adding an operation no binding names yet, a hint gives the
-ob binding add command that realizes it; when a dependency already
+After adding an operation nothing uses yet, a hint gives the ob binding
+add command that realizes it, through the document's source when it has
+only one (ob source add first when it has none), and another the ob
+dependency add command that consumes it; when a dependency already
 consumes it, the hint says it needs no binding unless this document
 serves it too.
 

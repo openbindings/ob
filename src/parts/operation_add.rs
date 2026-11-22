@@ -47,10 +47,8 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     }
     collisions(parts, &key, m)?;
     let mut change = add_entry(parts, &["operations"], &key, object(&fields)?, "operation")?;
-    if !change.patch.is_empty()
-        && let Some(hint) = next_step(parts, &change, &key, m)
-    {
-        change.hints.push(hint);
+    if !change.patch.is_empty() {
+        change.hints = next_steps(parts, &change, &key, m);
     }
     Ok(change)
 }
@@ -84,10 +82,14 @@ fn collisions(parts: &Parts<'_>, key: &str, m: &ArgMatches) -> Result<()> {
     Ok(())
 }
 
-/// The one next step after an operation is added (STYLE S6): a binding
-/// realizes it, unless the document already binds it, or a dependency
-/// already consumes it, which needs no binding (e2e2-provider).
-fn next_step(parts: &Parts<'_>, change: &Change, key: &str, m: &ArgMatches) -> Option<String> {
+/// The next steps after an operation is added (STYLE S6), unless the
+/// document already binds it, or a dependency already consumes it, which
+/// needs no binding (e2e2-provider). A document uses an operation in two
+/// ways (§5.3, §5.4), so both are given, as J8 gives two remedies: a
+/// binding realizes it, through the document's only source when it has
+/// one, and once it has a source at all; a dependency consumes it
+/// (e2e3-provider F9, e2e3-newcomer F6, e2e3-dogfood F9).
+fn next_steps(parts: &Parts<'_>, change: &Change, key: &str, m: &ArgMatches) -> Vec<String> {
     let names: Vec<&str> = std::iter::once(key)
         .chain(
             m.get_many::<String>("alias")
@@ -102,20 +104,32 @@ fn next_step(parts: &Parts<'_>, change: &Change, key: &str, m: &ArgMatches) -> O
             .map(|(entry, _)| entry)
     };
     if naming("bindings").is_some() {
-        return None;
+        return vec![];
     }
     if let Some(dependency) = naming("dependencies") {
-        return Some(format!(
+        return vec![format!(
             "dependency {} consumes {}, so it needs no binding unless this document serves it too",
             text::visible(dependency),
             text::visible(key)
-        ));
+        )];
     }
-    Some(format!(
-        "ob binding add {} <binding-key> --operation {} --source <source-key>",
-        hint_document(parts.argument),
-        text::shell(key)
-    ))
+    let document = hint_document(parts.argument);
+    let operation = text::shell(key);
+    let sources: Vec<_> = parts.entries("sources").map(|(source, _)| source).collect();
+    let realize = match sources.as_slice() {
+        [] => format!("add a source to realize it through: ob source add {document} <source-key>"),
+        [source] => format!(
+            "realize it: ob binding add {document} <binding-key> --operation {operation} --source {}",
+            text::shell(source)
+        ),
+        _ => format!(
+            "realize it: ob binding add {document} <binding-key> --operation {operation} --source <source-key>"
+        ),
+    };
+    vec![
+        realize,
+        format!("or consume it: ob dependency add {document} <dependency-key> --operation {operation}"),
+    ]
 }
 
 pub(super) fn example(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {

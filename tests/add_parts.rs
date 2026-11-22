@@ -984,10 +984,13 @@ fn an_add_hints_the_one_next_step_its_part_still_needs() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    // An operation nothing realizes takes a binding.
+    // An operation nothing uses is realized by a binding, once the document
+    // has a source to bind it through, or consumed by a dependency
+    // (round four, e2e3-newcomer F6, e2e3-dogfood F9, e2e3-provider F9).
     assert_eq!(
         hint(&["operation", "add", "doc", "send"]),
-        "hint: ob binding add doc <binding-key> --operation send --source <source-key>"
+        "hint: add a source to realize it through: ob source add doc <source-key>\n\
+         hint: or consume it: ob dependency add doc <dependency-key> --operation send"
     );
     // A dependency is checked against a service that could serve it.
     assert_eq!(
@@ -1032,6 +1035,12 @@ fn an_add_hints_the_one_next_step_its_part_still_needs() {
         "hint: dependency vet consumes notifyVet, so it needs no binding unless this document serves it too"
     );
     assert_eq!(hint(&["operation", "add", "doc", "b"]), "");
+    // The document's only source is the one to bind it through.
+    assert_eq!(
+        hint(&["operation", "add", "doc", "fresh"]),
+        "hint: realize it: ob binding add doc <binding-key> --operation fresh --source s\n\
+         hint: or consume it: ob dependency add doc <dependency-key> --operation fresh"
+    );
     // Neither a binding nor an example leaves anything to do; nor does an
     // add already true.
     assert_eq!(hint(&["operation", "add", "doc", "b"]), "");

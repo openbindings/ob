@@ -1908,7 +1908,8 @@ fn an_edit_prints_its_summary_then_its_warnings_then_its_next_step() {
         "added operation draftTask\n\
          warning: example e of draftTask: the edit added its input value, which fails the input schema\n  \
          at /: type: 1 is not a string\n\
-         hint: ob binding add tasks.obi.json <binding-key> --operation draftTask --source <source-key>\n"
+         hint: realize it: ob binding add tasks.obi.json <binding-key> --operation draftTask --source <source-key>\n\
+         hint: or consume it: ob dependency add tasks.obi.json <dependency-key> --operation draftTask\n"
     );
 }
 
