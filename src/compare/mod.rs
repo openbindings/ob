@@ -180,9 +180,14 @@ fn readable<'a>(
 fn operation(doc: &ConformantDocument, name: &str, file: &str) -> Result<Operation> {
     Ok(validate::operation(doc, name, file)?)
 }
-fn selected(args: &ArgMatches, doc: &ConformantDocument, file: &str) -> Result<BTreeSet<String>> {
+fn selected(args: &ArgMatches, side: &profile::Side) -> Result<BTreeSet<String>> {
+    let (doc, file) = (&side.doc, side.argument.as_str());
     operations(args)
-        .map(|name| operation(doc, name, file).map(|op| op.key().to_owned()))
+        .map(|name| {
+            validate::operation(doc, name, file)
+                .map(|op| op.key().to_owned())
+                .map_err(|p| validate::listed(p, doc, file, side.placeholder).into())
+        })
         .collect()
 }
 fn escape(segment: &str) -> String {

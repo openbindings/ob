@@ -241,37 +241,33 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
     {
         return Ok(member);
     }
-    let mut err = Error::trouble(format!(
-        "no schema named {} in {}",
-        quoted(key),
-        text::visible(&loaded.name)
-    ));
     let keys: Vec<_> = map
         .and_then(|m| m.members())
         .into_iter()
         .flatten()
         .filter_map(|m| m.name.as_str())
         .collect();
-    if let Some(suggestion) = crate::validate::suggest_key(key, keys.iter().copied()) {
-        err = err.hint(format!("did you mean {}?", text::visible(suggestion)));
-    } else if keys.len() <= LISTED {
-        // What there is, as every unknown name says when none is close.
-        for key in keys {
-            err.message.push_str("\n  ");
-            err.message.push_str(&text::visible(key));
-        }
+    let argument = if loaded.name == "<stdin>" {
+        "-"
     } else {
-        let argument = if loaded.name == "<stdin>" {
-            "-"
-        } else {
-            &loaded.name
-        };
-        err = err.hint(format!(
-            "ob schema list {} lists them",
-            text::hint_document(argument)
-        ));
-    }
-    Err(err)
+        &loaded.name
+    };
+    let there = crate::names::There {
+        holder: "it",
+        noun: ("schema", "schemas"),
+        names: &keys,
+        list: Some(format!("ob schema list {}", text::hint_document(argument))),
+    };
+    Err(Error::trouble(crate::names::unknown(
+        &format!(
+            "no schema named {} in {}",
+            quoted(key),
+            text::visible(&loaded.name)
+        ),
+        key,
+        keys.iter().copied(),
+        &there,
+    )))
 }
 
 /// The key a schema argument names: a key as given, or the key that a
@@ -292,9 +288,6 @@ fn schema_key(argument: &str) -> std::borrow::Cow<'_, str> {
         None => argument.into(),
     }
 }
-
-/// Up to this many keys are listed when a name is close to none of them.
-const LISTED: usize = 20;
 
 fn schema_path(key: &str) -> String {
     format!("/schemas/{}", key.replace('~', "~0").replace('/', "~1"))

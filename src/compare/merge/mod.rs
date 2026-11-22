@@ -191,7 +191,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
 
 impl Merge<'_> {
     fn candidate(&self, args: &ArgMatches) -> Result<(Edits, Document, ConformantDocument)> {
-        let keys = selected(args, &self.from.doc, &self.from.argument)?;
+        let keys = selected(args, &self.from)?;
         let original = self.ours.doc.document();
         let same = original
             .value()

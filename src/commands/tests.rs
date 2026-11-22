@@ -757,4 +757,15 @@ fn pages_describe_the_round_five_edits_behaviour() {
     assert!(patch.contains("a replace expects a value there and never warns"));
     assert!(patch.contains(r#"'[{"op":"replace","path":"/version","value":"1.5.0"}]'"#));
     assert!(!patch.contains(r#""op":"add","path":"/version""#));
+    // A name that identifies nothing (e2e4-dogfood F8, e2e4-newcomer C-c).
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(documents.contains("such as get for openbindings.document-store.get"));
+    assert!(documents.contains("the error says how many of that part the document has"));
 }

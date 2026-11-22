@@ -15,6 +15,7 @@ use openbindings_cli::kinds;
 #[path = "kinds/commands.rs"]
 mod kind_commands;
 mod kind_data;
+mod names;
 mod network;
 mod obi;
 mod output;

@@ -253,24 +253,25 @@ fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
     if let Some(dep) = contract.doc.dependency(key) {
         return Ok(dep);
     }
-    let mut message = format!(
+    let keys = crate::names::keys(contract.doc.document().value().view(), "dependencies");
+    let operand = validate::operand(&contract.argument, contract.placeholder);
+    let there = crate::names::There {
+        holder: "it",
+        noun: ("dependency", "dependencies"),
+        names: &keys,
+        list: Some(format!("ob dependency list {operand}")),
+    };
+    let message = format!(
         "no dependency named {} in {}",
         crate::json::quoted(key),
         text::visible(&contract.name)
     );
-    let threshold = key.chars().count() / 3;
-    if let Some((_, name)) = contract
-        .doc
-        .dependencies()
-        .into_iter()
-        .flatten()
-        .map(|d| (validate::distance(key, d.key()), d.key().to_owned()))
-        .filter(|(distance, _)| *distance <= threshold)
-        .min()
-    {
-        message.push_str(&format!("\nhint: did you mean {}?", text::visible(&name)));
-    }
-    Err(trouble(message))
+    Err(trouble(crate::names::unknown(
+        &message,
+        key,
+        keys.iter().copied(),
+        &there,
+    )))
 }
 
 pub(super) fn run(args: &ArgMatches) -> Result<Status> {
@@ -290,7 +291,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         .get_one::<String>("dependency")
         .map(|key| dependency(&required, key))
         .transpose()?;
-    let mut keys = selected(args, &required.doc, arg(args, "shared-contract"))?;
+    let mut keys = selected(args, &required)?;
     if let Some(d) = &dep {
         keys.insert(d.operation_key().to_owned());
     }
