@@ -59,9 +59,27 @@ impl<'a> Options<'a> {
         }
         cmd
     }
+    /// The call again through `binding`, with the same input arguments.
+    fn retry(&self, binding: &str) -> String {
+        let mut cmd = self.command(Some(binding));
+        for input in &self.inputs {
+            cmd.push_str(&format!(" --input {}", text::shell(input)));
+        }
+        cmd
+    }
 }
 async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocument> {
-    let loaded = load_within(name, deadline.remaining()).await?;
+    let loaded = load_within(name, deadline.remaining())
+        .await
+        .map_err(|mut e| {
+            // An origin that publishes no OBI is a definite answer (R1, exit
+            // 1), which for invoke otherwise means a call that may have taken
+            // effect: say that this one sent nothing.
+            if e.status == 1 {
+                e.message.push_str(", so nothing was sent");
+            }
+            e
+        })?;
     if let Some(proof) = loaded.validation.conformant() {
         return Ok(proof);
     }
@@ -166,6 +184,18 @@ fn consumers(op: &Operation) -> Vec<String> {
         .flatten()
         .filter(|m| m.value.get("operation").and_then(|o| o.as_str()) == Some(op.key()))
         .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .collect()
+}
+/// The operation's bindings in document order (STYLE S12), as ob show lists
+/// them; the SDK keeps them by key.
+fn ordered_bindings(op: &Operation) -> Vec<Binding> {
+    let root = op.document().document().value().view();
+    root.get("bindings")
+        .and_then(|bindings| bindings.members())
+        .into_iter()
+        .flatten()
+        .filter(|m| m.value.get("operation").and_then(|o| o.as_str()) == Some(op.key()))
+        .filter_map(|m| op.document().binding(m.name.as_str()?))
         .collect()
 }
 /// Each operation's key, in document order, as detail lines.
@@ -330,7 +360,29 @@ async fn execute(
                 Some(challenge) => {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
-                None => return Err(terminal(&error, false, &call.binding)),
+                None => {
+                    let mut err = terminal(&error, false, &call.binding);
+                    if unreachable(&call.binding, error.code()) {
+                        // Nothing was sent, so the operation's other bindings
+                        // are a safe next try.
+                        err.hints.extend(
+                            ordered_bindings(&op)
+                                .iter()
+                                .filter(|b| {
+                                    b.key() != call.binding.key()
+                                        && registry.can_invoke(b.source().kind())
+                                })
+                                .map(|b| {
+                                    format!(
+                                        "{} calls it through source {}",
+                                        opts.retry(b.key()),
+                                        text::visible(b.source_key())
+                                    )
+                                }),
+                        );
+                    }
+                    return Err(err);
+                }
             },
         }
     }
@@ -344,7 +396,7 @@ async fn execute(
 const NO_BINDING: u8 = 2;
 fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code: &str) -> Error {
     let key = text::visible(op.key());
-    let all = op.bindings();
+    let all = ordered_bindings(op);
     for name in &opts.bindings {
         if all.iter().any(|b| b.key() == name) {
             continue;
@@ -365,9 +417,24 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
-        if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
+        // A source's key names the bindings through that source.
+        let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
+        if !through.is_empty() {
+            for b in through {
+                err.hints.push(format!(
+                    "did you mean {}, its binding through source {}?",
+                    text::visible(b.key()),
+                    text::visible(name)
+                ));
+            }
+        } else if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(key)));
+        } else if all.is_empty() {
+            err.message.push_str(&format!("; {key} has no bindings"));
+        } else {
+            // With no close match, the error lists what there is to name.
+            err.details = binding_rows(registry, &all);
         }
         return err;
     }
@@ -400,7 +467,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         return err;
     }
     let candidates: Vec<_> = all
-        .iter()
+        .into_iter()
         .filter(|b| registry.can_invoke(b.source().kind()))
         .collect();
     let mut err = Error::new(
@@ -411,45 +478,44 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             candidates.len()
         ),
     );
-    let mut rows = vec![];
-    for b in &candidates {
-        let source = b.source();
-        let mut notes = vec![];
-        if let Some(p) = b.preference() {
-            notes.push(format!("preference {p}"));
-        }
-        if b.deprecated() == Some(true) {
-            notes.push("deprecated".into());
-        }
-        if let Some(id) = registry
-            .for_invoke(source.kind())
-            .map(Provider::origin)
-            .filter(|id| *id != "built-in")
-        {
-            notes.push(format!("through delegate {}", text::visible(id)));
-        }
-        rows.push((
-            text::visible(b.key()).into_owned(),
-            text::visible(source.key()).into_owned(),
-            text::visible(source.kind()).into_owned(),
-            notes.join(", "),
-        ));
-        let mut cmd = opts.command(Some(b.key()));
-        for input in &opts.inputs {
-            cmd.push_str(&format!(" --input {}", text::shell(input)));
-        }
-        err.hints.push(cmd);
-    }
-    let rows: Vec<_> = rows
-        .into_iter()
-        .map(|(binding, source, kind, notes)| [binding, source, kind, notes])
+    err.details = binding_rows(registry, &candidates);
+    err.hints = candidates.iter().map(|b| opts.retry(b.key())).collect();
+    err
+}
+/// One detail row per binding: its key, source and kind, and what is
+/// shown but never used to choose (preference, deprecation) or how ob
+/// would invoke it (a delegate).
+fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
+    let rows: Vec<_> = bindings
+        .iter()
+        .map(|b| {
+            let source = b.source();
+            let mut notes = vec![];
+            if let Some(p) = b.preference() {
+                notes.push(format!("preference {p}"));
+            }
+            if b.deprecated() == Some(true) {
+                notes.push("deprecated".into());
+            }
+            if let Some(id) = registry
+                .for_invoke(source.kind())
+                .map(Provider::origin)
+                .filter(|id| *id != "built-in")
+            {
+                notes.push(format!("through delegate {}", text::visible(id)));
+            }
+            [
+                text::visible(b.key()).into_owned(),
+                text::visible(source.key()).into_owned(),
+                text::visible(source.kind()).into_owned(),
+                notes.join(", "),
+            ]
+        })
         .collect();
     let widths = crate::output::widths(rows.iter().map(|row| row.as_slice()));
-    for row in rows {
-        err.details
-            .push(crate::output::row(&row, &widths).trim_end().to_owned());
-    }
-    err
+    rows.iter()
+        .map(|row| crate::output::row(row, &widths).trim_end().to_owned())
+        .collect()
 }
 
 struct Call<'a> {
@@ -500,14 +566,32 @@ impl Call<'_> {
             store::Lookup::Absent => Ok(None),
         }
     }
-    /// Why stored context was not used, when the store holds some for the source.
-    fn other_entry_hint(&self, provided: bool) -> Option<String> {
+    /// Why stored context was not used, when the store holds some for the
+    /// source: a reason, so a detail line under the error (STYLE S2).
+    fn other_entry_note(&self, provided: bool) -> Option<String> {
         let source = text::visible(self.binding.source_key());
         (!provided && self.other_entry.get()).then(|| {
             format!(
                 "the context stored for {source} was acquired when {source} had a different kind or data, so this call does not use it"
             )
         })
+    }
+    /// The members stored for the source that the call carried, which ob
+    /// context set would drop: it stores a whole object in place of what is
+    /// stored, where the terminal path adds to it.
+    fn stored_members(&self, context: Option<&Context>) -> Option<String> {
+        if self.opts.context.is_some() {
+            return None;
+        }
+        let names: Vec<_> = context::members(context?)
+            .into_iter()
+            .map(|(name, _)| text::visible(&name).into_owned())
+            .collect();
+        match names.as_slice() {
+            [] => None,
+            [one] => Some(format!("the stored member {one}")),
+            _ => Some(format!("the stored members {}", names.join(", "))),
+        }
     }
     async fn confirm(&self, control: &CancellationToken) -> Result<()> {
         let source = self.binding.source();
@@ -613,7 +697,7 @@ impl Call<'_> {
                 )
                 .map_err(Error::output)?;
                 if let Some(ch) = &challenge {
-                    return Err(self.unmet(ch, context.is_some()));
+                    return Err(self.unmet(ch, context.as_ref()));
                 }
                 return Ok(Some(0));
             }
@@ -657,37 +741,55 @@ impl Call<'_> {
     }
     /// --preflight's answer when the binding knows it will ask for context ob
     /// cannot ask for: the challenge is printed above, so the hint points to it.
-    fn unmet(&self, ch: &ContextChallenge, provided: bool) -> Error {
+    fn unmet(&self, ch: &ContextChallenge, context: Option<&Context>) -> Error {
+        let provided = context.is_some();
         let action = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
             _ if let Some(given) = self.one_call() => {
                 format!("the schema above describes the object to supply; correct {given}")
             }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
-            _ => format!(
-                "supply it with ob context set {} {} - (an object the schema above describes), or for one call with --context @FILE",
-                copyable(self.opts.doc),
-                text::shell(self.binding.source_key())
-            ),
+            _ => {
+                // ob context set replaces the stored object: keep what it holds.
+                let keep = self
+                    .stored_members(context)
+                    .map(|members| {
+                        format!(", plus {members}, since set replaces the stored object")
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "supply it with ob context set {} {} - (an object the schema above describes{keep}), or for one call with --context @FILE",
+                    copyable(self.opts.doc),
+                    text::shell(self.binding.source_key())
+                )
+            }
         };
         let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
-        err.hints.extend(self.other_entry_hint(provided));
+        err.details.extend(self.other_entry_note(provided));
         err.hint(action)
     }
     /// The call's answer when the binding asks for context ob cannot ask for.
-    fn missing(&self, ch: &ContextChallenge, provided: bool) -> Error {
+    fn missing(&self, ch: &ContextChallenge, context: Option<&Context>) -> Error {
+        let provided = context.is_some();
         let hint = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
             _ => {
                 let b_arg = (!self.opts.bindings.is_empty()).then(|| self.binding.key());
+                let set = format!(
+                    "ob context set {} {} -",
+                    copyable(self.opts.doc),
+                    text::shell(self.binding.source_key())
+                );
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None => format!(
-                        "ob context set {} {} - stores it",
-                        copyable(self.opts.doc),
-                        text::shell(self.binding.source_key())
-                    ),
+                    // ob context set replaces the stored object: keep what it holds.
+                    None => match self.stored_members(context) {
+                        Some(members) => format!(
+                            "{set} stores it in place of the stored object, so include {members}"
+                        ),
+                        None => format!("{set} stores it"),
+                    },
                 };
                 format!(
                     "{} --preflight prints what to supply; {supply}",
@@ -696,7 +798,7 @@ impl Call<'_> {
             }
         };
         let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
-        err.hints.extend(self.other_entry_hint(provided));
+        err.details.extend(self.other_entry_note(provided));
         err = err.hint(hint);
         err.data = Some(ch.value().value().clone());
         err
@@ -707,7 +809,7 @@ impl Call<'_> {
     /// what its binding lacks.
     async fn acquire(&self, ch: &ContextChallenge, context: Option<&Context>) -> Result<Context> {
         if !prompt::interactive() {
-            return Err(self.missing(ch, context.is_some()));
+            return Err(self.missing(ch, context));
         }
         let _asking = self.deadline.hold();
         let reason = text::visible(
@@ -754,6 +856,9 @@ impl Call<'_> {
 /// nothing (docs/kinds/example.openapi@1.md). A kind's code means what that
 /// kind defines, so it is read with the kind.
 const UNREACHABLE: (&str, &str) = ("example.openapi@1", "example.openapi.unreachable");
+fn unreachable(binding: &Binding, code: &str) -> bool {
+    (binding.source().kind(), code) == UNREACHABLE
+}
 /// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
 /// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
 /// that may have taken effect. A connection that could not be made is a
@@ -763,9 +868,7 @@ const UNREACHABLE: (&str, &str) = ("example.openapi@1", "example.openapi.unreach
 fn terminal(e: &InvocationError, preflight: bool, binding: &Binding) -> Error {
     let b = text::visible(binding.key());
     let (status, sentence) = match e.code() {
-        code if (binding.source().kind(), code) == UNREACHABLE => {
-            (2, format!("{b} could not reach its service"))
-        }
+        code if unreachable(binding, code) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
@@ -883,11 +986,17 @@ fn invalid_value(
         "ERR_OPERATION_VALIDATION_FAILED" => "fails",
         _ => "gets no verdict against",
     };
+    // The SDK withholds a failing input value, but the call had opened, and
+    // what the binding did on opening is its kind's (help: Checks).
+    let consequence = match failure.direction() {
+        Direction::Input => " and was not sent; the call had opened, so it may have taken effect",
+        Direction::Output => "; the call may have taken effect",
+    };
     let mut error = Error::new(
         1,
         e.code(),
         format!(
-            "{side} {n} {problem} the {side} schema of {}; the call may have taken effect",
+            "{side} {n} {problem} the {side} schema of {}{consequence}",
             text::visible(op.key())
         ),
     );

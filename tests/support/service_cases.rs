@@ -244,7 +244,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         .exact(0, LIST, "using binding listTasks.http\n");
     d.run(&["context", "list"], "").exact(
         0,
-        "DOCUMENT         SOURCE    MEMBERS\ntasks.obi.json   httpApi   apiKey\n",
+        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n",
         "",
     );
     d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
@@ -1345,7 +1345,9 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
         ),
     )
     .unwrap();
-    let unused = "hint: the context stored for httpApi was acquired when httpApi had a different kind or data, so this call does not use it\n";
+    // Why the stored context was not used is a reason under the error, not
+    // a next step (consumer C5, STYLE S2).
+    let unused = "  the context stored for httpApi was acquired when httpApi had a different kind or data, so this call does not use it\n";
     d.invoke(&["listTasks"]).exact(
         3,
         "",
@@ -1359,10 +1361,49 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
             "error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
         )
     );
-    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "").exact(
-        2,
+    // Show shows the record list lists, saying why no call uses it
+    // (consumer F4, C9).
+    let stale = "warning: the context stored for tasks.obi.json httpApi no longer applies, since it was acquired when httpApi had a different kind or data, so no call uses it\nhint: ob context set tasks.obi.json httpApi - stores an object for the source as it is now\n";
+    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
+        .exact(0, "tasks.obi.json httpApi\n  apiKey   (masked)\n", stale);
+    let shown = d.run(
+        &[
+            "context",
+            "show",
+            "tasks.obi.json",
+            "httpApi",
+            "--reveal",
+            "-F",
+            "json",
+        ],
         "",
-        "error: the context stored for tasks.obi.json httpApi was acquired when httpApi had a different kind or data\nhint: ob context set tasks.obi.json httpApi - stores it again for the source as it is now\n",
+    );
+    assert_eq!((shown.code, shown.err.as_str()), (0, stale));
+    let report: serde_json::Value = serde_json::from_str(&shown.out).unwrap();
+    assert_eq!(
+        (&report["context"], &report["stale"]),
+        (
+            &serde_json::json!({"apiKey": "fixture-key"}),
+            &serde_json::json!(true)
+        )
+    );
+    // A document that no longer has the source: the record is shown, and
+    // the hint removes it.
+    fs::write(d.path("gone.obi.json"), TASKS).unwrap();
+    d.run(
+        &["context", "set", "gone.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(0, "", "stored context for gone.obi.json httpApi\n");
+    fs::write(
+        d.path("gone.obi.json"),
+        TASKS.replace("\"httpApi\"", "\"restApi\""),
+    )
+    .unwrap();
+    d.run(&["context", "show", "gone.obi.json", "httpApi"], "").exact(
+        0,
+        "gone.obi.json httpApi\n  apiKey   (masked)\n",
+        "warning: the context stored for gone.obi.json httpApi no longer applies, since the document no longer has source httpApi, so no call uses it\nhint: ob context remove gone.obi.json httpApi removes it\n",
     );
     d.run(
         &["context", "set", "tasks.obi.json", "httpApi", "-"],
@@ -1626,7 +1667,7 @@ fn context_reports_use_the_report_layout() {
         .exact(
             0,
             &format!(
-                "{{\n  \"formatVersion\": 1,\n  \"document\": \"{}\",\n  \"source\": \"httpApi\",\n  \"context\": {{\n    \"secr\\u0065t\": 900719925474099312345,\n    \"scopes\": [\"a\", \"b\"],\n    \"nested\": {{\n      \"items\": [\n        {{\n          \"x\": 1.50\n        }}\n      ],\n      \"empty\": {{}}\n    }}\n  }}\n}}\n",
+                "{{\n  \"formatVersion\": 1,\n  \"document\": \"{}\",\n  \"source\": \"httpApi\",\n  \"context\": {{\n    \"secr\\u0065t\": 900719925474099312345,\n    \"scopes\": [\"a\", \"b\"],\n    \"nested\": {{\n      \"items\": [\n        {{\n          \"x\": 1.50\n        }}\n      ],\n      \"empty\": {{}}\n    }}\n  }},\n  \"stale\": false\n}}\n",
                 d.path(&doc).display()
             ),
             "",
@@ -1650,8 +1691,9 @@ fn context_reports_use_the_report_layout() {
     assert_eq!(rows[0].find("SOURCE"), rows[1].find("httpApi"), "{}", r.out);
     assert!(path.len() > 80);
 }
-/// A record that no longer matches its source's entry is marked stale in
-/// the list, with the command that removes it; one for a URL is not checked.
+/// Every record in the list says whether it is stale: one that no longer
+/// matches its source's entry, with the command that removes it, one that
+/// does, and one for a URL, which is not checked (consumer C12).
 #[test]
 fn context_list_marks_a_record_its_source_no_longer_matches() {
     let d = Dir::new();
@@ -1681,7 +1723,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     .unwrap();
     d.run(&["context", "list"], "").exact(
         0,
-        "DOCUMENT                  SOURCE    MEMBERS\nother.obi.json            httpApi   apiKey\ntasks.obi.json            httpApi   apiKey (stale)\nhttps://api.example.com   httpApi   apiKey\n",
+        "DOCUMENT                  SOURCE    MEMBERS   STALE\nother.obi.json            httpApi   apiKey    no\ntasks.obi.json            httpApi   apiKey    yes\nhttps://api.example.com   httpApi   apiKey    not checked\n",
         "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
     );
     let json = d.run(&["context", "list", "-F", "json"], "");
@@ -1702,7 +1744,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     let r = d.run(&["context", "list"], "");
     assert!(
         r.out
-            .contains("other.obi.json            httpApi   apiKey (stale)\n"),
+            .contains("other.obi.json            httpApi   apiKey    yes\n"),
         "{}",
         r.out
     );
@@ -1786,7 +1828,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
         1,
         "0\n1\n",
-        "using binding b\nerror: input 3 fails the input schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);
@@ -2048,14 +2090,16 @@ fn fetch_force_says_when_stored_context_no_longer_applies() {
     fetch(published).exact(
         0,
         "",
-        "wrote tasks.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings); stored context no longer applies to 1 source: httpApi\nwarning: the context stored for source httpApi no longer applies, since the new copy gives the source another kind or data; ob context set tasks.obi.json httpApi - stores context for it again\n",
+        // Said once, by the warning, with the next step as a hint after it
+        // (consumer C5, C6).
+        "wrote tasks.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings)\nwarning: the context stored for source httpApi no longer applies, since the new copy gives the source another kind or data\nhint: ob context set tasks.obi.json httpApi - stores context for it again\n",
     );
     // A copy without the source at all.
     store();
     fetch("https://contracts.example.com/acme/tasks-2.0.0.obi.json").exact(
         0,
         "",
-        "wrote tasks.obi.json (Acme Tasks 2.0.0); stored context no longer applies to 1 source: httpApi\nwarning: the context stored for source httpApi no longer applies, since the new copy has no such source; ob context remove tasks.obi.json httpApi removes it\n",
+        "wrote tasks.obi.json (Acme Tasks 2.0.0)\nwarning: the context stored for source httpApi no longer applies, since the new copy has no such source\nhint: ob context remove tasks.obi.json httpApi removes it\n",
     );
 }
 /// A deadline that passes while ob is still reading the document ends the
@@ -2234,4 +2278,161 @@ fn the_deadline_stops_while_a_person_answers() {
     d.echo("wait", "fixture.echo", "");
     let timed = d.run(&["invoke", "echo", "echo", "--timeout", "20ms"], "");
     assert_eq!(timed.code, 1);
+}
+
+/// Two sources of one kind, written in an order that is not their keys'
+/// order, so document order (STYLE S12) shows.
+const TWO: &str = r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"zeta":{"kind":"fixture.echo"},"alpha":{"kind":"fixture.echo"}},"bindings":{"echo.zeta":{"operation":"echo","source":"zeta","data":"echo"},"echo.alpha":{"operation":"echo","source":"alpha","data":"echo"}}}"#;
+/// A key that names no binding of the operation lists the bindings, in
+/// document order, when none is close; a close one gets its did-you-mean;
+/// a source's key gets the operation's binding through that source
+/// (newcomer #25, consumer F1). The selection error lists them in document
+/// order too (consumer C10).
+#[test]
+fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
+    let d = Dir::new();
+    fs::write(d.path("two"), TWO).unwrap();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "two", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    let rows = "  echo.zeta    zeta    fixture.echo\n  echo.alpha   alpha   fixture.echo\n";
+    call(&["--binding", "nope"]).exact(
+        2,
+        "",
+        &format!("error: echo has no binding named \"nope\" (ERR_BINDING_NOT_FOUND)\n{rows}"),
+    );
+    call(&["--binding", "alpha"]).exact(
+        2,
+        "",
+        "error: echo has no binding named \"alpha\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.alpha, its binding through source alpha?\n",
+    );
+    call(&["--binding", "echo.zeat"]).exact(
+        2,
+        "",
+        "error: echo has no binding named \"echo.zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.zeta?\n",
+    );
+    call(&["--input", "1"]).exact(
+        3,
+        "",
+        &format!("error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n{rows}hint: ob invoke two echo --binding echo.zeta --input 1\nhint: ob invoke two echo --binding echo.alpha --input 1\n"),
+    );
+}
+/// A binding that could not reach its service sent nothing, so the hint
+/// gives the call through each other binding ob can invoke (consumer F14).
+#[test]
+fn an_unreachable_binding_names_the_operations_other_bindings() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"example.openapi@1"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unreachable"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+    )
+    .unwrap();
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n",
+    );
+}
+/// ob context set replaces the stored object, so a hint that sends a call
+/// with stored context there names the members to keep (consumer F3, C8).
+#[test]
+fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
+    let d = Dir::new();
+    d.echo("region", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"k"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&["invoke", "echo", "echo"], "").exact(
+        3,
+        "",
+        "using binding b\nerror: b needs different context for s: Choose a region. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n",
+    );
+    d.echo("challenge", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"region":"eu","zone":"a"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; added 2 members: region, zone; removed 1 member: apiKey\n",
+    );
+    let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(r.err.ends_with(
+        "hint: supply it with ob context set echo s - (an object the schema above describes, plus the stored members region, zone, since set replaces the stored object), or for one call with --context @FILE\n"
+    ), "{}", r.err);
+    // Context given for the one call is not what set would replace.
+    fs::write(d.path("one.json"), r#"{"region":"eu"}"#).unwrap();
+    let r = d.run(&["invoke", "echo", "echo", "--context", "@one.json"], "");
+    assert!(!r.err.contains("stored member"), "{}", r.err);
+}
+/// An empty table cell is - (STYLE S8), also for a stored object with no
+/// members (consumer C11).
+#[test]
+fn context_list_shows_a_dash_for_an_object_with_no_members() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], "{}")
+        .exact(0, "", "stored context for echo s\n");
+    d.run(&["context", "list"], "").exact(
+        0,
+        "DOCUMENT   SOURCE   MEMBERS   STALE\necho       s        -         no\n",
+        "",
+    );
+}
+/// An origin that publishes no OBI is a definite answer (R1, exit 1), and
+/// invoke says that nothing was sent, since its exit 1 otherwise means a
+/// call that may have taken effect (consumer F12, C14).
+#[test]
+fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
+    let d = Dir::new();
+    d.run(&["invoke", "https://www.example.com", "listTasks"], "")
+        .exact(
+            1,
+            "",
+            "error: no OBI is published at https://www.example.com, so nothing was sent\n",
+        );
+}
+/// A response that is an OpenAPI description rather than an OBI gets the
+/// route that makes it a source (ci F12).
+#[test]
+fn fetch_of_an_openapi_description_hints_the_source_add_route() {
+    let d = Dir::new();
+    d.run(&["fetch", "https://api.example.com/openapi.json"], "").exact(
+        2,
+        "",
+        "error: https://api.example.com/openapi.json declares no OpenBindings version\nhint: it is an OpenAPI description, which a source of an OBI can stand for:\n    ob source add <obi> <key> --kind example.openapi@1 --data '{\"fetch\":\"https://api.example.com/openapi.json\"}'\n",
+    );
+    let r = d.run(&["fetch", "https://test.example/broken"], "");
+    assert_eq!((r.code, r.err.contains("hint:")), (2, false), "{}", r.err);
+}
+/// HTTP Discovery names the media types for the well-known path
+/// (DISC-S-02): another one, or none, gets a warning after the summary;
+/// application/json, with parameters and in any case, does not (provider F6).
+#[test]
+fn fetch_warns_when_the_well_known_path_serves_another_media_type() {
+    let d = Dir::new();
+    d.run(&["fetch", "https://octet.example", "-o", "a.obi.json"], "")
+        .exact(
+            0,
+            "",
+            "wrote a.obi.json (Task Manager 1.4.0, from https://octet.example/.well-known/openbindings)\nwarning: https://octet.example/.well-known/openbindings served the OBI as application/octet-stream; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json\n",
+        );
+    d.run(&["fetch", "https://untyped.example"], "").exact(
+        0,
+        TASKS,
+        "warning: https://untyped.example/.well-known/openbindings served the OBI with no media type; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json\n",
+    );
+    d.run(&["fetch", "https://json.example"], "")
+        .exact(0, TASKS, "");
 }

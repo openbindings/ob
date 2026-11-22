@@ -260,6 +260,26 @@ impl Store {
             None => Lookup::Absent,
         })
     }
+    /// The record stored for a document and source, whichever entry it was
+    /// stored for, as ob context list lists it.
+    pub(super) fn record(&self, document: &str, source: &str) -> Result<Option<(Key, Context)>> {
+        let Some(_lock) = self.lock(false)? else {
+            return Ok(None);
+        };
+        let Some(r) = self.read(&record_id(document, source))? else {
+            return Ok(None);
+        };
+        let value = r.context()?;
+        Ok(Some((
+            Key {
+                document: r.document,
+                source: r.source,
+                kind: r.kind,
+                data: r.data,
+            },
+            value,
+        )))
+    }
     /// Store `value` as the whole object for the entry (ob context set).
     pub fn set(&self, key: &Key, value: &Context) -> Result<Stored> {
         let _lock = self.lock(true)?;

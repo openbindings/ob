@@ -1,4 +1,4 @@
-use super::store::{Key, Lookup, Store, Stored, document_name};
+use super::store::{Key, Store, Stored, document_name};
 use super::*;
 use crate::json::Json;
 use openbindings::{Evidence, JsonLimits, JsonRef, JsonValue};
@@ -210,30 +210,20 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             stored_message(&store.set(&key, &value)?, doc, source)?;
         }
         CommandId::ContextShow => {
-            let key = key(doc, source)?;
-            let value = match store.lookup(&key)? {
-                Lookup::Found(value) => value,
-                Lookup::OtherEntry => {
-                    return Err(Error::usage(format!(
-                        "the context stored for {} {} was acquired when {} had a different kind or data",
-                        text::visible(doc),
-                        text::visible(source),
-                        text::visible(source)
-                    ))
-                    .hint(format!(
-                        "ob context set {} {} - stores it again for the source as it is now",
-                        copyable(doc),
-                        text::shell(source)
-                    )));
-                }
-                Lookup::Absent => return Err(missing()),
+            // The record for the document and source, whichever entry it was
+            // stored for, as ob context list lists it.
+            let Some((record, value)) = store.record(&document_name(doc)?, source)? else {
+                // A source the document does not have gets its correction.
+                key(doc, source)?;
+                return Err(missing());
             };
+            let freshness = freshness(&record, &mut HashMap::new());
             let reveal = m.get_flag("reveal");
             let mut out = io::stdout().lock();
             if arg(m, "format") == "json" {
-                let report = Json::Object(vec![
+                let mut fields = vec![
                     ("formatVersion", Json::Number(1)),
-                    ("document", Json::string(key.document.as_str())),
+                    ("document", Json::string(record.document.as_str())),
                     ("source", Json::string(source)),
                     (
                         "context",
@@ -243,7 +233,9 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                             masked(&value)
                         },
                     ),
-                ]);
+                ];
+                fields.extend(freshness.stale().map(|s| ("stale", Json::Bool(s))));
+                let report = Json::Object(fields);
                 crate::json::write(&mut out, &report).map_err(Error::output)?;
             } else {
                 writeln!(out, "{} {}", text::visible(doc), text::visible(source))
@@ -267,6 +259,33 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                     writeln!(out, "  {}", crate::output::row(&row, &widths))
                         .map_err(Error::output)?;
                 }
+            }
+            drop(out);
+            if let Freshness::Stale { why, kept } = freshness {
+                let mut err = io::stderr().lock();
+                crate::output::diagnostic(
+                    &mut err,
+                    "warning",
+                    format_args!(
+                        "the context stored for {} {} no longer applies, since {why}, so no call uses it",
+                        text::visible(doc),
+                        text::visible(source)
+                    ),
+                )?;
+                let next = if kept {
+                    format!(
+                        "ob context set {} {} - stores an object for the source as it is now",
+                        copyable(doc),
+                        text::shell(source)
+                    )
+                } else {
+                    format!(
+                        "ob context remove {} {} removes it",
+                        copyable(doc),
+                        text::shell(source)
+                    )
+                };
+                crate::output::diagnostic(&mut err, "hint", next)?;
             }
         }
         CommandId::ContextRemove => {
@@ -334,36 +353,70 @@ fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
         })
         .collect()
 }
-/// Whether stored context no longer matches its source's entry: the
-/// document is gone, or no longer has the source, or the source has another
-/// kind or data, so no call uses it. ob fetches no URL to tell, and a
-/// document it cannot read tells nothing.
-fn stale(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> Option<bool> {
-    if obi::is_url(&record.document) {
-        return None;
+/// Whether stored context still matches its source's entry, so a call uses it.
+enum Freshness {
+    Current,
+    /// No call uses it: the document is gone, or no longer has the source,
+    /// or the source has another kind or data. `kept` says whether the
+    /// document still has the source.
+    Stale {
+        why: String,
+        kept: bool,
+    },
+    /// ob cannot tell: it fetches no URL to tell, and a document it cannot
+    /// read tells nothing.
+    Unknown,
+}
+impl Freshness {
+    fn stale(&self) -> Option<bool> {
+        match self {
+            Self::Current => Some(false),
+            Self::Stale { .. } => Some(true),
+            Self::Unknown => None,
+        }
     }
+}
+fn freshness(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> Freshness {
+    if obi::is_url(&record.document) {
+        return Freshness::Unknown;
+    }
+    let source = text::visible(&record.source);
     let loaded = documents
         .entry(record.document.clone())
         .or_insert_with(|| obi::Reader::default().read(&record.document).ok());
     let Some(loaded) = loaded else {
         return match std::fs::symlink_metadata(&record.document) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(true),
-            _ => None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Freshness::Stale {
+                why: "its document no longer exists".into(),
+                kept: false,
+            },
+            _ => Freshness::Unknown,
         };
     };
     if loaded.validation.report().evidence.get("OBI-01") != Some(&Evidence::Met) {
-        return None;
+        return Freshness::Unknown;
     }
-    let root = loaded.validation.document()?;
+    let Some(root) = loaded.validation.document() else {
+        return Freshness::Unknown;
+    };
     let entry = root
         .value()
         .get("sources")
         .and_then(|s| s.get(&record.source));
     let Some((entry, kind)) = entry.and_then(|e| Some((e, e.get("kind")?.as_str()?))) else {
-        return Some(true);
+        return Freshness::Stale {
+            why: format!("the document no longer has source {source}"),
+            kept: false,
+        };
     };
-    let current = Key::new(&record.document, &record.source, kind, entry.get("data")).ok()?;
-    Some(!current.same_entry(record))
+    match Key::new(&record.document, &record.source, kind, entry.get("data")) {
+        Ok(current) if current.same_entry(record) => Freshness::Current,
+        Ok(_) => Freshness::Stale {
+            why: format!("it was acquired when {source} had a different kind or data"),
+            kept: true,
+        },
+        Err(_) => Freshness::Unknown,
+    }
 }
 /// A stored document as it is typed from here, where that can be told: a
 /// path under the current directory relative to it, as every other context
@@ -389,7 +442,7 @@ fn list(store: &Store, json: bool) -> Result<u8> {
     let rows: Vec<_> = rows
         .into_iter()
         .map(|(record, names, masked)| {
-            let stale = stale(&record, &mut documents);
+            let stale = freshness(&record, &mut documents).stale();
             (record, names, masked, stale)
         })
         .collect();
@@ -406,20 +459,34 @@ fn list(store: &Store, json: bool) -> Result<u8> {
         });
         crate::json::write_list(&mut out, "contexts", entries).map_err(Error::output)?;
     } else {
-        let mut table = vec![["DOCUMENT".to_owned(), "SOURCE".into(), "MEMBERS".into()]];
+        let mut table = vec![[
+            "DOCUMENT".to_owned(),
+            "SOURCE".into(),
+            "MEMBERS".into(),
+            "STALE".into(),
+        ]];
         for (record, names, _, stale) in &rows {
-            let mut members = names
+            let members = names
                 .iter()
                 .map(|n| text::visible(n).into_owned())
                 .collect::<Vec<_>>()
                 .join(", ");
-            if *stale == Some(true) {
-                members.push_str(" (stale)");
-            }
+            // Every record says whether it still applies, and one ob cannot
+            // judge says so rather than passing for current.
+            let stale = match stale {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "not checked",
+            };
             table.push([
                 text::visible(&as_typed(&record.document)).into_owned(),
                 text::visible(&record.source).into_owned(),
-                members,
+                if members.is_empty() {
+                    "-".into()
+                } else {
+                    members
+                },
+                stale.into(),
             ]);
         }
         let widths = full_widths(&table);
