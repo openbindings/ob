@@ -215,7 +215,7 @@ fn j5_unreadable_source() {
 // The kind's class, and beside it what ob compat says of the operation after
 // the proposal against before it: an open input that gains a typed property
 // refuses a value the old one accepted (e2e2-provider: show both scales).
-const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible for createTask; createTask is also realized by createTask.mcp)\n";
+const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp)\n";
 const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done  (proposal, non-breaking)\n";
 #[test]
 fn j11_check_drift() {
@@ -390,7 +390,7 @@ fn j16_partial_apply_all_and_repull() {
     assert_eq!(
         s.cmd(&["pull", file, "httpApi", "--apply"]).code(0).stderr,
         format!(
-            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible for createTask)\n{}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n",
+            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible with the current createTask)\n{}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n",
             current.replacen("  current     bindings/createTask.http\n", "", 1)
         )
     );
@@ -611,7 +611,12 @@ fn add_checked_data_confirmation_and_precision() {
             "{\"reject\":true}",
         ])
         .code(2);
-    assert!(r.stderr.contains("BAD_SOURCE"));
+    // ob's sentence, then the kind's words after a colon, then its code
+    // (STYLE S4; e2e4-ci F15).
+    assert_eq!(
+        r.stderr,
+        "error: test@1 rejected the source: the description is incomplete (BAD_SOURCE)\n"
+    );
     assert_eq!(s.text("doc"), EMPTY);
     s.put(
         "data",
@@ -745,6 +750,87 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
     ])
     .code(0);
     s.cmd(&["pull", "doc", "d", "--context", "@ctx"]).code(0);
+}
+/// e2e4-newcomer F3: the context hint of add is the attempt again, data
+/// and all, so copying it (with a file for @FILE) works without a terminal.
+#[test]
+fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    s.put("data.json", r#"{"origin":"https://example.com/a b"}"#);
+    let hint = |r: Reply| {
+        r.code(3)
+            .stderr
+            .split_once("hint: to supply context for this attempt:\n    ")
+            .unwrap_or_else(|| panic!("no hint"))
+            .1
+            .to_owned()
+    };
+    let inline = r#"{"origin":"https://example.com/a b"}"#;
+    let r = s.cmd(&["add", "doc", "p", "--kind", "private@1", "--data", inline]);
+    assert_eq!(
+        hint(r),
+        "ob source add doc p --kind private@1 --data '{\"origin\":\"https://example.com/a b\"}' --context @FILE\n"
+    );
+    let r = s.cmd(&[
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "@data.json",
+        "--description",
+        "Tasks API",
+    ]);
+    let copied = hint(r);
+    assert_eq!(
+        copied,
+        "ob source add doc p --kind private@1 --data @data.json --description 'Tasks API' --context @FILE\n"
+    );
+    // Data read from standard input cannot be read again: a placeholder.
+    let r = s.stdin(
+        &["add", "doc", "p", "--kind", "private@1", "--data", "-"],
+        inline,
+    );
+    assert_eq!(
+        hint(r),
+        "ob source add doc p --kind private@1 --data <data> --context @FILE\n"
+    );
+    // The copied command, with a file for @FILE, adds the source.
+    let words: Vec<&str> = copied.trim_end().split(' ').collect();
+    assert_eq!(&words[..2], ["ob", "source"]);
+    let mut args: Vec<&str> = words[2..]
+        .iter()
+        .map(|w| if *w == "@FILE" { "@ctx" } else { *w })
+        .collect();
+    let at = args.iter().position(|w| *w == "'Tasks").unwrap();
+    args.splice(at..at + 2, ["Tasks API"]);
+    s.cmd(&args).code(0);
+    assert_eq!(s.doc()["sources"]["p"]["description"], "Tasks API");
+}
+/// e2e4-ci F4: a pull names what supplied its support for the kind, in JSON
+/// as ob validate --kinds does, and on the source's line when a delegate
+/// pulled it; the built-in kind's line stays the draft's.
+#[test]
+fn a_pull_names_its_provider() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"d":{"kind":"delegate@1","data":null},"t":{"kind":"test@1","data":null}}}"#,
+    );
+    let r = s.cmd(&["pull", "doc", "--check", "-F", "json"]).code(0);
+    let sources = &r.json()["sources"];
+    assert_eq!(sources[0]["provider"], "d_test");
+    assert_eq!(sources[1]["provider"], "built-in");
+    assert!(
+        r.stderr.starts_with(
+            "d   delegate@1   read in full, through delegate d_test\nt   test@1   read in full\n"
+        ),
+        "{}",
+        r.stderr
+    );
 }
 #[test]
 fn prune_and_check_use_the_role_completeness_test() {
@@ -1357,6 +1443,38 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
     assert_eq!(j["change"], "no-change");
 }
 
+/// e2e4-provider F3: a property the source renamed carries what the source
+/// wrote on it; applying the proposal loses none of the author's words, so
+/// nothing is warned about. An author's annotation on a member the source
+/// removed is still named.
+#[test]
+fn an_annotation_the_proposal_carries_itself_is_not_warned_about() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current"},
+        {"schema":"S","status":"stale","change":"dangerous","proposal":{"schema":{"type":"object","properties":{"due":{"type":"string","format":"date"}}}}},
+        {"schema":"U","status":"stale","change":"dangerous","proposal":{"schema":{"anyOf":[{"type":"integer","format":"int32"}]}}}]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["schemas"] = json!({
+        "S":{"type":"object","properties":{"dueDate":{"type":"string","format":"date"},"gone":{"type":"string","description":"mine"}}},
+        "U":{"anyOf":[{"type":"string"},{"type":"integer","format":"int32"}]}});
+    s.put("doc", &d.to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.json()["sources"][0]["droppedAnnotations"],
+        json!([{"entry":"schemas/S","pointer":"/schemas/S/properties/gone","keyword":"description"}])
+    );
+    assert!(!r.stderr.contains("format"), "{}", r.stderr);
+    assert!(r.stderr.contains("warning: the proposal for schemas/S has no place for the description written at /schemas/S/properties/gone, so it was not kept\n"), "{}", r.stderr);
+    let d = s.doc();
+    assert_eq!(
+        d["schemas"]["S"],
+        json!({"type":"object","properties":{"due":{"type":"string","format":"date"}}})
+    );
+}
 #[test]
 fn a_proposal_against_what_another_source_stands_behind_is_contested() {
     let s = Session::new();
@@ -2273,7 +2391,8 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
 fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
     // e2e3-provider F2: a passing check names what it compared and gives the
     // pipeline for other data, here with no titled form to name, and with
-    // <obi> for a document read from standard input (STYLE S6).
+    // <obi> for a document read from standard input (STYLE S6). The route
+    // is a purpose, for other data (e2e4-provider F6).
     let s = Session::new();
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
@@ -2284,7 +2403,7 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
         .code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
+        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
     );
 }
 

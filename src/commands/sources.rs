@@ -261,12 +261,12 @@ context stored for the old entry is removed with it, and the summary says
 so; whoever calls through the source acquires it again.
 
 The form of the data decides what ob source pull --check compares the
-bindings with. With example.openapi@1, a source in the form Reference
-the document at a URL is read from the URL on every pull, so --check
-sees the API as it is now. Embed the document fetched from a URL and
-Embed a document you have store the document in the source, and the URL
-of a fetched one is not kept, so --check compares with that copy, and a
-job that checks such a source against the API re-adds it first
+bindings with. With example.openapi@1, a source in the form "Reference
+the document at a URL" is read from the URL on every pull, so --check
+sees the API as it is now. "Embed the document fetched from a URL" and
+"Embed a document you have" store the document in the source, and the
+URL of a fetched one is not kept, so --check compares with that copy,
+and a job that checks such a source against the API re-adds it first
 (ob source pull --help). ob kind describe lists each kind's forms.
 
 The document gains one source and no operations or bindings; ob source
@@ -429,11 +429,13 @@ What pull writes, and what it leaves to you:
     output or a schema they reach, as its row says (createTask is also
     realized by createTask.mcp; affected, in JSON); only --apply=<entry>
     applies that one, and warns about them. An applied schema keeps your
-    annotations (title, description, examples, x- extensions) wherever it
-    still has a schema at that place, and warns about each one it has no
-    place for. A proposal another source of the same run disagrees with
-    is contested and not applied; a pull of one source with
-    --apply=<entry> chooses.
+    annotations, the keywords ob compat ignores (title, description,
+    examples, default, deprecated, readOnly, writeOnly, format,
+    discriminator, $comment, $schema, x- extensions), wherever it still
+    has a schema at that place, and warns about each it has no place for
+    unless it carries the same itself, as a renamed property does. A
+    proposal another source of the same run disagrees with is contested
+    and not applied; a pull of one source with --apply=<entry> chooses.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
     never removes an operation; the hint names ob operation remove when
@@ -442,26 +444,25 @@ What pull writes, and what it leaves to you:
     proposal and no second binding beside it.
 
 --prune needs a complete pull: the kind read the whole source
-(exhaustive), left nothing out for want of support in this ob, and
-judged every existing entry. Otherwise the pull is refused (exit 3) and
-names what was missing; drop --prune to take the additions anyway.
+(exhaustive), left nothing out as unsupported and judged every existing
+entry; otherwise the pull is refused (exit 3), naming what was missing.
 
 The report goes to standard error in every mode, -F json and --check
-included, in one shape: a line per source (its kind, and whether it was
-read in full, exhaustive, and if not, why), a row per entry, and one
-closing line, such as no change; 1 conflict left out, or added 1
-operation; applied 2 proposals (1 breaking). A proposal's row says in
-one line what changed, then the kind's judgment and, when ob compat's
-profile finds the operation incompatible, that verdict too: (proposal,
-breaking; compat: incompatible for getPet); its applied row keeps both.
-The report lists what the source offers that pull did not represent
-(omitted), with the reason: a conflict, in its row, or, in a warning
-after the closing line, a rule of the kind, invalid in the source, or
-not supported by this ob's implementation of the kind. Pulling again
-changes nothing. --no-reuse leaves out every item that would bind to an
-existing operation, listed as withheld, apart from the kind's own
-conflicts. A source key or an --apply entry that names nothing gets a
-did-you-mean, or the list of what there is.
+included, in one shape: a line per source (its kind, whether it was read
+in full, exhaustive, and if not, why, and the delegate that pulled it,
+if one did), a row per entry, and one closing line, such as no change; 1
+conflict left out, or added 1 operation; applied 2 proposals (1
+breaking). A proposal's row says in one line what changed, then the
+kind's judgment and, when ob compat's profile finds the operation as
+proposed incompatible with the operation as it is (not with any shared
+contract), that verdict too: (proposal, breaking; compat: incompatible
+with the current getPet); its applied row keeps both. The report lists
+what the source offers that pull did not represent (omitted), with the
+reason: a conflict, in its row, or, in a warning after the closing line,
+a rule of the kind, invalid in the source, or not supported by this ob's
+implementation of the kind. Pulling again changes nothing. --no-reuse
+leaves out every item that would bind to an existing operation, listed
+as withheld, apart from the kind's own conflicts.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched, or an item is left out as a conflict, and its closing
@@ -472,10 +473,9 @@ unmatched one; a stale entry still fails, and a definite failure anywhere
 in the run outranks no verdict. --check compares the bindings with the
 source data the document holds, so for an embedded source it compares
 with that copy; to catch the API drifting, re-add the source first, as
-the last example does (ob source add --help compares a kind's forms),
-which a passing --check's hint also gives. --dry-run writes nothing,
-prints the unified diff of what a pull would apply, and ends its report
-with a would apply line.
+the last example and a passing --check's hint do (ob source add --help
+compares a kind's forms). --dry-run writes nothing and prints the
+unified diff of what a pull would apply; its rows say would apply.
 
 A kind may need context to read a source, such as a token: ob uses what is
 stored for the source's exact entry, or --context for this run in place of
@@ -492,11 +492,11 @@ non-conformant or whose conformance is undetermined (exit 3), and never
 writes a result that violates a rule. Like every edit, it changes <obi>
 in place, or filters - to standard output (see 'ob help documents').
 With -F json, the report holds the patch applied and, per source, the
-pull's report exactly as the kind returned it (added, existing with each
-entry's status, omitted, exhaustive, limitation), with ob's members
-beside it: appliedProposals, pruned, withheld, affected, contested,
-compatibility, reportAfterApply (the pull made again after --apply),
-droppedAnnotations and skipped; with --check, there is no patch.
+kind's report exactly as returned (added, existing, omitted, exhaustive,
+limitation) and ob's members: provider (built-in or a delegate's ID),
+appliedProposals, pruned, withheld, affected, contested, compatibility,
+reportAfterApply (the pull made again after --apply), droppedAnnotations
+and skipped; with --check, there is no patch.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input

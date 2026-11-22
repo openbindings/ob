@@ -20,6 +20,9 @@
                   "kind": {
                     "type": "string"
                   },
+                  "provider": {
+                    "type": "string"
+                  },
                   "report": {
                     "$ref": "#/$defs/PullReport"
                   },
@@ -194,9 +197,13 @@
                   "kind": {
                     "type": "string"
                   },
+                  "provider": {
+                    "type": "string"
+                  },
                   "skipped": {
                     "enum": [
                       "unsupported-kind",
+                      "delegate-unavailable",
                       "unreadable",
                       "context-required"
                     ]

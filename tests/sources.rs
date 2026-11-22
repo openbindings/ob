@@ -575,10 +575,12 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     assert!(
         r.stderr
             .contains("\nfound nothing stale, unmatched or in conflict\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form Embed a document you have (The document is the source. Nothing is fetched.); to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json | ob source pull - httpApi --check\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json | ob source pull - httpApi --check\n"),
         "{}",
         r.stderr
     );
+    // The form's title is quoted as its name, never a capitalized phrase
+    // inside ob's sentence (e2e4-provider F6, e2e4-ci F15).
     assert_eq!(r.stderr.matches("hint:").count(), 1, "{}", r.stderr);
     // Re-adding a newer description without writing, and checking that,
     // finds the drift the plain check could not.
@@ -605,4 +607,54 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     );
     assert_eq!(r.code, 1, "{}", r.stderr);
     assert_eq!(s.text("e.json"), before);
+}
+
+/// e2e4-ci F14: a source whose kind only a delegate that could not be asked
+/// might pull is skipped with that cause on its row, not as a kind this ob
+/// does not support. The delegate here is reached through no kind this ob
+/// invokes built in, so it is never asked, and nothing is sent.
+#[test]
+fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
+    let s = Session::new();
+    let mut puller: Value =
+        serde_json::from_str(include_str!("../src/install/contracts/pull.json")).unwrap();
+    puller["name"] = json!("Text Puller");
+    puller["version"] = json!("1.0.0");
+    let id = s
+        .ob_in(
+            &["delegate", "add", "-", "--job", "pull"],
+            &puller.to_string(),
+        )
+        .code(0)
+        .stdout;
+    assert_eq!(id, "d_0001\n");
+    s.put(
+        "t.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"text":{"kind":"example.text@1"}}}"#,
+    );
+    let r = s.ob(&["source", "pull", "t.json"]).code(4);
+    assert!(
+        r.stderr.contains(
+            "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
+        ) && r.stderr.ends_with(
+            "\nhint: ob delegate resolve --job pull --kind example.text@1 shows each candidate\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .ob(&["source", "pull", "t.json", "--check", "-F", "json"])
+        .code(4);
+    let report: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(report["sources"][0]["skipped"], "delegate-unavailable");
+    assert!(report["sources"][0].get("provider").is_none());
+    // Named, the source is refused with the same cause.
+    let r = s.ob(&["source", "pull", "t.json", "text"]).code(3);
+    assert!(
+        r.stderr.contains(
+            "error: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
+        ),
+        "{}",
+        r.stderr
+    );
 }

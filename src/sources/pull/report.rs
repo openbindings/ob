@@ -11,8 +11,12 @@ impl Notes {
     fn warn(&mut self, text: String) {
         self.warnings.push(format!("warning: {text}"));
     }
+    /// A next step, once: sources skipped for one cause share its hint.
     pub fn hint(&mut self, text: String) {
-        self.hints.push(format!("hint: {text}"));
+        let line = format!("hint: {text}");
+        if !self.hints.contains(&line) {
+            self.hints.push(line);
+        }
     }
     pub fn write(self, io: &mut Output) -> Result<()> {
         for line in self.warnings.iter().chain(&self.hints) {
@@ -70,6 +74,9 @@ pub(super) fn render(
             ("source", Json::string(&row.key)),
             ("kind", Json::string(&row.kind)),
         ];
+        if let Some(provider) = &row.provider {
+            fields.push(("provider", Json::string(provider)));
+        }
         let key = text::visible(&row.key);
         let kind = text::visible(&row.kind);
         if let Some((reason, e)) = &row.skipped {
@@ -79,7 +86,7 @@ pub(super) fn render(
             ]);
             writeln!(io.err(), "{key:<width$}   {kind}   skipped: {}", e.message)?;
             totals.skipped += 1;
-            if *reason == "context-required" {
+            if matches!(*reason, "context-required" | "delegate-unavailable") {
                 for hint in &e.hints {
                     notes.hint(hint.clone());
                 }
@@ -87,7 +94,17 @@ pub(super) fn render(
         }
         if let Some(p) = &row.pulled {
             fields.extend(details(p));
-            writeln!(io.err(), "{key:<width$}   {kind}   {}", completeness(p))?;
+            // A delegate's pull says so on the source's line; the built-in
+            // kind's line is the draft's (J11, J16).
+            let through = match row.provider.as_deref() {
+                Some(id) if id != "built-in" => format!(", through delegate {}", text::visible(id)),
+                _ => String::new(),
+            };
+            writeln!(
+                io.err(),
+                "{key:<width$}   {kind}   {}{through}",
+                completeness(p)
+            )?;
             entries_of(&mut io.err(), p, mode)?;
             totals.add(p, mode);
             warnings(&mut notes, row, p, m);
@@ -344,15 +361,22 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
 }
 /// The kind's class for a proposal and, when ob compat's profile finds an
 /// operation it changes incompatible, that verdict beside it, so the two
-/// scales never seem to disagree unsaid: `breaking; compat: incompatible
-/// for getTask`.
+/// scales never seem to disagree unsaid. The verdict compares the
+/// operation as proposed with the operation as the document holds it, not
+/// with any shared contract, and says so: `breaking; compat: incompatible
+/// with the current getTask`.
 fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String> {
     let mut judged = e.change()?.as_str().to_owned();
-    let incompatible = proposal.map(ProposalEdit::incompatible).unwrap_or_default();
+    let incompatible: Vec<String> = proposal
+        .map(ProposalEdit::incompatible)
+        .unwrap_or_default()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     if !incompatible.is_empty() {
         judged.push_str(&format!(
-            "; compat: incompatible for {}",
-            incompatible.join(", ")
+            "; compat: incompatible with the current {}",
+            series(&incompatible)
         ));
     }
     Some(judged)
@@ -545,9 +569,15 @@ impl Steps {
         if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
             self.prune.push(key.clone());
         }
-        // A check that passes says what it compared, in the kind's words for
-        // the form of the data, and how to check data the document does not
-        // hold. ob reads no URL from the data, so <data> stands for it.
+        // A check that passes says what it compared: the source data the
+        // document holds, in the form the kind titles, the title quoted as
+        // the form's name so no capitalized phrase of the kind's runs inside
+        // ob's sentence. Then, in the same hint (one per next step), the way
+        // to compare with data the document does not hold. Whether the data
+        // follows the service or holds a copy is the kind's to say, and the
+        // Kind Descriptor says it only in words, so the route is a purpose
+        // the reader takes or leaves. ob reads no URL from the data, so
+        // <data> stands for it.
         if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
@@ -556,15 +586,12 @@ impl Steps {
             if let Some(form) = &p.form {
                 what.push_str(&format!(
                     ", in the kind's form {}",
-                    text::visible(&form.title)
+                    json::quoted(&form.title)
                 ));
-                if let Some(description) = &form.description {
-                    what.push_str(&format!(" ({})", text::visible(description)));
-                }
             }
             let doc = hint_document(one(m, "obi"));
             self.compared.push(format!(
-                "{what}; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
+                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
                 text::shell(&row.kind)
             ));
         }

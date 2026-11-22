@@ -22,6 +22,9 @@ fn word(s: JsonStringRef<'_>) -> String {
 struct Row {
     key: String,
     kind: String,
+    /// What supplies pull support for the kind: built-in, or a delegate's
+    /// registration ID, as ob validate --kinds names it.
+    provider: Option<String>,
     pulled: Option<Pulled>,
     skipped: Option<(&'static str, Error)>,
 }
@@ -37,18 +40,17 @@ struct Pulled {
     /// The context the pull ran with, for a pull run again in this command.
     used: Option<Context>,
     /// The titled form of the kind's source-data schema the source's data
-    /// takes, in the kind's words, read for --check.
+    /// takes, by the kind's title, read for --check.
     form: Option<Form>,
     /// Whether the document holds data for the source, read for --check.
     holds_data: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
 }
-/// A titled alternative of the kind's source-data schema: its title and
-/// description, as the kind wrote them.
+/// A titled alternative of the kind's source-data schema: its title, as
+/// the kind wrote it.
 struct Form {
     title: String,
-    description: Option<String>,
 }
 struct After {
     report: PullReport,
@@ -109,6 +111,10 @@ pub(super) fn run(
         let mut row = Row {
             key: key.into(),
             kind: kind.into(),
+            provider: registry
+                .get(kind)
+                .filter(|p| p.puller().is_some())
+                .map(|p| p.origin().to_owned()),
             pulled: None,
             skipped: None,
         };
@@ -407,7 +413,7 @@ fn observe(
         Run::First(context) => (context, false),
         Run::Again(context) => (context, true),
     };
-    let no = || Skip("unsupported-kind", unsupported(kind, "pull"));
+    let no = || unsupported(registry, kind);
     let provider = registry.get(kind).ok_or_else(no)?;
     let puller = provider.puller().ok_or_else(no)?;
     let kind_description = describe(provider, rt).map_err(unreadable)?;
@@ -517,6 +523,40 @@ fn observe(
         }
     }
 }
+/// A source whose kind nothing this ob asked supports for pull. When a
+/// delegate registered for pull could not be asked, that is the cause the
+/// row names, as ob delegate resolve does: the delegate may support it.
+fn unsupported(registry: &Registry, kind: &str) -> Skip {
+    let kind_text = text::visible(kind);
+    let unasked = registry.unasked();
+    if unasked.is_empty() {
+        return Skip(
+            "unsupported-kind",
+            Error::refuse(format!("this ob does not support {kind_text} for pull"))
+                .hint("ob kind list shows the kinds it supports, and for what"),
+        );
+    }
+    let ids: Vec<String> = unasked
+        .iter()
+        .map(|id| text::visible(id).into_owned())
+        .collect();
+    let noun = if ids.len() == 1 {
+        "delegate"
+    } else {
+        "delegates"
+    };
+    Skip(
+        "delegate-unavailable",
+        Error::refuse(format!(
+            "nothing that could be asked supports {kind_text} for pull; {noun} {} could not be asked",
+            edit::series(&ids)
+        ))
+        .hint(format!(
+            "ob delegate resolve --job pull --kind {} shows each candidate",
+            text::shell(kind)
+        )),
+    )
+}
 /// The one titled alternative of the kind's source-data schema (`oneOf` or
 /// `anyOf`) that the source's data satisfies, in the kind's own words. ob
 /// reads the kind's schema here as it does for a prompt, never the data's
@@ -542,10 +582,6 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
             }
             found = Some(Form {
                 title: title.to_owned(),
-                description: branch
-                    .get("description")
-                    .and_then(JsonRef::as_str)
-                    .map(str::to_owned),
             });
         }
     }
