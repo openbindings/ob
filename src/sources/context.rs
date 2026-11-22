@@ -82,6 +82,56 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
     }
     Ok(crate::service::store::Store::configured()?.get(&key(path, id, source)?)?)
 }
+/// The sources whose stored context an edit from `old` to `next` ends, by
+/// key, in document order: each entry `next` no longer holds under its key,
+/// because the edit removed or renamed it, or holds with another kind or
+/// data (choice 49). An entry with no exact kind has no stored context.
+pub(super) fn ended(old: &Document, next: &Document) -> Vec<String> {
+    fn entry<'a>(doc: &'a Document, key: &str) -> Option<JsonRef<'a>> {
+        doc.value().get("sources").and_then(|s| s.get(key))
+    }
+    let mut keys: Vec<String> = Vec::new();
+    let members = old.value().get("sources").and_then(JsonRef::members);
+    for key in members
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
+    {
+        let Some(before) = entry(old, key) else {
+            continue;
+        };
+        if keys.iter().any(|k| k == key) || before.get("kind").and_then(JsonRef::as_str).is_none() {
+            continue;
+        }
+        let kept = entry(next, key).is_some_and(|after| {
+            same(before.get("kind"), after.get("kind"))
+                && same(before.get("data"), after.get("data"))
+        });
+        if !kept {
+            keys.push(key.to_owned());
+        }
+    }
+    keys
+}
+/// A dry run's warning for each source of `keys` in `old` whose stored
+/// context the edit would remove, in the words every edit uses (STYLE S5).
+pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    for key in keys {
+        let source = old.value().get("sources").and_then(|s| s.get(key));
+        if let Some(source) = source
+            && load(path, key, source)?.is_some()
+        {
+            warnings.push(format!(
+                "warning: the context stored for source {} would be removed; ob context show {} {} shows it",
+                text::visible(key),
+                hint_document(path),
+                text::shell(key)
+            ));
+        }
+    }
+    Ok(warnings)
+}
 /// What an edit does to stored context: the sources whose context goes with
 /// their old entry, a renamed source whose context moves to its new key,
 /// and context acquired at a terminal to store against the entry written.

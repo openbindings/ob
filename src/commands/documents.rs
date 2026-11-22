@@ -972,10 +972,16 @@ that way; a value copied or moved to the same depth
 keeps its text, and a member moved to a new key in the same object is
 renamed where it stands. A finding inside what the patch wrote reads
 <doc> after the patch, with its pointer. The summary tallies what
-applied: applied 3 changes: 2 add, 1 replace (1 test held). With -F
-json, the report holds the patch that would apply or was applied, and
-adds no summary members. A patch whose result is already true is "no
-change".
+applied: applied 3 changes: 2 add, 1 replace (1 test held). A patch whose
+result is already true is "no change".
+
+A source entry whose kind or data the patch changes, or that it renames
+or removes, starts with no stored context (ob context --help), as after
+ob source remove: ob patch removes what was stored for it, and the
+summary says so; --dry-run removes nothing, and warns about the context
+the patch would remove. With -F json, the report holds the patch that
+would apply or was applied; contextRemoved is true when stored context
+went with a source entry, or, with --dry-run, would go.
 
 Arguments:
   <obi>      The document to change: a path, or - for standard input

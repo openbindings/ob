@@ -156,28 +156,15 @@ pub(super) fn finish(
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
-        let mut would = false;
-        for key in &result.forgotten {
-            let source = loaded
-                .validation
-                .document()
-                .and_then(|d| d.value().get("sources"))
-                .and_then(|s| s.get(key));
-            if let Some(source) = source
-                && context::load(path, key, source)?.is_some()
-            {
-                would = true;
-                warnings.push(format!(
-                    "warning: the context stored for source {} would be removed; ob context show {} {} shows it",
-                    text::visible(key),
-                    hint_document(path),
-                    text::shell(key)
-                ));
-            }
-        }
-        if would {
+        let old = loaded
+            .validation
+            .document()
+            .ok_or_else(|| Error::usage("missing input document"))?;
+        let would = context::would_remove(path, old, &result.forgotten)?;
+        if !would.is_empty() {
             result.fields.push(("contextRemoved", Json::Bool(true)));
         }
+        warnings.extend(would);
         // A context that moves with a renamed source is no loss, so the dry
         // run warns of nothing; its report says the context would move.
         if let Some((old, _)) = &result.moved
