@@ -205,9 +205,12 @@ impl Side {
             Some(Err(failure)) => unprepared(failure),
             Some(Ok(prepared)) => match prepared.explain(value) {
                 ValueOutcome::Satisfies => Outcome::Satisfies,
-                ValueOutcome::Fails { problems, .. } => {
-                    Outcome::Fails(problems.iter().map(|p| problem(p, value)).collect())
-                }
+                ValueOutcome::Fails { problems, .. } => Outcome::Fails(
+                    problems
+                        .iter()
+                        .map(|p| problem(p, value, document))
+                        .collect(),
+                ),
                 ValueOutcome::Undefined { detail } => undefined(detail),
                 ValueOutcome::NoVerdict { detail } => no_verdict(&detail, document),
             },
@@ -233,7 +236,7 @@ pub(crate) fn judged(outcome: &ValueOutcome, document: &ConformantDocument) -> O
                     pointer: p.instance.clone(),
                     place: None,
                     code: p.code.clone(),
-                    message: described(p, "the value".to_owned())
+                    message: described(p, "the value".to_owned(), schemas(p, document))
                         .unwrap_or_else(|| p.message.clone()),
                 })
                 .collect(),
@@ -262,7 +265,7 @@ pub(crate) fn failing_examples(document: &ConformantDocument) -> usize {
     failing
 }
 
-fn problem(problem: &ValueProblem, value: &JsonValue) -> Problem {
+fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocument) -> Problem {
     let at = value.at_pointer(&problem.instance);
     Problem {
         pointer: problem.instance.clone(),
@@ -271,25 +274,41 @@ fn problem(problem: &ValueProblem, value: &JsonValue) -> Problem {
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
         message: at
-            .and_then(|at| explanation(problem, at))
+            .and_then(|at| explanation(problem, at, schemas(problem, document)))
             .unwrap_or_else(|| problem.message.clone()),
     }
 }
 
+/// The text the problem's schema location points into: the document, unless
+/// the schema came from an external resource, which ob does not hold.
+fn schemas<'a>(problem: &ValueProblem, document: &'a ConformantDocument) -> Option<JsonRef<'a>> {
+    problem
+        .schema
+        .retrieval_uri
+        .is_none()
+        .then(|| document.document().value().view())
+}
+
 /// The problem in plain words, from the SDK's code and facts; `None` keeps
 /// the SDK's message. Only numbers, booleans and null are repeated back.
-pub(crate) fn explanation(problem: &ValueProblem, at: JsonRef<'_>) -> Option<String> {
+/// `schemas` is the text the problem's schema location points into, when
+/// ob holds it.
+pub(crate) fn explanation(
+    problem: &ValueProblem,
+    at: JsonRef<'_>,
+    schemas: Option<JsonRef<'_>>,
+) -> Option<String> {
     let it = match at.kind() {
         JsonKind::Number | JsonKind::Boolean | JsonKind::Null => at.text().to_owned(),
         JsonKind::String => "the string".to_owned(),
         JsonKind::Array => "the array".to_owned(),
         _ => "the object".to_owned(),
     };
-    described(problem, it)
+    described(problem, it, schemas)
 }
 
 /// The problem in plain words about `it`, the value or a name for it.
-fn described(problem: &ValueProblem, it: String) -> Option<String> {
+fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -> Option<String> {
     use ValueProblemDetails as D;
     Some(match (problem.code.as_str(), &problem.details) {
         ("type", Some(D::Type { expected })) => format!("{it} is not {}", types(expected)),
@@ -321,9 +340,46 @@ fn described(problem: &ValueProblem, it: String) -> Option<String> {
         ("anyOf", _) => "the value satisfies none of the alternatives".to_owned(),
         ("oneOf", _) => "the value does not satisfy exactly one of the alternatives".to_owned(),
         ("not", _) => "the value satisfies a schema it must not".to_owned(),
-        ("falseSchema", _) => "no value is allowed here".to_owned(),
+        ("falseSchema", _) => disallowed_member(problem, schemas)
+            .unwrap_or_else(|| "no value is allowed here".to_owned()),
         _ => return None,
     })
+}
+
+/// A member a false schema rules out: the evaluator locates the false schema
+/// under one of the keywords that apply to an object's members, and the
+/// value's pointer ends at the member. A close name the schema object
+/// declares under properties is suggested.
+fn disallowed_member(problem: &ValueProblem, schemas: Option<JsonRef<'_>>) -> Option<String> {
+    let (_, name) = problem.instance.as_str()?.rsplit_once('/')?;
+    let name = name.replace("~1", "/").replace("~0", "~");
+    let at = problem.schema.pointer.as_str()?;
+    let (parent, keyword) = at.rsplit_once('/')?;
+    let object = match keyword {
+        "additionalProperties" | "unevaluatedProperties" => parent,
+        _ => match parent.rsplit_once('/')? {
+            (object, "properties" | "patternProperties") => object,
+            _ => return None,
+        },
+    };
+    let declared = schemas
+        .and_then(|text| text.at_pointer(&object.parse().ok()?))
+        .and_then(|object| object.get("properties"))
+        .and_then(JsonRef::members);
+    let suggestion = declared.and_then(|members| {
+        let allowed = members
+            .filter(|m| m.value.as_bool() != Some(false))
+            .filter_map(|m| m.name.as_str())
+            .filter(|declared| *declared != name)
+            .collect::<Vec<_>>();
+        crate::validate::suggest_key(&name, allowed.into_iter())
+            .map(|close| format!("; did you mean {close}?"))
+    });
+    Some(format!(
+        "member {} is not allowed{}",
+        quoted(&name),
+        suggestion.unwrap_or_default()
+    ))
 }
 
 fn undefined(detail: UndefinedResult) -> Outcome {
@@ -414,6 +470,87 @@ mod tests {
                 .take()
                 .expect("the bad value was already received")
                 .read(bytes)
+        }
+    }
+
+    /// The messages for one value checked against an operation's input
+    /// schema, by ob with the value at hand and as the SDK reports it
+    /// during a call.
+    fn messages(schema: &str, value: &str) -> (Vec<String>, Vec<String>) {
+        let text = format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{schema}}}}},"schemas":{{"Never":false}}}}"#
+        );
+        let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
+            .loaded("doc")
+            .ok()
+            .expect("a 0.2 document");
+        let document = loaded.validation.conformant().expect("conformant");
+        let side = Side::input(&document.operations()[0]);
+        let value = JsonValue::parse(value).unwrap();
+        let words = |outcome| match outcome {
+            Outcome::Fails(problems) => problems.into_iter().map(|p| p.message).collect(),
+            _ => panic!("the value fails"),
+        };
+        let Some(Ok(prepared)) = &side.0 else {
+            panic!("prepared")
+        };
+        (
+            words(side.check(&value, &document)),
+            words(judged(&prepared.explain(&value), &document)),
+        )
+    }
+
+    // e2e3 consumer F7: a member a false schema rules out is named, with a
+    // close name the schema declares, with or without the value at hand.
+    #[test]
+    fn a_member_the_schema_rules_out_is_named_with_a_close_declared_name() {
+        let object = |rest: &str| {
+            format!(r#"{{"type":"object","properties":{{"status":{{}},"title":{{}}}},{rest}}}"#)
+        };
+        for (schema, value, message) in [
+            (
+                object(r#""additionalProperties":false"#),
+                r#"{"stauts":1}"#,
+                r#"member "stauts" is not allowed; did you mean status?"#,
+            ),
+            (
+                object(r#""unevaluatedProperties":false"#),
+                r#"{"titles":1}"#,
+                r#"member "titles" is not allowed; did you mean title?"#,
+            ),
+            (
+                object(r#""additionalProperties":false"#),
+                r#"{"owner":1}"#,
+                r#"member "owner" is not allowed"#,
+            ),
+            (
+                r#"{"properties":{"a/b":false,"a/c":{}}}"#.to_owned(),
+                r#"{"a/b":1}"#,
+                r#"member "a/b" is not allowed; did you mean a/c?"#,
+            ),
+            (
+                r#"{"patternProperties":{"^x":false}}"#.to_owned(),
+                r#"{"xy":1}"#,
+                r#"member "xy" is not allowed"#,
+            ),
+            // A false schema reached any other way is not a member's.
+            (
+                r#"{"prefixItems":[{}],"items":false}"#.to_owned(),
+                "[1,2]",
+                "no value is allowed here",
+            ),
+            (
+                r##"{"$ref":"#/schemas/Never"}"##.to_owned(),
+                "{}",
+                "no value is allowed here",
+            ),
+        ] {
+            let (at_hand, during_call) = messages(&schema, value);
+            assert_eq!(
+                (at_hand, during_call),
+                (vec![message.to_owned()], vec![message.to_owned()]),
+                "{schema}"
+            );
         }
     }
 

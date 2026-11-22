@@ -71,22 +71,6 @@ impl KindSchema {
                     None => forms_message(&p.code, forms, node),
                 }
             }
-            ("additionalProperties" | "falseSchema", _)
-                if p.schema.pointer.as_str().is_some_and(|s| {
-                    s.ends_with("/additionalProperties") || s == "/additionalProperties"
-                }) =>
-            {
-                p.instance
-                    .as_str()
-                    .and_then(|at| at.rsplit_once('/'))
-                    .map(|(_, name)| name.replace("~1", "/").replace("~0", "~"))
-                    .map(|name| {
-                        format!(
-                            "the kind's schema has no member named {}",
-                            crate::json::quoted(&name)
-                        )
-                    })
-            }
             _ => None,
         };
         p.message = message
@@ -95,7 +79,7 @@ impl KindSchema {
                     "required property {} is missing",
                     crate::json::quoted(member)
                 )),
-                _ => crate::values::explanation(&p, node),
+                _ => crate::values::explanation(&p, node, Some(schema)),
             })
             .unwrap_or(p.message);
         vec![p]
