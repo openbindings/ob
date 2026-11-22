@@ -2436,3 +2436,46 @@ fn fetch_warns_when_the_well_known_path_serves_another_media_type() {
     d.run(&["fetch", "https://json.example"], "")
         .exact(0, TASKS, "");
 }
+/// A context store ob cannot write or read is named in STYLE S4's form,
+/// with where its directory came from when OB_CONFIG_DIR chose it, as the
+/// delegate store says it (ci F7), never a bare "permission denied".
+#[cfg(unix)]
+#[test]
+fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new();
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let config = d.path("config");
+    let store = config.join("contexts");
+    fs::create_dir(&config).unwrap();
+    mode(&config, 0o555);
+    d.run(
+        &["context", "set", "tasks.obi.json", "httpApi", "-"],
+        r#"{"apiKey":"k"}"#,
+    )
+    .exact(
+        2,
+        "",
+        &format!(
+            "error: cannot write {}: permission denied\nhint: OB_CONFIG_DIR chose {}; point it at a directory ob can write\n",
+            store.display(),
+            config.display()
+        ),
+    );
+    mode(&config, 0o755);
+    d.store();
+    mode(&store, 0o000);
+    let r = d.run(&["context", "list"], "");
+    mode(&store, 0o700);
+    r.exact(
+        2,
+        "",
+        &format!(
+            "error: cannot read {}: permission denied\nhint: OB_CONFIG_DIR chose {}; point it at a directory ob can read\n",
+            store.display(),
+            config.display()
+        ),
+    );
+}
