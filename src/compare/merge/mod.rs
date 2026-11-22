@@ -452,7 +452,7 @@ impl Merge<'_> {
                 |key| text::visible(&text::shell(key)).into_owned(),
             );
             message.push_str(&format!(
-                "\nhint: or bind {other} instead: ob binding add {document} <binding-key> --operation {} --source {source}",
+                "\nhint: or bind {other} instead: ob binding add {document} <binding-key> --operation {} --source {source} --data <data>",
                 text::visible(&text::shell(existing.key()))
             ));
         }

@@ -27,7 +27,7 @@ fn from_init_through_add_show_and_validate() {
     assert_eq!(
         stderr(&out),
         "added operation createTask\n\
-         hint: add a source to realize it through: ob source add 'my tasks.json' <source-key>\n\
+         hint: add a source to realize it through: ob source add 'my tasks.json' <source-key> --kind <kind> --data <data>\n\
          hint: or consume it: ob dependency add 'my tasks.json' <dependency-key> --operation createTask\n"
     );
     assert_eq!(
@@ -1008,4 +1008,58 @@ fn both_adds_atomically_publish_through_a_symlink_and_keep_permissions() {
         );
     }
     status(&w.run(&["validate", "alias"]), 0);
+}
+
+// Round five follow-up: each next step after an operation add is a command
+// that runs as printed once its placeholders are filled, without a terminal
+// too, so it carries the --kind and --data that source add and binding add
+// would otherwise ask for.
+#[test]
+fn the_next_steps_of_an_operation_add_run_once_their_placeholders_are_filled() {
+    let w = Work::new();
+    status(&w.run(&["init", "n.json"]), 0);
+    let filled = |out: Output, purpose: &str, values: &[(&str, &str)]| -> Vec<String> {
+        status(&out, 0);
+        let line = stderr(&out)
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("hint: {purpose}: ")))
+            .unwrap_or_else(|| panic!("no {purpose} hint in {}", stderr(&out)))
+            .to_owned();
+        line.split(' ')
+            .skip(1)
+            .map(|word| {
+                values
+                    .iter()
+                    .find(|(placeholder, _)| *placeholder == word)
+                    .map_or(word, |(_, value)| *value)
+                    .to_owned()
+            })
+            .collect()
+    };
+    let artifact = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}}"#;
+    let add_source = filled(
+        w.run(&["operation", "add", "n.json", "first"]),
+        "add a source to realize it through",
+        &[
+            ("<source-key>", "api"),
+            ("<kind>", "example.openapi@1"),
+            ("<data>", artifact),
+        ],
+    );
+    let args: Vec<&str> = add_source.iter().map(String::as_str).collect();
+    assert_eq!(&args[..2], ["source", "add"]);
+    status(&w.run(&args), 0);
+    let bind = filled(
+        w.run(&["operation", "add", "n.json", "second"]),
+        "realize it",
+        &[
+            ("<binding-key>", "second.api"),
+            ("<data>", r##"{"target":"#/paths/~1a/get"}"##),
+        ],
+    );
+    let args: Vec<&str> = bind.iter().map(String::as_str).collect();
+    assert_eq!(&args[..2], ["binding", "add"]);
+    status(&w.run(&args), 0);
+    let shown = report(&w.run(&["binding", "show", "n.json", "second.api", "-F", "json"]));
+    assert_eq!(shown["data"], json!({"target":"#/paths/~1a/get"}));
 }

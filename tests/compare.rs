@@ -1163,7 +1163,7 @@ fn merge_onto_gives_the_ways_past_a_taken_name() {
         stderr(&f.run(&claim("taken"), 3)),
         "error: taken is already the key of another operation in a; nothing was written\n\
          hint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n\
-         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api\n"
+         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api --data <data>\n"
     );
     assert_eq!(
         stderr(&f.run(&claim("bound"), 3)),
@@ -1174,7 +1174,7 @@ fn merge_onto_gives_the_ways_past_a_taken_name() {
         stderr(&f.run(&claim("nick"), 3)),
         "error: nick is already an alias of other in a; nothing was written\n\
          hint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n\
-         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api\n"
+         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api --data <data>\n"
     );
     f.run(&["operation", "remove", "a", "taken"], 0);
     f.run(&claim("taken"), 0);
