@@ -134,10 +134,15 @@ impl Inventory {
 fn observe(doc: &Document) -> Result<Vec<Reference>> {
     match doc.references() {
         ReferenceReport::Complete { references } => Ok(references),
-        ReferenceReport::Incomplete { limitation, .. } => Err(Error::trouble(format!(
-            "cannot inspect every schema reference: {} ({})",
-            limitation.message, limitation.code
-        ))),
+        ReferenceReport::Incomplete { limitation, .. } => Err(Error::trouble(
+            super::reference_limit(&limitation, "ob cannot inspect every schema reference")
+                .unwrap_or_else(|| {
+                    format!(
+                        "cannot inspect every schema reference: {} ({})",
+                        limitation.message, limitation.code
+                    )
+                }),
+        )),
     }
 }
 

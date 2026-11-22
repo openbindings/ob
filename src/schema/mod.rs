@@ -87,6 +87,65 @@ impl From<crate::error::Error> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// What ran out when the document's schemas reach one of ob's limits, the
+/// resource as the SDK names it, in plain words with the bound: ob prepares
+/// and inspects schemas under the SDK's default limits, as it admits every
+/// document under the default admission limits (findings::unadmitted), and
+/// offers no way to raise them. `None` for a resource that the SDK leaves
+/// to the evaluator to name.
+pub(crate) fn limit_reached(resource: &str) -> Option<String> {
+    let preparation = openbindings::PreparationLimits::default();
+    let mib = |bytes: usize| bytes >> 20;
+    Some(match resource {
+        "schema-nodes" => format!(
+            "the document holds more than {} schemas and subschemas, ob's fixed limit",
+            findings::grouped(preparation.max_schema_nodes)
+        ),
+        "schema-identity-bytes" => format!(
+            "the document's schema identifiers, resolved to full URIs, take more than {} MiB in all, ob's fixed limit",
+            mib(preparation.max_identity_bytes)
+        ),
+        "preparation-sdk-reservation-bytes" => format!(
+            "preparing the schema needs more than {} MiB of memory, ob's fixed limit",
+            mib(preparation.max_sdk_reservation_bytes)
+        ),
+        "preparation-sdk-work-units" => {
+            "preparing the schema takes more work than ob's fixed limit allows".to_owned()
+        }
+        "reference-report-bytes" => format!(
+            "the document's schema references take more than {} MiB of text to report, ob's fixed limit",
+            mib(openbindings::ReferenceLimits::default().max_report_bytes)
+        ),
+        _ => return None,
+    })
+}
+
+/// What a limit leaves the user: the document is not wrong for reaching it,
+/// and its conformance, which reaching it does not affect, is still checked.
+pub(crate) const LIMIT_NOT_AT_FAULT: &str =
+    "the document is not at fault, and ob validate still checks its conformance";
+
+/// The refusal of an incomplete reference report that reached a limit, in
+/// ob's words (the SDK's text says the limit is configured, and a CLI user
+/// configured nothing; e2e5-ci F1), its detail code where a rule ID goes
+/// (STYLE S4), then what the limit stops, `consequence`. `None` for a
+/// refusal that is not a limit.
+pub(crate) fn reference_limit(
+    limitation: &openbindings::ReferenceRefusal,
+    consequence: &str,
+) -> Option<String> {
+    (limitation.reason == openbindings::ReferenceRefusalReason::LimitExceeded).then(|| {
+        let reached = limit_reached(&limitation.code).unwrap_or_else(|| {
+            "inspecting the document's schema references reached one of ob's fixed limits"
+                .to_owned()
+        });
+        format!(
+            "{reached} ({}), so {consequence}; {LIMIT_NOT_AT_FAULT}",
+            limitation.code
+        )
+    })
+}
+
 pub(crate) fn run(command: Command, args: &ArgMatches) -> io::Result<u8> {
     match execute(command, args) {
         Ok(()) => Ok(0),

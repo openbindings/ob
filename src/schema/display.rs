@@ -209,12 +209,16 @@ pub(super) fn show(
 ) -> Result<()> {
     let schema = schema_member(loaded, doc, key)?.value;
     if !as_json {
+        // Read before the first line, so a run that fails prints nothing on
+        // standard output (STYLE S1).
+        let refs = schema_shape(schema)
+            .then(|| Inventory::read(doc))
+            .transpose()?;
         writeln!(out, "{}\n", text::visible(key))?;
-        if !schema_shape(schema) {
+        let Some(refs) = refs else {
             writeln!(out, "{}", unreadable_text(loaded, schema))?;
             return Ok(());
-        }
-        let refs = Inventory::read(doc)?;
+        };
         if let Some(id) = schema.get("$id").and_then(|v| v.as_str()) {
             writeln!(out, "{:16}{}", "$id", text::visible(id))?;
         }
