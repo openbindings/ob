@@ -304,11 +304,18 @@ each document, or with --operation, of that one. An example claims that
 each value it gives satisfies the schema for its side; a value given as
 null is checked like any other. Each value is reported in the words
 above, in one column, labelled by operation, example and side; with
-several documents, each line names its document first. Where the
+several documents, each operation's line names its document first, and
+a document with no examples reads <document>: no examples. Where the
 operation states no schema for a side, the example makes no claim there:
 the value is listed as no-schema and does not affect the exit status. A
-failing value's problem is given at a JSON Pointer into the value; with
--F json, its location also gives the document's line, column and offset.
+failing value's problem is a line in the finding format, with the JSON
+Schema keyword in place of the rule:
+
+  <document>:<line>:<column>: <keyword>: <message> (at <pointer>)
+
+where line and column locate the problem in the document and <pointer>
+is a JSON Pointer into the value; -F json gives the same location, with
+its offset.
 
 Checking kind data. --kinds adds, to the document check, a check of each
 source's data and each binding's data against the schema its kind gives

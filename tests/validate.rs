@@ -346,7 +346,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
             "createTask
   example basic, input    satisfies
   example basic, output   fails
-                          at /: anyOf: the value satisfies none of the alternatives
+                          tasks.obi.json:21:21: anyOf: the value satisfies none of the alternatives (at /)
 "
             .to_owned(),
             1
@@ -531,7 +531,7 @@ fn examples_report_every_word_and_no_schema_leaves_the_status() {
         text,
         "b
   example two, input     fails
-                         at /: type: null is not an integer
+                         examples.obi.json:6:39: type: null is not an integer (at /)
   example one, input     satisfies
   example one, output    no-schema
 a
@@ -603,7 +603,7 @@ fn examples_label_and_align_one_way_across_documents() {
     );
     assert_eq!(
         dir.console(&["validate", "none.obi.json", "--examples"]),
-        ("no examples\n".to_owned(), 0)
+        ("none.obi.json: no examples\n".to_owned(), 0)
     );
     let (text, code) = dir.console(&[
         "validate",
