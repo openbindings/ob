@@ -155,6 +155,7 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
             message: document
                 .and_then(|document| message(finding, document))
                 .or_else(|| unadmitted(finding))
+                .or_else(|| (finding.rule == "OBI-02").then(|| fixed_schema(finding, &[], None)))
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
         })
@@ -209,7 +210,7 @@ fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');
         }
         text.push(digit);
