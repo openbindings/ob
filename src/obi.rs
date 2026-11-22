@@ -137,7 +137,8 @@ pub(crate) fn judge(
             Status::Refused,
             "ERR_UNSUPPORTED_VERSION",
             format!(
-                "{name} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
+                "{} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
+                text::name(&name),
                 text::visible(refusal.declared())
             ),
         )
@@ -183,9 +184,9 @@ fn unreadable(argument: &str, error: &io::Error) -> Problem {
     };
     // A missing file reads one way in every command (J19, STYLE S4).
     let message = if error.kind() == io::ErrorKind::NotFound && argument != "-" {
-        format!("{} does not exist", text::visible(argument))
+        format!("{} does not exist", text::name(argument))
     } else {
-        format!("cannot read {source}: {}", reason(error))
+        format!("cannot read {}: {}", text::name(source), reason(error))
     };
     Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
 }

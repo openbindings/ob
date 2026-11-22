@@ -248,13 +248,16 @@ Each finding is one line on standard output:
 
   <document>:<line>:<column>: <rule>: <message> (at <pointer>)
 
-<document> is the argument as given (<stdin> for standard input), so the
+<document> is the argument as given (<stdin> for standard input), a
+control character in it written \uXXXX and a backslash doubled, so the
 findings of several documents stay apart; line and column count from 1,
 the column in characters, and <pointer> is a JSON Pointer to the place
-in the document. Findings that differ only in their rule, as for a
-document past an admission limit, are one finding on one line naming the
-rules, such as OBI-01 to OBI-14; JSON gives it under its first rule. A
-text that is not JSON is non-conformant (OBI-01), not unreadable. A
+in the document. A rule gives one finding at one place: the fields one
+object lacks are one finding naming them all. Findings that differ only
+in their rule, as for a document past an admission limit, are one
+finding on one line naming the rules, such as OBI-01 to OBI-14; JSON
+gives it under its first rule. A text that is not JSON is non-conformant
+(OBI-01), not unreadable. A
 document that declares another line, or a prerelease, is refused, not
 judged: see 'ob help documents'. When an OBI-06 or OBI-08 finding is a
 binding or dependency that names its operation by an alias, a hint

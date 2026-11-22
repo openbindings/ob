@@ -237,12 +237,12 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
     let detail = at_member("OBI-03").or_else(|| at_member("OBI-01"));
     let mut message = format!(
         "{} declares no OpenBindings version ({}), so {consequence} (ERR_DOCUMENT_NON_CONFORMANT)",
-        text::visible(&input.name),
+        text::name(&input.name),
         detail.map_or("OBI-03", |item| item.finding.rule)
     );
     if let Some(item) = detail {
         message.push_str("\n  ");
-        message.push_str(&item.line(&input.name));
+        message.push_str(&item.line(&text::name(&input.name)));
     }
     message.push_str(&format!(
         "\nhint: an OBI declares its version, such as \"openbindings\": \"{}\"; ob init <file> writes a new one",
@@ -297,7 +297,7 @@ fn init(m: &ArgMatches) -> Result<Status> {
     let bytes = layout::format(&doc)?;
     storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
     if path != "-" {
-        crate::output::summary(&mut io::stderr().lock(), format_args!("wrote {path}"))?;
+        crate::output::summary(&mut io::stderr().lock(), format_args!("wrote {}", text::name(path)))?;
     }
     if arg(m, "format") == "json" {
         report(path, &doc)?;

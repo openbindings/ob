@@ -138,10 +138,10 @@ pub(crate) fn lines<'a>(
 pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> String {
     let mut message = format!(
         "cannot read {} as an OpenBindings document",
-        text::visible(&loaded.name)
+        text::name(&loaded.name)
     );
     let shown = shown(loaded);
-    for (line, _) in lines(&shown, &loaded.name).into_iter().take(3) {
+    for (line, _) in lines(&shown, &text::name(&loaded.name)).into_iter().take(3) {
         message.push_str("\n  ");
         message.push_str(&line);
     }

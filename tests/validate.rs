@@ -1758,6 +1758,48 @@ fn example_hint_quotes_an_option_like_document_as_a_path() {
     assert_eq!(dir.run(&["validate", "./-record", "--examples"]).code, 1);
 }
 
+/// e2e4-ci F16: a newline in a name printed as \u000a while a backslash
+/// printed raw, so a file named with the six characters \u000a read like
+/// one holding a newline. A name escapes its backslash too, in every line
+/// that names a document: findings, results, fmt's list and summaries, and
+/// read failures.
+#[cfg(unix)]
+#[test]
+fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
+    let dir = Dir::new();
+    let (newline, literal) = ("a\nb.obi.json", r"a\u000ab.obi.json");
+    for name in [newline, literal] {
+        dir.write(name, r#"{"openbindings":"0.2.0","operations":{"do thing":{}}}"#);
+    }
+    let run = dir.run(&["validate", newline, literal, r"missing\x.json"]);
+    let names: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.contains(": non-conformant"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            r"a\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)",
+            r"a\\u000ab.obi.json: non-conformant, 2 findings (OpenBindings 0.2.0, revision c1419c9)",
+        ]
+    );
+    assert!(
+        run.stdout
+            .starts_with(r"a\u000ab.obi.json:1:39: OBI-02:"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.stderr, "error: missing\\\\x.json does not exist\n");
+    let run = dir.run(&["fmt", "--check", newline, literal]);
+    assert_eq!(run.stdout, "a\\u000ab.obi.json\na\\\\u000ab.obi.json\n");
+    let run = dir.run(&["fmt", literal]);
+    assert_eq!(run.stderr, "formatted a\\\\u000ab.obi.json\n");
+    // JSON gives each name exactly.
+    let run = dir.run(&["validate", literal, "-F", "json"]);
+    assert_eq!(run.json()["documents"][0]["document"], literal);
+}
+
 #[test]
 fn validate_diagnostics_escape_terminal_controls_and_keep_json_identity() {
     let dir = Dir::new();

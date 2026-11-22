@@ -75,6 +75,27 @@ pub(crate) fn visible(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// A name as text shows it, such as a document's file name (STYLE S3):
+/// controls escaped as `visible` escapes them, and a backslash doubled, so
+/// a name holding the six characters `\u000a` reads apart from one holding
+/// a newline (e2e4-ci F16). A name with neither is shown as it is.
+pub(crate) fn name(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(|c| c == '\\' || needs_escape(c)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 1);
+    for c in text.chars() {
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if needs_escape(c) {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// JSON text without the layout between its tokens; every token keeps its
 /// exact spelling.
 pub(crate) fn compact(json: &str) -> String {
@@ -181,6 +202,14 @@ mod tests {
     fn control_characters_are_escaped() {
         assert_eq!(visible("/bindings/a\nb"), "/bindings/a\\u000ab");
         assert_eq!(visible("/plain/é"), "/plain/é");
+    }
+
+    #[test]
+    fn a_name_escapes_its_escape_character() {
+        assert_eq!(name("tasks.obi.json"), "tasks.obi.json");
+        assert_eq!(name("bad\nnl.obi.json"), r"bad\u000anl.obi.json");
+        assert_eq!(name(r"lit\u000anl.obi.json"), r"lit\\u000anl.obi.json");
+        assert_eq!(name(r#"back\slash "q".obi.json"#), r#"back\\slash "q".obi.json"#);
     }
 
     #[test]

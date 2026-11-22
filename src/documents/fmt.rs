@@ -176,7 +176,7 @@ fn one(
         // One file a line, its name escaped as validate escapes it, so a
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
-        writeln!(io::stdout().lock(), "{}", text::visible(&loaded.name))
+        writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))
             .map_err(|e| failing(None)(e.into()))?;
     } else if writing && (changed || path == "-") {
         storage::write(path, after.as_bytes(), true).map_err(failing(None))?;
@@ -185,7 +185,7 @@ fn one(
     // S7 and S10), the document named last as an edit names its part.
     // --check is a predicate: it answers by the files it lists.
     if !check && (!changed || !dry) {
-        let name = text::visible(&loaded.name);
+        let name = text::name(&loaded.name);
         let summary = match (changed, several) {
             (true, _) => format!("formatted {name}"),
             (false, true) => format!("no change to {name}"),

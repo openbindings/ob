@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::obi;
+use crate::{obi, text};
 use same_file::Handle;
 use std::{
     fs,
@@ -59,6 +59,7 @@ pub(crate) fn versioned(path: &str) -> Result<obi::Versioned> {
 
 /// A file argument ob could not read; a missing one is named as J19 names it.
 pub(crate) fn unreadable(path: &str, e: &io::Error) -> Error {
+    let path = text::name(path);
     if e.kind() == io::ErrorKind::NotFound {
         return Error::usage(format!("{path} does not exist"));
     }
@@ -82,7 +83,8 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(Error::usage(format!(
-                    "cannot write {path}: {}",
+                    "cannot write {}: {}",
+                    text::name(path),
                     obi::reason(&e)
                 )));
             }
@@ -101,7 +103,10 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
 }
 
 fn exists(path: &str) -> Error {
-    Error::refused(format!("{path} already exists; give --force to replace it"))
+    Error::refused(format!(
+        "{} already exists; give --force to replace it",
+        text::name(path)
+    ))
 }
 
 /// Finish a complete sibling file before publishing the new directory entry.
@@ -120,13 +125,15 @@ fn write_as(path: &str, bytes: &[u8], replace: bool, protected: bool) -> Result<
     }
     // Replace the contents of an existing document reached through a symlink.
     // A new file, including force-creation over a dangling link, uses its named path.
+    // A name in a message escapes controls and the backslash (STYLE S3).
+    let shown_path = text::name(path);
     let resolved = if replace && fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
         match fs::canonicalize(path) {
             Ok(target) => Some(target),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 return Err(Error::usage(format!(
-                    "cannot resolve {path}: {}",
+                    "cannot resolve {shown_path}: {}",
                     obi::reason(&e)
                 )));
             }
@@ -139,7 +146,8 @@ fn write_as(path: &str, bytes: &[u8], replace: bool, protected: bool) -> Result<
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let failure = |e: io::Error| Error::usage(format!("cannot write {path}: {}", obi::reason(&e)));
+    let failure =
+        |e: io::Error| Error::usage(format!("cannot write {shown_path}: {}", obi::reason(&e)));
     if protected {
         // Opening for writing changes nothing; it asks the system whether
         // this user may write the file, as an editor saving it in place would.
@@ -147,7 +155,7 @@ fn write_as(path: &str, bytes: &[u8], replace: bool, protected: bool) -> Result<
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 let readonly = fs::metadata(dest).is_ok_and(|m| m.permissions().readonly());
                 return Err(if readonly {
-                    Error::usage(format!("cannot write {path}: it is read-only"))
+                    Error::usage(format!("cannot write {shown_path}: it is read-only"))
                 } else {
                     failure(e)
                 });
@@ -166,11 +174,13 @@ fn write_as(path: &str, bytes: &[u8], replace: bool, protected: bool) -> Result<
     }
     let mut temp = builder.tempfile_in(parent).map_err(|e| {
         // The temporary file goes in the document's directory: name it.
-        let shown = Path::new(path)
+        let parent = Path::new(path)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
-            .display();
+            .to_string_lossy();
+        let shown = text::name(&parent);
+        let path = &shown_path;
         match e.kind() {
             io::ErrorKind::NotFound => Error::usage(format!(
                 "cannot write {path}: the directory {shown} does not exist"
@@ -215,8 +225,7 @@ pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
 }
 
 pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Handle> {
-    let file = lock_current(path)
-        .map_err(|e| Error::usage(format!("cannot read {path}: {}", obi::reason(&e))))?;
+    let file = lock_current(path).map_err(|e| unreadable(path, &e))?;
     let mut current = Vec::new();
     file.as_file()
         .take(old.len() as u64 + 1)
@@ -236,7 +245,8 @@ pub(crate) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
 pub(crate) fn diff_to(out: &mut impl Write, name: &str, before: &str, after: &str) -> Result<()> {
     // A header names the document as every line does, controls escaped,
     // so a file name holding a newline stays on its header line.
-    let name = &crate::text::visible(name);
+    // A tool such as patch reads the name, so a backslash stays as it is.
+    let name = &text::visible(name);
     // Millions of empty lines are admissible in 32 MiB of JSON. Switch to
     // a streamed replacement hunk before the diff's per-line indexes grow
     // much larger than the document itself.

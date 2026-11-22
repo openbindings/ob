@@ -153,7 +153,7 @@ fn check_document(
     }
     let report = loaded.validation.report();
     let shown = findings::shown(&loaded);
-    for (line, hint) in findings::lines(&shown, &loaded.name) {
+    for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
         output.line(&line)?;
         if let Some(hint) = hint {
             output.note("hint", &hint.message)?;
@@ -161,7 +161,7 @@ fn check_document(
     }
     let skipped = kinds.then_some("kind data not checked");
     let count = findings::runs(&shown).count();
-    output.line(&result(&loaded.name, report, count, skipped))?;
+    output.line(&result(&text::name(&loaded.name), report, count, skipped))?;
     if let Some(route) = crate::documents::openapi_hint(&loaded, argument) {
         output.note("hint", &route)?;
     }
@@ -202,7 +202,7 @@ fn check_kind_data(
     );
     let status = checks.status();
     output.line(&result(
-        &loaded.name,
+        &text::name(&loaded.name),
         loaded.validation.report(),
         0,
         Some(&summary),
@@ -414,13 +414,13 @@ fn require_conformant(
         Conformance::NonConformant => (
             Status::Refused,
             "ERR_DOCUMENT_NON_CONFORMANT",
-            format!("{} is non-conformant", loaded.name),
+            format!("{} is non-conformant", text::name(&loaded.name)),
             Evidence::Violated,
         ),
         _ => (
             Status::NoVerdict,
             "ERR_DOCUMENT_UNDETERMINED",
-            format!("{} is undetermined", loaded.name),
+            format!("{} is undetermined", text::name(&loaded.name)),
             Evidence::Inconclusive,
         ),
     };
@@ -467,7 +467,7 @@ pub(crate) fn operation(
         format!(
             "no operation named {} in {}",
             quoted(name),
-            obi::name(argument)
+            text::name(obi::name(argument))
         ),
     );
     Err(match suggestion(document, name) {
@@ -672,7 +672,7 @@ impl Listed {
     /// failing value's problem is located in it as a finding is (e2e4-ci F9,
     /// e2e4-contracts C5).
     fn print(&self, output: &Output, several: bool, width: usize) -> io::Result<()> {
-        let name = obi::name(&self.argument);
+        let name = text::name(obi::name(&self.argument));
         let prefix = if several {
             format!("{name}: ")
         } else {
@@ -686,7 +686,7 @@ impl Listed {
             if checked.is_empty() {
                 output.line(&format!("  {}", self.empty))?;
             }
-            print(output, checked, width, Some(name))?;
+            print(output, checked, width, Some(&name))?;
         }
         bundle_hint(output, self.checked(), &self.argument)
     }
