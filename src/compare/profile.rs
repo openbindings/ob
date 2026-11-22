@@ -1024,13 +1024,17 @@ fn undecided(why: &str) -> String {
 }
 
 /// Expand the SDK's boundary message only when the reported position is
-/// directly present and its sole outside-profile keyword is unambiguous.
+/// directly present and its cause is unambiguous: a sole outside-profile
+/// keyword, or a `oneOf`, which stops the profile at any position where the
+/// schemas differ (rule 0a; e2e4-dogfood F2). The SDK's reason names the
+/// position, never the keyword, so ob reads the schemas there.
 fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String> {
     let (pointer, reason) = position(reason);
     if reason != "outside-profile: differing position has no profile decision rule" {
         return None;
     }
     let mut outside = BTreeSet::new();
+    let mut unions = Vec::new();
     for operation in [
         (pair.required, &pair.target),
         (pair.provided, &pair.candidate),
@@ -1042,6 +1046,9 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
                 "pattern" | "maxProperties" | "not" | "uniqueItems" => {
                     outside.insert(key);
                 }
+                // Normalization keeps a oneOf as written (an allOf it may
+                // merge away, so an authored allOf names no cause).
+                "oneOf" => unions.push(text::visible(&operation.0.name)),
                 // Simple schemas only: never attribute a normalized boundary
                 // to a keyword guessed at another position. A reference the
                 // SDK locates stands for its target (see `schema_at`).
@@ -1050,10 +1057,16 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
             }
         }
     }
-    if outside.len() != 1 {
-        return None;
-    }
-    let why = format!("{} is outside the profile", outside.first()?);
+    let why = match (outside.len(), unions.as_slice()) {
+        (1, []) => format!("{} is outside the profile", outside.first()?),
+        (0, [one]) => {
+            format!("{one} uses oneOf, which the profile does not decide where the schemas differ")
+        }
+        (0, [_, _]) => {
+            "both use oneOf, which the profile does not decide where the schemas differ".into()
+        }
+        _ => return None,
+    };
     Some(if pointer.is_empty() {
         why
     } else {

@@ -590,13 +590,12 @@ combines them the same way. The exit status follows the result, so a
 definite incompatibility beside an indeterminate comparison exits 1, and
 the report still lists each operation's verdict and each side's result.
 
-A keyword the profile does not decide, such as pattern or not, makes a
-comparison indeterminate where the two schemas differ (identical
+A keyword the profile does not decide, such as pattern, not or oneOf,
+makes a comparison indeterminate where the two schemas differ (identical
 positions are compatible, whatever keywords they use). What the profile
-treats as an error rather than a verdict (a reference cycle, an external
-schema, which ob never fetches, or an allOf no value can satisfy) ob
-reports as error, apart from indeterminate, naming the cause; it counts
-as indeterminate does. Each difference is said in plain words, at the
+treats as an error rather than a verdict (a reference cycle, or an
+external schema, which ob never fetches) ob reports as error, apart from
+indeterminate, naming the cause; it counts as indeterminate does. Each difference is said in plain words, at the
 JSON Pointer where it was found, with its cause where the documents give
 one, such as a property one side requires and the other forbids with
 additionalProperties: false; an indeterminate pair's hint shows the two

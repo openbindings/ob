@@ -2102,6 +2102,56 @@ verdict: incompatible (1 incompatible)
     );
 }
 
+/// A oneOf stops the profile at a position where the schemas differ (rule
+/// 0a): the row names it and the document that uses it, at the position the
+/// comparison reports, where it said only that the profile does not decide
+/// (e2e4-dogfood F2). An authored allOf, which normalization may merge
+/// away, names no cause.
+#[test]
+fn compat_names_a_oneof_boundary() {
+    let f = Files::new();
+    let get = |output: Value| json!({"get":{"output":output}});
+    let one = json!({"oneOf":[{"type":"object"},{"type":"null"}],"description":"Or null."});
+    let any = json!({"anyOf":[{"type":"object"},{"type":"null"}]});
+    f.two(doc(get(any.clone())), doc(get(one.clone())));
+    let cmd = ["compat", "a", "b", "--check-as", "realized"];
+    let line = |text: &str| format!("\n    output: {text}\n");
+    let out = f.run(&cmd, 4);
+    assert!(
+        stdout(&out).contains(&line(
+            "b uses oneOf, which the profile does not decide where the schemas differ"
+        )),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 4));
+    assert_eq!(r["operations"][0]["issues"][0]["pointer"], "");
+    let nested = |inner: Value| json!({"type":"object","properties":{"doc":inner}});
+    f.two(
+        doc(get(nested(
+            json!({"oneOf":[{"type":"string"},{"type":"null"}]}),
+        ))),
+        doc(get(nested(one))),
+    );
+    assert!(stdout(&f.run(&cmd, 4)).contains(&line(
+        "both use oneOf, which the profile does not decide where the schemas differ, at /properties/doc"
+    )));
+    f.two(
+        doc(get(any)),
+        doc(get(json!({"allOf":[
+            {"type":"object","additionalProperties":false},
+            {"properties":{"x":{}}}
+        ]}))),
+    );
+    let out = f.run(&cmd, 4);
+    assert!(
+        stdout(&out).contains(&line(
+            "the schemas differ in a way the profile does not decide"
+        )),
+        "{}",
+        stdout(&out)
+    );
+}
 /// PUBLISHED NAME is the name that identified the operation, as IDENTIFIED
 /// BY says how (e2e2-newcomer saw the shared contract's key beside "key"
 /// when the match was its alias). Rows follow the shared contract's
