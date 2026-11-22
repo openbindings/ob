@@ -1777,7 +1777,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
         2,
     );
     relayed(
-        &text(&add.stderr),
+        text(&add.stderr),
         "mini.text@1 could not check the source",
         "openbindings.kind-descriptor.checkSource",
     );
@@ -1787,7 +1787,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     );
     let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
     relayed(
-        &text(&pull.stderr),
+        text(&pull.stderr),
         "mini.text@1 could not read source t",
         "openbindings.source-puller.pullSource",
     );
