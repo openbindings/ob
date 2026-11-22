@@ -2233,6 +2233,10 @@ fn completion_offers_only_what_each_word_can_be() {
             "ob fetch ",
             "ob validate x.json --exa",
             "ob validate x.json -",
+            "ob validate x.json --input @x",
+            "ob invoke x.json op --context x",
+            "ob schema add x.json k @x",
+            "ob invoke x.json op --context ",
         ];
         let run = Command::new("python3")
             .arg(concat!(
@@ -2262,5 +2266,15 @@ fn completion_offers_only_what_each_word_can_be() {
             shown[1]
         );
         assert!(shown[2].contains("--kinds"), "{}", shown[2]);
+        // A value given as @FILE completes file names after its @, and an
+        // option whose value is always @FILE offers them with it (e2e4-ci).
+        for shown in &shown[3..6] {
+            assert!(shown.contains("@x.json"), "{shown}");
+        }
+        assert!(
+            shown[6].contains("--context @") && shown[6].contains("x.json"),
+            "{}",
+            shown[6]
+        );
     }
 }
