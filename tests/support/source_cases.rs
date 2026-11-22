@@ -330,9 +330,22 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
             r#"{"url":"https://api.example.com/mcp"}"#,
         ])
         .code(3);
+    // J13 refuses: adding a source needs its kind's check. The refusal says
+    // so in plain words and its hint gives the route that needs no check
+    // (e2e3-ci F10, e2e3-newcomer F2), a patch with the entry as given.
     assert_eq!(
         r.stderr,
-        "error: this ob does not support example.mcp@1 for check\nhint: ob kind list shows the kinds it supports, and for what\n"
+        "error: this ob supports example.mcp@1 only for invoke, but adding a source needs the kind's check; nothing was written\nhint: write the source in your editor and run ob validate, or add it with ob patch:\n    ob patch tasks-new.obi.json '[{\"op\":\"add\",\"path\":\"/sources/mcpServer\",\"value\":{\"kind\":\"example.mcp@1\",\"data\":{\"url\":\"https://api.example.com/mcp\"}}}]'\n"
+    );
+    // Without --data, and in a document with no sources, the patch adds the
+    // map, with a placeholder for the data.
+    let r = s
+        .stdin(&["add", "-", "mcpServer", "--kind", "example.mcp@1"], EMPTY)
+        .code(3);
+    assert!(
+        r.stderr.ends_with("\n    ob patch <obi> '[{\"op\":\"add\",\"path\":\"/sources\",\"value\":{\"mcpServer\":{\"kind\":\"example.mcp@1\",\"data\":<data>}}}]'\n"),
+        "{}",
+        r.stderr
     );
 }
 #[test]
@@ -1655,7 +1668,8 @@ fn replace_keeps_a_description_the_author_wrote() {
 }
 #[test]
 fn a_kind_named_without_its_prefix_or_version_is_suggested() {
-    // e2e2-newcomer: --kind openapi gave no did-you-mean.
+    // e2e2-newcomer: --kind openapi gave no did-you-mean. e2e3-newcomer: and
+    // said "for check" of a kind this ob knows nothing of.
     let s = Session::new();
     s.put("doc", EMPTY);
     for (typed, meant) in [("openapi", "example.openapi@1"), ("test@2", "test@1")] {
@@ -1665,10 +1679,17 @@ fn a_kind_named_without_its_prefix_or_version_is_suggested() {
         assert_eq!(
             r.stderr,
             format!(
-                "error: this ob does not support {typed} for check\nhint: did you mean {meant}?\n"
+                "error: this ob supports no kind named \"{typed}\"; nothing was written\nhint: did you mean {meant}?\n"
             )
         );
     }
+    let r = s
+        .cmd(&["add", "doc", "api", "--kind", "unheard.of@9"])
+        .code(3);
+    assert_eq!(
+        r.stderr,
+        "error: this ob supports no kind named \"unheard.of@9\"; nothing was written\nhint: ob kind list shows the kinds it supports, and for what\n"
+    );
 }
 #[test]
 fn rename_names_the_binding_keys_that_still_spell_the_old_key() {

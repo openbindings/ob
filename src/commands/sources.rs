@@ -273,7 +273,10 @@ The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
 support the kind for check, built in or through a delegate: the descriptor
 ob consults for the kind (ob kind describe) must support it. ob kind list
---supports check shows which kinds qualify. The kind built into this ob,
+--supports check shows which kinds qualify. A kind this ob supports only
+otherwise, such as for invoke, is refused, and the hint gives the ob
+patch that writes the entry as given, unchecked (ob validate --kinds
+checks its data later where it can). The kind built into this ob,
 example.openapi@1, is a preview: how its operations take input, report
 error responses and use credentials may change.
 
@@ -334,9 +337,9 @@ Exit status:
        kind's schema does not accept; <obi> is a URL or cannot be read;
        or the kind's check failed, saying what is wrong
   3    refused: <key> names a different source and --replace was not
-       given, this ob does not support the kind for check, the check
-       needs context ob cannot ask for, a check that executes was not
-       confirmed, the result would break a rule, or the document
+       given, this ob supports no such kind or cannot run its check,
+       the check needs context ob cannot ask for, a check that executes
+       was not confirmed, the result would break a rule, or the document
        declares no OpenBindings version, or one outside the 0.2 line;
        nothing was written
   See 'ob help exit-codes'."####;

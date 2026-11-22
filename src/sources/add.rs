@@ -17,9 +17,16 @@ pub(super) fn run(
     let rt = runtime()?;
     let provider = select(m, registry, &rt)?;
     let desc = describe(provider, &rt)?;
-    let check = desc
-        .check()
-        .ok_or_else(|| unsupported(provider.kind(), "check"))?;
+    let Some(check) = desc.check() else {
+        return Err(no_check(
+            provider.kind(),
+            desc.source_data().is_some(),
+            doc,
+            m,
+            registry,
+            &rt,
+        ));
+    };
     let data = proposed_data(provider.kind(), desc.source_data(), arg(m, "data"))?;
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
@@ -160,6 +167,67 @@ fn derived(
             .and_then(JsonRef::as_str)
             .map(str::to_owned),
     )
+}
+/// The refusal for a kind this ob supports, but whose check it cannot run:
+/// adding a source needs the check (draft J13), so the hint gives the way
+/// that needs none, the editor or a ready ob patch, as ob help obi does.
+fn no_check(
+    kind: &str,
+    takes_data: bool,
+    doc: &Document,
+    m: &ArgMatches,
+    registry: &Registry,
+    rt: &tokio::runtime::Runtime,
+) -> Error {
+    let supported: Vec<String> = display::support(registry, kind, rt)
+        .map(|(_, words)| words)
+        .unwrap_or_default()
+        .split(", ")
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let what = if supported.is_empty() {
+        format!(
+            "adding a source needs the kind's check, which this ob cannot run for {}",
+            text::visible(kind)
+        )
+    } else {
+        format!(
+            "this ob supports {} only for {}, but adding a source needs the kind's check",
+            text::visible(kind),
+            edit::series(&supported)
+        )
+    };
+    let key = one(m, "key");
+    let mut entry = format!("{{\"kind\":{}", json::quoted(kind));
+    if takes_data {
+        let data = arg(m, "data")
+            .and_then(|d| context::read_value(d, "--data").ok())
+            .map_or_else(|| "<data>".to_owned(), |v| text::compact(v.text()));
+        entry.push_str(&format!(",\"data\":{data}"));
+    }
+    if let Some(description) = arg(m, "description") {
+        entry.push_str(&format!(",\"description\":{}", json::quoted(description)));
+    }
+    entry.push('}');
+    let (path, value) = if doc.value().get("sources").is_some() {
+        (label("sources", key), entry)
+    } else {
+        (
+            "/sources".to_owned(),
+            format!("{{{}:{entry}}}", json::quoted(key)),
+        )
+    };
+    let patch = format!(
+        "[{{\"op\":\"add\",\"path\":{},\"value\":{value}}}]",
+        json::quoted(&path)
+    );
+    Error::refuse(format!("{what}; nothing was written"))
+    .hint(format!(
+        "write the source in your editor and run ob validate, or add it with ob patch:\n    ob patch {} {}",
+        hint_document(one(m, "obi")),
+        text::shell(&patch)
+    ))
 }
 fn taken(key: &str) -> Error {
     Error::refuse(format!(
@@ -329,13 +397,13 @@ fn select<'a>(
     if let Some(kind) = arg(m, "kind") {
         return registry.get(kind).ok_or_else(|| {
             let kinds: Vec<_> = registry.iter().map(|p| p.kind()).collect();
+            let e = Error::refuse(format!(
+                "this ob supports no kind named {}; nothing was written",
+                json::quoted(kind)
+            ));
             match similar_kind(kind, &kinds) {
-                Some(similar) => Error::refuse(format!(
-                    "this ob does not support {} for check",
-                    text::visible(kind)
-                ))
-                .hint(format!("did you mean {}?", text::visible(similar))),
-                None => unsupported(kind, "check"),
+                Some(similar) => e.hint(format!("did you mean {}?", text::visible(similar))),
+                None => e.hint("ob kind list shows the kinds it supports, and for what"),
             }
         });
     }
