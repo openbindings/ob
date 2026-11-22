@@ -526,6 +526,9 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     // The profile's reason in plain words, then what about the property
     // there explains it, when the documents say.
     let plain = || {
+        if let Some(sentence) = every_type(rest, slot, &pointer, &flow) {
+            return at(sentence);
+        }
         let mut sentence = plain_reason(rest, slot, &flow);
         if let Some(cause) = undeclared(slot, &pointer, &flow) {
             sentence.push_str("; ");
@@ -809,6 +812,70 @@ fn undeclared(slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
             crate::json::quoted(&name)
         )
     })
+}
+
+/// A type failure where the sending side states no type at the position,
+/// or leaves the property undeclared in an open object, so the profile
+/// reads it as allowing every type: the SDK names the first type that
+/// fails, one arbitrary type of all of them (e2e4-contracts F7). Say what
+/// each side allows instead, in the draft's words (J8), when the receiving
+/// side states its types there.
+fn every_type(rest: &str, slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<String> {
+    if !rest.starts_with("type: candidate may produce ")
+        && !rest.starts_with("type: candidate does not allow ")
+    {
+        return None;
+    }
+    let (sender, receiver) = (flow.sender(), flow.receiver());
+    let (taken, _) = schema_at(receiver, slot, pointer)?;
+    let types = match taken.get("type")? {
+        t if t.as_str().is_some() => vec![t.as_str()?],
+        t => t
+            .elements()?
+            .map(|e| e.as_str())
+            .collect::<Option<Vec<_>>>()?,
+    };
+    let name = text::visible(&sender.0.name);
+    let sent = if undeclared(slot, pointer, flow).is_some() {
+        let (_, property) = holder(sender, slot, pointer)?;
+        format!(
+            "{name} does not declare the property {}, so the profile reads it as allowing every type there",
+            crate::json::quoted(&property)
+        )
+    } else {
+        let (schema, _) = schema_at(sender, slot, pointer)?;
+        if !literal(schema) || schema.get("type").is_some() {
+            return None;
+        }
+        let own = if pointer.is_empty() {
+            format!("{name}'s {slot} states no type of its own")
+        } else {
+            format!("{name} states no type of its own there")
+        };
+        format!("{own}, so the profile reads it as allowing every type")
+    };
+    let plural: Vec<&str> = types
+        .iter()
+        .map(|t| match *t {
+            "object" => "objects",
+            "array" => "arrays",
+            "string" => "strings",
+            "number" => "numbers",
+            "integer" => "integers",
+            "boolean" => "booleans",
+            other => other,
+        })
+        .collect();
+    let allowed = match plural.split_last()? {
+        (last, []) => (*last).to_owned(),
+        (last, rest) => format!("{} or {last}", rest.join(", ")),
+    };
+    let verb = if flow.input { "accepts" } else { "returns" };
+    Some(format!(
+        "{sent}; {} {verb} only {}",
+        text::visible(&receiver.0.name),
+        text::visible(&allowed)
+    ))
 }
 
 /// The schema position a reason's path prefixes name, as a JSON Pointer

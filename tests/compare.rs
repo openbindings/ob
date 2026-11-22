@@ -1972,7 +1972,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at\n"
+            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at\n"
         ),
         "{}",
         stdout(&out)
@@ -1987,7 +1987,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
             {"issue":"output-incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
-             "detail":"mine may produce the type \"array\", which shared does not allow; mine does not declare the property \"at\", so it allows any value there, at /properties/at",
+             "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
     );
@@ -2053,7 +2053,7 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 revoke           revoke      key             realized     incompatible
   this breaks callers of new served by old (checked as realized):
-    output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
+    output: old does not declare the property \"issuer\", so the profile reads it as allowing every type there; new returns only strings, at /properties/issuer
   this may break callers of new served by old (checked as realized):
     input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
 
@@ -2102,6 +2102,41 @@ verdict: incompatible (1 incompatible)
     );
 }
 
+/// Where the sending side states no type, the profile reads it as allowing
+/// every type, and the SDK's reason names the first that fails, one
+/// arbitrary type (e2e4-contracts F7): the row says what each side allows
+/// instead, in the draft's words (J8), at the slot's root and below it, for
+/// an input and an output. A sending side with types keeps the SDK's type.
+#[test]
+fn compat_says_what_each_side_allows_where_one_states_no_type() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"get":{"input":{"type":"string"},
+            "output":{"properties":{"a":{"type":"string"}}}}})),
+        doc(json!({"get":{"input":{"description":"Anything."},
+            "output":{"type":"object","properties":{"a":{"type":"string"},"x":{"type":["string","null"]}}}}})),
+    );
+    let cmd = ["compat", "a", "b", "--check-as", "realized"];
+    let out = f.run(&cmd, 1);
+    assert!(
+        stdout(&out).contains(
+            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a accepts only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b returns only objects\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    f.json(
+        "a",
+        doc(
+            json!({"get":{"output":{"type":"object","properties":{"a":{"type":"string"},"x":{}}}}}),
+        ),
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+    assert_eq!(
+        r["operations"][0]["issues"][0]["detail"],
+        "a states no type of its own there, so the profile reads it as allowing every type; b returns only strings or null, at /properties/x"
+    );
+}
 /// A oneOf stops the profile at a position where the schemas differ (rule
 /// 0a): the row names it and the document that uses it, at the position the
 /// comparison reports, where it said only that the profile does not decide
