@@ -47,6 +47,9 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
             }
             _ => Problem::from(failure).into(),
         })?;
+    if let Some(warning) = served.media_warning() {
+        crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
+    }
     Ok(obi::Versioned {
         text: served.bytes,
         validation: served.validation,
@@ -146,19 +149,7 @@ fn exists(path: &str) -> Error {
 /// The summary's label for a saved document, its name and version, and the
 /// warnings about what was served, which follow the summary (STYLE S2).
 fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<(Option<String>, Vec<String>)> {
-    let mut warnings = vec![];
-    // HTTP Discovery names the media types for the well-known path; no rule
-    // names one for a document at a URL of its own.
-    if let (Some(media), Some(endpoint)) = (&d.unnamed_media_type, &d.endpoint) {
-        let served = if media.is_empty() {
-            "with no media type".to_owned()
-        } else {
-            format!("as {media}")
-        };
-        warnings.push(format!(
-            "{endpoint} served the OBI {served}; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json"
-        ));
-    }
+    let mut warnings: Vec<_> = d.media_warning().into_iter().collect();
     let unsupported = |version: &str, mut warnings: Vec<String>| {
         warnings.push(format!(
             "{name} declares OpenBindings {}; this ob reads 0.2",

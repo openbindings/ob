@@ -27,7 +27,7 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
     };
     let kinds = flag(matches, "kinds");
     let documents = strings(matches, "obi");
-    let mut reader = Reader::default();
+    let mut reader = Reader::default().quiet(quiet);
     let mut status = Status::Done;
     match (
         matches.get_one::<String>("operation"),

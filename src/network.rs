@@ -86,6 +86,24 @@ pub(crate) struct Served {
     /// `Some("")` when the response named none.
     pub(crate) unnamed_media_type: Option<String>,
 }
+impl Served {
+    /// The warning a discovery read gives when the well-known path served
+    /// the document as a media type HTTP Discovery does not name. No rule
+    /// names one for a document at a URL of its own, so that gives none.
+    /// Every command that reads by discovery gives it, once per read.
+    pub(crate) fn media_warning(&self) -> Option<String> {
+        let (media, endpoint) = (self.unnamed_media_type.as_ref()?, self.endpoint.as_ref()?);
+        let served = if media.is_empty() {
+            "with no media type".to_owned()
+        } else {
+            format!("as {media}")
+        };
+        Some(format!(
+            "{} served the OBI {served}; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json",
+            text::public_url(endpoint)
+        ))
+    }
+}
 /// The media types HTTP Discovery names for the well-known path (DISC-S-02).
 const DISCOVERY_MEDIA_TYPES: [&str; 2] = ["application/vnd.openbindings+json", "application/json"];
 /// The response's media type when it is not one HTTP Discovery names: its

@@ -68,7 +68,7 @@ URL and fetch it the same way; fetch is for keeping a copy. To publish a
 document, serve it at /.well-known/openbindings on the service's origin,
 with the media type application/vnd.openbindings+json (HTTP Discovery
 allows application/json); ob fetch, ob show and every other reader then
-find it from the origin alone. ob fetch warns when the well-known path
+find it from the origin alone, and each warns when the well-known path
 serves the document as another media type, or names none.
 
 Arguments:
