@@ -1599,6 +1599,19 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
         reveal(&d),
         serde_json::json!({"apiKey": "private-kept", "region": "eu-west"})
     );
+    // consumer C5: ob context set reaching the same end state from the same
+    // stored object says the same, computed against what was stored.
+    let set = |value: &str| d.run(&["context", "set", "echo", "s", "-"], value);
+    set(r#"{"apiKey":"private-kept"}"#).exact(
+        0,
+        "",
+        "stored context for echo s; kept 1 member: apiKey; removed 1 member: region\n",
+    );
+    set(r#"{"apiKey":"private-kept","region":"eu-west"}"#).exact(
+        0,
+        "",
+        "stored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+    );
     d.echo("pin", "fixture.echo", "");
     d.run(
         &["context", "set", "echo", "s", "-"],

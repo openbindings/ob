@@ -404,7 +404,8 @@ or @FILE. Secrets never go on the command line, where shell history
 keeps them, so inline JSON is refused (exit 2). At a terminal, give -
 and ob reads until the input ends. Storing what is already stored is
 "no change"; storing replaces the whole object, and when it replaces
-one, the summary names the members added and those removed.
+one, the summary names the members added, replaced, kept and removed,
+against what was stored, as ob invoke's does.
 
 ob gives this object, whole, to a binding of <source> when it invokes,
 and to the kind when it checks or pulls the source. Which members the

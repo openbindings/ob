@@ -85,7 +85,10 @@ fn same_data(a: Option<&str>, b: Option<&str>) -> bool {
 #[derive(Default)]
 pub(crate) struct Stored {
     pub changed: bool,
-    /// Members stored before that a merge kept as they were.
+    /// Members stored before that hold the same value after: ones a merge
+    /// left alone, and ones given again unchanged. The summary is computed
+    /// against what was stored, so one end state reads one way however it
+    /// was reached.
     pub kept: Vec<String>,
     /// Members stored before that now hold another value.
     pub replaced: Vec<String>,
@@ -355,7 +358,7 @@ impl Store {
                     {
                         stored.replaced.push(name.clone());
                     }
-                    Some(_) => {}
+                    Some(_) => stored.kept.push(name.clone()),
                     None if merge => stored.kept.push(name.clone()),
                     None => stored.removed.push(name.clone()),
                 }
