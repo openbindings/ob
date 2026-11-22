@@ -444,9 +444,8 @@ What pull writes, and what it leaves to you:
     proposal and no second binding beside it.
 
 --prune needs a complete pull: the kind read the whole source
-(exhaustive), left nothing out for want of support in this ob, and
-judged every existing entry. Otherwise the pull is refused (exit 3) and
-names what was missing; drop --prune to take the additions anyway.
+(exhaustive), left nothing out as unsupported and judged every existing
+entry; otherwise the pull is refused (exit 3), naming what was missing.
 
 The report goes to standard error in every mode, -F json and --check
 included, in one shape: a line per source (its kind, whether it was read
@@ -454,9 +453,10 @@ in full, exhaustive, and if not, why, and the delegate that pulled it,
 if one did), a row per entry, and one closing line, such as no change; 1
 conflict left out, or added 1 operation; applied 2 proposals (1
 breaking). A proposal's row says in one line what changed, then the
-kind's judgment and, when ob compat's profile finds the operation
-incompatible, that verdict too: (proposal, breaking; compat:
-incompatible for getPet); its applied row keeps both. The report lists
+kind's judgment and, when ob compat's profile finds the operation as
+proposed incompatible with the operation as it is (not with any shared
+contract), that verdict too: (proposal, breaking; compat: incompatible
+with the current getPet); its applied row keeps both. The report lists
 what the source offers that pull did not represent (omitted), with the
 reason: a conflict, in its row, or, in a warning after the closing line,
 a rule of the kind, invalid in the source, or not supported by this ob's

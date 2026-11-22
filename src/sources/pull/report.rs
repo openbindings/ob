@@ -361,15 +361,22 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
 }
 /// The kind's class for a proposal and, when ob compat's profile finds an
 /// operation it changes incompatible, that verdict beside it, so the two
-/// scales never seem to disagree unsaid: `breaking; compat: incompatible
-/// for getTask`.
+/// scales never seem to disagree unsaid. The verdict compares the
+/// operation as proposed with the operation as the document holds it, not
+/// with any shared contract, and says so: `breaking; compat: incompatible
+/// with the current getTask`.
 fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String> {
     let mut judged = e.change()?.as_str().to_owned();
-    let incompatible = proposal.map(ProposalEdit::incompatible).unwrap_or_default();
+    let incompatible: Vec<String> = proposal
+        .map(ProposalEdit::incompatible)
+        .unwrap_or_default()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     if !incompatible.is_empty() {
         judged.push_str(&format!(
-            "; compat: incompatible for {}",
-            incompatible.join(", ")
+            "; compat: incompatible with the current {}",
+            series(&incompatible)
         ));
     }
     Some(judged)
