@@ -418,6 +418,12 @@ fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDes
     )
     .map_err(|err| match err {
         KindError::Cancelled => Error::cancelled(),
+        // A delegate's failure names its cause and the registration (S4).
+        err if provider.origin() != "built-in" => {
+            let (message, hint) =
+                crate::install::bridge::undescribed(provider.origin(), provider.kind(), &err);
+            Error::refuse(message).hint(hint)
+        }
         _ => Error::refuse(format!(
             "could not describe kind {}",
             text::visible(provider.kind())

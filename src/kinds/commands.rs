@@ -230,16 +230,11 @@ async fn describe(
                 render_description(out, &d, provider.origin(), provider.preview(), as_json)?;
                 return Ok(Status::Done);
             }
-            Err(_) if provider.origin() != "built-in" => {
-                crate::output::diagnostic(
-                    err,
-                    "error",
-                    format_args!(
-                        "could not describe {} through {}",
-                        visible(kind),
-                        origin(provider.origin())
-                    ),
-                )?;
+            Err(e) if provider.origin() != "built-in" => {
+                let (message, hint) =
+                    crate::install::bridge::undescribed(provider.origin(), kind, &e);
+                crate::output::diagnostic(err, "error", message)?;
+                crate::output::diagnostic(err, "hint", hint)?;
                 return Ok(Status::NoVerdict);
             }
             Err(_) => {

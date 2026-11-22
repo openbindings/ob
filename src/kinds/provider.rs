@@ -74,10 +74,19 @@ impl ProviderError for io::Error {
         self
     }
 }
+/// A delegate's failure stays whole inside the `io::Error`, so a caller can
+/// still say what the call reported: see [invocation_error].
 impl ProviderError for InvocationError {
     fn into_io(self) -> io::Error {
-        io::Error::other(self.to_string())
+        io::Error::other(self)
     }
+}
+
+/// The failure a provider's call through a delegate completed with, its
+/// code and data as the binding carrying the call reported them, when the
+/// error came from such a call.
+pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
+    error.get_ref()?.downcast_ref()
 }
 impl Provider {
     pub fn new<D>(kind: &str, origin: &str, descriptor: Rc<D>) -> Self

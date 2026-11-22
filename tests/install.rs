@@ -1557,17 +1557,18 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
 /// A registration an earlier ob admitted, whose invokeBinding is bound
 /// through the built-in OpenAPI kind: the call fails in carrying it to the
 /// delegate, and the error says so, naming the delegate and its binding.
-#[test]
-#[ignore = "requires permission to bind a loopback socket"]
-fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
+type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+/// A loopback delegate named Mini Invoker, for the invoke job, whose four
+/// operations are bound through the built-in OpenAPI kind to `POST /<name>`.
+/// `reply` gives each path's status and body; the paths asked are kept.
+fn mini_invoker(reply: fn(&str) -> (u16, &'static str)) -> (Value, Asked) {
     use std::{
         io::{BufRead, BufReader, Read},
         net::TcpListener,
-        sync::{Arc, Mutex},
     };
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let paths = Asked::default();
     let seen = paths.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -1590,16 +1591,8 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             seen.lock().unwrap().push(path.clone());
-            let reply = match path.as_str() {
-                "/listKinds" => {
-                    r#"[{"kind":"mini.echo@1","supports":["openbindings.binding-invoker.invokeBinding"]}]"#
-                }
-                "/describeKind" => {
-                    r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#
-                }
-                _ => r#"{"kind":"complete"}"#,
-            };
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            let (status, reply) = reply(&path);
+            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
     });
     let any =
@@ -1637,6 +1630,22 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
         );
     }
     doc["bindings"] = bindings.into();
+    (doc, paths)
+}
+const MINI_ECHO: &str =
+    r#"[{"kind":"mini.echo@1","supports":["openbindings.binding-invoker.invokeBinding"]}]"#;
+
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
+    let (doc, paths) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        _ => (200, r#"{"kind":"complete"}"#),
+    });
     let s = seeded(&doc);
     s.file(
         "echo.obi.json",
@@ -1651,6 +1660,45 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     );
     // The delegate was asked about the kind, and never called.
     assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
+}
+
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (500, r#"{"message":"not implemented"}"#),
+    });
+    let s = seeded(&doc);
+    // The failure as the binding carrying describeKind reports it, relayed
+    // after ob's sentence, with the registration to look at.
+    let describe = s.call(&["kind", "describe", "mini.echo@1"], 4);
+    let stderr = text(&describe.stderr);
+    let cause = "error: could not describe mini.echo@1 through delegate d_0001: \
+         its openbindings.kind-descriptor.describeKind call failed: ";
+    assert!(stderr.starts_with(cause), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            " answered HTTP 500, which the operation does not declare: not implemented. \
+             (example.openapi.status)\nhint: ob delegate show d_0001\n"
+        ),
+        "{stderr}"
+    );
+    s.file("doc.obi.json", r#"{"openbindings":"0.2.0"}"#);
+    let add = s.call(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "e",
+            "--kind",
+            "mini.echo@1",
+            "--data",
+            "{}",
+        ],
+        3,
+    );
+    assert_eq!(text(&add.stderr), stderr);
 }
 /// A store holding one invoke registration of `doc`, written as an earlier
 /// ob wrote it, so the test needs no admission.
