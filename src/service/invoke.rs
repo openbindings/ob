@@ -152,13 +152,20 @@ async fn call(
     let proof = proof?;
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
-        e.details = operation_keys(&proof);
-        if e.details.is_empty() {
+        let keys = operation_keys(&proof);
+        if keys.is_empty() {
             e.message.push_str(&format!(
                 "; {} has no operations",
                 text::visible(obi::name(opts.doc))
             ));
+            return Err(e);
         }
+        // What there is to call, then the command that calls one.
+        listing(&mut e, opts.doc, &keys);
+        e.hints.push(format!(
+            "ob invoke {} <operation> calls one of them",
+            copyable(opts.doc)
+        ));
         return Err(e);
     }
     let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| {
@@ -168,7 +175,7 @@ async fn call(
         };
         // With no close match, the error lists what there is to call.
         if e.hints.is_empty() {
-            e.details = operation_keys(&proof);
+            listing(&mut e, opts.doc, &operation_keys(&proof));
         }
         e
     })?;
@@ -198,14 +205,27 @@ fn ordered_bindings(op: &Operation) -> Vec<Binding> {
         .filter_map(|m| op.document().binding(m.name.as_str()?))
         .collect()
 }
-/// Each operation's key, in document order, as detail lines.
-fn operation_keys(proof: &ConformantDocument) -> Vec<String> {
+/// The operations an error lists, in the one form every name that identifies
+/// nothing takes (ob help documents, Names); a close name was already
+/// offered, by key or alias, so none is looked for here.
+fn listing(e: &mut Error, doc: &str, keys: &[&str]) {
+    let crate::parts::Fallback { details, hints } = crate::parts::fallback(
+        "",
+        std::iter::empty(),
+        keys,
+        &format!("ob operation list {}", copyable(doc)),
+    );
+    e.details.extend(details);
+    e.hints.extend(hints);
+}
+/// Each operation's key, in document order, as spelled.
+fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {
     let root = proof.document().value().view();
     root.get("operations")
         .and_then(|ops| ops.members())
         .into_iter()
         .flatten()
-        .filter_map(|m| m.name.as_str().map(|key| text::visible(key).into_owned()))
+        .filter_map(|m| m.name.as_str())
         .collect()
 }
 fn deadline_error(preflight: bool) -> Error {
@@ -402,7 +422,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             continue;
         }
         if let Some(other) = op.document().binding(name) {
-            return Error::new(
+            let mut err = Error::new(
                 NO_BINDING,
                 code,
                 format!(
@@ -411,6 +431,23 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
                     text::visible(other.operation_key())
                 ),
             );
+            // The next step is the call through the operation's own
+            // bindings, as a choice among several gives it.
+            if all.is_empty() {
+                err.message.push_str(&format!("; {key} has no bindings"));
+            } else {
+                let own: Vec<_> = all
+                    .iter()
+                    .filter(|b| registry.can_invoke(b.source().kind()))
+                    .map(|b| opts.retry(b.key()))
+                    .collect();
+                if own.is_empty() {
+                    err.hints
+                        .push("ob kind list shows the kinds this ob supports, and for what".into());
+                }
+                err.hints.extend(own);
+            }
+            return err;
         }
         let mut err = Error::new(
             NO_BINDING,
@@ -1067,8 +1104,18 @@ mod tests {
             let error = run(invoke, async || Ok(Registry::default())).unwrap_err();
             assert_eq!(
                 (error.status, error.message, error.details),
-                (2, message, details.into_iter().map(String::from).collect())
+                (2, message, details.iter().map(|d| d.to_string()).collect())
             );
+            // consumer C7: the list is followed by the command that calls one.
+            let hints: Vec<String> = if details.is_empty() {
+                vec![]
+            } else {
+                vec![format!(
+                    "ob invoke {} <operation> calls one of them",
+                    doc.display()
+                )]
+            };
+            assert_eq!(error.hints, hints);
         }
     }
 

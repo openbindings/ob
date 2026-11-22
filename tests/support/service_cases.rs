@@ -898,11 +898,13 @@ fn context_json_reports_validate_against_their_published_schemas() {
             "",
             "removed the context stored for tasks.obi.json httpApi\n",
         );
-    assert_eq!(
-        d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
-            .code,
-        2
-    );
+    // The record outlives its document: with neither, nothing is stored.
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            2,
+            "",
+            "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n",
+        );
 }
 
 #[cfg(unix)]
@@ -2219,6 +2221,21 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     set("tasks.obi.json", "billing").exact(2, "", unknown);
     d.run(&["context", "show", "tasks.obi.json", "billing"], "")
         .exact(2, "", unknown);
+    // consumer F10, C1, C2: remove names a source as show and set do, and
+    // nothing stored for a source the document has hints the list.
+    d.run(&["context", "remove", "tasks.obi.json", "billing"], "")
+        .exact(2, "", unknown);
+    d.run(&["context", "remove", "tasks.obi.json", "htpApi"], "")
+        .exact(
+            2,
+            "",
+            "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
+        );
+    let nothing = "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n";
+    for command in ["show", "remove"] {
+        d.run(&["context", command, "tasks.obi.json", "httpApi"], "")
+            .exact(2, "", nothing);
+    }
     fs::write(
         d.path("unbound.obi.json"),
         r#"{"openbindings":"0.2.0","operations":{}}"#,
@@ -2229,10 +2246,12 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
         "",
         "error: no source named \"billing\" in unbound.obi.json; unbound.obi.json has no sources\n",
     );
+    // consumer C7: a binding of another operation gets the next step, the
+    // call through each of the operation's own bindings.
     d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
         2,
         "",
-        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\n",
+        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\nhint: ob invoke tasks.obi.json createTask --binding createTask.mcp\n",
     );
     fs::write(d.path("ci-context.json"), r#"{"other":"fixture"}"#).unwrap();
     d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(

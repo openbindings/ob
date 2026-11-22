@@ -71,50 +71,75 @@ fn key(doc: &str, source: &str) -> Result<Key> {
         }
         e
     })?;
-    let valid_json = loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met);
-    let root = loaded
-        .validation
-        .document()
-        .filter(|_| valid_json)
-        .ok_or_else(|| {
-            Error::usage(format!(
-                "cannot read a source entry from {}",
-                text::visible(doc)
-            ))
-            .hint(format!("ob validate {} lists the findings", copyable(doc)))
-        })?;
-    let sources = root.value().get("sources");
-    let entry = sources.and_then(|s| s.get(source)).ok_or_else(|| {
-        let names: Vec<_> = sources
-            .and_then(JsonRef::members)
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m.name.as_str())
-            .collect();
-        let mut err = Error::usage(format!(
-            "no source named {} in {}",
-            quoted(source),
+    let root = sources_of(&loaded).ok_or_else(|| {
+        Error::usage(format!(
+            "cannot read a source entry from {}",
             text::visible(doc)
-        ));
-        if let Some(name) = suggestion(source, names.iter().copied()) {
-            err.hints
-                .push(format!("did you mean {}?", text::visible(name)));
-        } else if names.is_empty() {
-            err.message
-                .push_str(&format!("; {} has no sources", text::visible(doc)));
-        } else {
-            err.details = names
-                .iter()
-                .map(|name| text::visible(name).into_owned())
-                .collect();
-        }
-        err
+        ))
+        .hint(format!("ob validate {} lists the findings", copyable(doc)))
     })?;
+    let sources = root.value().get("sources");
+    let entry = sources
+        .and_then(|s| s.get(source))
+        .ok_or_else(|| unknown_source(doc, source, sources))?;
     let kind = entry
         .get("kind")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
     Key::new(doc, source, kind, entry.get("data"))
+}
+/// The document's root, when its source entries can be read from it.
+fn sources_of(loaded: &Loaded) -> Option<&openbindings::Document> {
+    let valid_json = loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met);
+    loaded.validation.document().filter(|_| valid_json)
+}
+/// The refusal of a source key the document does not have, in the one form
+/// every name that identifies nothing takes (ob help documents, Names).
+fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Error {
+    let names: Vec<_> = sources
+        .and_then(JsonRef::members)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.name.as_str())
+        .collect();
+    let mut err = Error::usage(format!(
+        "no source named {} in {}",
+        quoted(source),
+        text::visible(doc)
+    ));
+    if names.is_empty() {
+        err.message
+            .push_str(&format!("; {} has no sources", text::visible(doc)));
+    } else {
+        let crate::parts::Fallback { details, hints } = crate::parts::fallback(
+            source,
+            names.iter().copied(),
+            &names,
+            &format!("ob source list {}", copyable(doc)),
+        );
+        (err.details, err.hints) = (details, hints);
+    }
+    err
+}
+/// Nothing is stored for the document and source: a source the document
+/// does not have gets its correction, as ob context set gives it; otherwise,
+/// the command that lists what is stored. The document is read only for the
+/// correction: a record outlives the document it was stored for.
+fn nothing_stored(doc: &str, source: &str) -> Error {
+    if let Ok(loaded) = load(doc)
+        && let Some(root) = sources_of(&loaded)
+    {
+        let sources = root.value().get("sources");
+        if sources.and_then(|s| s.get(source)).is_none() {
+            return unknown_source(doc, source, sources);
+        }
+    }
+    Error::usage(format!(
+        "no context stored for {} {}",
+        text::visible(doc),
+        text::visible(source)
+    ))
+    .hint("ob context list lists the stored context")
 }
 /// The summary of storing context (STYLE S7): what it changed, by member
 /// name, beside what was stored for the entry before, or "no change".
@@ -191,13 +216,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     }
     let doc = arg(m, "obi");
     let source = arg(m, "source");
-    let missing = || {
-        Error::usage(format!(
-            "no context stored for {} {}",
-            text::visible(doc),
-            text::visible(source)
-        ))
-    };
+    let missing = || nothing_stored(doc, source);
     match id {
         CommandId::ContextSet => {
             let key = key(doc, source)?;
@@ -213,8 +232,6 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             // The record for the document and source, whichever entry it was
             // stored for, as ob context list lists it.
             let Some((record, value)) = store.record(&document_name(doc)?, source)? else {
-                // A source the document does not have gets its correction.
-                key(doc, source)?;
                 return Err(missing());
             };
             let freshness = freshness(&record, &mut HashMap::new());

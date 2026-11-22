@@ -391,17 +391,42 @@ pub(super) fn unknown<'a>(
     keys: &[&str],
     list: &str,
 ) -> Error {
-    if let Some(key) = closest(name, candidates) {
-        message.push_str(&format!("\nhint: did you mean {}?", text::visible(key)));
-    } else if keys.len() <= LISTED {
-        for key in keys {
-            message.push_str("\n  ");
-            message.push_str(&text::visible(key));
-        }
-    } else {
-        message.push_str(&format!("\nhint: {list} lists them"));
+    let Fallback { details, hints } = fallback(name, candidates, keys, list);
+    for detail in details {
+        message.push_str("\n  ");
+        message.push_str(&detail);
+    }
+    for hint in hints {
+        message.push_str("\nhint: ");
+        message.push_str(&hint);
     }
     Error::usage(message)
+}
+
+/// What follows the refusal of a name that identifies nothing, as
+/// [`unknown`] gives it, in its parts: the detail lines and the hints. A
+/// command whose errors keep those apart (ob invoke, ob context) takes
+/// them here, so every not-found name reads one way.
+pub(crate) struct Fallback {
+    pub(crate) details: Vec<String>,
+    pub(crate) hints: Vec<String>,
+}
+
+pub(crate) fn fallback<'a>(
+    name: &str,
+    candidates: impl Iterator<Item = &'a str>,
+    keys: &[&str],
+    list: &str,
+) -> Fallback {
+    let (mut details, mut hints) = (vec![], vec![]);
+    if let Some(key) = closest(name, candidates) {
+        hints.push(format!("did you mean {}?", text::visible(key)));
+    } else if keys.len() <= LISTED {
+        details.extend(keys.iter().map(|key| text::visible(key).into_owned()));
+    } else {
+        hints.push(format!("{list} lists them"));
+    }
+    Fallback { details, hints }
 }
 
 /// The name among `keys` close enough to `name` to suggest (spine, R4).

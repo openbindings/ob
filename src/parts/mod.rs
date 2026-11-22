@@ -19,6 +19,7 @@ use crate::{
 };
 use clap::ArgMatches;
 use document::Parts;
+pub(crate) use document::{Fallback, fallback};
 use openbindings::JsonRef;
 use std::io::{self, Write};
 
