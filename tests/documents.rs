@@ -1633,7 +1633,7 @@ fn an_add_that_replaces_a_different_value_warns() {
     d.run(&["patch", "tasks.obi.json", patch], "").expect(
         0,
         "",
-        "applied 3 changes: 3 add\nwarning: the add in patch operation 1 replaced a different value at /version; a test operation before it requires the value the patch expects\n",
+        "applied 3 changes: 3 add\nwarning: the add in patch operation 1 replaced \"1.4.0\" at /version; a test operation before it would make the patch require that value\n",
     );
     assert!(d.get("tasks.obi.json").contains("\"version\": \"2.0.0\""));
     let r = d.run(
@@ -1646,6 +1646,43 @@ fn an_add_that_replaces_a_different_value_warns() {
     );
     r.code(0);
     assert_eq!(r.err(), "no change\n");
+}
+
+// Round five (e2e4-newcomer F6, e2e4-contracts F6): the warning says what
+// the add replaced and what would have guarded it, and a value the patch
+// knew is no surprise: one a test before it required, at that place or
+// around it, or one an earlier operation of the patch wrote. A replace
+// expects a value, so the help's release-pipeline example warns about
+// nothing.
+#[test]
+fn an_add_over_a_value_the_patch_knew_is_quiet() {
+    let d = Dir::new();
+    let tested = r#"[{"op":"test","path":"/version","value":"1.4.0"},{"op":"add","path":"/version","value":"2.0.0"}]"#;
+    d.run(&["patch", "tasks.obi.json", tested], "").expect(
+        0,
+        "",
+        "applied 1 change: 1 add (1 test held)\n",
+    );
+    let around = r##"[{"op":"test","path":"/operations/listTasks/description","value":"List all tasks."},{"op":"test","path":"/operations/completeTask","value":{"description":"Mark a task done.","input":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]},"output":{"anyOf":[{"$ref":"#/schemas/Task"},{"$ref":"#/schemas/Problem"}]}}},{"op":"add","path":"/operations/completeTask/description","value":"Mark a task finished."}]"##;
+    let r = d.run(&["patch", "tasks.obi.json", around], "");
+    r.code(0);
+    assert!(!r.err().contains("warning"), "{}", r.err());
+    let written =
+        r#"[{"op":"add","path":"/x-a","value":{"b":1}},{"op":"add","path":"/x-a/b","value":2}]"#;
+    d.run(&["patch", "tasks.obi.json", written], "")
+        .expect(0, "", "applied 2 changes: 2 add\n");
+    let copied = r#"[{"op":"copy","from":"/operations/listTasks/description","path":"/operations/createTask/description"}]"#;
+    d.run(&["patch", "tasks.obi.json", copied], "").expect(
+        0,
+        "",
+        "applied 1 change: 1 copy\nwarning: the copy in patch operation 1 replaced \"Create a new task.\" at /operations/createTask/description; a test operation before it would make the patch require that value\n",
+    );
+    let pipeline = r#"[{"op":"replace","path":"/version","value":"1.5.0"}]"#;
+    d.run(&["patch", "tasks.obi.json", pipeline], "").expect(
+        0,
+        "",
+        "applied 1 change: 1 replace\n",
+    );
 }
 
 // Round three (e2e2-newcomer's trust bug): a JSON file that declares no

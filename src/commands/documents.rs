@@ -947,7 +947,11 @@ operation by an alias, the hint gives the key that alias identifies:
 operations by key". A patch path names an operation by its key too, so
 a path through an alias, which does not exist, gets the same hint with
 the path through the key. Like every edit, it also warns about an
-example it makes fail, and writes the change anyway.
+example it makes fail, and writes the change anyway. RFC 6902 lets an
+add, copy or move write over a member without testing it, so one that
+replaces a different value warns, naming the value, unless a test before
+it, or an earlier operation of the patch, gave the value there; a
+replace expects a value there and never warns.
 
 ob patch is for scripts, and for changes no other command makes: setting
 the interface-version label in a release pipeline, deprecating a
@@ -991,7 +995,7 @@ Examples:
     ob patch tasks.obi.json -
 
   # Set the interface-version label in a release pipeline
-  echo '[{"op":"add","path":"/version","value":"1.5.0"}]' |
+  echo '[{"op":"replace","path":"/version","value":"1.5.0"}]' |
     ob patch tasks.obi.json -
 
   # See what a patch would change, without writing it
