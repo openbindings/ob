@@ -162,6 +162,9 @@ fn check_document(
     let skipped = kinds.then_some("kind data not checked");
     let count = findings::runs(&shown).count();
     output.line(&result(&loaded.name, report, count, skipped))?;
+    if let Some(route) = crate::documents::openapi_hint(&loaded, argument) {
+        output.note("hint", &route)?;
+    }
     let failing = match loaded.validation.conformant() {
         Some(document) => warn_about_examples(argument, &document, output)?,
         None => 0,

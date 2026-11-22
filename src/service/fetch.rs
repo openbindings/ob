@@ -208,19 +208,32 @@ fn summary(d: &Served, name: &str, out: Option<&str>) -> Result<(Option<String>,
 }
 /// For a response that is an OpenAPI description rather than an OBI, the
 /// route that describes it in an OBI: a source of the built-in kind, which
-/// reads OpenAPI descriptions (docs/kinds/example.openapi@1.md).
-fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
+/// reads OpenAPI descriptions (docs/kinds/example.openapi@1.md). `name` is
+/// the document as given: the kind fetches a URL, and a file or standard
+/// input is embedded as ob source add's help embeds one, so ob show and
+/// ob validate give the same route for what they read (e2e4-newcomer F4).
+pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
     let root = v.document()?;
     root.value().get("openapi")?.as_str()?;
-    // A URL whose query was left out of messages is a placeholder here.
-    let url = if text::public_url(name) == name {
-        quoted(name)
+    let add = "ob source add <obi> <key> --kind example.openapi@1 --data";
+    let command = if obi::is_url(name) {
+        // A URL whose query was left out of messages is a placeholder here.
+        let url = if text::public_url(name) == name {
+            quoted(name)
+        } else {
+            "\"<url>\"".into()
+        };
+        format!("{add} {}", text::shell(&format!("{{\"fetch\":{url}}}")))
     } else {
-        "\"<url>\"".into()
+        // Standard input cannot be read again: the file's placeholder.
+        let file = match name {
+            "-" => "<file>".into(),
+            path => text::document_argument(path),
+        };
+        format!("jq '{{artifact: .}}' {file} | {add} -")
     };
     Some(format!(
-        "it is an OpenAPI description, which a source of an OBI can stand for:\n    ob source add <obi> <key> --kind example.openapi@1 --data {}",
-        text::shell(&format!("{{\"fetch\":{url}}}"))
+        "it is an OpenAPI description, which a source of an OBI can stand for:\n    {command}"
     ))
 }
 /// The sources of the document at `path` whose stored context applies to it

@@ -24,6 +24,9 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     } else {
         overview(&input, doc, &mut io::stdout().lock())?;
     }
+    if let Some(route) = openapi_hint(&input, path) {
+        crate::output::diagnostic(&mut io::stderr().lock(), "hint", route)?;
+    }
     Ok(Status::Done)
 }
 

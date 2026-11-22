@@ -289,8 +289,14 @@ fn fixed_schema(
         None => format!("{} does not satisfy the derived JSON Schema", named()),
     };
     let worded = match (finding.keyword, &finding.details) {
+        // A field the part's table does not list (section 5): said so, as
+        // "has no field" read as the field missing (e2e4-newcomer F4).
         (Some("additionalProperties"), _) => at.split_last().and_then(|(field, parent)| {
-            Some(format!("{} has no field {}", part(parent)?, quoted(field)))
+            Some(format!(
+                "{} is not a field OpenBindings defines for {}",
+                quoted(field),
+                part(parent)?
+            ))
         }),
         (Some("type"), Some(ValueProblemDetails::Type { expected })) => {
             subject(at).map(|subject| format!("{subject} must be {}", types(expected)))

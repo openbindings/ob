@@ -568,7 +568,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "warning: doc:1:51: OBI-02: the document has no field \"team\" (at /team)",
+                "warning: doc:1:51: OBI-02: \"team\" is not a field OpenBindings defines for the document (at /team)",
                 "hint: a field of your own is an extension, named with x- (spec §12), such as /x-team",
             ]
         );

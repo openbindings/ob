@@ -490,7 +490,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
 #[test]
 fn j20_patch_refuses_unknown_fields_and_accepts_extensions() {
     let d = Dir::new();
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json after the patch: OBI-02: the document has no field \"owner\" (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
+    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"add","path":"/owner","value":"tasks-team"}]"#).expect(3,"","error: the patch introduces a violation of OBI-02, a rule the document met, so nothing was written\n  tasks.obi.json after the patch: OBI-02: \"owner\" is not a field OpenBindings defines for the document (at /owner)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-owner\n");
     assert_eq!(d.get("tasks.obi.json"), TASKS);
     d.run(
         &["patch", "tasks.obi.json", "-"],

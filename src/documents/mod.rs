@@ -173,6 +173,17 @@ fn hint(path: &str) -> String {
     )
 }
 
+/// For a document that declares no version and is an OpenAPI description,
+/// the route fetch gives for one: a source of an OBI can stand for it
+/// (e2e4-newcomer F4).
+pub(crate) fn openapi_hint(input: &Loaded, argument: &str) -> Option<String> {
+    let doc = input.validation.document()?;
+    if declares_version(doc) {
+        return None;
+    }
+    crate::service::openapi_route(&input.validation, argument)
+}
+
 /// Whether a text declares a version, by §8.1's test: an object with exactly
 /// one `openbindings` member, a string that is a SemVer version. One that
 /// declares a version outside the 0.2 line was refused when it was read (R2).

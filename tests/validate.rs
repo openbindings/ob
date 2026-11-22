@@ -105,7 +105,7 @@ impl Run {
 
 // ---- The sessions, byte for byte
 
-const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: an operation has no field "summary" (at /operations/createTask/summary)
+const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: "summary" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)
 draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
 draft.obi.json:27:20: OBI-06: "createTsk" is not a key in operations (at /bindings/createTask.http/operation)
@@ -141,7 +141,7 @@ const DRAFT_JSON: &str = r##"{
           "status": "violated",
           "code": "schema-mismatch",
           "location": { "pointer": "/operations/createTask/summary", "line": 6, "column": 7, "offset": 99 },
-          "message": "an operation has no field \"summary\""
+          "message": "\"summary\" is not a field OpenBindings defines for an operation"
         },
         {
           "rule": "OBI-12",
@@ -816,6 +816,50 @@ parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9
             r#""OBI-03" "the document has no field \"openbindings\", which declares its version""#,
         ]
     );
+}
+
+/// e2e4-newcomer F4: a field the part's table does not list read "has no
+/// field", as if it were missing; and an OpenAPI description given to
+/// validate or show gave no direction, where fetch gives the route.
+#[test]
+fn an_openapi_description_gets_fetchs_route_and_its_fields_read_as_undefined() {
+    let dir = Dir::new();
+    let mail = "{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\"title\": \"Mail\", \"version\": \"1.0.0\"},\n  \"paths\": {}\n}\n";
+    dir.write("mail-openapi.json", mail);
+    let route = |file: &str| {
+        format!(
+            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{artifact: .}}' {file} | ob source add <obi> <key> --kind example.openapi@1 --data -\n"
+        )
+    };
+    let run = dir.run(&["validate", "mail-openapi.json"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stdout,
+        r#"mail-openapi.json:1:1: OBI-02: the document needs the fields "openbindings" and "operations" (at /)
+mail-openapi.json:1:1: OBI-03: the document has no field "openbindings", which declares its version (at /)
+mail-openapi.json:2:3: OBI-02: "openapi" is not a field OpenBindings defines for the document (at /openapi)
+mail-openapi.json:3:3: OBI-02: "info" is not a field OpenBindings defines for the document (at /info)
+mail-openapi.json:4:3: OBI-02: "paths" is not a field OpenBindings defines for the document (at /paths)
+mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision c1419c9)
+"#
+    );
+    assert_eq!(run.stderr, route("mail-openapi.json"));
+    assert_eq!(dir.run(&["validate", "-q", "mail-openapi.json"]).stderr, "");
+    let run = dir.run(&["show", "mail-openapi.json"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stderr.ends_with(&route("mail-openapi.json")),
+        "{}",
+        run.stderr
+    );
+    let run = dir.run_with(&["show", "-"], mail.as_bytes());
+    assert!(run.stderr.ends_with(&route("<file>")), "{}", run.stderr);
+    // A document that declares a version is an OBI, however it is wrong.
+    dir.write(
+        "hybrid.obi.json",
+        r#"{"openbindings":"0.2.0","openapi":"3.1.0","operations":{}}"#,
+    );
+    assert_eq!(dir.run(&["validate", "hybrid.obi.json"]).stderr, "");
 }
 
 #[test]
