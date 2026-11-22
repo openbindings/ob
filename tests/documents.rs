@@ -597,6 +597,28 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
     );
 }
 
+/// e2e4-newcomer F8: the help said `ob fmt *.json` "never rewrites other
+/// JSON files", which read as safe for a CI gate, while such a file makes
+/// the run exit 3. The page says what the run does, and the run does it.
+#[test]
+fn fmt_help_says_a_glob_holding_other_json_exits_3() {
+    let d = Dir::new();
+    let package = "{\"name\":\"x\"}";
+    d.put("package.json", package);
+    let r = d.run(&["fmt", "--check", "package.json", "tasks.obi.json"], "");
+    r.code(3);
+    assert_eq!(r.out(), "");
+    assert_eq!(d.get("package.json"), package);
+    let help = d.run(&["fmt", "--help"], "");
+    help.code(0);
+    let page = help.out().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!page.contains("never rewrites other JSON files"), "{page}");
+    assert!(
+        page.contains("A glob that also matches such a file, as *.json may, therefore makes the run exit 3"),
+        "{page}"
+    );
+}
+
 /// e2e3-provider C5: over several files every summary names its document
 /// last, as an edit's summary names its part: formatted <document>, no
 /// change to <document>.

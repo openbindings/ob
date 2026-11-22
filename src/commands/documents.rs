@@ -1049,8 +1049,11 @@ exactly. --check lists the documents that would change, and --canonical
 prints the RFC 8785 form of one.
 
 ob formats OBIs only: a file that declares no OpenBindings version, such
-as a package.json or a tsconfig.json, is refused (exit 3), so ob fmt
-*.json never rewrites other JSON files.
+as a package.json or a tsconfig.json, is refused (exit 3) and left as it
+is. A glob that also matches such a file, as *.json may, therefore makes
+the run exit 3, as ob validate finds the file non-conformant; for a CI
+gate, give ob fmt the OBIs alone, such as with a glob that matches only
+their names.
 
 The root object, and each of its top-level maps that is not empty
 (operations, sources, bindings, dependencies, schemas), always puts its
