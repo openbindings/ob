@@ -258,20 +258,7 @@ impl Merge<'_> {
         if let Some(existing) = &existing
             && existing.key() != kept.key()
         {
-            // No name may identify two operations (OBI-05): say what the
-            // name already is in <obi>, an operation's key or an alias.
-            let what = if existing.key() == published {
-                "the key of another operation".to_owned()
-            } else {
-                format!("an alias of {}", text::visible(existing.key()))
-            };
-            return Err(refused(format!(
-                "{} is already {what} in {}; nothing was written\nhint: ob operation show {} {}",
-                text::visible(published),
-                text::visible(&self.ours.name),
-                validate::operand(path, "<obi>"),
-                text::visible(&text::shell(published))
-            )));
+            return Err(refused(self.taken(published, existing, &kept, path)));
         }
         let key = kept.key();
         let role = self.roles.get(&kept);
@@ -333,6 +320,76 @@ impl Merge<'_> {
             row.label()
         ));
         Ok(())
+    }
+    /// The refusal of a --onto claim whose name already identifies another
+    /// operation of <obi>, since no name may identify two (OBI-05): what the
+    /// name is there, its key or an alias, then the ways on as commands
+    /// (e2e4-contracts F1). Freeing the name for the claim removes an
+    /// operation nothing names, and renames one that a binding or
+    /// dependency names, so those stay; an operation with no binding can
+    /// instead be bound, where the claim would have gone.
+    fn taken(&self, published: &str, existing: &Operation, kept: &Operation, path: &str) -> String {
+        let document = validate::operand(path, "<obi>");
+        let (name, other) = (text::visible(published), text::visible(existing.key()));
+        let onto = text::visible(kept.key());
+        let again = "then run this merge again";
+        let (what, free) = if existing.key() == published {
+            let free = if self.roles.defaulted(existing) {
+                format!(
+                    "to claim it for {onto}, remove that operation, {again}: ob operation remove {document} {}",
+                    text::visible(&text::shell(published))
+                )
+            } else {
+                format!(
+                    "to claim it for {onto}, give that operation another key, {again}: ob operation rename {document} {} <new-key>",
+                    text::visible(&text::shell(published))
+                )
+            };
+            ("the key of another operation".to_owned(), free)
+        } else {
+            (
+                format!("an alias of {other}"),
+                format!(
+                    "to claim it for {onto}, remove it from {other}'s aliases in your editor or with ob patch, {again}"
+                ),
+            )
+        };
+        let mut message = format!(
+            "{name} is already {what} in {}; nothing was written\nhint: {free}",
+            text::visible(&self.ours.name)
+        );
+        // A document with sources can realize the other operation instead.
+        let sources: Vec<String> = self
+            .ours
+            .doc
+            .sources()
+            .into_iter()
+            .flatten()
+            .map(|s| s.key().to_owned())
+            .collect();
+        if existing.bindings().is_empty() && !sources.is_empty() {
+            // The source the claim's operation is bound through, or the
+            // document's one source, is where the other would be bound.
+            let through: BTreeSet<String> = kept
+                .bindings()
+                .iter()
+                .map(|b| b.source().key().to_owned())
+                .collect();
+            let source = match (through.len(), sources.as_slice()) {
+                (1, _) => through.first(),
+                (0, [only]) => Some(only),
+                _ => None,
+            }
+            .map_or_else(
+                || "<source-key>".to_owned(),
+                |key| text::visible(&text::shell(key)).into_owned(),
+            );
+            message.push_str(&format!(
+                "\nhint: or bind {other} instead: ob binding add {document} <binding-key> --operation {} --source {source}",
+                text::visible(&text::shell(existing.key()))
+            ));
+        }
+        message
     }
     fn plan(
         &self,

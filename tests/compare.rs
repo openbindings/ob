@@ -1126,7 +1126,7 @@ fn merge_onto_says_what_a_taken_name_already_is() {
     );
     assert_eq!(
         stderr(&out),
-        "error: taken is already the key of another operation in a; nothing was written\nhint: ob operation show a taken\n"
+        "error: taken is already the key of another operation in a; nothing was written\nhint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n"
     );
     let out = f.run(
         &["merge", "a", "b", "--operation", "nick", "--onto", "x"],
@@ -1134,8 +1134,51 @@ fn merge_onto_says_what_a_taken_name_already_is() {
     );
     assert_eq!(
         stderr(&out),
-        "error: nick is already an alias of other in a; nothing was written\nhint: ob operation show a nick\n"
+        "error: nick is already an alias of other in a; nothing was written\nhint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n"
     );
+}
+/// The refusal gives the ways on as commands (e2e4-contracts F1): an
+/// unbound copy of the contract's operation is removed, or bound where the
+/// claim would have gone; an operation a binding names is renamed, so its
+/// binding stays. Each command does what the hint says.
+#[test]
+fn merge_onto_gives_the_ways_past_a_taken_name() {
+    let f = Files::new();
+    f.json(
+        "a",
+        json!({"openbindings":"0.2.0",
+            "operations":{"x":{},"taken":{},"bound":{},"other":{"aliases":["nick"]}},
+            "sources":{"api":{"kind":"example.test@1"}},
+            "bindings":{"x.api":{"operation":"x","source":"api"},
+                "bound.api":{"operation":"bound","source":"api"}}}),
+    );
+    f.json("b", doc(json!({"taken":{},"bound":{},"nick":{}})));
+    let claim = |name| ["merge", "a", "b", "--operation", name, "--onto", "x"];
+    assert_eq!(
+        stderr(&f.run(&claim("taken"), 3)),
+        "error: taken is already the key of another operation in a; nothing was written\n\
+         hint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n\
+         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api\n"
+    );
+    assert_eq!(
+        stderr(&f.run(&claim("bound"), 3)),
+        "error: bound is already the key of another operation in a; nothing was written\n\
+         hint: to claim it for x, give that operation another key, then run this merge again: ob operation rename a bound <new-key>\n"
+    );
+    assert_eq!(
+        stderr(&f.run(&claim("nick"), 3)),
+        "error: nick is already an alias of other in a; nothing was written\n\
+         hint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n\
+         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api\n"
+    );
+    f.run(&["operation", "remove", "a", "taken"], 0);
+    f.run(&claim("taken"), 0);
+    f.run(&["operation", "rename", "a", "bound", "served"], 0);
+    let out = f.run(&claim("bound"), 0);
+    assert!(stderr(&out).starts_with("added alias bound to x"));
+    let a: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(a["operations"]["x"]["aliases"], json!(["taken", "bound"]));
+    assert_eq!(a["bindings"]["bound.api"]["operation"], json!("served"));
 }
 /// --theirs settles a conflict that lies only in a schema an operation
 /// reaches: the summary names the schema it replaced, and says nothing of

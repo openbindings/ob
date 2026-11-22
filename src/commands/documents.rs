@@ -819,7 +819,9 @@ claim. It goes ahead with a warning when the comparison is
 indeterminate: carrying a name is the author's claim, and only an
 established incompatibility rules it out. It also refuses a name that
 already identifies another operation of <obi>, since no name may
-identify two operations (OBI-05).
+identify two operations (OBI-05), and hints the ways on: free the name
+by removing that operation, or renaming it when a binding or dependency
+names it, then claim again; or, when it has no binding, bind it instead.
 
 --check-as has ob compat's meaning (see 'ob help compat'), and applies
 to the skip check above, to the both-ways check for bindings, and to
