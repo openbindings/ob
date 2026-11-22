@@ -1,25 +1,53 @@
 //! Acquire per-user delegate advertisements only for commands that need a provider.
 use crate::{install, kinds, obi::Problem};
 pub(crate) fn registry() -> Result<kinds::Registry, Problem> {
-    installed(None)
+    installed(None, None)
 }
 /// Ask only the delegates registered for one job: a command that only
 /// pulls, or only invokes, has no use for the others' answers.
 pub(crate) fn registry_for(job: &'static str) -> Result<kinds::Registry, Problem> {
-    installed(Some(job))
+    installed(Some(job), None)
 }
-/// The registry for one job, for a command already running asynchronously:
-/// ob invoke asks its delegates under the call's deadline.
-pub(crate) async fn registry_within(job: &'static str) -> Result<kinds::Registry, Problem> {
-    asked(Some(job)).await
+/// The registry for a command that consults only the `wanted` kinds: a delegate whose
+/// answer cannot change which provider serves any of them is not asked, so
+/// one that cannot be reached costs nothing there (ob delegate jobs gives
+/// the rule). The registry answers for those kinds alone.
+pub(crate) fn registry_for_kinds(
+    job: Option<&'static str>,
+    wanted: &[String],
+) -> Result<kinds::Registry, Problem> {
+    installed(job, Some(wanted))
 }
-fn installed(job: Option<&str>) -> Result<kinds::Registry, Problem> {
-    install::runtime()?.block_on(asked(job))
+/// The registry for one job and the kinds a command consults, for a
+/// command already running asynchronously: ob invoke asks its delegates
+/// under the call's deadline.
+pub(crate) async fn registry_within(
+    job: &'static str,
+    wanted: &[String],
+) -> Result<kinds::Registry, Problem> {
+    asked(Some(job), Some(wanted)).await
+}
+/// The kinds the sources of a document name, each once: what a command
+/// over the document consults, for [registry_for_kinds].
+pub(crate) fn source_kinds(document: openbindings::JsonRef<'_>) -> Vec<String> {
+    let mut kinds: Vec<String> = document
+        .get("sources")
+        .and_then(|sources| sources.members())
+        .into_iter()
+        .flatten()
+        .filter_map(|source| Some(source.value.get("kind")?.as_str()?.to_owned()))
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+fn installed(job: Option<&str>, wanted: Option<&[String]>) -> Result<kinds::Registry, Problem> {
+    install::runtime()?.block_on(asked(job, wanted))
 }
 /// A delegate that cannot be asked is skipped with a warning naming it and
 /// why, whichever command asked (ob delegate jobs prints the rule).
-async fn asked(job: Option<&str>) -> Result<kinds::Registry, Problem> {
-    let (registry, warnings) = install::resolve::installed(kinds::registry(), job).await?;
+async fn asked(job: Option<&str>, wanted: Option<&[String]>) -> Result<kinds::Registry, Problem> {
+    let (registry, warnings) = install::resolve::installed(kinds::registry(), job, wanted).await?;
     let mut err = std::io::stderr().lock();
     for warning in warnings {
         let _ = crate::output::diagnostic(&mut err, "warning", warning);

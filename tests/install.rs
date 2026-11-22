@@ -1700,6 +1700,47 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     );
     assert_eq!(text(&add.stderr), stderr);
 }
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
+    let (doc, paths) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (500, r#"{"message":"not implemented"}"#),
+    });
+    let s = seeded(&doc);
+    s.file(
+        "api.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"get":{}},"sources":{"api":{"kind":"example.openapi@1","data":{"origin":"http://127.0.0.1:9/openapi.json"}}},"bindings":{"get.api":{"operation":"get","source":"api","data":{"target":"#/paths/~1get/get"}}}}"##,
+    );
+    let run = |args: &[&str]| {
+        s.command(args).output().unwrap();
+    };
+    // Built-in support serves example.openapi@1 for invoke and wins at the
+    // delegate's preference, 0, whatever the delegate would answer.
+    for args in [
+        &["validate", "--kinds", "api.obi.json"][..],
+        &["kind", "describe", "example.openapi@1"],
+        &["source", "list", "api.obi.json"],
+        &["invoke", "api.obi.json"],
+        &["invoke", "api.obi.json", "get"],
+    ] {
+        run(args);
+        assert!(paths.lock().unwrap().is_empty(), "{args:?}");
+    }
+    // A kind built-in support does not cover, or a preference above it,
+    // can change the provider, so the delegate is asked.
+    run(&["kind", "describe", "mini.echo@1"]);
+    assert_eq!(
+        paths.lock().unwrap().drain(..).next().unwrap(),
+        "/listKinds"
+    );
+    s.call(
+        &["delegate", "set", "d_0001", "--preference", "invoke=1"],
+        0,
+    );
+    run(&["validate", "--kinds", "api.obi.json"]);
+    assert_eq!(*paths.lock().unwrap(), ["/listKinds"]);
+}
 /// A store holding one invoke registration of `doc`, written as an earlier
 /// ob wrote it, so the test needs no admission.
 fn seeded(doc: &Value) -> Install {

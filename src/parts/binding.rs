@@ -221,7 +221,7 @@ fn binding_data(
     #[cfg(test)]
     let registry = fake::registry();
     #[cfg(not(test))]
-    let registry = crate::installed_kinds::registry()?;
+    let registry = crate::installed_kinds::registry_for_kinds(None, &[kind.to_owned()])?;
     let Some(provider) = registry.get(kind) else {
         // With no descriptor there is no schema to prompt from (help, ob
         // binding add): only --data can supply the data, recorded unchecked.
