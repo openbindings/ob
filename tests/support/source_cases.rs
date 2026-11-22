@@ -1160,13 +1160,15 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     let mut d = s.doc();
     d["operations"]["op"] = json!({"input":true,"examples":{"one":{"input":1}}});
     s.put("doc", &d.to_string());
+    // The warning follows the closing line, as every pull warning does
+    // (STYLE S2, e2e3-provider C2).
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert!(
-        s.cmd(&["pull", "doc", "s", "--apply"])
-            .code(0)
-            .stderr
-            .contains(
-                "warning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  at /: "
-            )
+        r.stderr.contains(
+            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  at /: "
+        ),
+        "{}",
+        r.stderr
     );
     d["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"]["input"] =
         json!({"type":"impossible"});
