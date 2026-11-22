@@ -36,7 +36,8 @@ pub(super) fn parse_url(s: &str) -> Result<Url> {
     Ok(url)
 }
 
-/// Read a document by URL within what remains of a deadline, if one is set.
+/// Read a document by URL within what remains of a deadline, if one is set,
+/// for ob invoke, keeping each failure's code ([Error::coded]).
 pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded> {
     let started = Instant::now();
     let served = read(name, timeout)
@@ -45,16 +46,17 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
             Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => {
                 deadline_while_reading(name)
             }
-            _ => Problem::from(failure).into(),
+            _ => Error::coded(Problem::from(failure)),
         })?;
     if let Some(warning) = served.media_warning() {
         crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
     }
-    Ok(obi::Versioned {
+    obi::Versioned {
         text: served.bytes,
         validation: served.validation,
     }
-    .loaded(name)?)
+    .loaded(name)
+    .map_err(Error::coded)
 }
 /// A document URL, read by ob's network policy within the deadline, if any.
 async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Served, Failure> {
@@ -68,10 +70,14 @@ pub(super) fn timed_out() -> Error {
 /// The deadline passed while ob was still reading the document, before any
 /// call opened: a read failure (STYLE S4), and nothing was sent.
 pub(super) fn deadline_while_reading(name: &str) -> Error {
-    Error::usage(format!(
-        "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
-        document_label(name)
-    ))
+    Error::new(
+        2,
+        "ERR_DOCUMENT_UNREADABLE",
+        format!(
+            "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
+            document_label(name)
+        ),
+    )
 }
 /// A document argument as a message names it (STYLE S3): a URL without its
 /// query or fragment, standard input as `<stdin>`.

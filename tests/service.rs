@@ -143,7 +143,7 @@ fn invoke_timeout_bounds_reading_a_url_document() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
-            "error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; nothing was sent\n"
+            "error: cannot read {origin}/stalled.obi.json: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\n"
         )
     );
 }
@@ -281,4 +281,32 @@ fn a_refused_connection_reads_in_plain_words() {
             format!("error: cannot read {url}: the connection was refused\n")
         );
     }
+}
+
+/// e2e5 consumer F8: delegate registrations ob cannot use stop an invoke
+/// with ob's own code, ERR_DELEGATE, on its error line and, under
+/// --frames, in its error frame, as every coded failure of invoke does.
+#[test]
+fn invoke_keeps_err_delegate_on_its_line_and_in_its_frame() {
+    let dir = scratch();
+    std::fs::write(dir.path().join("tasks.obi.json"), TASKS).unwrap();
+    std::fs::create_dir(dir.path().join("config")).unwrap();
+    // A file where the registrations directory belongs.
+    std::fs::write(dir.path().join("config").join("delegates"), "x").unwrap();
+    let out = ob(dir.path())
+        .args(["invoke", "tasks.obi.json", "listTasks", "--frames"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.lines()
+            .next()
+            .is_some_and(|line| line.starts_with("error: ") && line.ends_with(" (ERR_DELEGATE)")),
+        "{err}"
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_DELEGATE\"}}\n"
+    );
 }

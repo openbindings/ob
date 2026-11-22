@@ -1058,6 +1058,95 @@ fn service_documents_share_the_version_conformance_and_source_boundaries() {
     assert!(typo.err.contains("did you mean listTasks"));
 }
 
+/// e2e5 consumer F8: every failure ob invoke reports with a code ends its
+/// error line with it and, under --frames, prints the error frame that
+/// carries it (ob invoke --help, Errors): a document ob cannot read and an
+/// origin that publishes no OBI as well as a refused document and an
+/// unknown binding. A failure with no code, such as an input value that is
+/// not JSON, prints no frame.
+#[test]
+fn every_coded_invoke_failure_prints_its_error_frame() {
+    let d = Dir::new();
+    fs::create_dir(d.path("folder")).unwrap();
+    let hang = [
+        "https://test.example/hang",
+        "listTasks",
+        "--timeout",
+        "50ms",
+    ];
+    for (args, stdin, status, line, code) in [
+        (
+            &["missing.obi.json", "listTasks"][..],
+            "",
+            2,
+            "missing.obi.json does not exist",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &["folder", "listTasks"],
+            "",
+            2,
+            "cannot read folder: it is a directory",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &["https://test.example/missing", "listTasks"],
+            "",
+            2,
+            "https://test.example/missing does not exist",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &hang,
+            "",
+            2,
+            "cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent",
+            "ERR_DOCUMENT_UNREADABLE",
+        ),
+        (
+            &["https://www.example.com", "listTasks"],
+            "",
+            1,
+            "no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent",
+            "ERR_NO_OBI_PUBLISHED",
+        ),
+        (
+            &["-", "listTasks"],
+            "not JSON",
+            3,
+            "<stdin> is non-conformant (OBI-01), so nothing was sent",
+            "ERR_DOCUMENT_NON_CONFORMANT",
+        ),
+        (
+            &["tasks.obi.json", "listTasks", "--binding", "zzz"],
+            "",
+            2,
+            "listTasks has no binding named \"zzz\"",
+            "ERR_BINDING_NOT_FOUND",
+        ),
+    ] {
+        for frames in [false, true] {
+            let mut argv = vec!["invoke"];
+            argv.extend(args);
+            if frames {
+                argv.push("--frames");
+            }
+            let r = d.run(&argv, stdin);
+            assert_eq!(r.code, status, "{argv:?}: {}", r.err);
+            assert_eq!(
+                r.err.lines().next(),
+                Some(format!("error: {line} ({code})").as_str()),
+                "{argv:?}"
+            );
+            let frame = format!("{{\"kind\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n");
+            assert_eq!(r.out, if frames { frame.as_str() } else { "" }, "{argv:?}");
+        }
+    }
+    let uncoded = d.invoke(&["listTasks", "--input", "{", "--frames"]);
+    assert_eq!((uncoded.code, uncoded.out.as_str()), (2, ""));
+    assert!(uncoded.err.starts_with("error: --input is not JSON"));
+}
+
 #[test]
 fn only_reachable_references_block_calls_and_contained_cycles_terminate() {
     let d = Dir::new();
@@ -2130,8 +2219,16 @@ fn fetch_force_says_when_stored_context_no_longer_applies() {
 #[test]
 fn a_deadline_while_reading_the_document_is_a_read_failure() {
     let d = Dir::new();
-    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent\n";
-    for extra in [&[][..], &["--preflight"], &["--frames"]] {
+    // The line ends with the code that --frames prints in its error frame.
+    let expected = "error: cannot read https://test.example/hang: the --timeout deadline passed while ob was reading it; nothing was sent (ERR_DOCUMENT_UNREADABLE)\n";
+    for (extra, out) in [
+        (&[][..], ""),
+        (&["--preflight"], ""),
+        (
+            &["--frames"],
+            "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_DOCUMENT_UNREADABLE\"}}\n",
+        ),
+    ] {
         let mut args = vec![
             "invoke",
             "https://test.example/hang",
@@ -2140,7 +2237,7 @@ fn a_deadline_while_reading_the_document_is_a_read_failure() {
             "200ms",
         ];
         args.extend(extra);
-        d.run(&args, "").exact(2, "", expected);
+        d.run(&args, "").exact(2, out, expected);
     }
 }
 /// A context object that cannot be read is named by the argument that gave
@@ -2471,7 +2568,7 @@ fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
         .exact(
             1,
             "",
-            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent\n",
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent (ERR_NO_OBI_PUBLISHED)\n",
         );
 }
 /// A response that is an OpenAPI description rather than an OBI gets the

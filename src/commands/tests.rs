@@ -649,7 +649,10 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(!three.contains("no binding ob can invoke"));
     assert!(three.contains("an inline or file input\n       value that failed"));
     assert!(invoke.contains("Inline values and a file's values are\nall checked before"));
-    assert!(invoke.contains("ob's\nmessage stays on standard error"));
+    // e2e5 consumer F8: every failure with a code has its frame.
+    assert!(invoke.contains(
+        "Every failure with a code ends with its\nerror frame, carrying the code and any data, such as a CONTEXT_REQUIRED\nchallenge, but not ob's message; one with none prints no frame."
+    ));
     assert!(invoke.contains("error: listTasks.http needs context that is not stored"));
     let set = page_text(&["context", "set"]);
     assert!(!set.contains("which the hint names"));
