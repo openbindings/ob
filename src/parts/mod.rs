@@ -146,11 +146,7 @@ fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
         OperationExampleAdd => edit::finish(&parts, m, operation_add::example(&parts, m)?),
         OperationRename => edit::finish(&parts, m, operation::rename(&parts, m)?),
         OperationRemove => edit::finish(&parts, m, operation::remove(&parts, m)?),
-        BindingAdd => {
-            let mut err = io::stderr().lock();
-            let change = binding::add(&parts, m, &mut err)?;
-            edit::finish_to(&parts, m, change, &mut io::stdout().lock(), &mut err)
-        }
+        BindingAdd => edit::finish(&parts, m, binding::add(&parts, m)?),
         _ => unreachable!("dispatch restricted to parts"),
     }
 }

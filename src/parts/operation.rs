@@ -197,8 +197,8 @@ pub(super) fn rename(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
         .filter(|k| k.contains(old))
         .collect();
     if !stale.is_empty() {
-        change.summary.push_str(&format!(
-            "\nhint: binding keys are names, so {} still {} {}; change {} in your editor or with ob patch",
+        change.hints.push(format!(
+            "binding keys are names, so {} still {} {}; change {} in your editor or with ob patch",
             words(stale.iter().copied(), "-"),
             if stale.len() == 1 { "says" } else { "say" },
             text::visible(old),

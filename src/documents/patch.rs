@@ -22,13 +22,11 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let changed = original.as_bytes() != changes.doc.as_bytes()
         && original.value().semantic_eq(changes.doc.value()) != Some(true);
     let doc = if changed { &changes.doc } else { original };
-    if changed {
-        let lines = guard::Guard::patch().check(&before, doc)?;
-        let mut err = io::stderr().lock();
-        for line in changes.warnings().chain(lines) {
-            writeln!(err, "{line}")?;
-        }
-    }
+    let lines = if changed {
+        guard::Guard::patch().check(&before, doc)?
+    } else {
+        Vec::new()
+    };
     let json = arg(m, "format") == "json";
     if !dry && (changed || path == "-") {
         storage::write(path, doc.as_bytes(), true)?;
@@ -44,10 +42,18 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
             std::str::from_utf8(doc.as_bytes()).expect("admitted document"),
         )?;
     }
+    // The summary, then the warnings, each guard hint after the finding it
+    // explains (STYLE S2).
+    let mut err = io::stderr().lock();
     if !changed {
-        crate::output::summary(&mut io::stderr().lock(), "no change")?;
+        crate::output::summary(&mut err, "no change")?;
     } else if !dry {
-        crate::output::summary(&mut io::stderr().lock(), changes.summary())?;
+        crate::output::summary(&mut err, changes.summary())?;
+    }
+    if changed {
+        for line in changes.warnings().chain(lines) {
+            writeln!(err, "{line}")?;
+        }
     }
     Ok(Status::Done)
 }

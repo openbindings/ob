@@ -37,8 +37,8 @@ pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
     if !change.patch.is_empty() {
         // The next step (STYLE S6), as ob dependency show words it: check
         // whether a service can serve what the dependency consumes.
-        change.summary.push_str(&format!(
-            "\nhint: ob compat <candidate> {} --dependency {}",
+        change.hints.push(format!(
+            "ob compat <candidate> {} --dependency {}",
             hint_document(parts.argument),
             text::shell(key)
         ));

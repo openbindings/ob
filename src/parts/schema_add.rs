@@ -27,8 +27,8 @@ pub(super) fn plan(parts: &Parts<'_>, m: &ArgMatches) -> Result<edit::Change> {
         // The next step (STYLE S6) for a schema nothing references yet:
         // an operation that uses it.
         if !referenced(&change.doc, name) {
-            change.summary.push_str(&format!(
-                "\nhint: ob operation add {} <operation> --input {} uses it",
+            change.hints.push(format!(
+                "ob operation add {} <operation> --input {} uses it",
                 hint_document(parts.argument),
                 text::shell(&reference)
             ));

@@ -50,7 +50,7 @@ pub(super) fn operation(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     if !change.patch.is_empty()
         && let Some(hint) = next_step(parts, &change, &key, m)
     {
-        change.summary.push_str(&format!("\nhint: {hint}"));
+        change.hints.push(hint);
     }
     Ok(change)
 }

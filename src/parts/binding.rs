@@ -7,7 +7,7 @@ use openbindings::{JsonValue, ValueOutcome};
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
 use std::io::{BufRead, IsTerminal};
 
-pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) -> Result<Change> {
+pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches) -> Result<Change> {
     let key = arg(m, "key");
     add::grammar(parts, key)?;
     let operation = parts.operation(arg(m, "operation"))?;
@@ -39,7 +39,7 @@ pub(super) fn add(parts: &Parts<'_>, m: &ArgMatches, warnings: &mut impl Write) 
         entry.get("data").map(|d| d.to_owned()).as_ref(),
         m.get_one::<String>("data").map(String::as_str),
         (parts.root(), &operation),
-        warnings,
+        &mut change.warnings,
     )?;
     let fields = binding_fields(m, &operation, source, data.as_ref().map(JsonValue::view));
     let raw = style.object(&fields, 2);
@@ -201,7 +201,7 @@ fn binding_data(
     source_data: Option<&JsonValue>,
     arg: Option<&str>,
     (document, operation): (JsonRef<'_>, &str),
-    warnings: &mut impl Write,
+    warnings: &mut Vec<String>,
 ) -> Result<Option<JsonValue>> {
     #[cfg(test)]
     let registry = fake::registry();
@@ -219,11 +219,10 @@ fn binding_data(
             )));
         };
         let data = read_value(arg, "--data")?;
-        writeln!(
-            warnings,
+        warnings.push(format!(
             "warning: no descriptor for {}; binding data is unchecked",
             text::visible(kind)
-        )?;
+        ));
         return Ok(Some(data));
     };
     let request = DescribeKindRequest::new(kind)
@@ -274,12 +273,11 @@ fn binding_data(
     // A target that takes nothing the operation's input admits: written,
     // since the kind's input mapping may change, but no call can succeed.
     if let Some(mismatch) = provider.input_mismatch(source_data, &data, document, operation) {
-        writeln!(
-            warnings,
+        warnings.push(format!(
             "warning: {}; ob kind describe {} shows the input mapping",
             text::visible(&mismatch.sentence("the target")),
             text::shell(kind)
-        )?;
+        ));
     }
     Ok(Some(data))
 }

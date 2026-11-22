@@ -1862,9 +1862,34 @@ fn example_add_warns_about_an_example_that_fails_its_schema() {
     status(&out, 0);
     assert_eq!(
         stderr(&out),
-        "warning: example bad of createTask: the edit added its input value, which fails the input schema\n  at /: required: \"title\" is missing\nadded example bad to createTask\n"
+        "added example bad to createTask\nwarning: example bad of createTask: the edit added its input value, which fails the input schema\n  at /: required: \"title\" is missing\n"
     );
     assert!(w.read("tasks.obi.json").contains("\"bad\""));
+}
+
+// Round four (e2e3-provider C2): every edit prints its summary, then its
+// warnings, then its next step (STYLE S2).
+#[test]
+fn an_edit_prints_its_summary_then_its_warnings_then_its_next_step() {
+    let w = Work::new();
+    let out = w.run(&[
+        "operation",
+        "add",
+        "tasks.obi.json",
+        "draftTask",
+        "--input",
+        r#"{"type":"string"}"#,
+        "--examples",
+        r#"{"e":{"input":1}}"#,
+    ]);
+    status(&out, 0);
+    assert_eq!(
+        stderr(&out),
+        "added operation draftTask\n\
+         warning: example e of draftTask: the edit added its input value, which fails the input schema\n  \
+         at /: type: 1 is not a string\n\
+         hint: ob binding add tasks.obi.json <binding-key> --operation draftTask --source <source-key>\n"
+    );
 }
 
 // Round two (e2e-ci): an edit never replaces a file its owner made

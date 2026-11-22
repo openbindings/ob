@@ -1177,5 +1177,9 @@ fn an_added_name_another_operation_has_says_whose_it_is() {
         r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["b"]},"b":{}}}"#,
     );
     let out = w.run(&["operation", "add", "doc", "c", "--alias", "a"], "", 0);
-    assert!(err(&out).starts_with("warning: doc:"), "{}", err(&out));
+    assert!(
+        err(&out).starts_with("added operation c\nwarning: doc:"),
+        "{}",
+        err(&out)
+    );
 }
