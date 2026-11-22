@@ -220,7 +220,8 @@ impl Row {
     /// operation of `provided` serves the callers of `required`'s; checked
     /// as consumed, an implementation of `required`'s operation serves the
     /// callers of `provided`'s. A definite issue breaks them; an undecided
-    /// one may.
+    /// one may, under a header of its own, so no header says more than the
+    /// lines under it (e2e4-contracts F3).
     pub fn lines(&self, required: &Side, provided: &Side) -> Vec<String> {
         let (required, provided) = (text::visible(&required.name), text::visible(&provided.name));
         let mut lines = Vec::new();
@@ -231,33 +232,30 @@ impl Row {
             return lines;
         }
         for role in [Role::Realized, Role::Consumed, Role::Both] {
-            let issues: Vec<_> = self
-                .issues
-                .iter()
-                .filter(|i| i.role == Some(role))
-                .collect();
-            if issues.is_empty() {
-                continue;
-            }
             let (callers, server) = if role == Role::Consumed {
                 (&provided, &required)
             } else {
                 (&required, &provided)
             };
-            let verb = if issues.iter().any(|i| i.definite()) {
-                "breaks"
-            } else {
-                "may break"
-            };
-            lines.push(format!(
-                "this {verb} callers of {callers} served by {server} (checked as {}):",
-                role_name(role)
-            ));
-            lines.extend(
-                issues
-                    .into_iter()
-                    .map(|i| format!("  {}", text::visible(&i.text()))),
-            );
+            for (definite, verb) in [(true, "breaks"), (false, "may break")] {
+                let issues: Vec<_> = self
+                    .issues
+                    .iter()
+                    .filter(|i| i.role == Some(role) && i.definite() == definite)
+                    .collect();
+                if issues.is_empty() {
+                    continue;
+                }
+                lines.push(format!(
+                    "this {verb} callers of {callers} served by {server} (checked as {}):",
+                    role_name(role)
+                ));
+                lines.extend(
+                    issues
+                        .into_iter()
+                        .map(|i| format!("  {}", text::visible(&i.text()))),
+                );
+            }
         }
         lines
     }

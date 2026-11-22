@@ -561,8 +561,9 @@ An operation with both bindings and dependencies is checked both ways;
 one with neither, as --check-as says: realized, consumed, or both (the
 default). A side for which either operation states no schema is not
 compared. A row that is not compatible says, for each side, whose
-callers it breaks or may break, then that side's differences; in an
-<obi> with bindings, a row notes an operation with no binding.
+callers it breaks, then the differences that break them, and whose it
+may break, then those the profile does not decide; in an <obi> with
+bindings, a row notes an operation with no binding.
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json

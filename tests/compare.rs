@@ -1763,6 +1763,28 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     );
 }
 
+/// A side header says no more than the lines under it (e2e4-contracts F3):
+/// where one side has a definite issue beside an undecided one, each class
+/// gets its own header, "breaks" over the definite, "may break" over the
+/// undecided, and merge's conflict prints the same lines.
+#[test]
+fn compat_side_headers_follow_their_lines_class() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{
+            "input":{"type":"object","properties":{},"additionalProperties":false},
+            "output":{"type":"string"}}})),
+        doc(json!({"x":{
+            "input":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],
+                "additionalProperties":false},
+            "output":{"type":"integer"}}})),
+    );
+    let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
+    let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 1);
+    assert!(stdout(&out).contains(lines), "{}", stdout(&out));
+    let out = f.run(&["merge", "a", "b", "--check-as", "realized"], 3);
+    assert!(stderr(&out).contains(lines), "{}", stderr(&out));
+}
 /// The output says the profile's reasons in plain words: documents in place
 /// of "candidate" and "target", and no code name such as outside-profile as
 /// prose, in the text and the JSON detail alike (e2e3-contracts C3). An
@@ -1969,8 +1991,9 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 revoke           revoke      key             realized     incompatible
   this breaks callers of new served by old (checked as realized):
-    input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
     output: old may produce the type \"array\", which new does not allow; old does not declare the property \"issuer\", so it allows any value there, at /properties/issuer
+  this may break callers of new served by old (checked as realized):
+    input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
 
 verdict: incompatible (1 incompatible)
 "
