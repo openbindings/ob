@@ -1825,6 +1825,52 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     );
 }
 
+/// Several missing operations share the two hints, so they do not grow
+/// with their number (e2e4-newcomer C-n, e2e4-contracts F8): one command
+/// copies them all in, and it runs; the other claims the one named for
+/// <name>. Each JSON entry keeps its own two remedies.
+#[test]
+fn several_missing_operations_share_two_hints() {
+    let f = Files::new();
+    f.two(doc(json!({"mine":{}})), doc(json!({"x":{},"y":{},"z":{}})));
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert_eq!(
+        stderr(&out),
+        "hint: to serve them, copy them in:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n\
+         hint: or claim one for an existing operation: ob merge a b --operation <name> --onto <operation>\n"
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    for (i, name) in ["x", "y", "z"].iter().enumerate() {
+        assert_eq!(
+            r["operations"][i]["remedies"][1]["command"],
+            format!("ob merge a b --operation {name} --onto <operation>")
+        );
+    }
+    let out = f.stdin(&["compat", "a", "-"], &f.read("b"), 1);
+    assert!(
+        stderr(&out)
+            .contains("ob merge a <shared-contract> --operation <name> --onto <operation>\n"),
+        "{}",
+        stderr(&out)
+    );
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--operation",
+            "x",
+            "--operation",
+            "y",
+            "--operation",
+            "z",
+            "--no-bindings",
+        ],
+        0,
+    );
+    f.run(&["compat", "a", "b"], 0);
+}
+
 /// A side header says no more than the lines under it (e2e4-contracts F3):
 /// where one side has a definite issue beside an undecided one, each class
 /// gets its own header, "breaks" over the definite, "may break" over the

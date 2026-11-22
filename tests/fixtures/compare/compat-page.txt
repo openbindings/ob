@@ -51,6 +51,8 @@ missing, and counts as incompatible: it breaks the callers of
 <shared-contract> served by <obi>, even if removed on purpose. When <obi>
 is a path, ob prints the two ways to serve it as hints: copy the
 operation in without its bindings, or alias one of yours to its name.
+For several missing operations the two hints serve them all: one command
+copies every one in, and the other claims the one you name for <name>.
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
   ob merge <obi> <shared-contract> --operation <name> --onto <operation>

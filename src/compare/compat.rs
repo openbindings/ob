@@ -355,16 +355,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         )?;
     }
     let mut err = io::stderr().lock();
-    for e in &entries {
-        for (i, remedy) in e.remedies.iter().enumerate() {
-            let label = if i == 0 {
-                "to serve it, copy it in"
-            } else {
-                "or claim it for an existing operation"
-            };
-            writeln!(err, "hint: {label}: {}", remedy.command())?;
-        }
-    }
+    missing_hints(&mut err, &entries)?;
     let mut hints = BTreeSet::new();
     for hint in entries.iter().flat_map(|e| &e.row.hints) {
         if hints.insert(hint) {
@@ -375,6 +366,56 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         writeln!(err, "hint: {hint}")?;
     }
     Ok(status)
+}
+
+/// The two ways to serve the missing operations, as their remedies give
+/// them. Several missing operations share the two hints, so the lines do
+/// not grow with their number (e2e4-newcomer C-n, e2e4-contracts F8): one
+/// command copies them all in, which a user can shorten, and one claims
+/// any of them, named in place of <name>. Each JSON entry keeps its own.
+fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
+    let missing: Vec<&Entry> = entries.iter().filter(|e| !e.remedies.is_empty()).collect();
+    let [first, rest @ ..] = missing.as_slice() else {
+        return Ok(());
+    };
+    if rest.is_empty() {
+        let [copy, claim] = &first.remedies[..] else {
+            unreachable!("a missing operation's two remedies");
+        };
+        writeln!(err, "hint: to serve it, copy it in: {}", copy.command())?;
+        return writeln!(
+            err,
+            "hint: or claim it for an existing operation: {}",
+            claim.command()
+        );
+    }
+    // `ob merge <obi> <shared-contract>`, and which of those is a placeholder.
+    let copy = &first.remedies[0];
+    let head = &copy.argv[..4];
+    let placeholders: Vec<usize> = copy
+        .placeholders
+        .iter()
+        .copied()
+        .filter(|&i| i < 4)
+        .collect();
+    let mut all = head.to_vec();
+    for e in &missing {
+        all.extend(["--operation".to_owned(), e.row.required.clone()]);
+    }
+    all.push("--no-bindings".into());
+    writeln!(
+        err,
+        "hint: to serve them, copy them in:\n    {}",
+        report::command(&all, &placeholders)
+    )?;
+    let mut claim = head.to_vec();
+    claim.extend(["--operation", "<name>", "--onto", "<operation>"].map(String::from));
+    let placeholders: Vec<usize> = placeholders.into_iter().chain([5, 7]).collect();
+    writeln!(
+        err,
+        "hint: or claim one for an existing operation: {}",
+        report::command(&claim, &placeholders)
+    )
 }
 
 /// The next step after a result that is not compatible. An unbound
