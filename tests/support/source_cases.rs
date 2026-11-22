@@ -365,7 +365,7 @@ fn j16_partial_apply_all_and_repull() {
         .code(0)
         .stderr,
         format!(
-            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{apply}"
+            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done  (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{apply}"
         )
     );
     let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
@@ -377,7 +377,7 @@ fn j16_partial_apply_all_and_repull() {
     assert_eq!(
         s.cmd(&["pull", file, "httpApi", "--apply"]).code(0).stderr,
         format!(
-            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate\n{}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n",
+            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible for createTask)\n{}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n",
             current.replacen("  current     bindings/createTask.http\n", "", 1)
         )
     );
@@ -2071,7 +2071,7 @@ fn a_schema_only_a_proposal_needs_comes_only_with_that_proposal() {
         .code(0);
     assert!(
         r.stderr
-            .contains("  applied     bindings/existing: declares old's output\n")
+            .contains("  applied     bindings/existing: declares old's output  (non-breaking)\n")
             && r.stderr
                 .contains("  added       schemas/Only, schemas/Public\n"),
         "{}",
@@ -2178,8 +2178,48 @@ fn warnings_come_before_the_next_steps() {
     // hint last. The summary counts what was applied (e2e2-newcomer).
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
-        "s   test@1   read in full\n  applied     bindings/c: declares op's output\n  stale       bindings/b: op's input: replaces the schema  (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\napplied 1 proposal; 1 proposal left as it is; 1 unmatched binding left\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  applied     bindings/c: declares op's output  (non-breaking)\n  stale       bindings/b: op's input: replaces the schema  (proposal, breaking; op is also realized by c, x)\n  unmatched   bindings/d: gone (g)\napplied 1 proposal; 1 proposal left as it is; 1 unmatched binding left\nwarning: the proposal for bindings/c changed op's output, which b, x also realize; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
+}
+
+#[test]
+fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_class() {
+    // e2e3-provider F1, e2e3-dogfood F1: the hints said --apply applies every
+    // proposal, and a breaking change it did apply lost its class once written.
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"breaking","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":true},"op2":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"op"},"c":{"source":"s","operation":"op2"},"x":{"source":"z","operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    // x, through another source, realizes op: --apply leaves b, and the
+    // hints say exactly that.
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(
+        r.stderr.ends_with("found 2 stale entries\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"),
+        "{}",
+        r.stderr
+    );
+    // With nothing else relying on op, --apply applies the breaking
+    // proposal, and the row and the closing line still say it was breaking.
+    let mut d = s.doc();
+    d["bindings"].as_object_mut().unwrap().remove("x");
+    s.put("doc", &d.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(
+        r.stderr
+            .ends_with("hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (breaking)\n  applied     bindings/c: new binding data  (non-breaking)\napplied 2 proposals (1 breaking)\n"
+    );
+    assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
 
 #[test]

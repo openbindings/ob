@@ -509,7 +509,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     // apart from what was applied.
     assert!(
         r.stderr
-            .contains("  applied     schemas/Task: adds property dueDate\n")
+            .contains("  applied     schemas/Task: adds property dueDate  (dangerous)\n")
             && r.stderr.contains(
                 "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal\n"
             ),

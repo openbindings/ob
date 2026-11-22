@@ -221,13 +221,22 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
         } else {
             "would apply"
         };
+        // The row keeps the kind's class and compat's verdict, so a change
+        // --check labelled breaking is still labelled so once it is written.
         let detail = existing
             .iter()
             .find(|e| {
                 let (map, key) = proposal::target(e);
                 &format!("{map}/{key}") == label
             })
-            .map(|e| what_changed(p, e, label))
+            .map(|e| {
+                let mut detail = what_changed(p, e, label);
+                let proposal = p.proposals.iter().find(|q| &q.label == label);
+                if let Some(judged) = judgment(e, proposal) {
+                    detail.push_str(&format!("  ({judged})"));
+                }
+                detail
+            })
             .unwrap_or_default();
         line(out, verb, &format!("{label}{detail}"))?;
     }
@@ -307,23 +316,15 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
-    if let Some(class) = e.change() {
-        // The kind's class is the kind's judgment; ob compat's verdict on an
-        // operation the proposal makes incompatible is shown beside it, so
-        // the two scales never seem to disagree unsaid.
-        detail.push_str(&format!("  (proposal, {}", class.as_str()));
-        if let Some(proposal) = proposal {
-            let incompatible = proposal.incompatible();
-            if !incompatible.is_empty() {
-                detail.push_str(&format!(
-                    "; compat: incompatible for {}",
-                    incompatible.join(", ")
-                ));
-            }
-            for a in proposal.affected.iter().filter(|a| a.shared()) {
-                detail.push_str("; ");
-                detail.push_str(&a.note());
-            }
+    if let Some(judged) = judgment(e, proposal) {
+        detail.push_str(&format!("  (proposal, {judged}"));
+        for a in proposal
+            .iter()
+            .flat_map(|p| &p.affected)
+            .filter(|a| a.shared())
+        {
+            detail.push_str("; ");
+            detail.push_str(&a.note());
         }
         detail.push(')');
     }
@@ -337,12 +338,29 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
     }
     line(out, e.status().as_str(), &detail)
 }
+/// The kind's class for a proposal and, when ob compat's profile finds an
+/// operation it changes incompatible, that verdict beside it, so the two
+/// scales never seem to disagree unsaid: `breaking; compat: incompatible
+/// for getTask`.
+fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String> {
+    let mut judged = e.change()?.as_str().to_owned();
+    let incompatible = proposal.map(ProposalEdit::incompatible).unwrap_or_default();
+    if !incompatible.is_empty() {
+        judged.push_str(&format!(
+            "; compat: incompatible for {}",
+            incompatible.join(", ")
+        ));
+    }
+    Some(judged)
+}
 
 /// The counts the closing line gives, summed over every source of the run.
 #[derive(Default)]
 struct Totals {
     added: [usize; 3],
     applied: usize,
+    /// Applied proposals the kind judges breaking.
+    breaking: usize,
     pruned: usize,
     /// Proposals not applied.
     left: usize,
@@ -360,6 +378,11 @@ impl Totals {
             *total += n;
         }
         self.applied += p.applied.len();
+        self.breaking += p
+            .proposals
+            .iter()
+            .filter(|q| q.breaking && p.applied.contains(&q.label))
+            .count();
         self.pruned += p.pruned.len();
         self.left += p.proposals.len() - p.applied.len();
         for e in p.report.existing().into_iter().flatten() {
@@ -440,7 +463,11 @@ impl Totals {
                     parts.push(format!("{add} {}", series(&additions)));
                 }
                 if self.applied > 0 {
-                    parts.push(format!("{apply} {}", count(self.applied, "proposal")));
+                    let mut applied = format!("{apply} {}", count(self.applied, "proposal"));
+                    if self.breaking > 0 {
+                        applied.push_str(&format!(" ({} breaking)", self.breaking));
+                    }
+                    parts.push(applied);
                 }
                 if self.pruned > 0 {
                     parts.push(format!("{prune} {}", count(self.pruned, "binding")));
@@ -460,9 +487,9 @@ impl Totals {
 
 /// The next steps a run leaves, each one hint with its whole command
 /// (STYLE S6), for every source it applies to: the additions a pull would
-/// apply, the proposals left, each breaking proposal --apply left, the
-/// unmatched bindings left, and, after a --check that found nothing, what
-/// it compared.
+/// apply, each breaking proposal a plain --apply leaves, the other
+/// proposals left, the unmatched bindings left, and, after a --check that
+/// found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
     additions: Vec<String>,
@@ -489,13 +516,16 @@ impl Steps {
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
         }
+        // A plain --apply leaves a breaking proposal on an operation other
+        // parts rely on (draft choice 59); each gets its own --apply=<entry>,
+        // and the hint for --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
             if p.applied.contains(&item.label) || !item.contested.is_empty() {
                 continue;
             }
             let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
-            if item.breaking && !shared.is_empty() && applying.contains(&"") {
+            if item.breaking && !shared.is_empty() {
                 self.breaking.push((
                     key.clone(),
                     item.label.clone(),
@@ -541,17 +571,23 @@ impl Steps {
                 command(&self.additions, "")
             ));
         }
-        if !self.proposals.is_empty() {
-            notes.hint(format!(
-                "{} applies every proposal, --apply=<entry> the named ones",
-                command(&self.proposals, "--apply")
-            ));
-        }
+        let held = !self.breaking.is_empty();
         for (key, label, operations) in self.breaking {
             notes.hint(format!(
                 "{} applies this breaking change to {}",
                 command(&[key], &format!("--apply={label}")),
                 operations.join(", ")
+            ));
+        }
+        if !self.proposals.is_empty() {
+            notes.hint(format!(
+                "{} applies {}, --apply=<entry> the named ones",
+                command(&self.proposals, "--apply"),
+                if held {
+                    "the other proposals"
+                } else {
+                    "every proposal"
+                }
             ));
         }
         if !self.prune.is_empty() {

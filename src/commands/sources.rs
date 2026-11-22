@@ -355,7 +355,7 @@ pub(super) fn cmd_source_pull() -> Command {
     .arg(boolean("yes", "Confirm execution disclosed by the kind"))
     .arg(optional_value(
         "apply",
-        "Apply every proposal, or the named one (repeatable)",
+        "Apply the proposals, or the named one (repeatable)",
         "entry",
     ))
     .arg(boolean(
@@ -413,11 +413,15 @@ What pull writes, and what it leaves to you:
     claim, and the kind's judgment: breaking, dangerous or non-breaking.
     --apply=<entry> applies the named one, as the report labels it:
     bindings/completeTask.http, schemas/Task, sources/httpApi. --apply
-    applies every proposal but a breaking change to an operation's input
-    or output, directly or through a schema it reaches, which only
-    --apply=<entry> applies. The report names the bindings and
-    dependencies such a change affects (affected), and applying it warns
-    about them. An applied schema keeps your annotations (title,
+    applies every proposal but one the kind judges breaking that changes
+    an operation other parts rely on: its input or output, directly or
+    through a schema it reaches, where other bindings realize the
+    operation or dependencies consume it. The row names them
+    (createTask is also realized by createTask.mcp; affected, in JSON),
+    only --apply=<entry> applies such a proposal, and applying it warns
+    about them. --apply applies any other breaking proposal, since the
+    source describes the operation, and its row and the closing line say
+    it was breaking. An applied schema keeps your annotations (title,
     description, examples, x- extensions) wherever it still has a schema
     at that place, and warns about each one it has no place for. A
     proposal another source of the same run disagrees with is contested
@@ -494,7 +498,8 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
-      --apply[=<entry>]        Apply every proposal, or the named one:
+      --apply[=<entry>]        Apply the proposals, all but a breaking one
+                               other parts rely on, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable); additions are
                                applied either way
