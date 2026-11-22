@@ -560,10 +560,9 @@ Each pair is checked the way <obi> uses its operation:
 An operation with both bindings and dependencies is checked both ways;
 one with neither, as --check-as says: realized, consumed, or both (the
 default). A side for which either operation states no schema is not
-compared. A row that is not compatible says, for each side, whose
-callers it breaks, then the differences that break them, and whose it
-may break, then those the profile does not decide; in an <obi> with
-bindings, a row notes an operation with no binding.
+compared. A row that is not compatible says, per side, whose callers
+its definite differences break, then whose its undecided ones may; in an
+<obi> with bindings, a row notes an operation with no binding.
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json
@@ -577,10 +576,8 @@ realized, which asks the first alone.
 An operation of the shared contract that no operation of <obi> carries is
 missing, and counts as incompatible: it breaks the callers of
 <shared-contract> served by <obi>, even if removed on purpose. When <obi>
-is a path, ob prints the two ways to serve it as hints: copy the
-operation in without its bindings, or alias one of yours to its name.
-For several missing operations the two hints serve them all: one command
-copies every one in, and the other claims the one you name for <name>.
+is a path, two hints, for all missing operations, give the ways to serve
+them: copy them in without bindings, or alias one of yours to a name.
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
   ob merge <obi> <shared-contract> --operation <name> --onto <operation>
@@ -597,11 +594,12 @@ makes a comparison indeterminate where the two schemas differ (identical
 positions are compatible, whatever keywords they use). What the profile
 treats as an error rather than a verdict (a reference cycle, or an
 external schema, which ob never fetches) ob reports as error, apart from
-indeterminate, naming the cause; it counts as indeterminate does. Each difference is said in plain words, at the
-JSON Pointer where it was found, with its cause where the documents give
-one, such as a property one side requires and the other forbids with
-additionalProperties: false; an indeterminate pair's hint shows the two
-operations, to judge by hand.
+indeterminate, naming the cause; it counts as indeterminate does. Each
+difference is said in plain words, at the JSON Pointer where it was
+found, with its cause where the documents give one, such as a property
+one side requires and the other forbids with additionalProperties:
+false; an indeterminate pair's hint shows the two operations, to judge
+by hand.
 
 With -F json, the report adds profileVersion, and each identified
 operation's entry adds unbound, true when it has neither bindings nor a
@@ -791,10 +789,8 @@ document still identifies it. There is no option to replace the aliases
 instead: like git's -X theirs, --theirs settles only what conflicts, and
 dropping a name stays an edit of your own. The summary lists the fields of
 each replaced operation, binding or source that the entry taken from
-<from> does not have. Where --theirs changes what an operation takes or
-returns, a binding <obi> keeps for it was written for the operation as it
-was: a warning names it, with the ob source pull --check command that
-compares it with its source.
+<from> does not have, and a warning names each binding <obi> keeps for
+an operation whose schemas --theirs changed, with ob source pull --check.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
@@ -803,30 +799,29 @@ compatible both ways: <obi>'s as a realization of <from>'s, and <from>'s
 as a realization of <obi>'s. A binding claims to carry out <from>'s
 operation; attached to <obi>'s, it must take <obi>'s inputs and stay
 inside <obi>'s outputs, which only the second comparison establishes.
-When that comparison is not compatible, merge brings no
-binding for the operation, says so, and hints --theirs, which takes
-<from>'s schemas, or ob binding add. Binding and source keys that collide
-follow the conflict rules above. Every binding merge brings in for an
-operation matched by alias, copied with it under --theirs or brought in
-this way, is written to name <obi>'s key, as ob operation rename rewrites
-references. What a binding's data refers to is read under its source's
-kind: merge copies the data as it is and follows nothing inside it.
+When that comparison is not compatible, merge brings no binding for the
+operation, says so, and hints --theirs, which takes <from>'s schemas, or
+ob binding add. Binding and source keys that collide follow the conflict
+rules above. Every binding merge brings in for an operation matched by
+alias, copied with it under --theirs or brought in this way, is written
+to name <obi>'s key, as ob operation rename rewrites references. What a
+binding's data refers to is read under its source's kind: merge copies
+the data as it is and follows nothing inside it.
 
---onto claims correspondence for an operation you already have, instead of
-copying. It takes exactly one --operation, and adds the name given there
-as an alias of the <obi> operation that --onto names, copying nothing
-else. ob first compares the two operations' input and output schemas as
-ob compat does. It refuses when the comparison establishes that they are
-incompatible, and prints a hint with the ob patch command, the patch
-given inline, that adds the alias directly, as your own claim, which ob
-does not check; there is no --force, so --onto always makes a checked
-claim. It goes ahead with a warning when the comparison is
+--onto claims correspondence for an operation you already have, instead
+of copying. It takes exactly one --operation, and adds the name given
+there as an alias of the <obi> operation that --onto names, copying
+nothing else. ob first compares the two operations' input and output
+schemas as ob compat does. It refuses when the comparison establishes
+that they are incompatible, and prints a hint with the ob patch command,
+the patch given inline, that adds the alias directly, as your own claim,
+which ob does not check; there is no --force, so --onto always makes a
+checked claim. It goes ahead with a warning when the comparison is
 indeterminate: carrying a name is the author's claim, and only an
 established incompatibility rules it out. It also refuses a name that
-already identifies another operation of <obi>, since no name may
-identify two operations (OBI-05), and hints the ways on: free the name
-by removing that operation, or renaming it when a binding or dependency
-names it, then claim again; or, when it has no binding, bind it instead.
+already identifies another operation of <obi>, since no name may identify
+two operations (OBI-05); its hints free the name (remove or rename that
+operation) or, if it has no binding, bind it instead.
 
 --check-as has ob compat's meaning (see 'ob help compat'), and applies
 to the skip check above, to the both-ways check for bindings, and to
