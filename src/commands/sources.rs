@@ -260,11 +260,23 @@ only --description changes. A newer API description is new data, so the
 context stored for the old entry is removed with it, and the summary says
 so; whoever calls through the source acquires it again.
 
+The form of the data decides what ob source pull --check compares the
+bindings with. With example.openapi@1, a source in the form Reference
+the document at a URL is read from the URL on every pull, so --check
+sees the API as it is now. Embed the document fetched from a URL and
+Embed a document you have store the document in the source, and the URL
+of a fetched one is not kept, so --check compares with that copy, and a
+job that checks such a source against the API re-adds it first
+(ob source pull --help). ob kind describe lists each kind's forms.
+
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
 support the kind for check, built in or through a delegate: the descriptor
 ob consults for the kind (ob kind describe) must support it. ob kind list
---supports check shows which kinds qualify. The kind built into this ob,
+--supports check shows which kinds qualify. A kind this ob supports only
+otherwise, such as for invoke, is refused, and the hint gives the ob
+patch that writes the entry as given, unchecked (ob validate --kinds
+checks its data later where it can). The kind built into this ob,
 example.openapi@1, is a preview: how its operations take input, report
 error responses and use credentials may change.
 
@@ -325,9 +337,9 @@ Exit status:
        kind's schema does not accept; <obi> is a URL or cannot be read;
        or the kind's check failed, saying what is wrong
   3    refused: <key> names a different source and --replace was not
-       given, this ob does not support the kind for check, the check
-       needs context ob cannot ask for, a check that executes was not
-       confirmed, the result would break a rule, or the document
+       given, this ob supports no such kind or cannot run its check,
+       the check needs context ob cannot ask for, a check that executes
+       was not confirmed, the result would break a rule, or the document
        declares no OpenBindings version, or one outside the 0.2 line;
        nothing was written
   See 'ob help exit-codes'."####;
@@ -355,7 +367,7 @@ pub(super) fn cmd_source_pull() -> Command {
     .arg(boolean("yes", "Confirm execution disclosed by the kind"))
     .arg(optional_value(
         "apply",
-        "Apply every proposal, or the named one (repeatable)",
+        "Apply the proposals, or the named one (repeatable)",
         "entry",
     ))
     .arg(boolean(
@@ -379,10 +391,9 @@ const PAGE_SOURCE_PULL: &str = r####"Pull what a source offers into the document
 Usage: ob source pull [options] <obi> [<key>...]
 
 Read each source named, under its kind, and bring what it offers into the
-document. New operations, the schemas they need and bindings naming the
-source are added, every one unless --add names some; changes wait as
-proposals for --apply, and bindings the source no longer offers for
---prune. With no <key>, every source this ob can pull is pulled.
+document: new operations, the schemas they need and bindings naming the
+source are added; changes wait as proposals for --apply, and bindings
+the source no longer offers for --prune.
 
 Pull reads a source as the document holds it: an embedded description from
 the document, a referenced one from where its kind says, and nothing else
@@ -396,10 +407,10 @@ What pull writes, and what it leaves to you:
     the document, so nothing is overwritten. An offered operation under
     a key the document has is bound to the existing one when their
     input and output schemas are equal (reused); otherwise it is left
-    out as a conflict, whose row gives the remedy: applying a proposal
-    of the same pull that writes the entry it meets (the run then pulls
-    again and adds it), ob binding add, or another key. --add
-    applies only the addition it names, by its added binding
+    out as a conflict: its row names the entry it meets, and a hint the
+    remedy (applying the proposal that writes that entry, after which
+    the run pulls again and adds it; ob binding add; or another key).
+    --add applies only the addition it names, by its added binding
     (bindings/<key>) or its key, with the operation and schemas it
     needs, and lists the rest as what a pull would add; it takes one
     <key>. A schema the source offers only for a proposal comes with
@@ -413,15 +424,16 @@ What pull writes, and what it leaves to you:
     claim, and the kind's judgment: breaking, dangerous or non-breaking.
     --apply=<entry> applies the named one, as the report labels it:
     bindings/completeTask.http, schemas/Task, sources/httpApi. --apply
-    applies every proposal but a breaking change to an operation's input
-    or output, directly or through a schema it reaches, which only
-    --apply=<entry> applies. The report names the bindings and
-    dependencies such a change affects (affected), and applying it warns
-    about them. An applied schema keeps your annotations (title,
-    description, examples, x- extensions) wherever it still has a schema
-    at that place, and warns about each one it has no place for. A
-    proposal another source of the same run disagrees with is contested
-    and not applied; a pull of one source with --apply=<entry> chooses.
+    applies every proposal but a breaking one on an operation that other
+    bindings realize or dependencies consume, through its input or
+    output or a schema they reach, as its row says (createTask is also
+    realized by createTask.mcp; affected, in JSON); only --apply=<entry>
+    applies that one, and warns about them. An applied schema keeps your
+    annotations (title, description, examples, x- extensions) wherever it
+    still has a schema at that place, and warns about each one it has no
+    place for. A proposal another source of the same run disagrees with
+    is contested and not applied; a pull of one source with
+    --apply=<entry> chooses.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
     never removes an operation; the hint names ob operation remove when
@@ -437,16 +449,17 @@ names what was missing; drop --prune to take the additions anyway.
 The report goes to standard error in every mode, -F json and --check
 included, in one shape: a line per source (its kind, and whether it was
 read in full, exhaustive, and if not, why), a row per entry, and one
-closing line, such as no change; 1 conflict left out, or applied 3
-changes, which counts additions, applied proposals and pruned bindings
-alike. A proposal's row says in one line what changed, then the kind's
-judgment and, when ob compat's profile finds the operation incompatible,
-that verdict too: (proposal, breaking; compat: incompatible for getPet).
+closing line, such as no change; 1 conflict left out, or added 1
+operation; applied 2 proposals (1 breaking). A proposal's row says in
+one line what changed, then the kind's judgment and, when ob compat's
+profile finds the operation incompatible, that verdict too: (proposal,
+breaking; compat: incompatible for getPet); its applied row keeps both.
 The report lists what the source offers that pull did not represent
-(omitted), with the reason: a rule of the kind, invalid in the source, not
-supported by this ob's implementation of the kind, or a conflict. Pulling
-again changes nothing. --no-reuse leaves out every item that would bind to
-an existing operation, listed as withheld, apart from the kind's own
+(omitted), with the reason: a conflict, in its row, or, in a warning
+after the closing line, a rule of the kind, invalid in the source, or
+not supported by this ob's implementation of the kind. Pulling again
+changes nothing. --no-reuse leaves out every item that would bind to an
+existing operation, listed as withheld, apart from the kind's own
 conflicts. A source key or an --apply entry that names nothing gets a
 did-you-mean, or the list of what there is.
 
@@ -456,13 +469,13 @@ line says what it found. What a pull would add does not fail it, so a
 document that binds part of a source passes. An unassessed entry gives no
 verdict (exit 4), and so, in a pull that is not complete, does an
 unmatched one; a stale entry still fails, and a definite failure anywhere
-in the run outranks no verdict. For a source embedded in the document,
---check compares the bindings with the description the document holds; to
-catch the API itself drifting, re-add the source from its description
-first, as the last example does. A --check that passes says what it
-compared, with at most one hint. --dry-run writes nothing and prints only
-the unified diff of what a pull would apply on standard output; its
-report, ending with a would apply line, goes to standard error.
+in the run outranks no verdict. --check compares the bindings with the
+source data the document holds, so for an embedded source it compares
+with that copy; to catch the API drifting, re-add the source first, as
+the last example does (ob source add --help compares a kind's forms),
+which a passing --check's hint also gives. --dry-run writes nothing,
+prints the unified diff of what a pull would apply, and ends its report
+with a would apply line.
 
 A kind may need context to read a source, such as a token: ob uses what is
 stored for the source's exact entry, or --context for this run in place of
@@ -483,8 +496,7 @@ pull's report exactly as the kind returned it (added, existing with each
 entry's status, omitted, exhaustive, limitation), with ob's members
 beside it: appliedProposals, pruned, withheld, affected, contested,
 compatibility, reportAfterApply (the pull made again after --apply),
-droppedAnnotations and skipped. With --check, nothing was applied and
-there is no patch.
+droppedAnnotations and skipped; with --check, there is no patch.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
@@ -494,7 +506,7 @@ Options:
       --add <binding>          Apply only this addition, with what it
                                needs, named by its added binding's key
                                (repeatable)
-      --apply[=<entry>]        Apply every proposal, or the named one:
+      --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable); additions are
                                applied either way

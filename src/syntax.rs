@@ -189,7 +189,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
             if apply.iter().any(|v| v.is_empty()) && apply.iter().any(|v| !v.is_empty()) {
                 return usage(
-                    "--apply applies every proposal; give --apply=<entry> for some, not both",
+                    "--apply does not combine with --apply=<entry>; give one or the other",
                 );
             }
         }

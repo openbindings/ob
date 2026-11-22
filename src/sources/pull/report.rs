@@ -1,8 +1,7 @@
 use super::*;
 
 /// What a pull prints after its report and summary, in STYLE S2's order:
-/// each warning, with the hint that explains it right after it, then the
-/// next-step hints.
+/// the warnings, then the next-step hints.
 #[derive(Default)]
 pub(super) struct Notes {
     warnings: Vec<String>,
@@ -11,10 +10,6 @@ pub(super) struct Notes {
 impl Notes {
     fn warn(&mut self, text: String) {
         self.warnings.push(format!("warning: {text}"));
-    }
-    /// A hint that explains the warning before it.
-    fn explain(&mut self, text: String) {
-        self.warnings.push(format!("hint: {text}"));
     }
     pub fn hint(&mut self, text: String) {
         self.hints.push(format!("hint: {text}"));
@@ -221,13 +216,22 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
         } else {
             "would apply"
         };
+        // The row keeps the kind's class and compat's verdict, so a change
+        // --check labelled breaking is still labelled so once it is written.
         let detail = existing
             .iter()
             .find(|e| {
                 let (map, key) = proposal::target(e);
                 &format!("{map}/{key}") == label
             })
-            .map(|e| what_changed(p, e, label))
+            .map(|e| {
+                let mut detail = what_changed(p, e, label);
+                let proposal = p.proposals.iter().find(|q| &q.label == label);
+                if let Some(judged) = judgment(e, proposal) {
+                    detail.push_str(&format!("  ({judged})"));
+                }
+                detail
+            })
             .unwrap_or_default();
         line(out, verb, &format!("{label}{detail}"))?;
     }
@@ -237,6 +241,15 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
         ExistingStatus::Unassessed,
         ExistingStatus::Current,
     ] {
+        // An item left out as a conflict is drift as a stale entry is, so it
+        // has its row with them, before what is current.
+        if status == ExistingStatus::Current {
+            for loss in latest(p).omitted().into_iter().flatten() {
+                if loss.status() == OmittedStatus::Conflict {
+                    line(out, "conflict", &omission(&loss))?;
+                }
+            }
+        }
         for entry in existing.iter().filter(|e| e.status() == status) {
             existing_line(out, p, entry, mode)?;
         }
@@ -307,23 +320,15 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
-    if let Some(class) = e.change() {
-        // The kind's class is the kind's judgment; ob compat's verdict on an
-        // operation the proposal makes incompatible is shown beside it, so
-        // the two scales never seem to disagree unsaid.
-        detail.push_str(&format!("  (proposal, {}", class.as_str()));
-        if let Some(proposal) = proposal {
-            let incompatible = proposal.incompatible();
-            if !incompatible.is_empty() {
-                detail.push_str(&format!(
-                    "; compat: incompatible for {}",
-                    incompatible.join(", ")
-                ));
-            }
-            for a in proposal.affected.iter().filter(|a| a.shared()) {
-                detail.push_str("; ");
-                detail.push_str(&a.note());
-            }
+    if let Some(judged) = judgment(e, proposal) {
+        detail.push_str(&format!("  (proposal, {judged}"));
+        for a in proposal
+            .iter()
+            .flat_map(|p| &p.affected)
+            .filter(|a| a.shared())
+        {
+            detail.push_str("; ");
+            detail.push_str(&a.note());
         }
         detail.push(')');
     }
@@ -337,12 +342,29 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
     }
     line(out, e.status().as_str(), &detail)
 }
+/// The kind's class for a proposal and, when ob compat's profile finds an
+/// operation it changes incompatible, that verdict beside it, so the two
+/// scales never seem to disagree unsaid: `breaking; compat: incompatible
+/// for getTask`.
+fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String> {
+    let mut judged = e.change()?.as_str().to_owned();
+    let incompatible = proposal.map(ProposalEdit::incompatible).unwrap_or_default();
+    if !incompatible.is_empty() {
+        judged.push_str(&format!(
+            "; compat: incompatible for {}",
+            incompatible.join(", ")
+        ));
+    }
+    Some(judged)
+}
 
 /// The counts the closing line gives, summed over every source of the run.
 #[derive(Default)]
 struct Totals {
     added: [usize; 3],
     applied: usize,
+    /// Applied proposals the kind judges breaking.
+    breaking: usize,
     pruned: usize,
     /// Proposals not applied.
     left: usize,
@@ -360,6 +382,11 @@ impl Totals {
             *total += n;
         }
         self.applied += p.applied.len();
+        self.breaking += p
+            .proposals
+            .iter()
+            .filter(|q| q.breaking && p.applied.contains(&q.label))
+            .count();
         self.pruned += p.pruned.len();
         self.left += p.proposals.len() - p.applied.len();
         for e in p.report.existing().into_iter().flatten() {
@@ -440,7 +467,11 @@ impl Totals {
                     parts.push(format!("{add} {}", series(&additions)));
                 }
                 if self.applied > 0 {
-                    parts.push(format!("{apply} {}", count(self.applied, "proposal")));
+                    let mut applied = format!("{apply} {}", count(self.applied, "proposal"));
+                    if self.breaking > 0 {
+                        applied.push_str(&format!(" ({} breaking)", self.breaking));
+                    }
+                    parts.push(applied);
                 }
                 if self.pruned > 0 {
                     parts.push(format!("{prune} {}", count(self.pruned, "binding")));
@@ -460,9 +491,9 @@ impl Totals {
 
 /// The next steps a run leaves, each one hint with its whole command
 /// (STYLE S6), for every source it applies to: the additions a pull would
-/// apply, the proposals left, each breaking proposal --apply left, the
-/// unmatched bindings left, and, after a --check that found nothing, what
-/// it compared.
+/// apply, each breaking proposal a plain --apply leaves, the other
+/// proposals left, the unmatched bindings left, and, after a --check that
+/// found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
     additions: Vec<String>,
@@ -489,13 +520,16 @@ impl Steps {
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
         }
+        // A plain --apply leaves a breaking proposal on an operation other
+        // parts rely on (draft choice 59); each gets its own --apply=<entry>,
+        // and the hint for --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
             if p.applied.contains(&item.label) || !item.contested.is_empty() {
                 continue;
             }
             let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
-            if item.breaking && !shared.is_empty() && applying.contains(&"") {
+            if item.breaking && !shared.is_empty() {
                 self.breaking.push((
                     key.clone(),
                     item.label.clone(),
@@ -511,17 +545,27 @@ impl Steps {
         if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
             self.prune.push(key.clone());
         }
-        if mode == Mode::Check
-            && super::verdict(&p.report) == Status::Done
-            && let Some(form) = &p.form
-        {
-            let mut words = text::visible(&form.title).into_owned();
-            if let Some(description) = &form.description {
-                words.push_str(&format!(" ({})", text::visible(description)));
-            }
-            self.compared.push(format!(
-                "{} holds its data in its kind's form: {words}",
+        // A check that passes says what it compared, in the kind's words for
+        // the form of the data, and how to check data the document does not
+        // hold. ob reads no URL from the data, so <data> stands for it.
+        if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
+            let mut what = format!(
+                "the check compared {}'s bindings with the source data the document holds",
                 text::visible(&row.key)
+            );
+            if let Some(form) = &p.form {
+                what.push_str(&format!(
+                    ", in the kind's form {}",
+                    text::visible(&form.title)
+                ));
+                if let Some(description) = &form.description {
+                    what.push_str(&format!(" ({})", text::visible(description)));
+                }
+            }
+            let doc = hint_document(one(m, "obi"));
+            self.compared.push(format!(
+                "{what}; to compare them with other data, such as a newer description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
+                text::shell(&row.kind)
             ));
         }
     }
@@ -541,17 +585,23 @@ impl Steps {
                 command(&self.additions, "")
             ));
         }
-        if !self.proposals.is_empty() {
-            notes.hint(format!(
-                "{} applies every proposal, --apply=<entry> the named ones",
-                command(&self.proposals, "--apply")
-            ));
-        }
+        let held = !self.breaking.is_empty();
         for (key, label, operations) in self.breaking {
             notes.hint(format!(
                 "{} applies this breaking change to {}",
                 command(&[key], &format!("--apply={label}")),
                 operations.join(", ")
+            ));
+        }
+        if !self.proposals.is_empty() {
+            notes.hint(format!(
+                "{} applies {}, --apply=<entry> the named ones",
+                command(&self.proposals, "--apply"),
+                if held {
+                    "the other proposals"
+                } else {
+                    "every proposal"
+                }
             ));
         }
         if !self.prune.is_empty() {
@@ -593,39 +643,21 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
     for loss in latest(p).omitted().into_iter().flatten() {
-        let item = loss.item().map(word);
-        let rule = loss
-            .rule()
-            .map(|r| format!(" ({})", word(r)))
-            .unwrap_or_default();
-        let mut what = loss.status().as_str().to_owned();
-        if let Some(item) = &item {
-            what.push(' ');
-            what.push_str(item);
-        }
+        // A conflict is a row of the report; its remedy is a next step.
         if loss.status() == OmittedStatus::Conflict {
-            // Name what the document holds that the item conflicts with.
-            if let Some(existing) = loss.existing().map(word)
-                && Some(&existing) != item.as_ref()
-            {
-                what.push_str(" with ");
-                what.push_str(&existing);
-            }
-            let through: Vec<_> = loss.through().into_iter().flatten().map(word).collect();
-            if !through.is_empty() {
-                what.push_str(" through ");
-                what.push_str(&through.join(", "));
-            }
+            conflict_remedy(notes, row, p, &loss, m);
+            continue;
         }
+        let what = match loss.item().map(word) {
+            Some(item) => format!("{} {item}", loss.status().as_str()),
+            None => loss.status().as_str().to_owned(),
+        };
         notes.warn(format!(
             "{key}: {}: {}{}",
             text::visible(&what),
             text::visible(&word(loss.message())),
-            text::visible(&rule)
+            text::visible(&rule(&loss))
         ));
-        if loss.status() == OmittedStatus::Conflict {
-            conflict_remedy(notes, row, p, &loss, m);
-        }
     }
     for (report, _) in added(p) {
         for a in report.added() {
@@ -687,6 +719,32 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
         ));
     }
 }
+/// A conflict's row: the item, what the document holds that it meets and
+/// through what, then the kind's message and rule.
+fn omission(loss: &openbindings_source_pull::OmittedEntry) -> String {
+    let item = loss.item().map(word);
+    let mut what = item.clone().unwrap_or_default();
+    if let Some(existing) = loss.existing().map(word)
+        && Some(&existing) != item.as_ref()
+    {
+        if !what.is_empty() {
+            what.push(' ');
+        }
+        what.push_str("with ");
+        what.push_str(&existing);
+    }
+    let through: Vec<_> = loss.through().into_iter().flatten().map(word).collect();
+    if !through.is_empty() {
+        what.push_str(" through ");
+        what.push_str(&through.join(", "));
+    }
+    format!("{what}: {}{}", word(loss.message()), rule(loss))
+}
+fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
+    loss.rule()
+        .map(|r| format!(" ({})", word(r)))
+        .unwrap_or_default()
+}
 /// The remedy for a conflict. When a proposal of the same pull writes what
 /// the item conflicts with, applying it lets the pull add the item, in the
 /// same run. An operation already under the item's name is bound by hand
@@ -705,7 +763,7 @@ fn conflict_remedy(
     let proposal = p.proposals.iter().find(|q| super::resolves(loss, q));
     if let Some(proposal) = proposal {
         if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
-            notes.explain(format!(
+            notes.hint(format!(
                 "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then adds it",
                 proposal.label,
                 text::visible(&item)
@@ -719,12 +777,12 @@ fn conflict_remedy(
             .or_else(|| rest.strip_suffix("/output"))
             .unwrap_or(rest)
     }) {
-        notes.explain(format!(
+        notes.hint(format!(
             "ob binding add {doc} <binding> --operation {} --source {key} binds it by hand",
             text::shell(operation),
         ));
     } else {
-        notes.explain(format!(
+        notes.hint(format!(
             "ob source pull {doc} {key} --check -F json shows the schema the source offers, as offered"
         ));
     }

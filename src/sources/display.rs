@@ -44,7 +44,7 @@ fn malformed(v: JsonRef<'_>) -> bool {
 /// would use for it: check and pull from the one it pulls the kind with (or,
 /// where nothing pulls it, invokes it with), invoke from the one it invokes
 /// it with, as ob kind list and ob kind describe attribute them.
-fn support(
+pub(super) fn support(
     registry: &Registry,
     kind: &str,
     rt: &tokio::runtime::Runtime,

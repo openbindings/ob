@@ -144,14 +144,15 @@ pub(super) fn finish(
     let changed = plan.changed();
     let dry = flag(m, "dry-run");
     let path = one(m, "obi");
+    // Warnings follow the summary (STYLE S2): the guard's, about examples
+    // the edit makes fail, and a dry run's, about context it would remove.
+    let mut warnings = Vec::new();
     if changed {
         let mut guard = crate::documents::Guard::edit();
         if let Some((old, new)) = &plan.renamed {
             guard = guard.renamed(old.clone(), new.clone());
         }
-        for line in guard.check(loaded, &plan.doc)? {
-            writeln!(io.err(), "{line}")?;
-        }
+        warnings = guard.check(loaded, &plan.doc)?;
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
@@ -166,13 +167,12 @@ pub(super) fn finish(
                 && context::load(path, key, source)?.is_some()
             {
                 would = true;
-                writeln!(
-                    io.err(),
+                warnings.push(format!(
                     "warning: the context stored for source {} would be removed; ob context show {} {} shows it",
                     text::visible(key),
                     hint_document(path),
                     text::shell(key)
-                )?;
+                ));
             }
         }
         if would {
@@ -220,14 +220,19 @@ pub(super) fn finish(
         if !result.summary.is_empty() {
             crate::output::summary(&mut io.err(), result.summary)?;
         }
-        for hint in result.hints {
-            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
-        }
     } else if result.reported && !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
     } else if !changed && !result.summary.is_empty() {
         // A dry run that changes nothing says so (STYLE S10).
         crate::output::summary(&mut io.err(), "no change")?;
+    }
+    for line in warnings {
+        writeln!(io.err(), "{line}")?;
+    }
+    if !dry {
+        for hint in result.hints {
+            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
+        }
     }
     if one(m, "format") == "json" {
         let report = json::edit_report(
