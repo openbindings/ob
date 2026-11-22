@@ -462,7 +462,11 @@ fn hints(
 /// For a reference to a named schema the document lacks, and lacked
 /// nothing of before the edit, the reference to the closest name it has,
 /// such as #/schemas/Task for #/schemas/Tsk.
-fn schema_suggestion(doc: &Document, before: Option<&Document>, finding: &Finding) -> Option<String> {
+fn schema_suggestion(
+    doc: &Document,
+    before: Option<&Document>,
+    finding: &Finding,
+) -> Option<String> {
     if finding.code != "reference-target" {
         return None;
     }
@@ -669,7 +673,11 @@ mod tests {
         let removed = refusal(&doc(r#""Task":{}"#, "TaskId"));
         assert!(!removed.contains("hint:"), "{removed}");
         let typo = refusal(&doc(r#""TaskId":{},"Task":{}"#, "Tsk"));
-        assert_eq!(typo.matches("\nhint: did you mean #/schemas/Task?").count(), 1, "{typo}");
+        assert_eq!(
+            typo.matches("\nhint: did you mean #/schemas/Task?").count(),
+            1,
+            "{typo}"
+        );
         assert!(typo.ends_with("(at /operations/b/input/$ref)"), "{typo}");
     }
 }

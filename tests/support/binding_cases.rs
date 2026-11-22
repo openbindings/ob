@@ -153,9 +153,7 @@ fn descriptor_distinguishes_no_data_null_and_exact_numbers() {
                 ("null", vec!["--data", "false"]),
                 ("ref", vec!["--data", "1.1"]),
             ] {
-                let err = add(p, &args(path, "b", "x", source, &extra))
-                    .err()
-                    .unwrap();
+                let err = add(p, &args(path, "b", "x", source, &extra)).err().unwrap();
                 assert_eq!(err.code, 2, "{}", err.message);
             }
         },

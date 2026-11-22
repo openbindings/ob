@@ -772,7 +772,8 @@ fn first_difference<'a>(
     mut expects: JsonRef<'a>,
     path: &str,
 ) -> (String, Option<JsonRef<'a>>, Option<JsonRef<'a>>) {
-    let equal = |a: JsonRef<'_>, b: JsonRef<'_>| a.to_owned().semantic_eq(&b.to_owned()) == Some(true);
+    let equal =
+        |a: JsonRef<'_>, b: JsonRef<'_>| a.to_owned().semantic_eq(&b.to_owned()) == Some(true);
     let whole = |v: JsonRef<'_>| text::excerpt(v.text(), usize::MAX).chars().count() <= SHOWN;
     let mut at = path.to_owned();
     loop {

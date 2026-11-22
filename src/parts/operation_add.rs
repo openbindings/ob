@@ -128,7 +128,9 @@ fn next_steps(parts: &Parts<'_>, change: &Change, key: &str, m: &ArgMatches) -> 
     };
     vec![
         realize,
-        format!("or consume it: ob dependency add {document} <dependency-key> --operation {operation}"),
+        format!(
+            "or consume it: ob dependency add {document} <dependency-key> --operation {operation}"
+        ),
     ]
 }
 

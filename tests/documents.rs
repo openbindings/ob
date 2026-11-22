@@ -887,7 +887,10 @@ fn repairing_obi01_is_written_with_warnings_for_rules_it_unmasks() {
         .collect();
     assert_eq!(warnings.len(), 2, "{}", r.err());
     assert!(warnings.iter().all(|l| l.contains(": OBI-02: ")));
-    assert!(r.err().starts_with("applied 1 change: 1 replace\nwarning: "));
+    assert!(
+        r.err()
+            .starts_with("applied 1 change: 1 replace\nwarning: ")
+    );
     assert_ne!(d.get("draft.json"), original);
 }
 

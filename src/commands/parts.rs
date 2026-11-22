@@ -1050,7 +1050,7 @@ pub(super) fn cmd_schema_show() -> Command {
     ))
     .arg(positional(
         "key",
-        "The schema's key in schemas",
+        "The schema's key in schemas, or the reference to it, such as #/schemas/Task",
         true,
         false,
     ))
@@ -1069,7 +1069,8 @@ nothing else.
 
 Arguments:
   <obi>         The document: a path, - for standard input, or a URL
-  <key>         The schema's key in schemas
+  <key>         The schema's key in schemas, or the reference to it, such
+                as #/schemas/Task
 
 Options:
   -F, --format <format>    Output format: text, or json for the schema as
@@ -1107,7 +1108,7 @@ pub(super) fn cmd_schema_rename() -> Command {
     ))
     .arg(positional(
         "key",
-        "The schema's key in schemas",
+        "The schema's key in schemas, or the reference to it, such as #/schemas/Task",
         true,
         false,
     ))
@@ -1146,7 +1147,8 @@ the new) and updated (the locations of the references it updated).
 
 Arguments:
   <obi>         The document to change: a path, or - for standard input
-  <key>         The schema's key in schemas
+  <key>         The schema's key in schemas, or the reference to it, such
+                as #/schemas/Task
   <new-key>     Its new key
 
 Options:
@@ -1191,7 +1193,7 @@ pub(super) fn cmd_schema_remove() -> Command {
     ))
     .arg(positional(
         "key",
-        "The schema's key in schemas",
+        "The schema's key in schemas, or the reference to it, such as #/schemas/Task",
         true,
         false,
     ))
@@ -1220,7 +1222,8 @@ key).
 
 Arguments:
   <obi>         The document to change: a path, or - for standard input
-  <key>         The schema's key in schemas
+  <key>         The schema's key in schemas, or the reference to it, such
+                as #/schemas/Task
 
 Options:
       --dry-run            Write nothing; print the change
