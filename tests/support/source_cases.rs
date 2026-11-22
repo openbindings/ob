@@ -2244,6 +2244,36 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
 }
 
 #[test]
+fn a_pull_writes_additions_in_the_order_its_report_lists_them() {
+    // e2e3-newcomer C11: the report listed the source's order, and the keys
+    // were written in the additions maps' order. J13's operation list shows
+    // the source's order.
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[{"binding":"z.b","operation":"zeta"},{"binding":"a.b","operation":"alpha"}],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+        json!({"operations":{"alpha":{},"zeta":{}},"bindings":{"a.b":{"source":"s","operation":"alpha"},"z.b":{"source":"s","operation":"zeta"}}}),
+    );
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(
+        r.stderr.contains("  added       operations/zeta, bindings/z.b\n  added       operations/alpha, bindings/a.b\n"),
+        "{}",
+        r.stderr
+    );
+    let doc = openbindings::JsonValue::parse(s.text("doc")).unwrap();
+    let keys = |map: &str| -> Vec<String> {
+        doc.view()
+            .get(map)
+            .and_then(|v| v.members())
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.name.as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(keys("operations"), ["op", "zeta", "alpha"]);
+    assert_eq!(keys("bindings"), ["b", "z.b", "a.b"]);
+}
+
+#[test]
 fn pull_reports_lay_out_the_role_report() {
     let s = Session::new();
     s.put("doc", &proposal_only_doc().to_string());

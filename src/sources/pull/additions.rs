@@ -42,6 +42,26 @@ impl Additions {
             }
         }
         let report = result.report();
+        // Operations and bindings are written in the order the report lists
+        // the additions, the order its rows show: the additions maps' member
+        // order means nothing, and the document keeps the order keys are
+        // written in. A schema keeps its place in the additions.
+        let mut order: HashMap<String, usize> = HashMap::new();
+        for row in report.added() {
+            for id in [
+                format!("operations/{}", word(row.operation())),
+                format!("bindings/{}", word(row.binding())),
+            ] {
+                let next = order.len();
+                order.entry(id).or_insert(next);
+            }
+        }
+        s.values.sort_by_key(|(id, _)| {
+            let map = ["operations/", "schemas/", "bindings/"]
+                .iter()
+                .position(|prefix| id.starts_with(prefix));
+            (map, order.get(id).copied().unwrap_or(usize::MAX))
+        });
         let selected = added_names(m);
         let mut found = BTreeSet::new();
         let mut roots = Vec::new();
