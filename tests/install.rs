@@ -247,6 +247,23 @@ fn j29_build_identity_is_stable_and_version_has_one_line() {
         descriptor["profiles"],
         json!([{"name":"OB-2020-12","version":"0.1"}])
     );
+    // Each contract with its canonical URL, which addresses it; a name is a
+    // label. The context document has no contract, so no URL; each version
+    // is spelled as its authority spells it.
+    let url =
+        |dir: &str, file: &str| format!("https://openbindings.com/interfaces/{dir}/{file}.json");
+    assert_eq!(
+        descriptor["interfaces"],
+        json!([
+            {"name":"Operation Invoker","version":"0.1.0","url":url("operation-invoker","0.1")},
+            {"name":"Binding Invoker","version":"0.1.0","url":url("binding-invoker","0.1")},
+            {"name":"Source Puller","version":"0.1.0","url":url("source-puller","0.1")},
+            {"name":"Kind Descriptor","version":"0.1.0","url":url("kind-descriptor","0.1")},
+            {"name":"the context document","version":"0.1"},
+            {"name":"Delegate Manager","version":"0.1.0","url":url("delegate-manager","0.1")},
+            {"name":"Software Descriptor","version":"0.2.0","url":url("software-descriptor","0.2")}
+        ])
+    );
     assert_eq!(
         descriptor["kinds"],
         json!([{"kind":"example.openapi@1","supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}])

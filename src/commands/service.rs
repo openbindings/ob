@@ -1409,8 +1409,11 @@ current support, delegates included.
 -F json prints the Software Descriptor's identity fields (name, version,
 description, homepage, repository, maintainer) at the top level, followed
 by the rest: openbindings (line, release, revision), httpDiscovery,
-interfaces, profiles and kinds. A comparison profile is not an
-interface, so profiles is a member of its own; the Software Descriptor
+interfaces, profiles and kinds. Each interface has its name and its
+version, spelled as its authority spells it, and, for a contract, url:
+the canonical URL that addresses it, since a name is only a label; the
+context document has no contract, so no url. A comparison profile is not
+an interface, so profiles is a member of its own; the Software Descriptor
 lets an implementation return fields beyond its own. For the version
 line alone, use ob --version (or -V).
 
