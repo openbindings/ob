@@ -202,7 +202,7 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     assert_eq!(d.get("billing.obi.json"), billing);
     d.run(&["validate", "billing.obi.json"], "").expect(
         0,
-        "billing.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n",
+        "billing.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
         "",
     );
     d.run(&["init", "billing.obi.json", "--name", "Billing"], "")

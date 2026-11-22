@@ -138,7 +138,7 @@ fn j31_profile_authoring_adds_no_schema_command_or_conformance_rule() {
             0
         )
         .0,
-        "acme-tasks-next.obi.json: conformant (OpenBindings 0.2.0, c1419c9)\n"
+        "acme-tasks-next.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n"
     );
     let (out, err) = output(
         ob(

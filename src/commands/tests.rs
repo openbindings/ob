@@ -557,7 +557,7 @@ fn invoke_parses_without_an_operation() {
 fn validate_page_explains_the_revision_this_build_applies() {
     let page = page_text(&["validate"]);
     let line = format!(
-        "  tasks.obi.json: conformant (OpenBindings {}, {})",
+        "  tasks.obi.json: conformant (OpenBindings {}, revision {})",
         openbindings::APPLIED_SPEC_RELEASE,
         &openbindings::APPLIED_SPEC_REVISION[..7]
     );

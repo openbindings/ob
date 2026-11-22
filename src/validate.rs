@@ -37,10 +37,18 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
             status = check_values(&mut reader, &documents[0], name, matches, &mut output)?;
         }
         (name, true) => {
-            let several = documents.len() > 1;
+            // Results print once every document is checked, so their
+            // words share one column across the run (e2e3-dogfood C9).
+            let mut listed = Vec::new();
             for document in &documents {
-                let checked = check_examples(&mut reader, document, name, several, &mut output)?;
+                let (checked, list) = check_examples(&mut reader, document, name, &mut output)?;
                 status = status.and(checked);
+                listed.extend(list);
+            }
+            let several = documents.len() > 1;
+            let width = width(listed.iter().flat_map(|list| list.checked()));
+            for list in &listed {
+                list.print(&output, several, width)?;
             }
         }
         (None, false) => {
@@ -94,6 +102,11 @@ impl Output {
         self.error(&problem.text())?;
         for hint in &problem.hints {
             self.note("hint", hint)?;
+        }
+        // Every mode marks a document whose check was not made alike
+        // (e2e3-ci C8).
+        if !entry.iter().any(|(name, _)| *name == "conclusion") {
+            entry.push(("conclusion", Json::string("not-checked")));
         }
         entry.push((
             "error",
@@ -226,8 +239,10 @@ fn warn_about_examples(
 /// shown, with --kinds what the kind check found, and the specification
 /// applied.
 fn result(name: &str, report: &ValidationReport, count: usize, kinds: Option<&str>) -> String {
+    // The revision is named as ob describe and the JSON report name it
+    // (e2e3-newcomer step 1).
     let applied = format!(
-        "OpenBindings {}, {}",
+        "OpenBindings {}, revision {}",
         report.release,
         short(report.revision)
     );
@@ -621,13 +636,50 @@ fn check_values(
         .fold(Status::Done, Status::and))
 }
 
+/// One document's examples, checked and waiting to print.
+struct Listed {
+    argument: String,
+    /// Each operation listed, with its results; an operation with none is
+    /// listed only when --operation named it.
+    groups: Vec<(String, Vec<Checked>)>,
+    /// What there is none of: examples, or example values.
+    empty: &'static str,
+}
+
+impl Listed {
+    fn checked(&self) -> impl Iterator<Item = &Checked> {
+        self.groups.iter().flat_map(|(_, checked)| checked)
+    }
+
+    /// The document's lines, each naming the document when the run checks
+    /// several, as fmt names each document then (e2e3-newcomer C3), and its
+    /// hint.
+    fn print(&self, output: &Output, several: bool, width: usize) -> io::Result<()> {
+        let prefix = if several {
+            format!("{}: ", obi::name(&self.argument))
+        } else {
+            String::new()
+        };
+        if self.groups.is_empty() {
+            output.line(&format!("{prefix}{}", self.empty))?;
+        }
+        for (key, checked) in &self.groups {
+            output.line(&format!("{prefix}{}", text::visible(key)))?;
+            if checked.is_empty() {
+                output.line(&format!("  {}", self.empty))?;
+            }
+            print(output, checked, width)?;
+        }
+        bundle_hint(output, self.checked(), &self.argument)
+    }
+}
+
 fn check_examples(
     reader: &mut Reader,
     argument: &str,
     name: Option<&String>,
-    several: bool,
     output: &mut Output,
-) -> io::Result<Status> {
+) -> io::Result<(Status, Option<Listed>)> {
     let entry = vec![("document", Json::string(argument))];
     let document = match conformant(
         reader,
@@ -636,19 +688,20 @@ fn check_examples(
         name.map(String::as_str),
     ) {
         Ok(document) => document,
-        Err(problem) => return output.problem(entry, &problem),
+        Err(problem) => return Ok((output.problem(entry, &problem)?, None)),
     };
     let operations = match name {
         None => in_order(&document),
         Some(name) => match operation(&document, name, argument) {
             Ok(operation) => vec![operation],
-            Err(problem) => return output.problem(entry, &problem),
+            Err(problem) => return Ok((output.problem(entry, &problem)?, None)),
         },
     };
-    let mut checked: Vec<(String, Checked)> = Vec::new();
+    let mut groups = Vec::new();
     let mut has_examples = false;
     for operation in &operations {
         let (mut inputs, mut outputs) = (None, None);
+        let mut checked = Vec::new();
         for example in examples_in_order(operation) {
             has_examples = true;
             let given = [
@@ -665,69 +718,49 @@ fn check_examples(
                     }
                 });
                 let key = example.key();
-                checked.push((
-                    operation.key().to_owned(),
-                    Checked {
-                        members: vec![
-                            ("operation", Json::string(operation.key())),
-                            ("example", Json::string(key)),
-                            ("side", Json::string(side)),
-                        ],
-                        label: format!("example {}, {side}", text::visible(key)),
-                        width: format!("example {}, output", text::visible(key))
-                            .chars()
-                            .count(),
-                        outcome: schema.check(&value, &document),
-                    },
-                ));
+                checked.push(Checked {
+                    members: vec![
+                        ("operation", Json::string(operation.key())),
+                        ("example", Json::string(key)),
+                        ("side", Json::string(side)),
+                    ],
+                    label: format!("example {}, {side}", text::visible(key)),
+                    width: format!("example {}, output", text::visible(key))
+                        .chars()
+                        .count(),
+                    outcome: schema.check(&value, &document),
+                });
             }
         }
-    }
-    let prefix = if several {
-        format!("{}: ", obi::name(argument))
-    } else {
-        String::new()
-    };
-    let empty = if has_examples {
-        "no example values"
-    } else {
-        "no examples"
-    };
-    let width = width(checked.iter().map(|(_, c)| c));
-    for key in operations.iter().map(Operation::key) {
-        let group: Vec<_> = checked
-            .iter()
-            .filter(|(k, _)| k == key)
-            .map(|(_, c)| c)
-            .collect();
-        if group.is_empty() && name.is_none() {
-            continue;
+        if !checked.is_empty() || name.is_some() {
+            groups.push((operation.key().to_owned(), checked));
         }
-        output.line(&format!("{prefix}{}", text::visible(key)))?;
-        if group.is_empty() {
-            output.line(&format!("  {empty}"))?;
-        }
-        print(output, group.iter().copied(), width)?;
     }
-    if checked.is_empty() && name.is_none() {
-        output.line(&format!("{}: {empty}", obi::name(argument)))?;
-    }
-    bundle_hint(output, checked.iter().map(|(_, c)| c), argument)?;
+    let listed = Listed {
+        argument: argument.to_owned(),
+        groups,
+        empty: if has_examples {
+            "no example values"
+        } else {
+            "no examples"
+        },
+    };
     output.entry(|| {
         Json::Object(vec![
             ("document", Json::string(argument)),
-            ("results", results(checked.iter().map(|(_, c)| c))),
+            ("results", results(listed.checked())),
         ])
     })?;
     // An example makes no claim where its side has no schema (choice 29).
-    Ok(checked
-        .iter()
-        .map(|(_, c)| match c.outcome {
+    let status = listed
+        .checked()
+        .map(|c| match c.outcome {
             Outcome::Fails(_) => Status::No,
             Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
             _ => Status::Done,
         })
-        .fold(Status::Done, Status::and))
+        .fold(Status::Done, Status::and);
+    Ok((status, Some(listed)))
 }
 
 /// The operations in document order, as ob show and ob operation list give

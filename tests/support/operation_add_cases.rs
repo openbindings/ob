@@ -43,7 +43,7 @@ fn from_init_through_add_show_and_validate() {
     status(&out, 0);
     assert_eq!(
         stdout(&out),
-        "my tasks.json: conformant (OpenBindings 0.2.0, c1419c9)\n"
+        "my tasks.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n"
     );
     assert!(out.stderr.is_empty());
     status(&w.run(&["fmt", "my tasks.json", "--check"]), 0);
