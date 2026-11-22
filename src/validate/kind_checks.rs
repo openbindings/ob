@@ -1,5 +1,5 @@
 use super::*;
-use crate::kinds::Registry;
+use crate::kinds::{BindingCheck, Registry, Unchecked};
 use openbindings::{JsonRef, ValueOutcome};
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
 use std::collections::HashMap;
@@ -61,6 +61,7 @@ pub(super) struct Checks {
 
 impl Checks {
     pub(super) fn run(
+        argument: &str,
         doc: &ConformantDocument,
         loaded: &Loaded,
         output: &Output,
@@ -86,7 +87,7 @@ impl Checks {
                     b.key(),
                     source.kind().to_owned(),
                     b.value(),
-                    Some(source.data()),
+                    Some((source.key().to_owned(), source.data())),
                 )
             }));
         let mut cache = HashMap::new();
@@ -116,15 +117,41 @@ impl Checks {
                     // source's embedded document must hold.
                     ValueOutcome::Satisfies => {
                         let provider = registry.get(&kind);
-                        if let Some(problem) = source_data.as_ref().and_then(|source| {
-                            provider?.binding_problem(source.as_ref(), &data.to_owned())
-                        }) {
-                            let at = problem.at.parse::<openbindings::Pointer>().ok();
-                            issues.push((
-                                at.and_then(|at| data.at_pointer(&at)).unwrap_or(data),
-                                problem.message,
+                        let check = match (provider, &source_data) {
+                            (Some(provider), Some((_, source))) => {
+                                provider.check_binding(source.as_ref(), &data.to_owned())
+                            }
+                            _ => BindingCheck::Met,
+                        };
+                        let at = |pointer: &str| {
+                            let at = pointer.parse::<openbindings::Pointer>().ok();
+                            at.and_then(|at| data.at_pointer(&at)).unwrap_or(data)
+                        };
+                        if let BindingCheck::Problem(problem) = check {
+                            issues.push((at(problem.at), problem.message));
+                        } else if let (BindingCheck::NotChecked(unchecked), Some((source, _))) =
+                            (check, &source_data)
+                        {
+                            // Satisfies, as far as the kind could check:
+                            // a warning names what it left unchecked.
+                            output.note(
+                                "warning",
+                                &format!(
+                                    "{}: {}",
+                                    text::name(&loaded.name),
+                                    unchecked_binding(
+                                        argument,
+                                        (key, source.as_str()),
+                                        &unchecked,
+                                        provider.is_some_and(|p| p.puller().is_some())
+                                    )
+                                ),
+                            )?;
+                            warnings.push((
+                                at(unchecked.at),
+                                unchecked.sentence("the", &text::visible(source)),
                             ));
-                        } else if let Some(mismatch) = source_data.and_then(|source| {
+                        } else if let Some(mismatch) = source_data.and_then(|(_, source)| {
                             let operation = entry.get("operation")?.as_str()?;
                             provider?.input_mismatch(
                                 source.as_ref(),
@@ -241,6 +268,31 @@ impl Checks {
             ),
         }
     }
+}
+
+/// The warning, without its prefix, that binding `binding`'s data was not
+/// wholly checked against its source `source` in document `argument`, with
+/// the command that checks it when the kind supports pull (S5): pull
+/// --check reads the source and reports each binding it does not match.
+/// ob binding add gives the same warning.
+pub(crate) fn unchecked_binding(
+    argument: &str,
+    (binding, source): (&str, &str),
+    unchecked: &Unchecked,
+    pulls: bool,
+) -> String {
+    let sentence = unchecked.sentence(
+        &format!("binding {}'s", text::visible(binding)),
+        &text::visible(source),
+    );
+    if !pulls {
+        return sentence;
+    }
+    format!(
+        "{sentence}; ob source pull {} {} --check checks it",
+        text::hint_document(argument),
+        text::shell(source)
+    )
 }
 
 /// The keys of one of the document's maps, in document order.

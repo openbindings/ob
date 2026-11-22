@@ -136,7 +136,7 @@
     "session": "J16",
     "command": "binding add tasks.obi.json acme.tasks.deleteTask.http --operation acme.tasks.deleteTask --source httpApi --data '{\"target\":\"#/paths/~1tasks~1{id}/delete\"}' --idempotent",
     "stdout": "",
-    "stderr": "added binding acme.tasks.deleteTask.http\n",
+    "stderr": "added binding acme.tasks.deleteTask.http\nwarning: binding acme.tasks.deleteTask.http's target was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks it\n",
     "status": 0
   },
   {

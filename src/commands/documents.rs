@@ -314,7 +314,8 @@ source's data and each binding's data against the schema its kind gives
 for it (what ob kind describe shows), once the document conforms: the
 check ob source add and ob binding add make when they write an entry, for
 data edited since. The built-in kind also checks that each binding's
-target exists in a description its source embeds, and warns when the
+target exists in a description its source embeds, warns of a target it
+could not check (ob source pull --check checks it), and warns when the
 operation's input and what the target takes share no JSON type; a warning
 never changes the result, and in JSON it is in the binding's warnings.
 Data that fails is a finding in the format above, with the kind in place
@@ -346,9 +347,8 @@ A no-verdict result carries reason, the SDK's category
 limit-exceeded, cancelled or evaluator-failure, a set the SDK may grow,
 so a script treats one it does not know as no verdict for a cause it
 cannot name), and code, the SDK's detail code, such as
-pattern-search-work-limit or evaluation-work-limit. With --kinds, the
-entry of each document that conforms adds kinds, one result per source
-and binding.
+pattern-search-work-limit or evaluation-work-limit. With --kinds, each
+conformant document's entry adds kinds, one result per source and binding.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with

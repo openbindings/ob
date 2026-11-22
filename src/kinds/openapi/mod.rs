@@ -74,18 +74,38 @@ fn target_takes(
 
 /// The binding-data rule the descriptor's schema cannot state: a binding
 /// whose source embeds its document targets an operation of that document.
-/// A document at a URL is not read for it.
+/// A document at a URL is not read for it, so its target is not checked.
 fn binding_problem(
     embedded: &source::Embedded,
     source: Option<&JsonValue>,
     data: &JsonValue,
-) -> Option<super::BindingProblem> {
-    let (path, method) = invoke::address(Some(data)).ok()?;
+) -> super::BindingCheck {
+    use super::BindingCheck::{Met, NotChecked, Problem};
+    let Ok((path, method)) = invoke::address(Some(data)) else {
+        return Met;
+    };
     let path = path.replace("~1", "/").replace("~0", "~");
-    let what = embedded.with(source?, |doc| invoke::absent(doc, &path, method))??;
-    Some(super::BindingProblem {
-        at: "/target",
-        message: format!("the embedded OpenAPI document {what}"),
+    let Some(absent) =
+        source.and_then(|s| embedded.with(s, |doc| invoke::absent(doc, &path, method)))
+    else {
+        let why = match source {
+            Some(s) if s.get("artifact").is_some() => {
+                "embeds an OpenAPI document this kind does not admit"
+            }
+            Some(_) => "references its OpenAPI document instead of embedding it",
+            None => "has no data",
+        };
+        return NotChecked(super::Unchecked {
+            at: "/target",
+            what: "target",
+            why,
+        });
+    };
+    absent.map_or(Met, |what| {
+        Problem(super::BindingProblem {
+            at: "/target",
+            message: format!("the embedded OpenAPI document {what}"),
+        })
     })
 }
 
