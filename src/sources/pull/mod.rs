@@ -22,6 +22,9 @@ fn word(s: JsonStringRef<'_>) -> String {
 struct Row {
     key: String,
     kind: String,
+    /// What supplies pull support for the kind: built-in, or a delegate's
+    /// registration ID, as ob validate --kinds names it.
+    provider: Option<String>,
     pulled: Option<Pulled>,
     skipped: Option<(&'static str, Error)>,
 }
@@ -108,6 +111,10 @@ pub(super) fn run(
         let mut row = Row {
             key: key.into(),
             kind: kind.into(),
+            provider: registry
+                .get(kind)
+                .filter(|p| p.puller().is_some())
+                .map(|p| p.origin().to_owned()),
             pulled: None,
             skipped: None,
         };
@@ -406,7 +413,7 @@ fn observe(
         Run::First(context) => (context, false),
         Run::Again(context) => (context, true),
     };
-    let no = || Skip("unsupported-kind", unsupported(kind, "pull"));
+    let no = || unsupported(registry, kind);
     let provider = registry.get(kind).ok_or_else(no)?;
     let puller = provider.puller().ok_or_else(no)?;
     let kind_description = describe(provider, rt).map_err(unreadable)?;
@@ -515,6 +522,40 @@ fn observe(
             }
         }
     }
+}
+/// A source whose kind nothing this ob asked supports for pull. When a
+/// delegate registered for pull could not be asked, that is the cause the
+/// row names, as ob delegate resolve does: the delegate may support it.
+fn unsupported(registry: &Registry, kind: &str) -> Skip {
+    let kind_text = text::visible(kind);
+    let unasked = registry.unasked();
+    if unasked.is_empty() {
+        return Skip(
+            "unsupported-kind",
+            Error::refuse(format!("this ob does not support {kind_text} for pull"))
+                .hint("ob kind list shows the kinds it supports, and for what"),
+        );
+    }
+    let ids: Vec<String> = unasked
+        .iter()
+        .map(|id| text::visible(id).into_owned())
+        .collect();
+    let noun = if ids.len() == 1 {
+        "delegate"
+    } else {
+        "delegates"
+    };
+    Skip(
+        "delegate-unavailable",
+        Error::refuse(format!(
+            "nothing that could be asked supports {kind_text} for pull; {noun} {} could not be asked",
+            edit::series(&ids)
+        ))
+        .hint(format!(
+            "ob delegate resolve --job pull --kind {} shows each candidate",
+            text::shell(kind)
+        )),
+    )
 }
 /// The one titled alternative of the kind's source-data schema (`oneOf` or
 /// `anyOf`) that the source's data satisfies, in the kind's own words. ob

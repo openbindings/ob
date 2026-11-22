@@ -449,20 +449,20 @@ judged every existing entry. Otherwise the pull is refused (exit 3) and
 names what was missing; drop --prune to take the additions anyway.
 
 The report goes to standard error in every mode, -F json and --check
-included, in one shape: a line per source (its kind, and whether it was
-read in full, exhaustive, and if not, why), a row per entry, and one
-closing line, such as no change; 1 conflict left out, or added 1
-operation; applied 2 proposals (1 breaking). A proposal's row says in
-one line what changed, then the kind's judgment and, when ob compat's
-profile finds the operation incompatible, that verdict too: (proposal,
-breaking; compat: incompatible for getPet); its applied row keeps both.
-The report lists what the source offers that pull did not represent
-(omitted), with the reason: a conflict, in its row, or, in a warning
-after the closing line, a rule of the kind, invalid in the source, or
-not supported by this ob's implementation of the kind. Pulling again
-changes nothing. --no-reuse leaves out every item that would bind to an
-existing operation, listed as withheld, apart from the kind's own
-conflicts.
+included, in one shape: a line per source (its kind, whether it was read
+in full, exhaustive, and if not, why, and the delegate that pulled it,
+if one did), a row per entry, and one closing line, such as no change; 1
+conflict left out, or added 1 operation; applied 2 proposals (1
+breaking). A proposal's row says in one line what changed, then the
+kind's judgment and, when ob compat's profile finds the operation
+incompatible, that verdict too: (proposal, breaking; compat:
+incompatible for getPet); its applied row keeps both. The report lists
+what the source offers that pull did not represent (omitted), with the
+reason: a conflict, in its row, or, in a warning after the closing line,
+a rule of the kind, invalid in the source, or not supported by this ob's
+implementation of the kind. Pulling again changes nothing. --no-reuse
+leaves out every item that would bind to an existing operation, listed
+as withheld, apart from the kind's own conflicts.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched, or an item is left out as a conflict, and its closing
@@ -492,11 +492,11 @@ non-conformant or whose conformance is undetermined (exit 3), and never
 writes a result that violates a rule. Like every edit, it changes <obi>
 in place, or filters - to standard output (see 'ob help documents').
 With -F json, the report holds the patch applied and, per source, the
-pull's report exactly as the kind returned it (added, existing with each
-entry's status, omitted, exhaustive, limitation), with ob's members
-beside it: appliedProposals, pruned, withheld, affected, contested,
-compatibility, reportAfterApply (the pull made again after --apply),
-droppedAnnotations and skipped; with --check, there is no patch.
+kind's report exactly as returned (added, existing, omitted, exhaustive,
+limitation) and ob's members: provider (built-in or a delegate's ID),
+appliedProposals, pruned, withheld, affected, contested, compatibility,
+reportAfterApply (the pull made again after --apply), droppedAnnotations
+and skipped; with --check, there is no patch.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input

@@ -375,13 +375,6 @@ fn failed(message: String, reason: &impl std::fmt::Display, kind: &str) -> Error
         text::shell(kind)
     ))
 }
-fn unsupported(kind: &str, role: &str) -> Error {
-    Error::refuse(format!(
-        "this ob does not support {} for {role}",
-        text::visible(kind)
-    ))
-    .hint("ob kind list shows the kinds it supports, and for what")
-}
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()

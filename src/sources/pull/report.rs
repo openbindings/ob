@@ -11,8 +11,12 @@ impl Notes {
     fn warn(&mut self, text: String) {
         self.warnings.push(format!("warning: {text}"));
     }
+    /// A next step, once: sources skipped for one cause share its hint.
     pub fn hint(&mut self, text: String) {
-        self.hints.push(format!("hint: {text}"));
+        let line = format!("hint: {text}");
+        if !self.hints.contains(&line) {
+            self.hints.push(line);
+        }
     }
     pub fn write(self, io: &mut Output) -> Result<()> {
         for line in self.warnings.iter().chain(&self.hints) {
@@ -70,6 +74,9 @@ pub(super) fn render(
             ("source", Json::string(&row.key)),
             ("kind", Json::string(&row.kind)),
         ];
+        if let Some(provider) = &row.provider {
+            fields.push(("provider", Json::string(provider)));
+        }
         let key = text::visible(&row.key);
         let kind = text::visible(&row.kind);
         if let Some((reason, e)) = &row.skipped {
@@ -79,7 +86,7 @@ pub(super) fn render(
             ]);
             writeln!(io.err(), "{key:<width$}   {kind}   skipped: {}", e.message)?;
             totals.skipped += 1;
-            if *reason == "context-required" {
+            if matches!(*reason, "context-required" | "delegate-unavailable") {
                 for hint in &e.hints {
                     notes.hint(hint.clone());
                 }
@@ -87,7 +94,17 @@ pub(super) fn render(
         }
         if let Some(p) = &row.pulled {
             fields.extend(details(p));
-            writeln!(io.err(), "{key:<width$}   {kind}   {}", completeness(p))?;
+            // A delegate's pull says so on the source's line; the built-in
+            // kind's line is the draft's (J11, J16).
+            let through = match row.provider.as_deref() {
+                Some(id) if id != "built-in" => format!(", through delegate {}", text::visible(id)),
+                _ => String::new(),
+            };
+            writeln!(
+                io.err(),
+                "{key:<width$}   {kind}   {}{through}",
+                completeness(p)
+            )?;
             entries_of(&mut io.err(), p, mode)?;
             totals.add(p, mode);
             warnings(&mut notes, row, p, m);

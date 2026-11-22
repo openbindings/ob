@@ -810,6 +810,28 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
     s.cmd(&args).code(0);
     assert_eq!(s.doc()["sources"]["p"]["description"], "Tasks API");
 }
+/// e2e4-ci F4: a pull names what supplied its support for the kind, in JSON
+/// as ob validate --kinds does, and on the source's line when a delegate
+/// pulled it; the built-in kind's line stays the draft's.
+#[test]
+fn a_pull_names_its_provider() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"d":{"kind":"delegate@1","data":null},"t":{"kind":"test@1","data":null}}}"#,
+    );
+    let r = s.cmd(&["pull", "doc", "--check", "-F", "json"]).code(0);
+    let sources = &r.json()["sources"];
+    assert_eq!(sources[0]["provider"], "d_test");
+    assert_eq!(sources[1]["provider"], "built-in");
+    assert!(
+        r.stderr.starts_with(
+            "d   delegate@1   read in full, through delegate d_test\nt   test@1   read in full\n"
+        ),
+        "{}",
+        r.stderr
+    );
+}
 #[test]
 fn prune_and_check_use_the_role_completeness_test() {
     let s = Session::new();
