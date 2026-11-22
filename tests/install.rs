@@ -578,6 +578,54 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
 }
 
 #[test]
+fn a_left_out_or_mistyped_job_gets_a_suggestion() {
+    let s = Install::new();
+    for (args, expected) in [
+        (
+            vec!["delegate", "resolve", "invoke", "example.openapi@1"],
+            "error: ob delegate resolve takes no further argument \"invoke\"\n\
+             hint: did you mean --job invoke?\n",
+        ),
+        (
+            vec!["delegate", "resolve", "--job", "invok", "--kind", "k"],
+            "error: --job takes pull or invoke, not \"invok\"\n\
+             hint: did you mean --job invoke?\n",
+        ),
+        (
+            vec!["delegate", "list", "-F", "jsn"],
+            "error: -F takes text or json, not \"jsn\"\nhint: did you mean -F json?\n",
+        ),
+        // Nothing close: the syntax hint, as before.
+        (
+            vec!["delegate", "list", "-F", "yaml"],
+            "error: -F takes text or json, not \"yaml\"\n\
+             hint: ob delegate list --help shows the syntax\n",
+        ),
+    ] {
+        assert_eq!(text(&s.call(&args, 2).stderr), expected, "{args:?}");
+    }
+}
+
+#[test]
+fn the_version_line_takes_nothing_beside_it() {
+    let s = Install::new();
+    assert_eq!(
+        text(&s.call(&["--version", "-F", "json"], 2).stderr),
+        "error: ob --version takes no -F option\n\
+         hint: ob describe -F json reports the version in JSON\n"
+    );
+    assert_eq!(
+        text(&s.call(&["-V", "extra"], 2).stderr),
+        "error: ob --version takes no further argument \"extra\"\nhint: ob --help shows the syntax\n"
+    );
+    let alone = s.call(&["--version"], 0);
+    assert_eq!(
+        text(&alone.stdout),
+        concat!("ob ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+}
+
+#[test]
 fn an_admission_refusal_names_every_missing_operation() {
     let s = Install::new();
     let empty = r#"{"openbindings":"0.2.0","operations":{}}"#;

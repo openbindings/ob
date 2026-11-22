@@ -645,13 +645,18 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         ErrorKind::UnknownArgument if arg.starts_with('-') => {
             unknown_option(&path, leaf, &typed_argument(words, &arg))
         }
-        ErrorKind::UnknownArgument => Usage::syntax(
-            format!(
+        ErrorKind::UnknownArgument => {
+            let message = format!(
                 "{path} takes no further argument {}",
                 crate::json::quoted(&arg)
-            ),
-            &path,
-        ),
+            );
+            // A word one of the command's options takes as a value, such
+            // as invoke for --job: the option was left out.
+            match option_taking(leaf, &arg) {
+                Some(name) => Usage::new(message, Some(format!("did you mean {name} {arg}?"))),
+                None => Usage::syntax(message, &path),
+            }
+        }
         ErrorKind::InvalidValue => {
             let name = option_name(leaf, &arg);
             let valid = strings(ContextKind::ValidValue);
@@ -665,7 +670,11 @@ pub(crate) fn parser_error<S: AsRef<str>>(
                     crate::json::quoted(&bad)
                 ),
             };
-            Usage::syntax(message, &path)
+            let valid: Vec<&str> = valid.iter().map(String::as_str).collect();
+            match close(&bad, &valid).filter(|_| !bad.is_empty()) {
+                Some(value) => Usage::new(message, Some(format!("did you mean {name} {value}?"))),
+                None => Usage::syntax(message, &path),
+            }
         }
         ErrorKind::ValueValidation => {
             let name = option_name(leaf, &arg);
@@ -704,6 +713,57 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         ErrorKind::InvalidUtf8 => Usage::syntax("an argument is not valid UTF-8", &path),
         _ => Usage::syntax(fallback(error), &path),
     }
+}
+
+/// `ob --version` with anything else, which the parser would ignore: the
+/// version line has no other form, so a word beside it is refused (S4),
+/// and -F gets the command that describes this ob in JSON.
+pub(crate) fn version_with<S: AsRef<str>>(words: &[S]) -> Option<Usage> {
+    let extra = words
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|w| !matches!(*w, "--version" | "-V"))?;
+    let (message, hint) = if extra.starts_with('-') {
+        let option = extra.split('=').next().unwrap_or(extra);
+        let hint = if option == "--format" || option.starts_with("-F") {
+            "ob describe -F json reports the version in JSON".to_owned()
+        } else {
+            syntax_hint("ob")
+        };
+        (
+            format!(
+                "ob --version takes no {} option",
+                crate::text::visible(option)
+            ),
+            hint,
+        )
+    } else {
+        (
+            format!(
+                "ob --version takes no further argument {}",
+                crate::json::quoted(extra)
+            ),
+            syntax_hint("ob"),
+        )
+    };
+    Some(Usage::new(message, Some(hint)))
+}
+
+/// The one option of `leaf` that takes `word` as one of its fixed values,
+/// as written in a message.
+fn option_taking(leaf: &Command, word: &str) -> Option<String> {
+    let mut taking = leaf.get_arguments().filter(|a| {
+        !a.is_positional()
+            && a.get_possible_values()
+                .iter()
+                .any(|v| !v.is_hide_set() && v.get_name() == word)
+    });
+    let option = taking.next()?;
+    if taking.next().is_some() {
+        return None;
+    }
+    let long = option.get_long()?;
+    Some(option_name(leaf, &format!("--{long}")))
 }
 
 /// Any other parser error: its first line, without the parser's layout.
