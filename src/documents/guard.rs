@@ -128,7 +128,7 @@ impl<'a> Guard<'a> {
             before.validation.conformant(),
             after.validation.conformant(),
         ) {
-            self.examples(&old, &new, &mut lines);
+            self.examples(&old, (&new, &text::name(&after.name)), &mut lines);
         }
         Ok(lines)
     }
@@ -295,10 +295,12 @@ impl<'a> Guard<'a> {
         key.into()
     }
 
+    /// The warnings for examples the edit makes fail; `name` is the edited
+    /// document as a finding names it, where each problem is located.
     fn examples(
         &self,
         old: &ConformantDocument,
-        new: &ConformantDocument,
+        (new, name): (&ConformantDocument, &str),
         lines: &mut Vec<String>,
     ) {
         for op in new.operations() {
@@ -308,7 +310,13 @@ impl<'a> Guard<'a> {
             // An operation the edit added has only new examples.
             let prior = old.operation(&self.earlier(op.key()));
             for side in ["input", "output"] {
-                self.example_side((old, prior.as_ref()), (new, &op), &examples, side, lines);
+                self.example_side(
+                    (old, prior.as_ref()),
+                    (new, &op, name),
+                    &examples,
+                    side,
+                    lines,
+                );
             }
         }
     }
@@ -316,7 +324,7 @@ impl<'a> Guard<'a> {
     fn example_side(
         &self,
         (old, prior): (&ConformantDocument, Option<&Operation>),
-        (new, op): (&ConformantDocument, &Operation),
+        (new, op, document): (&ConformantDocument, &Operation, &str),
         examples: &[Example],
         name: &str,
         lines: &mut Vec<String>,
@@ -350,7 +358,7 @@ impl<'a> Guard<'a> {
                     text::visible(op.key()),
                     self.noun
                 ));
-                problems(side, &now, new, lines);
+                problems(side, &now, (new, document), lines);
                 continue;
             };
             if !matches!(
@@ -377,21 +385,23 @@ impl<'a> Guard<'a> {
                 text::visible(ex.key()),
                 text::visible(op.key())
             ));
-            problems(side, &now, new, lines);
+            problems(side, &now, (new, document), lines);
         }
     }
 }
 
-/// Why a value fails, each problem at its place in the value (draft J14).
-fn problems(side: &Side, value: &JsonValue, doc: &ConformantDocument, lines: &mut Vec<String>) {
+/// Why a value fails: each problem at its line and column in the edited
+/// document and its place in the value, in the line ob validate --examples
+/// prints for the same example (draft J14).
+fn problems(
+    side: &Side,
+    value: &JsonValue,
+    (doc, document): (&ConformantDocument, &str),
+    lines: &mut Vec<String>,
+) {
     if let Outcome::Fails(problems) = side.check(value, doc) {
         for p in problems {
-            lines.push(format!(
-                "  at {}: {}: {}",
-                text::at(&p.pointer),
-                p.code,
-                p.message
-            ));
+            lines.push(format!("  {}", p.line(Some(document))));
         }
     }
 }
@@ -586,7 +596,9 @@ mod tests {
     }
 
     // Round two: an example the edit adds is a claim it makes, so one that
-    // fails is warned about at once, its problems at their place in the value.
+    // fails is warned about at once, its problems at their place in the value;
+    // since round five's follow-up, at their line and column in the document
+    // first, the line ob validate --examples prints for the same example.
     #[test]
     fn an_added_example_that_fails_warns_with_its_location() {
         let op = r#""input":{"type":"object","properties":{"n":{"type":"string"}},"additionalProperties":false}"#;
@@ -601,15 +613,16 @@ mod tests {
             Guard::edit().check(&before, &after).unwrap(),
             [
                 "warning: example e of o: the edit added its input value, which fails the input schema",
-                "  at /notes: falseSchema: member \"notes\" is not allowed",
+                "  doc:1:170: falseSchema: member \"notes\" is not allowed (at /notes)",
                 "warning: example f of p: the edit added its input value, which fails the input schema",
-                "  at /: type: 5 is not a string",
+                "  doc:1:232: type: 5 is not a string (at /)",
             ]
         );
     }
 
     // An example that satisfied its schema and fails after the edit keeps
-    // the place in the value where it fails (e2e-provider: at /notes).
+    // the place in the value where it fails (e2e-provider: at /notes), and is
+    // located in the edited document.
     #[test]
     fn an_example_an_edit_breaks_keeps_its_location() {
         let schema = |extra: &str| {
@@ -623,7 +636,7 @@ mod tests {
             Guard::patch().check(&before, &after).unwrap(),
             [
                 "warning: example e of o: the patch changed the schema for its input value, which now fails the input schema",
-                "  at /notes: falseSchema: member \"notes\" is not allowed",
+                "  doc:1:109: falseSchema: member \"notes\" is not allowed (at /notes)",
             ]
         );
         let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();

@@ -270,6 +270,27 @@ pub(crate) struct Problem {
     scalar: Option<&'static str>,
 }
 
+impl Problem {
+    /// The problem's line, at a JSON Pointer into the value (J6); for a
+    /// value `document` holds, such as an example, at its line and column
+    /// there first, in the finding form (STYLE S3), so an editor or a CI
+    /// annotation finds it as it finds a finding. ob validate and the edit
+    /// guard both print it, so one example reads the same in each.
+    pub(crate) fn line(&self, document: Option<&str>) -> String {
+        let (at, code) = (
+            crate::text::at(&self.pointer),
+            crate::text::visible(&self.code),
+        );
+        match (document, &self.place) {
+            (Some(document), Some(place)) => format!(
+                "{document}:{}:{}: {code}: {} (at {at})",
+                place.line, place.column, self.message
+            ),
+            _ => format!("at {at}: {code}: {}", self.message),
+        }
+    }
+}
+
 /// One side of an operation, prepared once for all its values; `None` when
 /// the operation states no schema there.
 pub(crate) struct Side(Option<Result<PreparedSchema<DefaultValidator>, PreparationFailure>>);

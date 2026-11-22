@@ -1264,7 +1264,7 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert!(
         r.stderr.contains(
-            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  at /: "
+            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  doc:1:"
         ),
         "{}",
         r.stderr

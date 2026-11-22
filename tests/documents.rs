@@ -407,7 +407,22 @@ fn j14_patch_checks_its_precondition_and_warns_only_on_a_new_example_failure() {
     );
     assert_eq!(d.get("tasks.obi.json"), TASKS.replacen("1.4.0", "1.5.0", 1));
     d.run(&["patch","tasks.obi.json","-"],BUMP).expect(1,"","error: test failed at /version: the document has \"1.5.0\", the patch expects \"1.4.0\"; nothing was written\n");
-    d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#).expect(0,"","applied 1 change: 1 replace\nwarning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  at /: anyOf: the value satisfies none of the alternatives\n");
+    // The warning locates the problem as ob validate --examples does for
+    // the same example (round five follow-up; draft J14 shows `at /:`).
+    let trimmed = d.run(&["patch","tasks.obi.json","-"],r#"[{"op":"replace","path":"/operations/createTask/examples/basic/output","value":{"id":"t_1"}}]"#);
+    let problem =
+        "tasks.obi.json:21:21: anyOf: the value satisfies none of the alternatives (at /)";
+    trimmed.expect(0,"",&format!("applied 1 change: 1 replace\nwarning: example basic of createTask: the patch changed its output value, which now fails the output schema\n  {problem}\n"));
+    let examples = d.run(&["validate", "tasks.obi.json", "--examples"], "");
+    examples.code(1);
+    assert!(
+        examples
+            .out()
+            .lines()
+            .any(|line| line.trim_start() == problem),
+        "{}",
+        examples.out()
+    );
     d.run(
         &["patch", "tasks.obi.json", "-"],
         r#"[{"op":"add","path":"/x-ok","value":true}]"#,
