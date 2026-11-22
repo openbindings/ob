@@ -802,7 +802,9 @@ parts.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9
 "#
     );
     assert_eq!(run.code, 1);
-    let json = dir.run(&["validate", "package.obi.json", "-F", "json"]).json();
+    let json = dir
+        .run(&["validate", "package.obi.json", "-F", "json"])
+        .json();
     let findings: Vec<_> = json["documents"][0]["findings"]
         .as_array()
         .unwrap()
@@ -1769,7 +1771,10 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
     let dir = Dir::new();
     let (newline, literal) = ("a\nb.obi.json", r"a\u000ab.obi.json");
     for name in [newline, literal] {
-        dir.write(name, r#"{"openbindings":"0.2.0","operations":{"do thing":{}}}"#);
+        dir.write(
+            name,
+            r#"{"openbindings":"0.2.0","operations":{"do thing":{}}}"#,
+        );
     }
     let run = dir.run(&["validate", newline, literal, r"missing\x.json"]);
     let names: Vec<_> = run
@@ -1785,8 +1790,7 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
         ]
     );
     assert!(
-        run.stdout
-            .starts_with(r"a\u000ab.obi.json:1:39: OBI-02:"),
+        run.stdout.starts_with(r"a\u000ab.obi.json:1:39: OBI-02:"),
         "{}",
         run.stdout
     );

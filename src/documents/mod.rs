@@ -297,7 +297,10 @@ fn init(m: &ArgMatches) -> Result<Status> {
     let bytes = layout::format(&doc)?;
     storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
     if path != "-" {
-        crate::output::summary(&mut io::stderr().lock(), format_args!("wrote {}", text::name(path)))?;
+        crate::output::summary(
+            &mut io::stderr().lock(),
+            format_args!("wrote {}", text::name(path)),
+        )?;
     }
     if arg(m, "format") == "json" {
         report(path, &doc)?;

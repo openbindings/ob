@@ -209,7 +209,10 @@ mod tests {
         assert_eq!(name("tasks.obi.json"), "tasks.obi.json");
         assert_eq!(name("bad\nnl.obi.json"), r"bad\u000anl.obi.json");
         assert_eq!(name(r"lit\u000anl.obi.json"), r"lit\\u000anl.obi.json");
-        assert_eq!(name(r#"back\slash "q".obi.json"#), r#"back\\slash "q".obi.json"#);
+        assert_eq!(
+            name(r#"back\slash "q".obi.json"#),
+            r#"back\\slash "q".obi.json"#
+        );
     }
 
     #[test]

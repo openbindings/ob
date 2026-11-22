@@ -614,7 +614,9 @@ fn fmt_help_says_a_glob_holding_other_json_exits_3() {
     let page = help.out().split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(!page.contains("never rewrites other JSON files"), "{page}");
     assert!(
-        page.contains("A glob that also matches such a file, as *.json may, therefore makes the run exit 3"),
+        page.contains(
+            "A glob that also matches such a file, as *.json may, therefore makes the run exit 3"
+        ),
         "{page}"
     );
 }
@@ -643,7 +645,10 @@ fn every_document_read_failure_reads_one_way() {
         assert_eq!(r.err().lines().next(), directory.lines().next(), "{args:?}");
     }
     std::os::unix::fs::symlink("loop.obi.json", d.0.path().join("loop.obi.json")).unwrap();
-    for args in [&["validate", "loop.obi.json"][..], &["fmt", "loop.obi.json"]] {
+    for args in [
+        &["validate", "loop.obi.json"][..],
+        &["fmt", "loop.obi.json"],
+    ] {
         let r = d.run(args, "");
         r.code(2);
         assert_eq!(

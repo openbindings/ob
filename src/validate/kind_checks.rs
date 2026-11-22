@@ -283,7 +283,9 @@ fn report_problems(
         let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         output.line(&format!(
             "{}:{}:{}: {kind}: {part} data: {message} (at {pointer})",
-            text::name(&loaded.name), at.line, at.column
+            text::name(&loaded.name),
+            at.line,
+            at.column
         ))?;
         if output.report.is_some() {
             rows.push(Json::Object(vec![
