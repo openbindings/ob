@@ -2163,6 +2163,8 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob fetch ''", "http:// https://"),
             ("ob fetch ht", "http:// https://"),
             ("ob completion ''", "bash fish powershell zsh"),
+            // A positional's fixed values only at its place (e2e4-ci step 1).
+            ("ob completion zsh ''", ""),
             ("ob operation ''", "add example list remove rename show"),
             ("ob show -", "--format --help -F -h"),
         ] {
