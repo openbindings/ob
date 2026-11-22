@@ -29,9 +29,11 @@ impl Dir {
         fs::read_to_string(self.0.path().join(name)).unwrap()
     }
     fn run(&self, args: &[&str], stdin: impl AsRef<[u8]>) -> Output {
+        // Stored context stays in the test's own plain-file store.
         let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
             .args(args)
             .current_dir(self.0.path())
+            .env("OB_CONFIG_DIR", self.0.path().join("config"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1735,6 +1737,76 @@ fn patch_reports_lay_the_patch_out_as_other_edit_reports_do() {
         "{}",
         r.out()
     );
+}
+
+// Round five (e2e5-newcomer F5): a source entry a patch changes the kind or
+// data of, renames or removes starts with no stored context (choice 49), as
+// after a source edit: the patch removes what was stored and says so in the
+// source edits' words and JSON member; a dry run warns and removes nothing.
+// A change that leaves the kind and data alone keeps the context.
+#[test]
+fn a_patch_that_changes_a_source_entry_removes_its_stored_context() {
+    let d = Dir::new();
+    d.put("ctx.json", r#"{"token":"test-secret"}"#);
+    let store = |source: &str| {
+        d.run(
+            &["context", "set", "tasks.obi.json", source, "@ctx.json"],
+            "",
+        )
+        .code(0);
+    };
+    let stored = || {
+        let r = d.run(&["context", "list", "-F", "json"], "");
+        r.code(0);
+        let report: Value = serde_json::from_str(r.out()).unwrap();
+        report["contexts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["source"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    store("httpApi");
+    store("mcpServer");
+    let describe = r#"[{"op":"replace","path":"/sources/httpApi/description","value":"Tasks"}]"#;
+    d.run(&["patch", "tasks.obi.json", describe], "").expect(
+        0,
+        "",
+        "applied 1 change: 1 replace\n",
+    );
+    assert_eq!(stored(), ["httpApi", "mcpServer"]);
+    let origin = r#"[{"op":"replace","path":"/sources/httpApi/data/origin","value":"https://tasks.example.com/openapi.json"}]"#;
+    let warning = "warning: the context stored for source httpApi would be removed; ob context show tasks.obi.json httpApi shows it\n";
+    let r = d.run(&["patch", "tasks.obi.json", origin, "--dry-run"], "");
+    r.code(0);
+    assert_eq!(r.err(), warning);
+    let r = d.run(
+        &["patch", "tasks.obi.json", origin, "--dry-run", "-F", "json"],
+        "",
+    );
+    let report: Value = serde_json::from_str(r.out()).unwrap();
+    assert_eq!(
+        (&report["applied"], &report["contextRemoved"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(stored(), ["httpApi", "mcpServer"]);
+    d.run(&["patch", "tasks.obi.json", origin], "").expect(
+        0,
+        "",
+        "applied 1 change: 1 replace; removed stored context\n",
+    );
+    assert_eq!(stored(), ["mcpServer"]);
+    // A source renamed or removed by a patch is no longer that entry.
+    let rename = r#"[{"op":"move","from":"/sources/mcpServer","path":"/sources/mcp"},{"op":"replace","path":"/bindings/createTask.mcp/source","value":"mcp"}]"#;
+    let r = d.run(&["patch", "tasks.obi.json", rename, "-F", "json"], "");
+    r.code(0);
+    assert_eq!(
+        r.err(),
+        "applied 2 changes: 1 move, 1 replace; removed stored context\n"
+    );
+    let report: Value = serde_json::from_str(r.out()).unwrap();
+    assert_eq!(report["contextRemoved"], json!(true));
+    assert!(stored().is_empty());
 }
 
 // Round two (e2e-contracts): an add over a member that holds a different

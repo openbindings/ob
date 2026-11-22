@@ -28,12 +28,32 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         Vec::new()
     };
     let json = arg(m, "format") == "json";
-    if !dry && (changed || path == "-") {
-        storage::write(path, doc.as_bytes(), true)?;
+    // A source entry the patch changes the kind or data of, renames or
+    // removes starts with no stored context, as after a source edit (choice
+    // 49): the write removes it and says so; a dry run warns of it.
+    let mut summary = changes.summary();
+    let mut fields = Vec::new();
+    let mut context = Vec::new();
+    if dry && changed {
+        context = crate::sources::context_warnings(path, original, doc)?;
+    } else if !dry && (changed || path == "-") {
+        let write = || storage::write(path, doc.as_bytes(), true);
+        if crate::sources::commit_edit(path, original, doc, write)? {
+            summary.push_str("; removed stored context");
+            fields.push(("contextRemoved", Json::Bool(true)));
+        }
+    }
+    if !context.is_empty() {
+        fields.push(("contextRemoved", Json::Bool(true)));
     }
     if json {
-        let report =
-            json::edit_report(&before.name, changed, !dry && changed, laid_out(&patch), []);
+        let report = json::edit_report(
+            &before.name,
+            changed,
+            !dry && changed,
+            laid_out(&patch),
+            fields,
+        );
         json::write(&mut io::stdout().lock(), &report)?;
     } else if dry && changed {
         storage::diff(
@@ -48,10 +68,10 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     if !changed {
         crate::output::summary(&mut err, "no change")?;
     } else if !dry {
-        crate::output::summary(&mut err, changes.summary())?;
+        crate::output::summary(&mut err, summary)?;
     }
     if changed {
-        for line in changes.warnings().chain(lines) {
+        for line in changes.warnings().chain(lines).chain(context) {
             writeln!(err, "{line}")?;
         }
     }

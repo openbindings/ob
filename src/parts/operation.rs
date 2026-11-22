@@ -47,10 +47,18 @@ fn again(p: &Parts<'_>, m: &ArgMatches, action: &str, key: &str, also: Option<&s
 fn references(d: &Document) -> Result<Vec<Reference>> {
     match d.references() {
         ReferenceReport::Complete { references } => Ok(references),
-        ReferenceReport::Incomplete { limitation, .. } => Err(Error::refused(format!(
-            "cannot inspect every schema reference: {}; nothing was written",
-            limitation.code
-        ))),
+        ReferenceReport::Incomplete { limitation, .. } => Err(Error::refused(
+            crate::schema::reference_limit(
+                &limitation,
+                "ob cannot inspect every schema reference and nothing was written",
+            )
+            .unwrap_or_else(|| {
+                format!(
+                    "cannot inspect every schema reference: {}; nothing was written",
+                    limitation.code
+                )
+            }),
+        )),
     }
 }
 

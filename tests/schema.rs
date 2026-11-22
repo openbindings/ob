@@ -1254,3 +1254,84 @@ fn a_schema_argument_takes_the_reference_to_the_schema() {
         "{err}"
     );
 }
+
+/// Round five (e2e5-ci F1): a conformant document whose schemas pass ob's
+/// limit on schema nodes reads in ob's words, with the limit, that the
+/// document is not at fault and what still works, never the SDK's API
+/// names or a limit the user "configured"; the reason and detail codes
+/// stay. Each listing fails with nothing on standard output (STYLE S1).
+#[test]
+fn schemas_past_a_limit_say_so_in_obs_words() {
+    let properties: Vec<String> = (0..100_001).map(|n| format!("\"p{n}\":{{}}")).collect();
+    let doc = format!(
+        r##"{{"openbindings":"0.2.0","operations":{{"get":{{"output":{{"$ref":"#/schemas/S"}}}}}},"schemas":{{"S":{{"properties":{{{}}}}}}}}}"##,
+        properties.join(",")
+    );
+    let dir = dir();
+    fs::write(dir.path().join("wide.obi.json"), &doc).unwrap();
+    let run = |args: &[&str], status| output(ob(dir.path(), args, ""), status);
+    let reached = "the document holds more than 100,000 schemas and subschemas, ob's fixed limit";
+    let after = "the document is not at fault, and ob validate still checks its conformance";
+    run(&["validate", "wide.obi.json"], 0);
+    let (out, err) = run(
+        &[
+            "validate",
+            "wide.obi.json",
+            "--operation",
+            "get",
+            "--output",
+            "{}",
+        ],
+        4,
+    );
+    assert_eq!(
+        out,
+        format!(
+            "get\n  output 1   no-verdict (limit-exceeded, schema-nodes): {reached}, so ob cannot check the value; {after}\n"
+        )
+    );
+    assert_eq!(err, "");
+    let (out, _) = run(
+        &[
+            "validate",
+            "wide.obi.json",
+            "--operation",
+            "get",
+            "--output",
+            "{}",
+            "-F",
+            "json",
+        ],
+        4,
+    );
+    let result = &parse(&out)["documents"][0]["results"][0];
+    assert_eq!(
+        (&result["reason"], &result["code"]),
+        (&json!("limit-exceeded"), &json!("schema-nodes"))
+    );
+    assert!(
+        !result["message"]
+            .as_str()
+            .unwrap()
+            .contains("PreparationLimits")
+    );
+    let refused =
+        format!("{reached} (schema-nodes), so ob cannot inspect every schema reference; {after}");
+    for args in [
+        &["schema", "list", "wide.obi.json"][..],
+        &["schema", "show", "wide.obi.json", "S"],
+    ] {
+        assert_eq!(run(args, 2), (String::new(), format!("error: {refused}\n")));
+    }
+    let (_, err) = run(&["operation", "rename", "wide.obi.json", "get", "fetch"], 3);
+    assert_eq!(
+        err,
+        format!(
+            "error: {reached} (schema-nodes), so ob cannot inspect every schema reference and nothing was written; {after}\n"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("wide.obi.json")).unwrap(),
+        doc
+    );
+}

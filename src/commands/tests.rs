@@ -772,3 +772,27 @@ fn pages_describe_the_round_five_edits_behaviour() {
     assert!(documents.contains("such as get for openbindings.document-store.get"));
     assert!(documents.contains("the error says how many of that part the document has"));
 }
+
+/// The pages describe what the round-five follow-up edits seat changed:
+/// ob fmt says what it writes without claiming the edits write it, and
+/// agrees with ob help documents that an edit keeps the document's own
+/// indent unit (e2e5-dogfood F1, F3); ob patch says it removes the context
+/// stored for a source entry it changes (e2e5-newcomer F5).
+#[test]
+fn pages_describe_the_round_five_follow_up_edits_behaviour() {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fmt = words(&page_text(&["fmt"]));
+    assert!(!fmt.contains("the one ob's edits write"));
+    assert!(fmt.contains("Rewrite each document in ob's layout: two-space indentation"));
+    assert!(fmt.contains("The edits do not reformat a document: they keep its own indent unit"));
+    let documents = TOPICS
+        .iter()
+        .find(|(name, _)| *name == "documents")
+        .unwrap()
+        .1;
+    assert!(words(documents).contains("as ob fmt does, in the document's own indent unit"));
+    let patch = words(&page_text(&["patch"]));
+    assert!(patch.contains("starts with no stored context"));
+    assert!(patch.contains("contextRemoved is true when stored context went with a source entry"));
+    assert!(!patch.contains("adds no summary members"));
+}

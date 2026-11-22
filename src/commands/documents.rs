@@ -972,10 +972,16 @@ that way; a value copied or moved to the same depth
 keeps its text, and a member moved to a new key in the same object is
 renamed where it stands. A finding inside what the patch wrote reads
 <doc> after the patch, with its pointer. The summary tallies what
-applied: applied 3 changes: 2 add, 1 replace (1 test held). With -F
-json, the report holds the patch that would apply or was applied, and
-adds no summary members. A patch whose result is already true is "no
-change".
+applied: applied 3 changes: 2 add, 1 replace (1 test held). A patch whose
+result is already true is "no change".
+
+A source entry whose kind or data the patch changes, or that it renames
+or removes, starts with no stored context (ob context --help), as after
+ob source remove: ob patch removes what was stored for it, and the
+summary says so; --dry-run removes nothing, and warns about the context
+the patch would remove. With -F json, the report holds the patch that
+would apply or was applied; contextRemoved is true when stored context
+went with a source entry, or, with --dry-run, would go.
 
 Arguments:
   <obi>      The document to change: a path, or - for standard input
@@ -1051,10 +1057,9 @@ const PAGE_FMT: &str = r####"Format documents
 
 Usage: ob fmt [options] <obi>...
 
-Rewrite each document in ob's layout, the one ob's edits write:
-two-space indentation and ob's field order, with every value kept
-exactly. --check lists the documents that would change, and --canonical
-prints the RFC 8785 form of one.
+Rewrite each document in ob's layout: two-space indentation and ob's
+field order, with every value kept exactly. --check lists the documents
+that would change, and --canonical prints the RFC 8785 form of one.
 
 ob formats OBIs only: a file that declares no OpenBindings version, such
 as a package.json or a tsconfig.json, is refused (exit 3) and left as it
@@ -1080,6 +1085,11 @@ for dependencies and examples. Unknown fields, such as extensions,
 follow in the order they had. Map entries (operations, sources,
 bindings and the other maps) keep their order, and so do the members of
 schemas, data and every other value.
+
+ob init writes this layout. The edits do not reformat a document: they
+keep its own indent unit and lay out only what they insert as ob fmt
+does, in that unit (see 'ob help documents'). ob fmt is what brings a
+whole document into ob's layout.
 
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.

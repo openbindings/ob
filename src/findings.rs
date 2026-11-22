@@ -236,7 +236,7 @@ fn unadmitted(finding: &Finding) -> Option<String> {
 }
 
 /// A count with its thousands grouped: 1,000,000.
-fn grouped(n: usize) -> String {
+pub(crate) fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

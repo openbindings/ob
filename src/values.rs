@@ -616,10 +616,23 @@ pub(crate) fn unprepared(failure: &PreparationFailure) -> Outcome {
         } => ("resource-unavailable", "resource-unavailable".to_owned()),
         _ => ("evaluator-failure", "preparation-failure".to_owned()),
     };
+    // The SDK's text for a limit tells an SDK caller which field to raise;
+    // a CLI user can raise nothing, so a limit reads in ob's words, from the
+    // structured failure (e2e5-ci F1).
+    let message = match &failure.kind {
+        K::Limit { resource } => format!(
+            "{}, so ob cannot check the value; {}",
+            crate::schema::limit_reached(resource).unwrap_or_else(|| {
+                "preparing the schema reached a fixed limit of ob's schema evaluator".to_owned()
+            }),
+            crate::schema::LIMIT_NOT_AT_FAULT
+        ),
+        _ => failure.to_string(),
+    };
     Outcome::NoVerdict {
         reason: reason.to_owned(),
         code,
-        message: failure.to_string(),
+        message,
         reference: None,
     }
 }
