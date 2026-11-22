@@ -915,8 +915,10 @@ inside a key is written ~1.
 
 The patch applies whole or not at all. If any of its operations fails,
 nothing is written. A test operation that does not hold is a definite no
-(exit 1), so a patch can carry its own precondition; any other operation
-that cannot apply, such as one whose path does not exist, exits 2.
+(exit 1), so a patch can carry its own precondition; the error shows
+what the document has and what the patch expects, at the pointer where
+the two first differ. Any other operation that cannot apply, such as one
+whose path does not exist, exits 2.
 
 ob patch applies the guard every edit applies (see 'ob help documents'):
 it refuses a result that breaks a rule the document met, naming the

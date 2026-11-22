@@ -667,19 +667,35 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
         }
     }
     // Both values are the author's own: a document holds no secrets (R10),
-    // and the patch supplied the other. Show each as spelled, as J14 does.
+    // and the patch supplied the other. Show each as spelled, as J14 does;
+    // in values too long to show whole, the place they first differ, so an
+    // operation that differs in its description names /description
+    // (e2e3-contracts F3).
     let detail = match actual {
         Some(v) => {
-            const SHOWN: usize = 40;
-            let has = text::excerpt(v.text(), SHOWN);
-            let expects = text::excerpt(expected.text(), SHOWN);
-            if has == expects {
+            let (at, has, expects) = first_difference(v, expected, path);
+            let has = has.map_or_else(|| "no value".to_owned(), shown);
+            let expects = expects.map_or_else(|| "no value".to_owned(), shown);
+            if at == path {
+                if has == expects {
+                    format!(
+                        "the values differ after their first {} characters",
+                        SHOWN - 1
+                    )
+                } else {
+                    format!("the document has {has}, the patch expects {expects}")
+                }
+            } else if has == expects {
                 format!(
-                    "the values differ after their first {} characters",
+                    "the values first differ at {}, after the first {} characters there",
+                    display_path(&at),
                     SHOWN - 1
                 )
             } else {
-                format!("the document has {has}, the patch expects {expects}")
+                format!(
+                    "the values first differ at {}, where the document has {has} and the patch expects {expects}",
+                    display_path(&at)
+                )
             }
         }
         None => "the path does not exist".to_owned(),
@@ -691,6 +707,68 @@ fn test(doc: Option<&Document>, path: &str, expected: JsonRef<'_>, n: usize) -> 
             display_path(path)
         ),
     ))
+}
+
+/// How many characters of a value a message shows (text::excerpt).
+const SHOWN: usize = 40;
+
+fn shown(v: JsonRef<'_>) -> String {
+    text::excerpt(v.text(), SHOWN)
+}
+
+/// Where two values that are not equal first differ, by RFC 6902's test
+/// equality: from `path`, into the first member (in the document's order,
+/// then the patch's) or element that differs, for as long as both are
+/// objects or both arrays and either is too long to show whole. Each side
+/// is its value there, or `None` where it has none.
+fn first_difference<'a>(
+    mut has: JsonRef<'a>,
+    mut expects: JsonRef<'a>,
+    path: &str,
+) -> (String, Option<JsonRef<'a>>, Option<JsonRef<'a>>) {
+    let equal = |a: JsonRef<'_>, b: JsonRef<'_>| a.to_owned().semantic_eq(&b.to_owned()) == Some(true);
+    let whole = |v: JsonRef<'_>| text::excerpt(v.text(), usize::MAX).chars().count() <= SHOWN;
+    let mut at = path.to_owned();
+    loop {
+        if whole(has) && whole(expects) {
+            return (at, Some(has), Some(expects));
+        }
+        // The first place below this one where the two differ.
+        let next = match (has.kind(), expects.kind()) {
+            (JsonKind::Object, JsonKind::Object) => {
+                let name = |m: &openbindings::JsonMember<'a>| m.name.as_str().map(str::to_owned);
+                let mine = has.members().into_iter().flatten().find_map(|m| {
+                    let key = name(&m)?;
+                    match expects.get(&key) {
+                        Some(theirs) if equal(m.value, theirs) => None,
+                        theirs => Some((key, Some(m.value), theirs)),
+                    }
+                });
+                mine.or_else(|| {
+                    expects.members().into_iter().flatten().find_map(|m| {
+                        let key = name(&m)?;
+                        has.get(&key).is_none().then(|| (key, None, Some(m.value)))
+                    })
+                })
+            }
+            (JsonKind::Array, JsonKind::Array) => {
+                let n = has.len().unwrap_or(0).max(expects.len().unwrap_or(0));
+                (0..n).find_map(|i| match (has.element(i), expects.element(i)) {
+                    (Some(a), Some(b)) if equal(a, b) => None,
+                    (a, b) => Some((i.to_string(), a, b)),
+                })
+            }
+            _ => None,
+        };
+        let Some((token, a, b)) = next else {
+            return (at, Some(has), Some(expects));
+        };
+        at = format!("{at}/{}", token.replace('~', "~0").replace('/', "~1"));
+        match (a, b) {
+            (Some(a), Some(b)) => (has, expects) = (a, b),
+            (a, b) => return (at, a, b),
+        }
+    }
 }
 /// Where a new member or element goes and its text. New siblings inherit
 /// local separators; one before an indexed array element is an insertion,

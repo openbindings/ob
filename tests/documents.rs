@@ -747,7 +747,7 @@ fn a_failed_test_shows_both_values_escaped_and_shortened() {
     let d = Dir::new();
     let long = "x".repeat(100);
     let input = format!(
-        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-o\":{{\n  \"a\": [1, 2]\n}},\"x-s\":\"a\u{202e}b\",\"x-l\":\"{long}\",\"x-m\":\"{long}y\"}}"
+        "{{\"openbindings\":\"0.2.0\",\"operations\":{{}},\"x-o\":{{\n  \"a\": [1, 2]\n}},\"x-s\":\"a\u{202e}b\",\"x-l\":\"{long}\",\"x-m\":\"{long}y\",\"x-b\":{{\"d\":\"{long}\",\"n\":[1,{{\"k\":true}}]}}}}"
     );
     let cut = format!("\"{}…", "x".repeat(38));
     for (path, value, detail) in [
@@ -770,6 +770,23 @@ fn a_failed_test_shows_both_values_escaped_and_shortened() {
             "/x-m",
             &format!("\"{long}z\""),
             "the values differ after their first 39 characters".to_owned(),
+        ),
+        // Round four (e2e3-contracts F3): in values too long to show whole,
+        // the place they first differ, shown whole once both fit.
+        (
+            "/x-b",
+            &format!(r#"{{"d":"{long}","n":[1,{{"k":false}}]}}"#),
+            "the values first differ at /x-b/n, where the document has [1,{\"k\":true}] and the patch expects [1,{\"k\":false}]".to_owned(),
+        ),
+        (
+            "/x-b",
+            &format!(r#"{{"d":"{long}"}}"#),
+            "the values first differ at /x-b/n, where the document has [1,{\"k\":true}] and the patch expects no value".to_owned(),
+        ),
+        (
+            "/x-b",
+            &format!(r#"{{"d":"{long}z","n":[1,{{"k":true}}]}}"#),
+            "the values first differ at /x-b/d, after the first 39 characters there".to_owned(),
         ),
     ] {
         let p = format!(r#"[{{"op":"test","path":"{path}","value":{value}}}]"#);
