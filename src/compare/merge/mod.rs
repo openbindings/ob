@@ -706,22 +706,26 @@ impl Merge<'_> {
             // a schema it reaches, which the summary names as replaced.
             return Ok(());
         }
-        let added = if initial == aliases.len() {
-            "added no alias".into()
-        } else {
-            format!(
-                "added {} {}",
-                if aliases.len() - initial == 1 {
-                    "alias"
-                } else {
-                    "aliases"
-                },
+        // Only what happened (STYLE S7): the key kept where <from>'s
+        // differs, the aliases kept where there were some, and the aliases
+        // added where any were (e2e4-contracts C6).
+        let kept = match (key != incoming.key(), initial > 0) {
+            (true, true) => ", keeping its key and its aliases",
+            (true, false) => ", keeping its key",
+            (false, true) => ", keeping its aliases",
+            (false, false) => "",
+        };
+        let added = match aliases.len() - initial {
+            0 => String::new(),
+            n => format!(
+                "; added {} {}",
+                if n == 1 { "alias" } else { "aliases" },
                 text::visible(&aliases[initial..].join(", "))
-            )
+            ),
         };
         let dropped = dropped(e, "operations", key);
         e.messages.push(format!(
-            "replaced {} with {} from {}, keeping its key and its aliases; {added}{dropped}",
+            "replaced {} with {} from {}{kept}{added}{dropped}",
             text::visible(key),
             text::visible(incoming.key()),
             text::visible(&self.from.name)

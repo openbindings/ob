@@ -420,11 +420,13 @@ fn j17_claim_then_resolve_an_alias_conflict() {
     );
     assert_eq!(before, f.read("tasks.obi.json"));
     // deleteTask.httpApi was written for deleteTask's input before the
-    // pattern (e2e4-contracts F4), a warning the draft's J17 predates.
+    // pattern (e2e4-contracts F4), a warning the draft's J17 predates; and
+    // the summary omits the draft's "added no alias", a non-event (STYLE
+    // S7, e2e4-contracts C6).
     let out = f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
     assert_eq!(
         stderr(&out),
-        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases; added no alias\n\
+        "replaced deleteTask with acme.tasks.deleteTask from acme-tasks-next.obi.json, keeping its key and its aliases\n\
          warning: binding deleteTask.httpApi may no longer match source httpApi, because --theirs changed deleteTask's input; ob source pull tasks.obi.json httpApi --check shows whether it does\n"
     );
     let after: Value = serde_json::from_str(&f.read("tasks.obi.json")).unwrap();
@@ -2201,6 +2203,41 @@ fn merge_writes_copied_entries_in_the_documents_layout() {
     assert_eq!(got["schemas"], from["schemas"]);
 }
 
+/// The --theirs summary says only what happened (STYLE S7, e2e4-contracts
+/// C6): the key kept where <from>'s differs, the aliases kept where there
+/// were some, the aliases added where any were, never "added no alias".
+#[test]
+fn merge_theirs_summary_says_only_what_happened() {
+    let f = Files::new();
+    let cases = [
+        (
+            json!({"x":{"aliases":["n"]}}),
+            json!({"x":{"input":{}}}),
+            "replaced x with x from b, keeping its aliases\n",
+        ),
+        (
+            json!({"x":{}}),
+            json!({"x":{"input":{},"aliases":["n","m"]}}),
+            "replaced x with x from b; added aliases n, m\n",
+        ),
+        (
+            json!({"x":{"aliases":["pub"]}}),
+            json!({"pub":{"input":{}}}),
+            "replaced x with pub from b, keeping its key and its aliases\n",
+        ),
+        (
+            json!({"x":{"aliases":["n"]}}),
+            json!({"n":{"input":{},"aliases":["o"]}}),
+            "replaced x with n from b, keeping its key and its aliases; added alias o\n",
+        ),
+    ];
+    for (ours, theirs, summary) in cases {
+        let mut ours = doc(ours);
+        ours["operations"]["x"]["input"] = json!({"type":"string"});
+        f.two(ours, doc(theirs));
+        assert_eq!(stderr(&f.run(&["merge", "a", "b", "--theirs"], 0)), summary);
+    }
+}
 /// --theirs takes <from>'s operation whole; the summary lists the fields of
 /// the replaced one that the replacement does not have (the newcomer user
 /// test lost a description, tags, an output and an example unawares).
@@ -2221,7 +2258,7 @@ fn merge_theirs_lists_the_fields_it_drops() {
     let out = f.run(&["merge", "a", "b", "--theirs"], 0);
     assert_eq!(
         stderr(&out),
-        "replaced createTask with createTask from b, keeping its key and its aliases; added no alias; dropped 4 fields of createTask: description, tags, output, examples\n"
+        "replaced createTask with createTask from b; dropped 4 fields of createTask: description, tags, output, examples\n"
     );
     let mut a = doc(json!({"x": {}}));
     a["sources"] = json!({"s": {"kind": "k"}});
