@@ -2278,3 +2278,20 @@ fn completion_offers_only_what_each_word_can_be() {
         );
     }
 }
+
+#[test]
+fn the_output_topic_names_where_the_report_schemas_are() {
+    let s = Install::new();
+    let page = text(&s.call(&["help", "output"], 0).stdout).to_owned();
+    assert!(!page.contains("published with ob's source"), "{page}");
+    for dir in ["schemas/reports/1", "schemas/reports/v1", "docs/reports/v1"] {
+        assert!(page.contains(dir), "{dir}: {page}");
+        let schemas = fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap();
+        assert!(
+            schemas
+                .map(|entry| entry.unwrap().file_name())
+                .any(|name| name.to_string_lossy().ends_with(".json")),
+            "{dir}"
+        );
+    }
+}
