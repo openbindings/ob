@@ -4,7 +4,8 @@ use super::*;
 use crate::install_fake::{self, Local};
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::{
-    BindingInvokerExt, BindingRequest, CancellationToken, INVOKE_BINDING, OutputEvent,
+    BindingInvokerExt, BindingRequest, CancellationToken, INVOKE_BINDING, InvocationError,
+    OutputEvent,
 };
 use openbindings_kind_description::{
     CHECK_SOURCE, CheckSourceRequest, DescribeKindRequest, KindDescriptorExt, SourceCheckerExt,
@@ -367,7 +368,9 @@ fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
                             },
                         )
                         .unwrap();
-                        super::frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await
+                        super::frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                            .await
+                            .map_err(InvocationError::from)
                     },
                 )
                 .unwrap();
@@ -672,7 +675,9 @@ fn wire_input_closed_reaches_the_caller_before_the_terminal() {
                             },
                         )
                         .unwrap();
-                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await
+                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                            .await
+                            .map_err(InvocationError::from)
                     },
                 )
                 .unwrap();
@@ -772,7 +777,9 @@ fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
                     )
                     .unwrap();
                     let observations = wire.control();
-                    let result = frames::relay(JsonValue::parse("{}").unwrap(), caller, wire).await;
+                    let result = frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                        .await
+                        .map_err(InvocationError::from);
                     assert_eq!(
                         observations.undelivered_inputs(),
                         Some(1),

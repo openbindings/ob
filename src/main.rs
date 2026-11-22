@@ -185,6 +185,11 @@ fn run() -> io::Result<u8> {
             if error.use_stderr() {
                 return usage_error(syntax::parser_error(&command, &words, &error));
             }
+            if error.kind() == ErrorKind::DisplayVersion
+                && let Some(usage) = syntax::version_with(&words)
+            {
+                return usage_error(usage);
+            }
             write!(io::stdout(), "{error}")?;
             return Ok(0);
         }

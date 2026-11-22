@@ -47,14 +47,6 @@ fn trouble(message: impl Into<String>) -> Problem {
 fn refused(message: impl Into<String>) -> Problem {
     Problem::new(Status::Refused, "", message.into())
 }
-impl From<io::Error> for Problem {
-    fn from(e: io::Error) -> Self {
-        trouble(format!(
-            "cannot access installation state: {}",
-            crate::obi::reason(&e)
-        ))
-    }
-}
 fn arg<'a>(args: &'a ArgMatches, name: &str) -> Result<&'a str> {
     args.get_one::<String>(name)
         .map(String::as_str)
@@ -113,10 +105,9 @@ impl Answer {
         self.summary = Some(summary);
         self
     }
+    /// The result, then on standard error the summary, the warnings and the
+    /// hint, in that order (S2).
     fn write(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
-        for warning in self.warnings {
-            writeln!(err, "warning: {warning}")?;
-        }
         match self.output {
             Output::Text(text) => out.write_all(text.as_bytes()),
             Output::Report(report) => json::write(out, &report),
@@ -124,6 +115,9 @@ impl Answer {
         out.flush()?;
         if let Some(summary) = self.summary {
             crate::output::summary(err, summary)?;
+        }
+        for warning in self.warnings {
+            writeln!(err, "warning: {warning}")?;
         }
         if let Some(hint) = self.hint {
             writeln!(err, "hint: {hint}")?;

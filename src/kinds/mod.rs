@@ -32,7 +32,7 @@ mod openapi;
 mod provider;
 
 pub use input::{InputMismatch, Takes};
-pub use provider::{BindingProblem, Provider, ProviderError};
+pub use provider::{BindingProblem, Carrier, Provider, ProviderError};
 
 #[derive(Clone, Default)]
 pub struct Registry {
@@ -42,7 +42,10 @@ pub struct Registry {
 
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
-    registry.register(openapi::provider());
+    // One HTTP request and its response: a call rejects a second input and
+    // emits at most one output (docs/kinds/example.openapi@1.md, sections 2
+    // and 4).
+    registry.register(openapi::provider().marked_one_value());
     registry
 }
 
@@ -73,6 +76,13 @@ impl Registry {
 
     pub fn for_invoke(&self, kind: &str) -> Option<&Provider> {
         self.select(kind, Provider::invoke_preference)
+    }
+
+    /// Whether ob's built-in support for `kind` carries one value each way
+    /// per call. False for a kind ob cannot judge, such as a delegate's.
+    pub fn carries_one_value(&self, kind: &str) -> bool {
+        self.iter()
+            .any(|p| p.kind() == kind && p.origin() == "built-in" && p.one_value_per_call())
     }
 
     /// A supported kind close to `kind`, which nothing supports, for a

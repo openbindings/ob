@@ -1,7 +1,7 @@
 //! Invoke a delegate's own operations through bindings in the retained OBI.
 //! Only built-ins bootstrap these calls. A registration never selects its own
 //! transport, and caller/stored context is never copied into a delegate request.
-use crate::kinds::{Provider, Registry};
+use crate::kinds::{Carrier, Provider, Registry};
 use openbindings::{ConformantDocument, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
@@ -29,6 +29,11 @@ type Invoker = DefaultOperationInvoker<Host, DefaultEvaluator>;
 #[derive(Clone)]
 pub(crate) struct Delegate {
     id: Rc<str>,
+    /// The retained OBI's name and version label, as ob delegate list shows it.
+    label: Rc<str>,
+    /// The last call this delegate's own binding failed to carry, until
+    /// the caller asks where it failed.
+    failed: Rc<std::cell::Cell<Option<Carried>>>,
     /// An answer entered for one challenge on this pinned registration.
     /// Registry providers always start without one.
     prompted: Option<Rc<Prompted>>,
@@ -202,6 +207,8 @@ impl Delegate {
         );
         Self {
             id: id.into(),
+            label: super::store::label(&interface).into(),
+            failed: Rc::default(),
             prompted: None,
             interface,
             host,
@@ -260,6 +267,41 @@ impl Delegate {
     }
     fn request(&self, key: &'static str) -> OperationRequest {
         OperationRequest::operation(self.interface.clone(), key)
+    }
+    /// The delegate's own binding for `op`, as the SDK selects it, named
+    /// with the delegate's ID and label for a call it failed to carry.
+    fn carrier(&self, op: &'static str) -> Carrier {
+        use crate::text::visible;
+        let delegate = format!("delegate {} ({})", visible(&self.id), self.label);
+        match self
+            .invoker
+            .select(&self.interface, &self.request(op).address)
+        {
+            Ok(binding) => Carrier {
+                subject: format!("binding {} of {delegate}", visible(binding.key())),
+                kind: binding.source().kind().to_owned(),
+            },
+            Err(_) => Carrier {
+                subject: delegate,
+                kind: String::new(),
+            },
+        }
+    }
+    /// Record that carrying a call through the binding for `op` failed.
+    fn carrying(&self, op: &'static str, error: InvocationError) -> InvocationError {
+        self.failed.set(Some(Carried {
+            code: error.code().to_owned(),
+            data: error.data().map(|d| d.bytes().to_vec()),
+            carrier: self.carrier(op),
+        }));
+        error
+    }
+    /// Where this delegate's own binding failed to carry the call that
+    /// ended with `error`: None when the delegate answered with it.
+    pub(crate) fn carried(&self, error: &InvocationError) -> Option<Carrier> {
+        let failed = self.failed.take()?;
+        (failed.code == error.code() && failed.data.as_deref() == error.data().map(|d| d.bytes()))
+            .then_some(failed.carrier)
     }
     fn payload(&self, op: &'static str, clean: JsonValue) -> Call<JsonValue> {
         let answer = self
@@ -427,13 +469,18 @@ impl BindingInvoker for Delegate {
                 .to_json()
                 .map_err(|_| InvocationError::frame_protocol())?;
             let payload = self.payload(PREFLIGHT_BINDING, payload)?;
-            let response = self.one(PREFLIGHT_BINDING, Some(payload), control).await?;
+            // The delegate's preflight is one value each way, so any failure
+            // is in calling it through its own binding, or in its answer.
+            let response = self
+                .one(PREFLIGHT_BINDING, Some(payload), control)
+                .await
+                .map_err(|e| self.carrying(PREFLIGHT_BINDING, e))?;
             if response.view().kind() == openbindings::JsonKind::Null {
                 Ok(None)
             } else {
-                ContextChallenge::try_from(response)
-                    .map(Some)
-                    .map_err(|_| InvocationError::frame_protocol())
+                ContextChallenge::try_from(response).map(Some).map_err(|_| {
+                    self.carrying(PREFLIGHT_BINDING, InvocationError::frame_protocol())
+                })
             }
         })
     }
@@ -452,10 +499,23 @@ impl BindingInvoker for Delegate {
             let wire = self
                 .invoker
                 .invoke(self.request(INVOKE_BINDING), control)
-                .map_err(|_| InvocationError::refused())?;
-            super::frames::relay(opening, io, wire).await
+                .map_err(|_| self.carrying(INVOKE_BINDING, InvocationError::refused()))?;
+            match super::frames::relay(opening, io, wire).await {
+                Ok(()) => Ok(()),
+                Err(super::frames::Failure::Answered(error)) => Err(error),
+                Err(super::frames::Failure::Carrying(error)) => {
+                    Err(self.carrying(INVOKE_BINDING, error))
+                }
+            }
         })
     }
+}
+
+/// A failure in carrying a call, kept to match the error the caller gets.
+struct Carried {
+    code: String,
+    data: Option<Vec<u8>>,
+    carrier: Carrier,
 }
 
 struct Prompted {

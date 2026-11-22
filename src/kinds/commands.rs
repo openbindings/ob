@@ -257,7 +257,9 @@ async fn describe(
         )?;
         Ok(Status::NoVerdict)
     } else {
-        // A definite no is a report too, as validate's and compat's are.
+        // A definite no is a report, as validate's and compat's are, and
+        // not an error (S1, S13): the kind with nothing in its supports.
+        // No verdict above is a failure to answer, so it prints none.
         if as_json {
             json::write(
                 out,
@@ -267,12 +269,9 @@ async fn describe(
                     ("supports", Json::Array(Vec::new())),
                 ]),
             )?;
+        } else {
+            writeln!(out, "{}\n\nSupports   none", visible(kind))?;
         }
-        crate::output::diagnostic(
-            err,
-            "error",
-            format_args!("nothing supports {}", visible(kind)),
-        )?;
         if let Some(close) = registry.suggest(kind) {
             crate::output::diagnostic(
                 err,

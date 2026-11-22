@@ -37,15 +37,22 @@ impl Registration {
             .sum::<usize>()
     }
     pub(super) fn label(&self) -> String {
-        let name = self.name();
-        self.document.version().map_or_else(
-            || name.clone(),
-            |v| format!("{name} {}", crate::text::visible(v)),
-        )
+        label(&self.document)
     }
     pub(super) fn name(&self) -> String {
-        crate::text::visible(self.document.name().unwrap_or("(unnamed)")).into_owned()
+        name(&self.document)
     }
+}
+/// A retained OBI's name and version, as ob delegate list shows it.
+pub(super) fn label(document: &ConformantDocument) -> String {
+    let name = name(document);
+    document.version().map_or_else(
+        || name.clone(),
+        |v| format!("{name} {}", crate::text::visible(v)),
+    )
+}
+fn name(document: &ConformantDocument) -> String {
+    crate::text::visible(document.name().unwrap_or("(unnamed)")).into_owned()
 }
 
 /// The one base directory for all of ob's per-user state, delegate
@@ -110,27 +117,29 @@ impl Store {
     }
     fn open(write: bool, create: bool) -> Result<Self> {
         let dir = directory()?;
-        if !create && !dir.try_exists()? {
+        if !create && !dir.try_exists().map_err(failed(&dir, READ))? {
             return Ok(Self { dir, lock: None });
         }
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
         builder.mode(0o700);
-        builder.create(&dir)?;
+        builder.create(&dir).map_err(failed(&dir, WRITE))?;
         let path = dir.join("lock");
         let lock = if write {
-            private_file(&path, false)?
+            private_file(&path, false).map_err(failed(&dir, WRITE))?
         } else {
             match File::open(&path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => private_file(&path, false)?,
-                other => other?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    private_file(&path, false).map_err(failed(&dir, WRITE))?
+                }
+                other => other.map_err(failed(&dir, READ))?,
             }
         };
         if write {
-            lock.lock()?;
+            lock.lock().map_err(failed(&dir, WRITE))?;
         } else {
-            lock.lock_shared()?;
+            lock.lock_shared().map_err(failed(&dir, READ))?;
         }
         Ok(Self {
             dir,
@@ -223,8 +232,8 @@ impl Store {
         }
         let mut ids = Vec::new();
         let mut budget = super::SnapshotBudget::default();
-        for item in self.dir.read_dir()? {
-            let path = item?.path();
+        for item in self.dir.read_dir().map_err(failed(&self.dir, READ))? {
+            let path = item.map_err(failed(&self.dir, READ))?.path();
             if path.extension().is_some_and(|s| s == "obi") {
                 let Some(id) = path
                     .file_stem()
@@ -252,7 +261,9 @@ impl Store {
         let previous = match File::open(&counter) {
             Ok(file) => {
                 let mut text = String::new();
-                file.take(21).read_to_string(&mut text)?;
+                file.take(21)
+                    .read_to_string(&mut text)
+                    .map_err(failed(&counter, READ))?;
                 if text.len() > 20 {
                     return Err(trouble("invalid registration sequence"));
                 }
@@ -267,18 +278,20 @@ impl Store {
                 }
                 0
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(failed(&counter, READ)(e)),
         };
         let next = previous
             .checked_add(1)
             .ok_or_else(|| trouble("registration IDs exhausted"))?;
         let id = format!("d_{next:04x}");
-        if self.dir.join(format!("{id}.obi")).try_exists()? {
+        let record = self.dir.join(format!("{id}.obi"));
+        if record.try_exists().map_err(failed(&self.dir, READ))? {
             return Err(trouble(
                 "registration sequence conflicts with an existing ID",
             ));
         }
-        self.replace(&counter, |file| write!(file, "{next}"))?;
+        self.replace(&counter, |file| write!(file, "{next}"))
+            .map_err(failed(&self.dir, WRITE))?;
         Ok(id)
     }
     pub fn save(&self, row: &Registration) -> Result<()> {
@@ -289,7 +302,8 @@ impl Store {
             serde_json::to_writer(&mut *file, &row.settings)?;
             file.write_all(b"\n")?;
             file.write_all(row.document.as_bytes())
-        })?;
+        })
+        .map_err(failed(&self.dir, WRITE))?;
         Ok(())
     }
     pub fn remove(&self, id: &str) -> Result<bool> {
@@ -301,11 +315,11 @@ impl Store {
         };
         match fs::remove_file(path) {
             Ok(()) => {
-                self.sync()?;
+                self.sync().map_err(failed(&self.dir, WRITE))?;
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(failed(&self.dir, WRITE)(e)),
         }
     }
     fn replace(
@@ -348,6 +362,26 @@ impl Unreadable {
             Self::Missing => format!("{} does not exist", shown(path)),
             Self::Io(e) => format!("cannot read {}: {}", shown(path), crate::obi::reason(e)),
             Self::Invalid => format!("{} is not a valid registration record", shown(path)),
+        }
+    }
+}
+const READ: &str = "read";
+const WRITE: &str = "write";
+/// A failure to read or write the store at `path`, in S4's form, with
+/// where the directory came from when OB_CONFIG_DIR chose it.
+fn failed<'a>(path: &'a Path, access: &'static str) -> impl FnOnce(io::Error) -> Problem + 'a {
+    move |error| {
+        let problem = trouble(format!(
+            "cannot {access} {}: {}",
+            shown(path),
+            crate::obi::reason(&error)
+        ));
+        match state_dir() {
+            Ok((base, true)) => problem.hint(format!(
+                "OB_CONFIG_DIR chose {}; point it at a directory ob can {access}",
+                shown(&base)
+            )),
+            _ => problem,
         }
     }
 }

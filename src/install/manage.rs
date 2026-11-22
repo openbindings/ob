@@ -175,6 +175,7 @@ fn admit(
                 problem
             }
         })?;
+        jobs::carriage(&row.document, &j)?;
         warnings.extend(checked);
     }
     Ok(warnings)
@@ -259,7 +260,13 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     let store = Store::create()?;
     row.id = store.allocate()?;
     store.save(&row)?;
-    Ok(warn(single(json, &row, &row.id), warnings, unreachable))
+    // The ID is the result (S1); the summary says what was added (S7).
+    let summary = format!("added registration {} ({})", row.id, row.label());
+    Ok(warn(
+        single(json, &row, &row.id).summary(summary),
+        warnings,
+        unreachable,
+    ))
 }
 
 pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
@@ -340,7 +347,7 @@ fn changes(before: &Settings, row: &Registration, replaced: bool) -> String {
             said.push(format!("removed the explicit {j} preference"));
         }
     }
-    format!("updated registration {}: {}", row.id, said.join("; "))
+    format!("updated registration {}; {}", row.id, said.join("; "))
 }
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;

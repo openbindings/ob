@@ -9,6 +9,21 @@ use tokio::sync::oneshot;
 
 type Outcome = Result<(), InvocationError>;
 
+/// How a relayed call ended unsuccessfully: in the delegate's answer, a
+/// terminal error frame about the binding it was asked to invoke, or in
+/// carrying the call to the delegate and back, through its own binding.
+pub(super) enum Failure {
+    Answered(InvocationError),
+    Carrying(InvocationError),
+}
+impl From<Failure> for InvocationError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Answered(error) | Failure::Carrying(error) => error,
+        }
+    }
+}
+
 fn frame(kind: &str, field: Option<(&str, JsonValue)>) -> Result<JsonValue, InvocationError> {
     let kind = JsonValue::string(kind).map_err(|_| InvocationError::frame_protocol())?;
     let mut fields = std::collections::BTreeMap::from([("kind", kind)]);
@@ -21,7 +36,7 @@ async fn transmit(
     mut caller: ProviderInput,
     mut wire: InvocationInput,
     stop: oneshot::Receiver<()>,
-) -> Outcome {
+) -> Result<(), Failure> {
     let send = async {
         wire.send(frame("open", Some(("input", opening)))?).await?;
         while let Some(value) = caller.next().await {
@@ -37,7 +52,7 @@ async fn transmit(
             // The transport can close input early and produce more outputs.
             // Its terminal outcome is still observed by the receive half.
             Err(SendFailure::Closed) => caller.close(),
-            Err(SendFailure::Error(error)) => return Err(error),
+            Err(SendFailure::Error(error)) => return Err(Failure::Carrying(error)),
             Ok(()) => (),
         },
     }
@@ -92,41 +107,47 @@ async fn receive<F: Future<Output = Outcome>>(
     mut caller: ProviderOutput,
     mut wire: InvocationOutput<F>,
     stop: oneshot::Sender<()>,
-) -> Outcome {
+) -> Result<(), Failure> {
+    let carrying = |error| Err(Failure::Carrying(error));
     let mut stop = Some(stop);
     let mut terminal = None;
     while let Some(event) = wire.next().await {
         let inner = match event {
-            OutputEvent::Output(value) if terminal.is_none() => decode(&value)?,
-            OutputEvent::Error(error) => return Err(error),
+            OutputEvent::Output(value) if terminal.is_none() => match decode(&value) {
+                Ok(inner) => inner,
+                Err(error) => return carrying(error),
+            },
+            OutputEvent::Error(error) => return carrying(error),
             OutputEvent::Complete => {
-                return terminal.unwrap_or_else(|| Err(InvocationError::frame_protocol()));
+                return terminal.unwrap_or_else(|| carrying(InvocationError::frame_protocol()));
             }
             OutputEvent::InputClosed => OutputEvent::InputClosed,
-            _ => return Err(InvocationError::frame_protocol()),
+            _ => return carrying(InvocationError::frame_protocol()),
         };
         match inner {
-            OutputEvent::Output(value) => caller.send(value).await?,
+            // The caller's side refusing a value is about the binding
+            // invoked, as the delegate's answer is.
+            OutputEvent::Output(value) => caller.send(value).await.map_err(Failure::Answered)?,
             OutputEvent::InputClosed => close_input(&mut stop),
             OutputEvent::Complete => {
                 terminal = Some(Ok(()));
                 close_input(&mut stop);
             }
             OutputEvent::Error(error) => {
-                terminal = Some(Err(error));
+                terminal = Some(Err(Failure::Answered(error)));
                 close_input(&mut stop);
             }
-            _ => return Err(InvocationError::frame_protocol()),
+            _ => return carrying(InvocationError::frame_protocol()),
         }
     }
-    Err(InvocationError::transport_closed())
+    carrying(InvocationError::transport_closed())
 }
 
 pub(super) async fn relay<F: Future<Output = Outcome>>(
     open: JsonValue,
     caller: ProviderIo,
     wire: Invocation<F>,
-) -> Outcome {
+) -> Result<(), Failure> {
     let (input, output) = wire.split();
     let (from_caller, to_caller) = caller.split();
     let (stop, stopped) = oneshot::channel();

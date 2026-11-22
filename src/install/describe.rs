@@ -18,27 +18,47 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// owner's ruling of 2026-11-20 for example.openapi@1). ob says so wherever
 /// it describes them.
 const PREVIEWS: [&str; 1] = ["example.openapi@1"];
-const INTERFACES: [(&str, &str); 7] = [
+/// Each interface and shared document ob follows or uses: its name, its
+/// version as its authority spells it, and the directory of its contract in
+/// the interfaces repository. A contract is addressed by its canonical URL,
+/// `https://openbindings.com/interfaces/<directory>/<major>.<minor>.json`
+/// (the interfaces README; a name is a label, not an identifier). The
+/// context document is README-only: it has no contract and no such URL.
+const INTERFACES: [(&str, &str, Option<&str>); 7] = [
     (
         "Operation Invoker",
         openbindings_invocation::INTERFACE_VERSION,
+        Some("operation-invoker"),
     ),
     (
         "Binding Invoker",
         openbindings_invocation::INTERFACE_VERSION,
+        Some("binding-invoker"),
     ),
-    ("Source Puller", openbindings_source_pull::INTERFACE_VERSION),
+    (
+        "Source Puller",
+        openbindings_source_pull::INTERFACE_VERSION,
+        Some("source-puller"),
+    ),
     (
         "Kind Descriptor",
         openbindings_kind_description::INTERFACE_VERSION,
+        Some("kind-descriptor"),
     ),
     (
         "the context document",
         openbindings_context::CONTEXT_VERSION,
+        None,
     ),
-    ("Delegate Manager", "0.1.0"),
-    ("Software Descriptor", "0.2.0"),
+    ("Delegate Manager", "0.1.0", Some("delegate-manager")),
+    ("Software Descriptor", "0.2.0", Some("software-descriptor")),
 ];
+/// An interface's canonical URL: its contract file is named by the major
+/// and minor parts of its version.
+fn canonical_url(directory: &str, version: &str) -> String {
+    let file = version.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+    format!("https://openbindings.com/interfaces/{directory}/{file}.json")
+}
 pub(super) fn run(json: bool) -> Result<Answer> {
     // Never open installation state while describing the build.
     super::runtime()?.block_on(describe(&kinds::registry(), json))
@@ -95,6 +115,16 @@ pub(super) async fn describe(registry: &kinds::Registry, json: bool) -> Result<A
                 ("version", Json::string(version)),
             ])
         };
+        let interfaces = INTERFACES.map(|(name, version, directory)| {
+            let mut fields = vec![
+                ("name", Json::string(name)),
+                ("version", Json::string(version)),
+            ];
+            if let Some(directory) = directory {
+                fields.push(("url", Json::string(canonical_url(directory, version))));
+            }
+            Json::Object(fields)
+        });
         return Ok(Answer::fields(vec![
             ("name", Json::string("ob")),
             ("version", Json::string(VERSION)),
@@ -111,7 +141,7 @@ pub(super) async fn describe(registry: &kinds::Registry, json: bool) -> Result<A
                 ]),
             ),
             ("httpDiscovery", Json::string(COMPANION_VERSION)),
-            ("interfaces", Json::Array(INTERFACES.map(named).into())),
+            ("interfaces", Json::Array(interfaces.into())),
             (
                 "profiles",
                 Json::Array(vec![named((PROFILE_IDENTIFIER, PROFILE_VERSION))]),
@@ -132,7 +162,7 @@ pub(super) async fn describe(registry: &kinds::Registry, json: bool) -> Result<A
         context,
         manager,
         software,
-    ] = INTERFACES.map(|(_, version)| version);
+    ] = INTERFACES.map(|(_, version, _)| version);
     let text = format!(
         "ob {VERSION}\n{DESCRIPTION}\n\n\
          Homepage         {HOMEPAGE}\n\

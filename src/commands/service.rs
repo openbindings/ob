@@ -753,9 +753,13 @@ statuses are outputs).
 description, supports, check, pull and invoke, each with description and
 executes and present exactly when supports names its operation,
 sourceData, bindingData) with provider added: built-in, or the delegate's
-registration ID, and preview: true for a preview kind. For a kind nothing
-supports, it prints the kind with supports empty, and exits 1; the text
-error suggests a supported kind whose name is close.
+registration ID, and preview: true for a preview kind. A kind nothing
+supports is a definite no, not an error: ob prints the kind with nothing
+in its supports (Supports none, or supports empty in JSON) and exits 1,
+with a hint naming a supported kind whose name is close. When nothing
+that could be asked supports it but a registered delegate could not be
+asked, ob cannot answer: it prints no report, warns about the delegate,
+and exits 4 with an error.
 
 Arguments:
   <kind>    The exact kind, such as example.openapi@1
@@ -813,10 +817,15 @@ ob consults the descriptor of the one it would pull the kind with, or,
 where nothing pulls it, invoke it with.
 
 ob reaches a delegate by calling the operations its OBI declares,
-through bindings of a kind ob invokes built in, such as an HTTP API
-described under example.openapi@1; ob delegate add and set --obi warn
-when ob could never ask a delegate which kinds it supports. A command
-asks only the delegates it needs: ob invoke asks the ones registered for
+through bindings of a kind ob invokes built in. The built-in
+example.openapi@1 carries one value each way per call, so an HTTP API it
+describes can serve every operation of the pull job, and the Kind
+Descriptor and preflightBinding operations of the invoke job, but not
+invokeBinding, which exchanges a stream of frames: ob delegate add and
+set refuse an invoke registration whose invokeBinding is bound only
+through kinds that carry one value per call, and warn when ob could
+never ask a delegate which kinds it supports. A command asks only the
+delegates it needs: ob invoke asks the ones registered for
 invoke, ob source pull the ones registered for pull, and commands that
 need a kind's descriptor (ob kind list and describe, ob source add, ob
 binding add, ob validate --kinds) ask both. Each question has 5 seconds:
@@ -917,7 +926,10 @@ or dependencies.
 A delegate is admitted for a job when its operations correspond to every
 operation of one accepted interface: each of that interface's operation
 keys is a key or alias in the delegate's OBI, and no comparison
-establishes that their contracts are incompatible.
+establishes that their contracts are incompatible. For invoke, ob must
+also be able to carry invokeBinding's stream of frames: an OBI that binds
+it only through kinds ob knows carry one value each way per call, such as
+the built-in example.openapi@1, is refused (ob delegate --help).
 
 -F json prints jobs, each with id, description (the job's rule) and
 acceptedInterfaces, every accepted interface in full, so a tool's OBI
@@ -982,9 +994,12 @@ operations correspond to one of the job's accepted interfaces (ob
 delegate jobs). Admission proceeds on the delegate's correspondence
 claim: it is refused only when an accepted interface's operation key
 identifies no operation of the OBI, or a comparison establishes that two
-contracts are incompatible. A comparison that cannot decide does not
-refuse; ob reports it in a warning. Every job requested is admitted, or
-nothing is registered. Registering calls nothing.
+contracts are incompatible, or, for invoke, when the OBI binds
+invokeBinding, which exchanges a stream of frames, only through kinds ob
+knows carry one value each way per call (ob delegate --help). A
+comparison that cannot decide does not refuse; ob reports it in a
+warning. Every job requested is admitted, or nothing is registered.
+Registering calls nothing.
 
 On success ob prints the ID it assigned to the registration. ob keeps
 the registration, with its copy, under its per-user config directory,
@@ -1038,7 +1053,8 @@ Exit status:
        line (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an
-       accepted interface of a requested job
+       accepted interface of a requested job; or, for invoke, it binds
+       invokeBinding only through kinds that carry one value per call
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_delegate_set() -> Command {
@@ -1159,7 +1175,8 @@ Exit status:
        line (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an
-       accepted interface of a job
+       accepted interface of a job; or, for invoke, it binds
+       invokeBinding only through kinds that carry one value per call
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_delegate_remove() -> Command {
@@ -1403,8 +1420,11 @@ current support, delegates included.
 -F json prints the Software Descriptor's identity fields (name, version,
 description, homepage, repository, maintainer) at the top level, followed
 by the rest: openbindings (line, release, revision), httpDiscovery,
-interfaces, profiles and kinds. A comparison profile is not an
-interface, so profiles is a member of its own; the Software Descriptor
+interfaces, profiles and kinds. Each interface has its name and its
+version, spelled as its authority spells it, and, for a contract, url:
+the canonical URL that addresses it, since a name is only a label; the
+context document has no contract, so no url. A comparison profile is not
+an interface, so profiles is a member of its own; the Software Descriptor
 lets an implementation return fields beyond its own. For the version
 line alone, use ob --version (or -V).
 
