@@ -375,10 +375,21 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
             .collect(),
     )
 }
-/// A provider's operational failure, after ob's sentence `message` (S4):
-/// the kind's own reason, which kinds keep fixed and free of credentials,
-/// then the code a built-in kind gave it.
-fn failed(message: String, error: &io::Error, provider: &Provider, _op: &'static str) -> Error {
+/// A provider's operational failure of its `op` call, after ob's sentence
+/// `message` (S4). A built-in kind's: its own reason, which kinds keep
+/// fixed and free of credentials, then its code. A delegate's: the failure
+/// as the binding carrying the call reported it, with the registration to
+/// look at, as for a kind a delegate could not describe.
+fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
+    if let Some(call) = crate::kinds::invocation_error(error) {
+        let id = provider.origin();
+        return Error::usage(format!(
+            "{message} through delegate {}: {}",
+            text::visible(id),
+            crate::install::bridge::call_failed(op, call)
+        ))
+        .hint(format!("ob delegate show {}", text::shell(id)));
+    }
     let reason = error.to_string();
     let mut message = if reason.trim().is_empty() {
         message

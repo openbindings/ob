@@ -1562,6 +1562,56 @@ type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 /// operations are bound through the built-in OpenAPI kind to `POST /<name>`.
 /// `reply` gives each path's status and body; the paths asked are kept.
 fn mini_invoker(reply: fn(&str) -> (u16, &'static str)) -> (Value, Asked) {
+    let (origin, paths) = loopback(reply);
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc["name"] = "Mini Invoker".into();
+    bound(
+        &mut doc,
+        &origin,
+        &[
+            ("openbindings.kind-descriptor.listKinds", "listKinds"),
+            ("openbindings.kind-descriptor.describeKind", "describeKind"),
+            (
+                "openbindings.binding-invoker.preflightBinding",
+                "preflightBinding",
+            ),
+            (
+                "openbindings.binding-invoker.invokeBinding",
+                "invokeBinding",
+            ),
+        ],
+    );
+    (doc, paths)
+}
+/// A loopback delegate named Mini Puller, for the pull job, carrying
+/// checkSource too, bound as Mini Invoker is.
+fn mini_puller(reply: fn(&str) -> (u16, &'static str)) -> (Value, Asked) {
+    let (origin, paths) = loopback(reply);
+    let mut doc: Value = serde_json::from_str(PULL).unwrap();
+    let check: Value =
+        serde_json::from_str(include_str!("fixtures/install/check-source.json")).unwrap();
+    for k in ["operations", "schemas"] {
+        doc[k]
+            .as_object_mut()
+            .unwrap()
+            .extend(check[k].as_object().unwrap().clone());
+    }
+    doc["name"] = "Mini Puller".into();
+    bound(
+        &mut doc,
+        &origin,
+        &[
+            ("openbindings.kind-descriptor.listKinds", "listKinds"),
+            ("openbindings.kind-descriptor.describeKind", "describeKind"),
+            ("openbindings.kind-descriptor.checkSource", "checkSource"),
+            ("openbindings.source-puller.pullSource", "pullSource"),
+        ],
+    );
+    (doc, paths)
+}
+/// A loopback HTTP server: `reply` gives each path's status and body, and
+/// the paths asked are kept.
+fn loopback(reply: fn(&str) -> (u16, &'static str)) -> (String, Asked) {
     use std::{
         io::{BufRead, BufReader, Read},
         net::TcpListener,
@@ -1595,42 +1645,30 @@ fn mini_invoker(reply: fn(&str) -> (u16, &'static str)) -> (Value, Asked) {
             write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
         }
     });
+    (origin, paths)
+}
+/// Bind each operation through the built-in OpenAPI kind to `POST /<path>`
+/// at `origin`; listKinds takes no body.
+fn bound(doc: &mut Value, origin: &str, operations: &[(&str, &str)]) {
     let any =
         json!({"200": {"description": "ok", "content": {"application/json": {"schema": {}}}}});
-    let post = |body: bool| {
-        let mut op = json!({"responses": any});
-        if body {
-            op["requestBody"] = json!({"content": {"application/json": {"schema": {}}}});
-        }
-        json!({"post": op})
-    };
-    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
-    doc["name"] = "Mini Invoker".into();
-    doc["sources"] = json!({"http": {"kind": "example.openapi@1", "data": {"artifact": {
-        "openapi": "3.1.0", "info": {"title": "Mini", "version": "0.1.0"},
-        "servers": [{"url": origin}],
-        "paths": {"/listKinds": post(false), "/describeKind": post(true),
-                  "/preflightBinding": post(true), "/invokeBinding": post(true)}}}}});
+    let mut paths = serde_json::Map::new();
     let mut bindings = serde_json::Map::new();
-    for (op, path) in [
-        ("openbindings.kind-descriptor.listKinds", "listKinds"),
-        ("openbindings.kind-descriptor.describeKind", "describeKind"),
-        (
-            "openbindings.binding-invoker.preflightBinding",
-            "preflightBinding",
-        ),
-        (
-            "openbindings.binding-invoker.invokeBinding",
-            "invokeBinding",
-        ),
-    ] {
+    for (op, path) in operations {
+        let mut post = json!({"responses": any});
+        if *path != "listKinds" {
+            post["requestBody"] = json!({"content": {"application/json": {"schema": {}}}});
+        }
+        paths.insert(format!("/{path}"), json!({ "post": post }));
         bindings.insert(
             format!("{path}.http"),
             json!({"operation": op, "source": "http", "data": {"target": format!("#/paths/~1{path}/post")}}),
         );
     }
+    doc["sources"] = json!({"http": {"kind": "example.openapi@1", "data": {"artifact": {
+        "openapi": "3.1.0", "info": {"title": "Mini", "version": "0.1.0"},
+        "servers": [{"url": origin}], "paths": paths}}}});
     doc["bindings"] = bindings.into();
-    (doc, paths)
 }
 const MINI_ECHO: &str =
     r#"[{"kind":"mini.echo@1","supports":["openbindings.binding-invoker.invokeBinding"]}]"#;
@@ -1702,6 +1740,63 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
 }
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
+fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
+    let (doc, paths) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not implemented"}"#),
+    });
+    let s = seeded_for("pull", &doc);
+    // The failure as the binding carrying the call reports it, relayed
+    // after ob's sentence, with the registration to look at: as for a kind
+    // the delegate could not describe.
+    let relayed = |stderr: &str, sentence: &str, op: &str| {
+        let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
+        assert!(stderr.starts_with(&head), "{stderr}");
+        assert!(
+            stderr.ends_with(
+                " answered HTTP 500, which the operation does not declare: not implemented. \
+                 (example.openapi.status)\nhint: ob delegate show d_0001\n"
+            ),
+            "{stderr}"
+        );
+    };
+    s.file("doc.obi.json", r#"{"openbindings":"0.2.0"}"#);
+    let add = s.call(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "t",
+            "--kind",
+            "mini.text@1",
+        ],
+        2,
+    );
+    relayed(
+        &text(&add.stderr),
+        "mini.text@1 could not check the source",
+        "openbindings.kind-descriptor.checkSource",
+    );
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
+    relayed(
+        &text(&pull.stderr),
+        "mini.text@1 could not read source t",
+        "openbindings.source-puller.pullSource",
+    );
+    assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
+}
+const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
+
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
 fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
     let (doc, paths) = mini_invoker(|path| match path {
         "/listKinds" => (200, MINI_ECHO),
@@ -1744,12 +1839,16 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
 /// A store holding one invoke registration of `doc`, written as an earlier
 /// ob wrote it, so the test needs no admission.
 fn seeded(doc: &Value) -> Install {
+    seeded_for("invoke", doc)
+}
+/// A store holding `doc` as registration d_0001, for `job`.
+fn seeded_for(job: &str, doc: &Value) -> Install {
     let s = Install::new();
     let dir = s.0.join("config/delegates");
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("d_0001.obi"),
-        format!("{{\"jobs\":[\"invoke\"],\"preferences\":{{}}}}\n{doc}"),
+        format!("{{\"jobs\":[\"{job}\"],\"preferences\":{{}}}}\n{doc}"),
     )
     .unwrap();
     fs::write(dir.join("sequence"), "1").unwrap();

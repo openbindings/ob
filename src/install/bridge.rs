@@ -175,6 +175,13 @@ pub(crate) fn undescribed(
     )
 }
 
+/// Why a delegate's `op` call failed, for ob's error after "through
+/// delegate <id>: ": the failure as the binding carrying the call reported
+/// it (S4), in the words a describe failure uses.
+pub(crate) fn call_failed(op: &'static str, error: &InvocationError) -> String {
+    Unasked::failed(op, error).to_string()
+}
+
 #[derive(Clone)]
 struct Host(Rc<Registry>);
 impl Host {
