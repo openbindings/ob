@@ -838,6 +838,73 @@ fn merge_theirs_reports_only_what_it_replaced() {
         .collect();
     assert_eq!(replaced, vec![json!("/schemas/T")]);
 }
+/// A named-schema conflict with no side chosen hints --theirs only where
+/// --theirs would not refuse: when an operation outside the merge reaches
+/// the schema, the hint renames, or names that operation too where <from>
+/// has it (choice 32; e2e6-contracts F1).
+#[test]
+fn merge_conflict_offers_theirs_only_where_it_would_succeed() {
+    let f = Files::new();
+    let with = |ops: Value, t: Value| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"T": t});
+        d
+    };
+    let rename =
+        "rename one of the two schemas in your editor, with the references to it, to make room";
+    let conflict =
+        "error: schema T of a conflicts with b's, which #/schemas/T reaches; nothing was written";
+    // No operation of a reaches T: --theirs settles it.
+    let get = json!({"get":{"output":{"$ref":"#/schemas/T"}}});
+    f.two(
+        with(json!({"other":{}}), json!({"type":"string"})),
+        with(get.clone(), json!({"type":"number"})),
+    );
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!("{conflict}\nhint: {rename}, or choose --theirs\n")
+    );
+    f.run(&["merge", "a", "b", "--theirs"], 0);
+    // login, outside the merge, reaches T, and b has no login: --theirs
+    // would refuse, so only the rename is offered.
+    let login = json!({"login":{"output":{"$ref":"#/schemas/T"}}});
+    f.two(
+        with(login.clone(), json!({"type":"string"})),
+        with(get, json!({"type":"number"})),
+    );
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert_eq!(stderr(&out), format!("{conflict}\nhint: {rename}\n"));
+    f.run(&["merge", "a", "b", "--theirs"], 3);
+    // b has login too: naming it with --theirs is the other way on.
+    f.two(
+        with(login, json!({"type":"string"})),
+        with(
+            json!({
+                "get":{"output":{"$ref":"#/schemas/T"}},
+                "login":{"output":{"$ref":"#/schemas/T"}}}),
+            json!({"type":"number"}),
+        ),
+    );
+    let out = f.run(&["merge", "a", "b", "--operation", "get"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!("{conflict}\nhint: {rename}, or choose --theirs and also name --operation login\n")
+    );
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--operation",
+            "get",
+            "--operation",
+            "login",
+            "--theirs",
+        ],
+        0,
+    );
+}
 /// A binding <obi> keeps was written for its operation as it was: where
 /// --theirs changes what that operation takes or returns, by replacing it
 /// or a schema it reaches, merge warns after the summary, once per source,
