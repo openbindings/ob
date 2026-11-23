@@ -144,7 +144,7 @@ impl Issue {
     pub fn definite(&self) -> bool {
         matches!(
             self.kind,
-            "missing" | "input-incompatible" | "output-incompatible"
+            "missing" | "input_incompatible" | "output_incompatible"
         )
     }
 }
@@ -538,9 +538,9 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     };
     let (kind, detail) = if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
-            "input-incompatible"
+            "input_incompatible"
         } else {
-            "output-incompatible"
+            "output_incompatible"
         };
         (kind, plain())
     } else {

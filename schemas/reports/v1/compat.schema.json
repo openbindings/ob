@@ -70,8 +70,8 @@
                 "issue": {
                   "enum": [
                     "missing",
-                    "input-incompatible",
-                    "output-incompatible",
+                    "input_incompatible",
+                    "output_incompatible",
                     "outside-profile",
                     "unresolved",
                     "comparison-error"
@@ -139,21 +139,44 @@
           "remedies": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "command": {
-                  "type": "string"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "remedy": {
+                      "const": "merge"
+                    },
+                    "command": {
+                      "type": "string"
+                    },
+                    "argv": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "remedy",
+                    "command",
+                    "argv"
+                  ]
                 },
-                "argv": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
+                {
+                  "type": "object",
+                  "properties": {
+                    "remedy": {
+                      "const": "alias"
+                    },
+                    "alias": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "remedy",
+                    "alias"
+                  ]
                 }
-              },
-              "required": [
-                "command",
-                "argv"
               ]
             }
           },

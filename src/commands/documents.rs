@@ -532,15 +532,14 @@ comparison profile OB-2020-12. With --dependency, check instead whether
 <obi> can serve a dependency that <shared-contract> declares.
 
 A shared contract is a set of operations published for others to adopt,
-such as another OBI. Its operations' keys and aliases are published
-names: an operation of <obi> that carries one, as its key or as an
-alias, claims to correspond to the operation it names. The report's
-published name is the one that identified the operation: <obi>'s key
-when it is one of them, otherwise the alias it carries. Where several of
-<obi>'s operations carry names of one operation, each is checked and
-listed. Operations that carry no published name of the shared contract
-are not part of the check; --operation limits it to the shared
-contract's operations it names.
+such as another OBI. Its operations' keys and aliases are published names:
+an operation of <obi> that carries one, as its key or as an alias, claims
+to correspond to the operation it names. The report's published name is
+the one that identified the operation: <obi>'s key when it is one of them,
+otherwise the alias it carries. Where several of <obi>'s operations carry
+names of one operation, each is checked and listed. Operations that carry
+no published name of the shared contract are not part of the check;
+--operation limits it to the shared contract's operations it names.
 
 Each pair is checked the way <obi> uses its operation:
 
@@ -571,11 +570,12 @@ realized, which asks the first alone.
 An operation of the shared contract that no operation of <obi> carries is
 missing, and counts as incompatible: it breaks the callers of
 <shared-contract> served by <obi>, even if removed on purpose. When <obi>
-is a path, two hints, for all missing operations, give the ways to serve
-them: copy them in without bindings, or alias one of yours to a name.
+is a path, two hints give the ways to serve the missing operations: copy
+them in with the command below, or claim a name in your editor by adding
+it to the aliases of an operation that does the job, a claim ob compat
+then checks.
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
-  ob merge <obi> <shared-contract> --operation <name> --onto <operation>
 
 The result is incompatible when anything is, a missing operation
 included; otherwise indeterminate when any comparison is indeterminate
@@ -590,26 +590,25 @@ positions are compatible, whatever keywords they use). What the profile
 treats as an error rather than a verdict (a reference cycle, or an
 external schema, which ob never fetches) ob reports as error, apart from
 indeterminate, naming the cause; it counts as indeterminate does. Each
-difference is said in plain words, at the JSON Pointer where it was
-found, with its cause where the documents give one, such as a property
-one side requires and the other forbids with additionalProperties:
-false; an indeterminate pair's hint shows the two operations, to judge
-by hand.
+difference is said in plain words, at the JSON Pointer where it was found,
+with its cause where the documents give one, such as a property one side
+requires and the other forbids with additionalProperties: false; an
+indeterminate pair's hint shows the two operations, to judge by hand.
 
 With -F json, the report adds profileVersion, and each identified
 operation's entry adds unbound, true when it has neither bindings nor a
-dependency. Each issue is missing, input-incompatible,
-output-incompatible, outside-profile, unresolved or comparison-error,
+dependency. Each issue is missing, input_incompatible,
+output_incompatible, outside-profile, unresolved or comparison-error,
 with checkedAs (the side, as above), slot (input or output), pointer
 (the position as a JSON Pointer into the slot's schema, "" at its root),
 detail (the words the text prints) and locations: where each document
 states that position, or where the shared contract states a missing
 operation, each a location (ob help output) with the document's name.
 
-A missing operation's JSON entry carries the two merge commands as
-remedies, each as command, the display string quoted for the shell, and
-argv, its arguments, ob first, with each placeholder, such as
-<operation>, an element of its own.
+A missing operation's JSON entry lists both ways as remedies: remedy
+merge, with command (quoted for the shell) and argv (its arguments, ob
+first, each placeholder an element of its own), or remedy alias, with
+alias, the published name to add to an operation's aliases.
 
 --dependency checks a candidate for a dependency; <shared-contract> is
 then the document that declares the dependency, and <obi> the candidate,
@@ -639,11 +638,11 @@ decides the exit status), and each operation's entry adds serving (the
 same three values) and its bindings (key, source, kind, meetsKinds). The
 top-level verdict stays the profile's summary of the comparisons, which
 is not the dependency's answer: scripts read dependency.answer, and the
-text prints the answer line in place of the verdict line. There
-are no merge hints or remedies here: they would edit the candidate. The
-check reads only the two documents; whether this ob can invoke such a
-binding is a question for ob kind list. --dependency does not combine
-with --operation or --check-as.
+text prints the answer line in place of the verdict line. There are no
+merge hints or remedies here: they would edit the candidate. The check
+reads only the two documents; whether this ob can invoke such a binding
+is a question for ob kind <kind>. --dependency does not combine with
+--operation or --check-as.
 
 Both documents must conform: see 'ob help documents'. Each argument is a
 path, -, or a URL; at most one may be -. -q prints no report, warning or

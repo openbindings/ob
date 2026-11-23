@@ -1,2 +1,2 @@
-hint: to serve it, copy it in: ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --no-bindings
-hint: or claim it for an existing operation: ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --onto <operation>
+hint: copy it in: ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --no-bindings
+hint: or claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases

@@ -678,14 +678,19 @@ fn syntax_selection_help_and_remedy_quoting() {
         1,
     ));
     assert_eq!(r["operations"].as_array().unwrap().len(), 1);
-    let rem = &r["operations"][0]["remedies"][1];
+    let rem = &r["operations"][0]["remedies"][0];
+    assert_eq!(rem["remedy"], "merge");
     assert_eq!(rem["argv"][2], local);
-    assert_eq!(rem["argv"][7], "<operation>");
+    assert_eq!(rem["argv"][6], "--no-bindings");
     assert!(
         rem["command"]
             .as_str()
             .unwrap()
             .contains("'my docs'\\'' copy'")
+    );
+    assert_eq!(
+        r["operations"][0]["remedies"][1],
+        json!({"remedy": "alias", "alias": "operation"})
     );
     let r = report(&f.stdin(
         &["compat", "-", "b", "-F", "json"],
@@ -764,7 +769,7 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
     assert_eq!(ops[1]["verdict"], "compatible");
     assert_eq!(ops[1]["issues"], json!([]));
     assert_eq!(ops[2]["verdict"], "incompatible");
-    assert_eq!(ops[2]["issues"][0]["issue"], "input-incompatible");
+    assert_eq!(ops[2]["issues"][0]["issue"], "input_incompatible");
     assert_eq!(ops[2]["issues"][1]["issue"], "comparison-error");
     f.two(
         doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
@@ -1426,8 +1431,8 @@ fn compat_schema_enumerates_issue_values() {
         values,
         &json!([
             "missing",
-            "input-incompatible",
-            "output-incompatible",
+            "input_incompatible",
+            "output_incompatible",
             "outside-profile",
             "unresolved",
             "comparison-error"
@@ -1832,19 +1837,19 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     let remedies = &r["operations"][2]["remedies"];
     assert_eq!(remedies[0]["argv"][3], "<shared-contract>");
     assert_eq!(
-        remedies[1]["command"],
-        "ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --onto <operation>"
+        remedies[0]["command"],
+        "ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings"
     );
     assert_eq!(
         stderr(&out),
-        "hint: to serve it, copy it in: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\nhint: or claim it for an existing operation: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --onto <operation>\n"
+        "hint: copy it in: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\nhint: or claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases\n"
     );
 }
 
 /// Several missing operations share the two hints, so they do not grow
 /// with their number (e2e4-newcomer C-n, e2e4-contracts F8): one command
-/// copies them all in, and it runs; the other claims the one named for
-/// <name>. Each JSON entry keeps its own two remedies.
+/// copies them all in, and it runs; the other says the claim, the same
+/// edit for each. Each JSON entry keeps its own two remedies (choice 19).
 #[test]
 fn several_missing_operations_share_two_hints() {
     let f = Files::new();
@@ -1852,20 +1857,28 @@ fn several_missing_operations_share_two_hints() {
     let out = f.run(&["compat", "a", "b"], 1);
     assert_eq!(
         stderr(&out),
-        "hint: to serve them, copy them in:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n\
-         hint: or claim one for an existing operation: ob merge a b --operation <name> --onto <operation>\n"
+        "hint: copy them in:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n\
+         hint: or claim each for an operation that already does the job: add its published name to that operation's aliases\n"
     );
     let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
     for (i, name) in ["x", "y", "z"].iter().enumerate() {
         assert_eq!(
-            r["operations"][i]["remedies"][1]["command"],
-            format!("ob merge a b --operation {name} --onto <operation>")
+            r["operations"][i]["remedies"],
+            json!([
+                {
+                    "remedy": "merge",
+                    "command": format!("ob merge a b --operation {name} --no-bindings"),
+                    "argv": ["ob", "merge", "a", "b", "--operation", name, "--no-bindings"]
+                },
+                {"remedy": "alias", "alias": name}
+            ])
         );
     }
     let out = f.stdin(&["compat", "a", "-"], &f.read("b"), 1);
     assert!(
-        stderr(&out)
-            .contains("ob merge a <shared-contract> --operation <name> --onto <operation>\n"),
+        stderr(&out).contains(
+            "ob merge a <shared-contract> --operation x --operation y --operation z --no-bindings\n"
+        ),
         "{}",
         stderr(&out)
     );
@@ -1946,7 +1959,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "v1", "v2", "--check-as", "realized"], 4);
     assert_eq!(
         stderr(&out),
-        "hint: ob operation show v1 get and ob operation show v2 get show the two operations to judge by hand\n"
+        "hint: to judge by hand, compare the two operations:\n    ob show v1 get\n    ob show v2 get\n"
     );
     let r = report(&f.run(&["compat", "v2", "v1", "-F", "json"], 4));
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "outside-profile");
@@ -2043,12 +2056,12 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     assert_eq!(
         r["operations"][0]["issues"],
         json!([
-            {"issue":"input-incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
+            {"issue":"input_incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
              "detail":"mine forbids additional properties, which shared allows, at /properties/meta",
              "locations":[
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
-            {"issue":"output-incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
+            {"issue":"output_incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
              "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
@@ -2134,7 +2147,7 @@ verdict: incompatible (1 incompatible)
     let out = f.run(&cmd, 4);
     assert_eq!(
         stderr(&out),
-        "hint: ob operation show old revoke and ob operation show new revoke show the two operations to judge by hand\n"
+        "hint: to judge by hand, compare the two operations:\n    ob show old revoke\n    ob show new revoke\n"
     );
     // An outside keyword behind a reference is named as at a literal one.
     let mut pinned = old.clone();

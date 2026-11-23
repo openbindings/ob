@@ -40,20 +40,45 @@ impl Answer {
         }
     }
 }
-/// A command that would resolve an entry: its arguments, and which of them
-/// are placeholders for the user to fill in.
-struct Remedy {
+/// The merge that copies a missing operation in: its arguments, and which
+/// of them are placeholders for the user to fill in.
+struct Merge {
     argv: Vec<String>,
     placeholders: Vec<usize>,
 }
-impl Remedy {
+impl Merge {
     fn command(&self) -> String {
         report::command(&self.argv, &self.placeholders)
     }
 }
+/// A missing operation's two ways to be served (choice 19): the merge that
+/// copies it in, and the published name an operation that already does the
+/// job claims by carrying it among its aliases, written in the editor.
+struct Remedies {
+    merge: Merge,
+    alias: String,
+}
+impl Remedies {
+    fn json(&self) -> Json {
+        Json::Array(vec![
+            Json::Object(vec![
+                ("remedy", Json::string("merge")),
+                ("command", Json::string(self.merge.command())),
+                (
+                    "argv",
+                    report::strings(self.merge.argv.iter().map(String::as_str)),
+                ),
+            ]),
+            Json::Object(vec![
+                ("remedy", Json::string("alias")),
+                ("alias", Json::string(&self.alias)),
+            ]),
+        ])
+    }
+}
 struct Entry {
     row: Row,
-    remedies: Vec<Remedy>,
+    remedies: Option<Remedies>,
     bindings: Vec<BindingRow>,
     serving: Option<Answer>,
     /// The identified operation has no binding and no dependency names it.
@@ -74,7 +99,7 @@ impl Entry {
             .is_some_and(|op| roles.defaulted(&op));
         let mut result = Self {
             row,
-            remedies: vec![],
+            remedies: None,
             bindings: vec![],
             serving: None,
             unbound,
@@ -119,25 +144,22 @@ impl Entry {
             } else {
                 shared
             };
-            let base = [
+            let argv = [
                 "ob",
                 "merge",
                 arg(args, "obi"),
                 from,
                 "--operation",
                 &result.row.required,
-            ];
-            for tail in [&["--no-bindings"][..], &["--onto", "<operation>"]] {
-                let argv: Vec<String> = base.iter().chain(tail).map(|s| s.to_string()).collect();
-                let mut placeholders = Vec::new();
-                if shared == "-" {
-                    placeholders.push(3);
-                }
-                if tail.len() == 2 {
-                    placeholders.push(argv.len() - 1);
-                }
-                result.remedies.push(Remedy { argv, placeholders });
-            }
+                "--no-bindings",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            let placeholders = if shared == "-" { vec![3] } else { vec![] };
+            result.remedies = Some(Remedies {
+                merge: Merge { argv, placeholders },
+                alias: result.row.published.clone(),
+            });
         }
         result
     }
@@ -186,24 +208,8 @@ impl Entry {
             ("verdict", Json::string(r.label())),
             ("issues", Json::Array(r.issues.iter().map(issue).collect())),
         ]);
-        if !self.remedies.is_empty() {
-            object.push((
-                "remedies",
-                Json::Array(
-                    self.remedies
-                        .iter()
-                        .map(|remedy| {
-                            Json::Object(vec![
-                                ("command", Json::string(remedy.command())),
-                                (
-                                    "argv",
-                                    report::strings(remedy.argv.iter().map(String::as_str)),
-                                ),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ));
+        if let Some(remedies) = &self.remedies {
+            object.push(("remedies", remedies.json()));
         }
         if let Some(serving) = self.serving {
             object.push(("serving", Json::string(serving.as_str())));
@@ -370,52 +376,38 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
 }
 
 /// The two ways to serve the missing operations, as their remedies give
-/// them. Several missing operations share the two hints, so the lines do
-/// not grow with their number (e2e4-newcomer C-n, e2e4-contracts F8): one
-/// command copies them all in, which a user can shorten, and one claims
-/// any of them, named in place of <name>. Each JSON entry keeps its own.
+/// them (J8). Several missing operations share the two hints, so the lines
+/// do not grow with their number (e2e4-newcomer C-n, e2e4-contracts F8):
+/// one command copies them all in, which a user can shorten, and the claim
+/// is the same edit for each. Each JSON entry keeps its own.
 fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
-    let missing: Vec<&Entry> = entries.iter().filter(|e| !e.remedies.is_empty()).collect();
+    let missing: Vec<&Remedies> = entries.iter().filter_map(|e| e.remedies.as_ref()).collect();
     let [first, rest @ ..] = missing.as_slice() else {
         return Ok(());
     };
     if rest.is_empty() {
-        let [copy, claim] = &first.remedies[..] else {
-            unreachable!("a missing operation's two remedies");
-        };
-        writeln!(err, "hint: to serve it, copy it in: {}", copy.command())?;
+        writeln!(err, "hint: copy it in: {}", first.merge.command())?;
         return writeln!(
             err,
-            "hint: or claim it for an existing operation: {}",
-            claim.command()
+            "hint: or claim it for an operation that already does the job: add {} to its aliases",
+            text::visible(&first.alias)
         );
     }
     // `ob merge <obi> <shared-contract>`, and which of those is a placeholder.
-    let copy = &first.remedies[0];
-    let head = &copy.argv[..4];
-    let placeholders: Vec<usize> = copy
-        .placeholders
-        .iter()
-        .copied()
-        .filter(|&i| i < 4)
-        .collect();
+    let head = &first.merge.argv[..4];
     let mut all = head.to_vec();
-    for e in &missing {
-        all.extend(["--operation".to_owned(), e.row.required.clone()]);
+    for remedies in &missing {
+        all.extend_from_slice(&remedies.merge.argv[4..6]);
     }
     all.push("--no-bindings".into());
     writeln!(
         err,
-        "hint: to serve them, copy them in:\n    {}",
-        report::command(&all, &placeholders)
+        "hint: copy them in:\n    {}",
+        report::command(&all, &first.merge.placeholders)
     )?;
-    let mut claim = head.to_vec();
-    claim.extend(["--operation", "<name>", "--onto", "<operation>"].map(String::from));
-    let placeholders: Vec<usize> = placeholders.into_iter().chain([5, 7]).collect();
     writeln!(
         err,
-        "hint: or claim one for an existing operation: {}",
-        report::command(&claim, &placeholders)
+        "hint: or claim each for an operation that already does the job: add its published name to that operation's aliases"
     )
 }
 
@@ -458,7 +450,7 @@ fn undecided_hints(
             // say, the cause. What is left is the judgement, also between
             // two versions of a document (e2e3-contracts).
             hints.push(format!(
-                "ob operation show {obi} {} and ob operation show {shared} {} show the two operations to judge by hand",
+                "to judge by hand, compare the two operations:\n    ob show {obi} {}\n    ob show {shared} {}",
                 text::visible(&text::shell(entry.row.provided.as_deref().unwrap_or_default())),
                 text::visible(&text::shell(&entry.row.required))
             ));

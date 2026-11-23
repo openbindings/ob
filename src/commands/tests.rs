@@ -664,7 +664,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(!compat.contains("candidate does not allow"));
     assert!(compat.contains("detail (the words the text prints)"));
     assert!(compat.contains("breaks the callers of <shared-contract> served by <obi>"));
-    assert!(compat.contains("input-incompatible"));
+    assert!(compat.contains("input_incompatible"));
     assert!(page_text(&["validate"]).contains("naming the rules (OBI-01 to OBI-14)"));
     assert!(!page_text(&["diff"]).contains("add --check-as realized"));
 }
