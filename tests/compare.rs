@@ -261,8 +261,8 @@ fn diff_hint_points_at_the_check_that_hides_no_break() {
     );
 }
 
-/// A carried patch applies to a copy that matches <before> where it
-/// replaces or removes, and fails, writing nothing, on one that diverged.
+/// A carried patch tests what it replaces or removes, so it applies only to
+/// a copy that matches <before> there.
 #[test]
 fn diff_patch_tests_what_it_replaces_or_removes() {
     let f = Files::sample();
@@ -271,24 +271,15 @@ fn diff_patch_tests_what_it_replaces_or_removes() {
         &["diff", "tasks.obi.json", "tasks-next.obi.json", "--patch"],
         0,
     );
-    f.write("changes.json", stdout(&out));
-    f.write("copy.obi.json", TASKS);
-    let out = f.run(&["patch", "copy.obi.json", "changes.json"], 0);
-    assert_eq!(
-        stderr(&out),
-        "applied 5 changes: 3 add, 2 replace (2 tests held)\n"
-    );
-    let mut diverged: Value = serde_json::from_str(TASKS).unwrap();
-    diverged["version"] = json!("1.4.1");
-    f.json("eu.obi.json", diverged);
-    let before = f.read("eu.obi.json");
-    let out = f.run(&["patch", "eu.obi.json", "changes.json"], 1);
+    let patch: Value = serde_json::from_str(stdout(&out)).unwrap();
     assert!(
-        stderr(&out).contains("test failed at /version: the document has \"1.4.1\", the patch expects \"1.4.0\"; nothing was written"),
-        "{}",
-        stderr(&out)
+        patch
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["op"] == "test" && op["path"] == "/version"),
+        "{patch}"
     );
-    assert_eq!(f.read("eu.obi.json"), before);
     // The report of an edit records the change as applied, without tests.
     let r = report(&f.run(
         &[
@@ -1176,9 +1167,20 @@ fn merge_onto_gives_the_ways_past_a_taken_name() {
          hint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n\
          hint: or bind other instead: ob binding add a <binding-key> --operation other --source api --data <data>\n"
     );
-    f.run(&["operation", "remove", "a", "taken"], 0);
+    // The ways past are edits in the editor (choice 62).
+    let mut edited: Value = serde_json::from_str(&f.read("a")).unwrap();
+    edited["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("taken");
+    f.json("a", edited);
     f.run(&claim("taken"), 0);
-    f.run(&["operation", "rename", "a", "bound", "served"], 0);
+    let mut edited: Value = serde_json::from_str(&f.read("a")).unwrap();
+    let operations = edited["operations"].as_object_mut().unwrap();
+    let bound = operations.remove("bound").unwrap();
+    operations.insert("served".into(), bound);
+    edited["bindings"]["bound.api"]["operation"] = json!("served");
+    f.json("a", edited);
     let out = f.run(&claim("bound"), 0);
     assert!(stderr(&out).starts_with("added alias bound to x"));
     let a: Value = serde_json::from_str(&f.read("a")).unwrap();
@@ -1502,9 +1504,6 @@ fn deep_extension_patch_keeps_exact_json_without_a_serde_recursion_limit() {
     // Laid out as every patch value is, every token as spelled.
     let tokens: String = stdout(&out).split_whitespace().collect();
     assert!(tokens.contains(&literal));
-    f.write("patch", stdout(&out));
-    f.run(&["patch", "a", "patch"], 0);
-    f.run(&["diff", "a", "b", "--exit-code"], 0);
 }
 /// A patch has one layout, its values laid out as ob patch -F json lays
 /// them out, whatever indentation the documents use (e2e4-dogfood F14,

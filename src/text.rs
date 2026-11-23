@@ -115,19 +115,6 @@ pub(crate) fn compact(json: &str) -> String {
         .collect()
 }
 
-/// A JSON value's exact spelling for a message: on one line, controls
-/// escaped, and cut to `max` characters.
-pub(crate) fn excerpt(json: &str, max: usize) -> String {
-    let compact = compact(json);
-    let shown = visible(&compact);
-    if shown.chars().count() <= max {
-        return shown.into_owned();
-    }
-    let mut cut: String = shown.chars().take(max.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
-}
-
 /// Unicode Bidi_Control, line/paragraph separators, and C0/C1 controls.
 pub(crate) fn needs_escape(c: char) -> bool {
     c.is_control()
@@ -186,16 +173,6 @@ mod tests {
         assert_eq!(shell("https://api.example.com"), "https://api.example.com");
         assert_eq!(shell("my docs/it's.json"), r"'my docs/it'\''s.json'");
         assert_eq!(shell(""), "''");
-    }
-
-    #[test]
-    fn an_excerpt_keeps_tokens_and_string_spaces_on_one_short_line() {
-        assert_eq!(
-            excerpt("{\n  \"a b\": [1.0, \"\\\" \"]\n}", 40),
-            r#"{"a b":[1.0,"\" "]}"#
-        );
-        assert_eq!(excerpt("\"a\u{202e}b\"", 40), "\"a\\u202eb\"");
-        assert_eq!(excerpt("\"éééééé\"", 5), "\"ééé…");
     }
 
     #[test]

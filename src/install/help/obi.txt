@@ -29,42 +29,54 @@ the kind's schemas and records what the kind returns.
 
 The jobs, and the command for each:
 
-  see a document         ob show; ob operation, binding, dependency,
-                         source and schema list and show
-  check it               ob validate: the rules; --operation for values;
-                         --examples; --kinds for source and binding data
-  compare                ob diff, what changed; ob compat, whether it
-                         serves a shared contract or a dependency
-  start one              ob init; ob fetch, a published one; ob merge,
-                         from a shared contract
+  see a document         ob show, the whole of it or one part
+  check it               ob validate: the rules; --kinds for source and
+                         binding data; --examples; --operation for values
+  compare                ob compat: whether it serves a shared contract,
+                         an earlier version of itself, or a dependency
+  start one              ob init; ob merge, from a shared contract
   add a source and
   pull what it offers    ob source add; ob source pull (--check in CI)
-  add parts by hand      ob operation add, ob operation example add,
-                         ob schema add, ob dependency add
-  bind by hand           ob binding add
-  edit                   your editor, then ob validate; ob patch in
-                         scripts; ob operation, schema and source rename
-                         and remove
+  write and change it    your editor, then ob validate (below)
+  adopt operations       ob merge, which copies them with every schema
+  from another OBI       they reach
+  make it self-contained ob bundle
   tidy and sign          ob fmt; ob fmt --canonical
   publish one            serve it at /.well-known/openbindings on the
                          service's origin, with the media type
-                         application/vnd.openbindings+json; ob fetch and
-                         every other reader then find it from the origin
-                         alone (ob fetch --help)
+                         application/vnd.openbindings+json; every command
+                         then finds it from the origin alone
   call an operation      ob invoke; ob context set for what a call needs
                          beyond its input
-  this installation      ob kind list and describe; ob delegate; ob
-                         describe
+  this installation      ob kind; ob delegate
 
-To change a part that exists, such as an operation's description or a
-binding's data, edit the document in your editor, then run ob validate
-to check the result. A script uses ob patch, which applies an RFC 6902
-patch under the same guard as every edit:
+Writing by hand. ob has no command that adds, renames or removes a part:
+you write the document in your editor, or a script writes it with jq,
+and ob validate checks the result, naming each reference left behind
+with its line and column; ob fmt tidies the layout a JSON tool leaves.
+The smallest pieces:
 
-  echo '[{"op":"replace","path":"/operations/createTask/description",
-         "value":"Create a task with a title."}]' |
-    ob patch tasks.obi.json -
+  an operation   "archiveTask": {"input": {"$ref": "#/schemas/TaskId"}}
+                 under operations
+  an example     "basic": {"input": "t_1"} under the operation's examples,
+                 which ob validate --examples checks
+  a binding      "archiveTask.http": {"operation": "archiveTask",
+                 "source": "httpApi", "data": ...} under bindings, its
+                 data in the form ob kind <kind> gives, which
+                 ob validate --kinds checks
+  a dependency   "notifier": {"operation": "notifyAssignee"} under
+                 dependencies, naming an operation of the same document;
+                 ob merge copies the provider's operation in
 
-Each group's help (ob operation --help, ob source --help, and so on) says
-what that part is, in the specification's words; ob help interfaces says
-where those words come from.
+To rename a part, change its key and every place that names it: a
+binding's or a dependency's operation, a binding's source, a schema
+reference; ob validate finds each one missed. Keeping an operation's old
+key among its aliases lets callers that know the old name still find it.
+Removing a part works the same way. A source renamed or changed by hand
+starts with no stored context (ob context --help). To claim a shared
+contract's operation for one of yours, add the contract's name to your
+operation's aliases; ob compat checks the claim.
+
+Each command's help says what it does with these parts, in the
+specification's words; ob help interfaces says where those words come
+from.

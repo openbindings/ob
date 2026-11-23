@@ -1,4 +1,4 @@
-use super::{Error, Result, guard, inventory::Inventory, schema_member, schema_path};
+use super::{Error, Result, guard};
 use crate::{
     json::{self, Json},
     obi::Loaded,
@@ -13,7 +13,6 @@ pub(super) struct Change {
     pub patch: Vec<Json>,
     pub fields: Vec<(&'static str, Json)>,
     pub summary: String,
-    pub renamed: Option<(String, String)>,
     /// Each schema the edit embeds, by key, and the URI it was fetched for.
     pub fetched: Vec<(String, String)>,
 }
@@ -25,7 +24,6 @@ impl Change {
             patch: Vec::new(),
             fields: Vec::new(),
             summary: "no change".into(),
-            renamed: None,
             fetched: Vec::new(),
         }
     }
@@ -44,50 +42,6 @@ pub(super) fn splice(doc: &Document, edits: Vec<(Range<usize>, String)>) -> Resu
         splices.splice(range, text);
     }
     Ok(splices.apply()?)
-}
-
-pub(super) fn remove(loaded: &Loaded, doc: &Document, key: &str) -> Result<Change> {
-    schema_member(loaded, doc, key)?;
-    let refs = Inventory::read(doc)?;
-    let path = schema_path(key);
-    let inside = format!("{path}/");
-    let sites: Vec<_> = refs
-        .removal_sites(key)
-        .into_iter()
-        .filter(|s| !s.pointer().starts_with(&inside))
-        .map(|site| {
-            format!(
-                "{} (at {})",
-                text::visible(&json::quoted(
-                    site.reference.spelling.as_deref().unwrap_or("")
-                )),
-                text::at(&site.reference.location.pointer)
-            )
-        })
-        .collect();
-    if !sites.is_empty() {
-        let message = crate::documents::still_named(
-            &format!("schema {}", text::visible(key)),
-            &[("reference", sites.len())],
-            &sites,
-        );
-        return Err(Error::refused(message).hint(
-            "change those references in your editor or with ob patch before removing the schema",
-        ));
-    }
-
-    // The shared writer closes up a map the removal empties (documents::write).
-    let candidate = crate::documents::write(doc, &[(path.clone(), None)])?;
-    let mut change = Change::new(candidate);
-    change.patch.push(Json::Object(vec![
-        ("op", Json::string("remove")),
-        ("path", Json::string(path)),
-    ]));
-    change
-        .fields
-        .push(("removed", Json::Array(vec![Json::string(key)])));
-    change.summary = format!("removed schema {}", text::visible(key));
-    Ok(change)
 }
 
 pub(super) fn finish(

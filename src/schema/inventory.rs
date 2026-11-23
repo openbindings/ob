@@ -1,5 +1,5 @@
 use super::{Error, Result};
-use crate::{findings::Place, json::Json};
+use crate::findings::Place;
 use openbindings::{
     Document, Edit, JsonValue, Pointer, Reference, ReferenceReport, ReferenceResolution,
     SchemaOrigin, SourceLocation,
@@ -31,11 +31,6 @@ impl Site {
                 .as_deref()
                 .or_else(|| self.resource.as_ref()?.retrieval_uri.as_deref()),
         }
-    }
-
-    pub fn pointer(&self) -> &str {
-        // Readability requires OBI-01, which excludes unpaired surrogates.
-        self.reference.location.pointer.as_str().unwrap_or("")
     }
 }
 
@@ -99,12 +94,6 @@ impl Inventory {
             .flatten()
             .map(|i| &self.sites[*i])
     }
-    pub fn removal_sites(&self, key: &str) -> Vec<&Site> {
-        let mut sites: Vec<_> = self.named(key).chain(self.failed_into(key)).collect();
-        sites.sort_by_key(|s| s.place.offset);
-        sites
-    }
-
     /// References that address the resource under `key` and whose fragment
     /// identifies nothing in it.
     pub fn failed_into(&self, key: &str) -> impl Iterator<Item = &Site> {
@@ -121,13 +110,6 @@ impl Inventory {
 
     pub fn has_external(&self, uri: &str) -> bool {
         self.missing.contains_key(uri)
-    }
-    pub fn external(&self, uri: &str) -> impl Iterator<Item = &Site> {
-        self.missing
-            .get(uri)
-            .into_iter()
-            .flatten()
-            .map(|i| &self.sites[*i])
     }
 }
 
@@ -207,14 +189,6 @@ fn place_after(doc: &Document, at: &SourceLocation, previous: Option<&Place>) ->
         };
     }
     Place::new(doc.as_bytes(), at)
-}
-
-pub(super) fn location(place: &Place) -> Json {
-    crate::validate::location(place)
-}
-
-pub(super) fn original_location(doc: &Document, at: SourceLocation) -> Json {
-    location(&Place::new(doc.as_bytes(), &at))
 }
 
 impl Inventory {

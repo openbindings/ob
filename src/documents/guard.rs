@@ -18,8 +18,8 @@ type Locate<'a> = &'a dyn Fn(&findings::Shown<'_>) -> Option<String>;
 
 /// One edit command's change, as the guard needs to know it.
 pub(crate) struct Guard<'a> {
-    /// What messages call the change: "patch" for ob patch, "merge" for ob
-    /// merge, "edit" otherwise.
+    /// What messages call the change: "merge" for ob merge, "edit"
+    /// otherwise.
     noun: &'static str,
     /// A part the edit renamed, as its pointers before and after: findings
     /// under the old pointer moved with it, and so did its examples.
@@ -30,9 +30,6 @@ pub(crate) struct Guard<'a> {
 }
 
 impl<'a> Guard<'a> {
-    pub(crate) fn patch() -> Self {
-        Self::named("patch")
-    }
     pub(crate) fn edit() -> Self {
         Self::named("edit")
     }
@@ -579,12 +576,12 @@ mod tests {
             "]".repeat(10_001)
         );
         let after = loaded(&deep);
-        let Err(Error::Command(status, message)) = Guard::patch().judge(&before, &after) else {
+        let Err(Error::Command(status, message)) = Guard::edit().judge(&before, &after) else {
             panic!("an undecided rule the document met was written");
         };
         assert_eq!(status, Status::Refused);
         assert!(
-            message.starts_with("the patch leaves OBI-01, OBI-02,")
+            message.starts_with("the edit leaves OBI-01, OBI-02,")
                 && message.contains(" undecided, rules the document met, so nothing was written"),
             "{message}"
         );
@@ -657,19 +654,14 @@ mod tests {
         let before = loaded(&schema(r#""notes":{},"#));
         let after = Document::parse(schema("")).unwrap();
         assert_eq!(
-            Guard::patch().check(&before, &after).unwrap(),
+            Guard::edit().check(&before, &after).unwrap(),
             [
-                "warning: example e of o: the patch changed the schema for its input value, which now fails the input schema",
+                "warning: example e of o: the edit changed the schema for its input value, which now fails the input schema",
                 "  doc:1:109: falseSchema: member \"notes\" is not allowed (at /notes)",
             ]
         );
         let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();
-        assert!(
-            Guard::patch()
-                .check(&before, &unchanged)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(Guard::edit().check(&before, &unchanged).unwrap().is_empty());
     }
 
     #[test]
@@ -701,7 +693,7 @@ mod tests {
         let before = loaded(&doc(r#""TaskId":{},"Task":{}"#, "TaskId"));
         let refusal = |after: &str| {
             let Err(Error::Command(_, message)) =
-                Guard::patch().check(&before, &Document::parse(after).unwrap())
+                Guard::edit().check(&before, &Document::parse(after).unwrap())
             else {
                 panic!("a dangling reference was written");
             };

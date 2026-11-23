@@ -6,20 +6,25 @@ use std::collections::HashMap;
 
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let path = arg(m, "obi");
+    let part = m.get_one::<String>("part");
     let source = if obi::is_url(path) {
         obi::Reader::default().versioned(path)?
     } else {
         storage::versioned(path)?
     };
     let raw = arg(m, "format") == "json";
-    if raw && source.validation.is_err() {
+    // The bytes of a text of another line are printed as stored; every
+    // other use of one, a part of it included, is refused (R2).
+    if raw && part.is_none() && source.validation.is_err() {
         io::stdout().lock().write_all(&source.text)?;
         return Ok(Status::Done);
     }
     let input = source.loaded(path)?;
     let doc = readable(&input, path)?;
     warn(&input, path)?;
-    if raw {
+    if let Some(part) = part {
+        crate::parts::show(&input, path, part, raw)?;
+    } else if raw {
         io::stdout().lock().write_all(&input.text)?;
     } else {
         overview(&input, doc, &mut io::stdout().lock())?;

@@ -2,7 +2,7 @@ Output
 
 Results go to standard output: a report, a table, a document, a value
 or a diff. error:, warning: and hint: lines go to standard error, and
-so do the one-line summary an edit prints (added operation archiveTask,
+so do the one-line summary a change prints (formatted tasks.obi.json,
 no change), progress lines such as fetching <uri>, and questions asked
 at a terminal. Redirecting standard error (2>/dev/null) keeps only the
 result. A hint: line names a next step, such as a command to run or a
@@ -15,8 +15,9 @@ still print what they found in the others: ob validate prints an entry
 for each document it checked, and with -F json one for each document it
 could not check, carrying the error (its code and message); ob fmt
 --check and --dry-run print their list or diffs for the files they
-judged, and with -F json an entry for each document, as validate does. ob invoke keeps the output values printed before the error.
-Otherwise, with -F json, standard output is exactly one JSON value.
+judged, and with -F json an entry for each document, as validate does.
+ob invoke keeps the output values printed before the error. Otherwise,
+with -F json, standard output is exactly one JSON value.
 
 -F text (the default) is for people and may change between versions.
 
@@ -29,13 +30,10 @@ carries every fact the text shows.
 
 Some commands print a value rather than a report, whatever -F says:
 
-  ob show -F json, and each part's show   the document, or the part, as
-                                          stored
-  ob invoke                               output values, or frames
-  ob diff --patch                         an RFC 6902 patch
-  ob fmt --canonical                      the RFC 8785 bytes
-  ob fetch                                the document as served
-  ob init -                               the new document
+  ob show -F json       the document, or the part, as stored
+  ob invoke             output values, or frames
+  ob fmt --canonical    the RFC 8785 bytes
+  ob init -             the new document
 
 Locations in JSON: pointer (a JSON Pointer), line and column (from 1; the
 column counts characters), and offset (bytes, from 0). Text shows a
@@ -43,8 +41,9 @@ pointer after at, and the root of a document or value as /, where JSON
 gives the pointer "". Text numbers the values of a run from 1 (input 1,
 input 2); JSON gives their index from 0.
 
-Edit reports hold the RFC 6902 patch an edit would apply (with --dry-run)
-or applied, and the summary members its help names.
+The reports of the commands that change a document hold the RFC 6902
+patch the change would apply (with --dry-run) or applied, and the
+summary members its help names.
 
 JSON Schemas for many of these reports, format version 1, are in ob's
 source repository (https://github.com/openbindings/ob), under

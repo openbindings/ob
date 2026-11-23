@@ -106,10 +106,7 @@ fn takes(arg: &clap::Arg) -> Takes {
     let names = arg.get_value_names().unwrap_or_default();
     if arg.get_value_hint() == ValueHint::FilePath {
         Takes::File
-    } else if names
-        .iter()
-        .any(|n| matches!(n.as_str(), "value" | "schema"))
-    {
+    } else if names.iter().any(|n| n.as_str() == "value") {
         Takes::Value
     } else {
         Takes::Other
@@ -429,7 +426,7 @@ _ob_at_files_always() {
 /// documents, is `*:` rather than `*::`, which made `_arguments` stop
 /// offering options once one document was given. A value that may be
 /// given as @FILE completes file names after its @, as in bash: one whose
-/// value name is `value` or `schema` (a JSON value), or `@FILE|-`.
+/// value name is `value` (a JSON value), or `@FILE|-`.
 fn zsh(script: &str) -> String {
     let script = script.replace(
         ":_urls'",
@@ -465,7 +462,7 @@ fn at_files(line: &str) -> Option<String> {
             .next()?,
     };
     let action = match name {
-        "value" | "schema" => "_ob_at_files",
+        "value" => "_ob_at_files",
         "@FILE|-" => "_ob_at_files_always",
         _ => return None,
     };

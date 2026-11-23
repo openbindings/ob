@@ -47,67 +47,79 @@ use std::{
 const REMOVED: &[(&str, &str)] = &[
     (
         "set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
         "edit",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "operation set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
         "source set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
-        "schema set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "operation list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "dependency set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "dependency rename",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
-    ),
-    (
-        "dependency remove",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "operation show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
         "operation example list",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
         "operation example show",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "operation example set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "binding list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "operation example rename",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "binding show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "operation example remove",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "dependency list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "binding set",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "dependency show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "binding rename",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "schema list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
     (
-        "binding remove",
-        "edit the document in your editor, then run ob validate; scripts use ob patch",
+        "schema show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "schema bundle",
+        "ob bundle embeds the external schemas a document references",
+    ),
+    (
+        "operation",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "binding",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "dependency",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "schema",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "patch",
+        "edit the document, or change it with jq, then run ob fmt and ob validate",
     ),
     (
         "synthesize",
@@ -139,7 +151,7 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     (
         "version",
-        "ob --version prints the version; ob describe describes this ob",
+        "ob --version prints ob's version and the OpenBindings release it applies",
     ),
 ];
 
@@ -230,8 +242,8 @@ fn run() -> io::Result<u8> {
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return usage_error(usage);
     }
-    if let Some(command) = schema::Command::from_id(id) {
-        return schema::run(command, leaf);
+    if id == CommandId::Bundle {
+        return schema::bundle(leaf);
     }
     if sources::handles(id) {
         return sources::run(id, leaf);
@@ -244,10 +256,7 @@ fn run() -> io::Result<u8> {
     }
     // This is the only domain dispatch boundary. Handlers receive validated
     // command input here; parsing/help must remain independent of SDK or host setup.
-    if matches!(
-        id,
-        CommandId::Init | CommandId::Show | CommandId::Fmt | CommandId::Patch
-    ) {
+    if matches!(id, CommandId::Init | CommandId::Show | CommandId::Fmt) {
         return documents::run(id, leaf);
     }
     if id == CommandId::Validate {
@@ -258,9 +267,6 @@ fn run() -> io::Result<u8> {
     }
     if matches!(id, CommandId::KindList | CommandId::KindDescribe) {
         return kind_commands::run(id, leaf);
-    }
-    if parts::handles(id) {
-        return parts::run(id, leaf);
     }
     output::diagnostic(
         &mut io::stderr().lock(),
@@ -282,20 +288,8 @@ fn usage_error(usage: syntax::Usage) -> io::Result<u8> {
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative
 /// JSON token to its value option without making unrelated flags valid as operands.
-fn json_value_arguments(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    if args.get(1..3).is_some_and(|path| path == ["schema", "add"]) {
-        commands::schema_value_argument(&mut args[3..]);
-        return args;
-    }
-    let operation_add = args
-        .get(1..3)
-        .is_some_and(|path| path == ["operation", "add"]);
-    let uses_value_options = operation_add
-        || args.get(1).is_some_and(|arg| arg == "validate")
-        || args
-            .get(1..4)
-            .is_some_and(|path| path == ["operation", "example", "add"]);
-    if !uses_value_options {
+fn json_value_arguments(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    if !args.get(1).is_some_and(|arg| arg == "validate") {
         return args;
     }
     let mut words = args.into_iter().peekable();
@@ -306,9 +300,7 @@ fn json_value_arguments(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsSt
             normalized.extend(words);
             break;
         }
-        let takes_json = matches!(word.to_str(), Some("--input" | "--output"))
-            || (operation_add && word == "--examples");
-        if takes_json
+        if matches!(word.to_str(), Some("--input" | "--output"))
             && let Some(value) = words.next_if(|word| word.to_str().is_some_and(is_negative_json))
         {
             word.push("=");

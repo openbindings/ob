@@ -313,16 +313,6 @@ pub(crate) fn format(doc: &Document) -> Result<String> {
     Ok(out.output)
 }
 
-/// The edited document in ob's layout, when the original was laid out as
-/// ob fmt lays it out; otherwise `None`, and the edit keeps its bytes.
-pub(super) fn kept(original: &Document, edited: &Document) -> Option<Document> {
-    if format(original).ok()?.as_bytes() != original.as_bytes() {
-        return None;
-    }
-    let laid_out = format(edited).ok()?;
-    Document::parse_owned_with_limits(laid_out.into_bytes(), edited.limits()).ok()
-}
-
 /// A fragment in a document's own indent unit and line ending, with its
 /// objects or arrays one member or element to a line where the document
 /// lays out every one of them so.
@@ -353,12 +343,6 @@ pub(crate) fn shown(value: JsonRef<'_>, column: usize, pad: usize) -> Result<Str
 /// The first root member that follows a new map in ob's field order.
 pub(crate) fn next_root_field<'a>(root: JsonRef<'a>, map: &str) -> Option<JsonRef<'a>> {
     next_field(root, Role::Root, map)
-}
-
-/// The first member of an operation that follows a new field in ob's field
-/// order, so the field goes where ob fmt puts it.
-pub(crate) fn next_operation_field<'a>(operation: JsonRef<'a>, field: &str) -> Option<JsonRef<'a>> {
-    next_field(operation, Role::Entry("operations"), field)
 }
 
 fn next_field<'a>(object: JsonRef<'a>, role: Role, map: &str) -> Option<JsonRef<'a>> {

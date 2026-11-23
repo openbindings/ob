@@ -3,8 +3,14 @@ Interfaces: what ob follows, and the names it gives them
 ob follows the OpenBindings specification and the interfaces published
 with it. The command pages use ob's short words; this topic says where
 each one comes from, for anyone who writes a delegate, reads a JSON
-report closely, or checks ob against the specification. ob describe
-lists the version of each that this ob follows.
+report closely, or checks ob against the specification.
+
+This ob reads the OpenBindings 0.2 line and applies release 0.2.0,
+revision c1419c9 (ob --version prints both). It follows HTTP Discovery
+0.1.0, the Operation Invoker 0.1.0, the Binding Invoker 0.1.0, the
+Source Puller 0.1.0, the Kind Descriptor 0.1.0, the context document 0.1
+and the Delegate Manager 0.1.0, and claims the comparison profile
+OB-2020-12 0.1.
 
   check      A kind's check of a source entry: the Kind Descriptor's
              checkSource, which ob source add runs
@@ -16,10 +22,9 @@ lists the version of each that this ob follows.
              invokeBinding and its preflight, whose codes are
              CONTEXT_REQUIRED, ERR_REFUSED, ERR_EXECUTION_FAILED,
              ERR_FRAME_PROTOCOL, ERR_TRANSPORT_CLOSED and ERR_CANCELLED
-  kinds      The Kind Descriptor's listKinds and describeKind: ob kind
-             list and ob kind describe, and the source-data and
-             binding-data schemas ob source add and ob binding add
-             prompt from
+  kinds      The Kind Descriptor's listKinds and describeKind: ob kind,
+             and the source-data and binding-data schemas ob source add
+             prompts from and ob validate --kinds checks against
   frames     A call of an operation, by key or alias, through one of its
              bindings: the Operation Invoker, whose frames ob invoke
              --frames prints and whose codes are ERR_OPERATION_NOT_FOUND,
@@ -33,7 +38,6 @@ lists the version of each that this ob follows.
              delegate for pull implements the Source Puller, and one for
              invoke the Binding Invoker, each with the Kind Descriptor
              for its kinds
-  describe   The Software Descriptor's describe: ob describe
   compat     The Schema Comparison Profile OB-2020-12, which decides
              whether two schemas are compatible: ob compat, and ob merge
              where it checks before it writes
@@ -60,5 +64,5 @@ The specification's sections, for the words the pages use:
   the media type application/vnd.openbindings+json        11
   extensions (x-)                                         12
 
-Discovery at /.well-known/openbindings, which ob fetch and every URL
-argument use for a bare origin, is the HTTP Discovery document's.
+Discovery at /.well-known/openbindings, which every URL argument uses for
+a bare origin, is the HTTP Discovery document's.

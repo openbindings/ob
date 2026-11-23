@@ -1,67 +1,51 @@
 // The root page, and the summary `-h` prints, cut from a command's full page.
 
-pub(crate) const ROOT_HELP: &str = r####"ob works with OpenBindings interface documents (OBIs): read and check them,
-compare them with shared contracts, pull operations in from their sources,
-and call the operations they describe.
+pub(crate) const ROOT_HELP: &str = r####"ob works with OpenBindings interface documents (OBIs): check them,
+compare them with shared contracts, pull operations in from their
+sources, and call the operations they describe.
 
 Usage: ob <command> [options]
 
 Start here:
   ob init tasks.obi.json --name "Task Manager"
-                                            start a document (ob fetch gets
-                                            a published one)
+                                            start a document
   ob source add tasks.obi.json httpApi      add a source (the built-in OpenAPI
                                             kind is a preview)
   ob source pull tasks.obi.json             pull its operations in
-  ob schema add tasks.obi.json TaskId '{"type":"string"}'
-                                            name a reusable schema
-  ob operation add tasks.obi.json notifyAssignee
-                                            add an operation by hand
-  ob dependency add tasks.obi.json notifier --operation notifyAssignee
-                                            declare that it calls that
-                                            operation
   ob show tasks.obi.json                    see what a document describes
   ob validate tasks.obi.json                check that it conforms
   ob invoke tasks.obi.json createTask --input '{"title":"Plan the release"}'
                                             call one of its operations
 
-Edit a document in any editor; ob validate checks the result, and
-ob patch changes one from a script.
+Write and change a document in any editor; ob validate checks the result
+('ob help obi' shows how).
 
 Documents:
   init          Create a new document
   show          Show what a document describes
   validate      Check a document, values, or examples
-  diff          Show what changed between two documents
   compat        Check a document against a shared contract
   merge         Bring operations in from another document
-  patch         Apply a JSON Patch
+  bundle        Embed the external schemas the document references
   fmt           Format documents
-
-Parts of a document:
-  operation     Read, add, rename, and remove operations
-  binding       Read bindings, and add one by hand
-  dependency    Read and add dependencies
-  schema        Read, add, rename, remove, and bundle schemas
 
 Sources:
   source        Add sources and pull what they offer
 
 Using a service:
-  fetch         Download a service's OBI
   invoke        Call an operation
   context       Store what calls need beyond their input
 
 This installation:
-  kind          See which kinds this ob supports
+  kind          See which kinds this ob supports, or describe one
   delegate      Let other tools do jobs for ob
-  describe      Describe this ob: what it is and what it supports
 
 Shell:
   completion    Print a shell completion script
 
 Help topics:
-  obi           What an OBI contains, and which command does what
+  obi           What an OBI contains, which command does what, and how
+                to write one by hand
   documents     Paths, standard input, and URLs
   exit-codes    What each exit status means
   output        Text and JSON output
@@ -69,7 +53,8 @@ Help topics:
 
 Options:
   -h, --help       Print help (see a summary with '-h')
-  -V, --version    Print this ob's version
+  -V, --version    Print this ob's version, and the OpenBindings release
+                   and revision it applies
 
 Run 'ob <command> -h' for a summary, and 'ob help <command>' or
 'ob <command> --help' for the full help."####;
@@ -135,12 +120,14 @@ pub(crate) fn root_summary() -> String {
         blocks.push(lines[at..end].join("\n"));
         at = end + lines[end..].iter().take_while(|l| l.is_empty()).count();
     }
-    // A name, at least two spaces, then what it is.
+    // A name, at least two spaces, then what it is; a row indented further
+    // continues the text of the row above it.
     let named = |row: &&str| {
-        row.strip_prefix("  ")
-            .filter(|rest| !rest.starts_with(' '))
-            .and_then(|rest| rest.split_once("  "))
-            .is_some_and(|(name, _)| !name.contains(' '))
+        row.starts_with("   ")
+            || row
+                .strip_prefix("  ")
+                .and_then(|rest| rest.split_once("  "))
+                .is_some_and(|(name, _)| !name.contains(' '))
     };
     while at < lines.len() {
         let line = lines[at];

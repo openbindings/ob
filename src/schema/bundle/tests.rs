@@ -59,8 +59,14 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
         let refs = Inventory::read(&change.doc).unwrap();
         assert_eq!(refs.uris, Vec::<String>::new());
         assert_eq!(
-            refs.named("date").next().unwrap().pointer(),
-            "/schemas/Task/properties/dueDate/$ref"
+            refs.named("date")
+                .next()
+                .unwrap()
+                .reference
+                .location
+                .pointer
+                .as_str(),
+            Some("/schemas/Task/properties/dueDate/$ref")
         );
         assert_eq!(
             refs.named("date")
@@ -430,13 +436,14 @@ fn dynamic_scope_has_the_same_verdicts_with_supplied_embedded_and_renamed_resour
     .unwrap()
     .doc;
     check(&bundled, &ExternalSchemas::default());
-    let edited = load(std::str::from_utf8(bundled.as_bytes()).unwrap());
-    let renamed = crate::schema::rename::plan(&edited, &bundled, "inner", "Value").unwrap();
-    assert!(guard::check(&edited, &renamed).unwrap().is_empty());
-    check(&renamed.doc, &ExternalSchemas::default());
+    // Renaming an embedded copy's key in the editor changes nothing else:
+    // references keep resolving through its $id (ob bundle's page).
+    let text = std::str::from_utf8(bundled.as_bytes()).unwrap();
+    assert_eq!(text.matches("\"inner\":").count(), 1);
+    let renamed = Document::parse(text.replace("\"inner\":", "\"Value\":")).unwrap();
+    check(&renamed, &ExternalSchemas::default());
     assert_eq!(
         renamed
-            .doc
             .value()
             .at("/schemas/outer/$dynamicRef")
             .unwrap()
@@ -444,12 +451,7 @@ fn dynamic_scope_has_the_same_verdicts_with_supplied_embedded_and_renamed_resour
         Some("../base/inner#item")
     );
     assert_eq!(
-        renamed
-            .doc
-            .value()
-            .at("/schemas/Value/$id")
-            .unwrap()
-            .as_str(),
+        renamed.value().at("/schemas/Value/$id").unwrap().as_str(),
         Some(INNER)
     );
 }
@@ -610,7 +612,7 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
     assert_eq!(error.message, "https://test/c answered HTTP 500");
     assert_eq!(
         error.lines,
-        ["hint: ob schema bundle 'my docs.json' https://test/b bundles the others without it"]
+        ["hint: ob bundle 'my docs.json' https://test/b bundles the others without it"]
     );
     // A refusal of a fetched schema names the others the same way.
     let src = src.replace(r#""https://test/c""#, r#""https://test/c?key=private""#);
@@ -623,7 +625,7 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
     assert_eq!(error.status.code(), 3);
     assert_eq!(
         error.lines,
-        ["hint: ob schema bundle - <uri>... bundles the others without it"]
+        ["hint: ob bundle - <uri>... bundles the others without it"]
     );
 }
 
@@ -653,9 +655,7 @@ fn an_endless_reference_chain_stops_at_the_fetch_bound() {
     );
     assert_eq!(
         error.lines,
-        [
-            "hint: name some of them to bundle fewer at a time: ob schema bundle tasks.obi.json <uri>..."
-        ]
+        ["hint: name some of them to bundle fewer at a time: ob bundle tasks.obi.json <uri>..."]
     );
 }
 

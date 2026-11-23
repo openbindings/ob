@@ -170,30 +170,6 @@ fn binding_checks_say_when_the_embedded_document_lacks_the_target() {
             ),
         "{report}"
     );
-    // ob binding add makes the same check, before it writes anything.
-    std::fs::write(&doc, serde_json::to_string_pretty(&bound(&[])).unwrap()).unwrap();
-    let before = std::fs::read(&doc).unwrap();
-    let result = ob_at(
-        dir.path(),
-        &[
-            "binding",
-            "add",
-            "tasks.obi.json",
-            "op.httpApi",
-            "--operation",
-            "op",
-            "--source",
-            "httpApi",
-            "--data",
-            r##"{"target":"#/paths/~1nope/get"}"##,
-        ],
-    );
-    assert_eq!(result.status.code(), Some(2), "{result:?}");
-    assert_eq!(
-        String::from_utf8(result.stderr).unwrap(),
-        "error: example.openapi@1: binding data does not satisfy the kind\n  at /target: the embedded OpenAPI document has no path /nope\n"
-    );
-    assert_eq!(std::fs::read(&doc).unwrap(), before);
 }
 
 #[test]
@@ -206,26 +182,10 @@ fn a_target_in_a_referenced_document_is_written_with_a_warning_that_it_went_unch
     let warning = "binding getNote.http's target was not checked: source notesApi references \
                    its OpenAPI document instead of embedding it; ob source pull notes.obi.json \
                    notesApi --check checks it";
-    let result = ob_at(
-        dir.path(),
-        &[
-            "binding",
-            "add",
-            "notes.obi.json",
-            "getNote.http",
-            "--operation",
-            "getNote",
-            "--source",
-            "notesApi",
-            "--data",
-            r##"{"target":"#/paths/~1nope/get"}"##,
-        ],
-    );
-    assert_eq!(result.status.code(), Some(0), "{result:?}");
-    assert_eq!(
-        String::from_utf8(result.stderr).unwrap(),
-        format!("added binding getNote.http\nwarning: {warning}\n")
-    );
+    // The binding is written in the editor (choice 62).
+    let mut bound_value = origin.clone();
+    bound_value["bindings"] = json!({"getNote.http":{"operation":"getNote","source":"notesApi","data":{"target":"#/paths/~1nope/get"}}});
+    std::fs::write(&doc, serde_json::to_string_pretty(&bound_value).unwrap()).unwrap();
     // validate --kinds names the same target, with the same command; the
     // data satisfies the kind's schema, so the result stands.
     let result = ob_at(dir.path(), &["validate", "notes.obi.json", "--kinds"]);
@@ -343,34 +303,14 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
         None
     );
 
-    // ob binding add writes the binding and warns; ob validate --kinds warns
+    // A binding written in the editor (choice 62): ob validate --kinds warns
     // in text and in its JSON report, and still exits 0.
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let doc = dir.path().join("tasks.obi.json");
+    v["bindings"]["op.httpApi"] =
+        json!({"operation":"op","source":"httpApi","data":{"target":delete}});
     std::fs::write(&doc, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-    let result = ob_at(
-        dir.path(),
-        &[
-            "binding",
-            "add",
-            "tasks.obi.json",
-            "op.httpApi",
-            "--operation",
-            "op",
-            "--source",
-            "httpApi",
-            "--data",
-            r##"{"target":"#/paths/~1tasks~1{id}/delete"}"##,
-        ],
-    );
-    assert_eq!(result.status.code(), Some(0), "{result:?}");
     let warning = "the target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both";
-    assert_eq!(
-        String::from_utf8(result.stderr).unwrap(),
-        format!(
-            "added binding op.httpApi\nwarning: {warning}; ob kind describe example.openapi@1 shows the input mapping\n"
-        )
-    );
     let result = ob_at(dir.path(), &["validate", "tasks.obi.json", "--kinds"]);
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert_eq!(
@@ -397,40 +337,6 @@ fn kind_data_failures_name_the_expected_form() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let doc = dir.path().join("tasks.obi.json");
     std::fs::write(&doc, serde_json::to_string_pretty(&bound(&[])).unwrap()).unwrap();
-    let binding = |data: &str| {
-        let result = ob_at(
-            dir.path(),
-            &[
-                "binding",
-                "add",
-                "tasks.obi.json",
-                "op.httpApi",
-                "--operation",
-                "op",
-                "--source",
-                "httpApi",
-                "--data",
-                data,
-            ],
-        );
-        assert_eq!(result.status.code(), Some(2), "{result:?}");
-        String::from_utf8(result.stderr).unwrap()
-    };
-    let head = "error: example.openapi@1: binding data does not satisfy the kind's schema\n";
-    assert_eq!(
-        binding(r#"{"target":"/paths/~1tasks/get"}"#),
-        format!(
-            "{head}  at /target: the string does not match the pattern ^#/paths/(~1([^/~]|~[01])*)/(get|put|post|delete|options|head|patch|trace)$; for example #/paths/~1tasks~1{{id}}/get\n"
-        )
-    );
-    assert_eq!(
-        binding(r#"{"target":5}"#),
-        format!("{head}  at /target: 5 is not a string\n")
-    );
-    assert_eq!(
-        binding(r##"{"target":"#/paths/~1tasks/get","url":"x"}"##),
-        format!("{head}  at /url: member \"url\" is not allowed\n")
-    );
     // Source data names the accepted forms, or explains the form aimed at.
     let source = |data: &str| {
         let result = ob_at(

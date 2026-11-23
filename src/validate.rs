@@ -10,7 +10,6 @@ use crate::{
     values::{self, Outcome, Side},
 };
 use clap::ArgMatches;
-pub(crate) use kind_checks::unchecked_binding;
 use openbindings::{Conformance, ConformantDocument, Evidence, Operation, ValidationReport};
 use std::{
     borrow::Cow,
