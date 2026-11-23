@@ -417,9 +417,10 @@ fn registrations_are_added_and_removed_idempotently() {
         text(&removed.stderr),
         format!("removed registration {id} (Source Puller with Kind Descriptor)\n")
     );
+    // An ID no registration has is named as already absent (e2e6-ci).
     assert_eq!(
         text(&s.call(&["delegate", "remove", &id], 0).stderr),
-        "already absent\n"
+        format!("already absent: registration {id}\n")
     );
     assert!(
         s.json(&["delegate", "list"])["delegates"]

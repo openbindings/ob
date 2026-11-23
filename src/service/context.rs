@@ -64,14 +64,31 @@ fn read_context(arg: &str, label: &str) -> Result<Context> {
 /// have gets its likely correction, or else the list of the sources it has,
 /// as an unknown operation gets the list of operations.
 fn key(doc: &str, source: &str) -> Result<Key> {
+    let loaded = read(doc)?;
+    let entry = entry(doc, &loaded, source)?;
+    let kind = entry
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
+    Key::new(doc, source, kind, entry.get("data"))
+}
+/// The document `doc`, read as every context command reads one: a document
+/// ob cannot read is an error (exit 2), and one it refuses keeps that
+/// refusal's status.
+fn read(doc: &str) -> Result<Loaded> {
     document_name(doc)?;
-    let loaded = load(doc).map_err(|mut e| {
+    load(doc).map_err(|mut e| {
         if e.status != 3 {
             e.status = 2;
         }
         e
-    })?;
-    let root = sources_of(&loaded).ok_or_else(|| {
+    })
+}
+/// The source entry `source` of the document `doc` read as `loaded`: a key
+/// the document does not have is an error, with its likely correction or
+/// the list of the sources it has.
+fn entry<'a>(doc: &str, loaded: &'a Loaded, source: &str) -> Result<JsonRef<'a>> {
+    let root = sources_of(loaded).ok_or_else(|| {
         Error::usage(format!(
             "cannot read a source entry from {}",
             text::visible(doc)
@@ -79,14 +96,20 @@ fn key(doc: &str, source: &str) -> Result<Key> {
         .hint(format!("ob validate {} lists the findings", copyable(doc)))
     })?;
     let sources = root.value().get("sources");
-    let entry = sources
+    sources
         .and_then(|s| s.get(source))
-        .ok_or_else(|| unknown_source(doc, source, sources))?;
-    let kind = entry
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
-    Key::new(doc, source, kind, entry.get("data"))
+        .ok_or_else(|| unknown_source(doc, source, sources))
+}
+/// When nothing is stored for what a command names, the document and, if
+/// given, the source, as ob context set reads them: so a document ob cannot
+/// read, or a mistyped key, is not reported as listed or removed (choice
+/// 73). A stored record needs neither: it outlives its document.
+fn named(doc: &str, source: Option<&str>) -> Result<()> {
+    let loaded = read(doc)?;
+    match source {
+        Some(source) => entry(doc, &loaded, source).map(|_| ()),
+        None => Ok(()),
+    }
 }
 /// The document's root, when its source entries can be read from it.
 fn sources_of(loaded: &Loaded) -> Option<&openbindings::Document> {
@@ -123,26 +146,6 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
     err.details = fallback.details;
     err.hints.extend(fallback.hint);
     err
-}
-/// Nothing is stored for the document and source: a source the document
-/// does not have gets its correction, as ob context set gives it; otherwise,
-/// the command that lists what is stored. The document is read only for the
-/// correction: a record outlives the document it was stored for.
-fn nothing_stored(doc: &str, source: &str) -> Error {
-    if let Ok(loaded) = load(doc)
-        && let Some(root) = sources_of(&loaded)
-    {
-        let sources = root.value().get("sources");
-        if sources.and_then(|s| s.get(source)).is_none() {
-            return unknown_source(doc, source, sources);
-        }
-    }
-    Error::usage(format!(
-        "no context stored for {} {}",
-        text::visible(doc),
-        text::visible(source)
-    ))
-    .hint("ob context list lists the stored context")
 }
 /// The summary of storing context (STYLE S7): what it changed, by member
 /// name, beside what was stored for the entry before, or "no change".
@@ -224,7 +227,8 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             let only = if doc.is_empty() {
                 None
             } else {
-                Some((document_name(doc)?, (!source.is_empty()).then_some(source)))
+                let source = (!source.is_empty()).then_some(source);
+                Some((doc, document_name(doc)?, source))
             };
             return list(&store, only, arg(m, "format") == "json");
         }
@@ -239,15 +243,15 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             stored_message(&store.set(&key, &value)?, doc, source)?;
         }
         CommandId::ContextRemove => {
-            if !store.remove(doc, source)? {
-                return Err(nothing_stored(doc, source));
+            // A stored record is removed whatever the document now holds,
+            // so a stale one is removed too (choice 73).
+            let (shown, key) = (text::visible(doc), text::visible(source));
+            if store.remove(doc, source)? {
+                writeln!(io::stderr(), "removed the context stored for {shown} {key}")?;
+            } else {
+                named(doc, Some(source))?;
+                writeln!(io::stderr(), "already absent: context for {shown} {key}")?;
             }
-            writeln!(
-                io::stderr(),
-                "removed the context stored for {} {}",
-                text::visible(doc),
-                text::visible(source)
-            )?;
         }
         _ => unreachable!("context dispatch"),
     }
@@ -378,26 +382,33 @@ fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     relative.map_or(document.into(), Into::into)
 }
 /// The stored records, every value masked: all of them, or one document's,
-/// or one record, `only` giving the document's store key and the source.
-fn list(store: &Store, only: Option<(String, Option<&str>)>, json: bool) -> Result<u8> {
+/// or one record, `only` giving the document as typed, its store key and
+/// the source. When nothing is stored for them, the document and source
+/// are read as ob context set reads them ([named]).
+fn list(store: &Store, only: Option<(&str, String, Option<&str>)>, json: bool) -> Result<u8> {
     let mut documents = HashMap::new();
     let row = |record: Key, c: &Context| {
         let names: Vec<_> = members(c).into_iter().map(|(name, _)| name).collect();
         (record, names, masked(c))
     };
     let mut rows = match &only {
-        Some((document, Some(source))) => store
+        Some((_, document, Some(source))) => store
             .record(document, source)?
             .map(|(record, c)| row(record, &c))
             .into_iter()
             .collect(),
-        Some((document, None)) => {
+        Some((_, document, None)) => {
             let mut rows = store.list(row)?;
             rows.retain(|(record, ..)| &record.document == document);
             rows
         }
         None => store.list(row)?,
     };
+    if let Some((doc, _, source)) = only
+        && rows.is_empty()
+    {
+        named(doc, source)?;
+    }
     rows.sort_by(|a, b| (&a.0.document, &a.0.source).cmp(&(&b.0.document, &b.0.source)));
     let rows: Vec<_> = rows
         .into_iter()
