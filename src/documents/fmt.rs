@@ -166,7 +166,7 @@ fn one(
     }
     // A layout ob declines names its document, as each of several
     // documents' errors does (STYLE S2).
-    let after = layout::format(doc)
+    let after = format(doc)
         .map_err(|error| match error {
             Error::Command(status, cause) => Error::Command(
                 status,
