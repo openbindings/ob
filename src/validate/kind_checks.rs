@@ -239,10 +239,7 @@ impl Checks {
             }
         }
         for group in unread {
-            output.note(
-                "warning",
-                &format!("{}: {}", text::name(&loaded.name), group.warning(argument)),
-            )?;
+            output.note("warning", &group.warning(argument, &loaded.name))?;
         }
         Ok(checks)
     }
@@ -295,10 +292,16 @@ struct Unread {
 impl Unread {
     /// The warning, without its prefix: for several bindings, one line for
     /// the source, then a detail line locating each (S2).
-    fn warning(&self, argument: &str) -> String {
+    fn warning(&self, argument: &str, name: &str) -> String {
         let keys: Vec<&str> = self.bindings.iter().map(|(key, _)| key.as_str()).collect();
-        let mut warning =
-            unchecked_binding(argument, &self.source, &keys, &self.unchecked, self.pulls);
+        let mut warning = unchecked_binding(
+            argument,
+            name,
+            &self.source,
+            &keys,
+            &self.unchecked,
+            self.pulls,
+        );
         if keys.len() > 1 {
             for (key, pointer) in &self.bindings {
                 warning.push_str(&format!(
@@ -313,23 +316,34 @@ impl Unread {
 
 /// The warning, without its prefix, that what the kind reads in the data
 /// of `bindings` was not checked against their source `source` in document
-/// `argument`, with the command that checks it when the kind supports pull
-/// (S5): pull --check reads the source and reports each binding it does
-/// not match.
+/// `argument`, named `name`, with the command that checks it when the kind
+/// supports pull (S5): pull --check reads the source and reports each
+/// binding it does not match. The document is named in the subject, as a
+/// warning names what it is about first (S5).
 pub(crate) fn unchecked_binding(
     argument: &str,
+    name: &str,
     source: &str,
     bindings: &[&str],
     unchecked: &Unchecked,
     pulls: bool,
 ) -> String {
+    let name = text::name(name);
     let (subject, pronoun) = match bindings {
         [one] => (
-            format!("binding {}'s {}", text::visible(one), unchecked.what),
+            format!(
+                "binding {}'s {} in {name}",
+                text::visible(one),
+                unchecked.what
+            ),
             "it",
         ),
         many => (
-            format!("the {} of each of {} bindings", unchecked.what, many.len()),
+            format!(
+                "the {} of each of {} bindings in {name}",
+                unchecked.what,
+                many.len()
+            ),
             "them",
         ),
     };

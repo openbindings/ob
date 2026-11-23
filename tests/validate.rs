@@ -1297,7 +1297,7 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
         text,
         "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
 tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
-warning: tasks.obi.json: the target of each of 3 bindings was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks them
+warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks them
   binding createTask.http (at /bindings/createTask.http/data/target)
   binding listTasks.http (at /bindings/listTasks.http/data/target)
   binding completeTask.http (at /bindings/completeTask.http/data/target)
