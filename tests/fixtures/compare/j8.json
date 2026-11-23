@@ -13,6 +13,7 @@
       "checkedAs": ["realized"],
       "unbound": false,
       "namesNotCarried": [],
+      "notCompared": [],
       "verdict": "compatible",
       "issues": []
     },
@@ -23,6 +24,7 @@
       "checkedAs": ["realized"],
       "unbound": false,
       "namesNotCarried": [],
+      "notCompared": [],
       "verdict": "incompatible",
       "issues": [
         {

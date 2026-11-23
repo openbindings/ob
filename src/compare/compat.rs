@@ -219,6 +219,20 @@ impl Entry {
                     "namesNotCarried",
                     report::strings(r.not_carried.iter().map(String::as_str)),
                 ),
+                (
+                    "notCompared",
+                    Json::Array(
+                        r.not_compared
+                            .iter()
+                            .map(|(slot, document)| {
+                                Json::Object(vec![
+                                    ("slot", Json::string(*slot)),
+                                    ("document", Json::string(document)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
             ]);
         }
         object.extend([
@@ -712,6 +726,9 @@ fn show_operations(
                 text::visible(key),
                 text::visible(&provided.name)
             )?;
+        }
+        for line in entry.row.not_compared_lines() {
+            writeln!(out, "  {line}")?;
         }
         for line in entry.row.lines(required, provided) {
             writeln!(out, "  {line}")?;

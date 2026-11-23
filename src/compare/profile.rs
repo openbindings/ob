@@ -198,6 +198,10 @@ pub(super) struct Row {
     /// `provided` carries neither as its key nor as an alias: one carried
     /// name is the claim (spec 5.1), so these are a note, never an issue.
     pub not_carried: Vec<String>,
+    /// Each slot only one of the two operations states a schema for, and
+    /// the document that states none: the profile skips it with no finding
+    /// (README, "Suppression"), so it is a note, never an issue.
+    pub not_compared: Vec<(&'static str, String)>,
     pub roles: Vec<Role>,
     pub verdict: Verdict,
     pub issues: Vec<Issue>,
@@ -213,6 +217,7 @@ impl Row {
             provided: provided.map(str::to_owned),
             identified_by_key: false,
             not_carried: vec![],
+            not_compared: vec![],
             roles: vec![],
             verdict: Verdict::Compatible,
             issues: vec![],
@@ -226,6 +231,16 @@ impl Row {
         } else {
             name(self.verdict)
         }
+    }
+    /// A line for each slot only one operation states a schema for:
+    /// `output not compared: new.obi.json states no output schema`.
+    pub fn not_compared_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.not_compared.iter().map(|(slot, document)| {
+            format!(
+                "{slot} not compared: {} states no {slot} schema",
+                text::visible(document)
+            )
+        })
     }
     pub fn checked_as(&self) -> String {
         self.roles
@@ -336,6 +351,25 @@ struct Pair<'a> {
     target: Operation,
     candidate: Operation,
 }
+impl Pair<'_> {
+    /// Each slot exactly one operation states a schema for, with the
+    /// document whose operation states none.
+    fn unstated(&self) -> Vec<(&'static str, String)> {
+        ["input", "output"]
+            .into_iter()
+            .filter_map(|slot| {
+                match (
+                    self.target.value().get(slot).is_some(),
+                    self.candidate.value().get(slot).is_some(),
+                ) {
+                    (true, false) => Some((slot, self.provided.name.clone())),
+                    (false, true) => Some((slot, self.required.name.clone())),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+}
 
 pub(super) fn interface(
     required: &Side,
@@ -420,6 +454,7 @@ pub(super) fn interface(
             .filter(|name| !carried.contains(*name))
             .map(|name| (*name).to_owned())
             .collect();
+        row.not_compared = pair.unstated();
         row.roles.push(role);
         // Input before output, as an operation states them, for every role.
         for (slot, res) in [("input", checked.input()), ("output", checked.output())] {
@@ -448,6 +483,7 @@ pub(super) fn explicit(
         target,
         candidate,
     };
+    row.not_compared = pair.unstated();
     for flow in [Role::Realized, Role::Consumed] {
         if role != Role::Both && flow != role {
             continue;

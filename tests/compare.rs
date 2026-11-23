@@ -632,6 +632,56 @@ fn a_row_names_each_published_name_the_operation_does_not_carry() {
     assert!(r["operations"][1].get("namesNotCarried").is_none());
 }
 
+/// A slot only one operation states a schema for is skipped with no finding
+/// (the profile's suppression); the row says so, once whatever the sides
+/// checked, naming the document that states none. A slot neither states
+/// gets no note.
+#[test]
+fn a_row_names_each_slot_only_one_document_states() {
+    let f = Files::notes();
+    let cmd = ["compat", "new.obi.json", "old.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert!(
+        stdout(&out).contains(
+            "revoke           revoke      key             realized, consumed   compatible\n  \
+             output not compared: new.obi.json states no output schema\n\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+    assert_eq!(r["verdict"], "compatible");
+    assert_eq!(r["operations"][0]["notCompared"], json!([]));
+    assert_eq!(
+        r["operations"][1]["notCompared"],
+        json!([{"slot": "output", "document": "new.obi.json"}])
+    );
+    assert_eq!(r["operations"][1]["issues"], json!([]));
+    // The other way round, the shared contract states none; a missing
+    // operation's entry has no such member.
+    f.two(
+        doc(json!({"x":{"input":{"type":"string"}},"y":{}})),
+        doc(json!({"x":{"output":{"type":"string"}},"y":{},"gone":{}})),
+    );
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert!(
+        stdout(&out).contains(
+            "  input not compared: b states no input schema\n  \
+             output not compared: a states no output schema\ny "
+        ),
+        "{}",
+        stdout(&out)
+    );
+    // The rows are gone, x and y, as b holds them.
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    assert!(r["operations"][0].get("notCompared").is_none());
+    assert_eq!(
+        r["operations"][1]["notCompared"],
+        json!([{"slot": "input", "document": "b"}, {"slot": "output", "document": "a"}])
+    );
+    assert_eq!(r["operations"][2]["notCompared"], json!([]));
+}
+
 /// In a document with bindings, an operation with none is one it does not
 /// serve: the row says so with the operation as its subject, and one hint
 /// names the step, whatever the number of rows. Verdict and exit status

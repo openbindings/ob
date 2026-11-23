@@ -60,6 +60,27 @@
               "type": "string"
             }
           },
+          "notCompared": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "slot": {
+                  "enum": [
+                    "input",
+                    "output"
+                  ]
+                },
+                "document": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "document"
+              ]
+            }
+          },
           "verdict": {
             "enum": [
               "compatible",
@@ -230,7 +251,8 @@
             "identifiedBy",
             "checkedAs",
             "unbound",
-            "namesNotCarried"
+            "namesNotCarried",
+            "notCompared"
           ],
           "serving": [
             "bindings",
