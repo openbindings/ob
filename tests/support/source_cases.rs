@@ -909,9 +909,79 @@ fn proposed_invalid_schema_and_invalid_provider_result_are_atomic() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(3);
     assert!(r.stderr.contains("OBI-"));
     assert_eq!(s.text("doc"), original);
+    // A result that leaves an existing binding unreported is not one ob
+    // can use: the source could not be read (exit 2), and nothing changes.
     s.put_result(json!({"exhaustive":true,"added":[]}), json!({}));
     let original = s.text("doc");
-    s.cmd(&["pull", "doc", "s"]).code(3);
+    let r = s.cmd(&["pull", "doc", "s"]).code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not read source s: its pull result does not report each binding of source s that the document has\n"
+    );
+    assert_eq!(s.text("doc"), original);
+}
+/// A delegate's pull answer that contradicts the document is worded as one
+/// that fails the operation's output schema is (choice 73): the kind, the
+/// source and the delegate, what the answer gets wrong, where in the answer,
+/// and the registration to look at. A source named by <key> could not be
+/// read (exit 2); a bare pull skips it, as unreadable (exit 4).
+#[test]
+fn a_delegate_answer_that_contradicts_the_document_names_where() {
+    let s = Session::new();
+    let put = |additions: Value, added: Value| {
+        let result =
+            json!({"additions":additions,"report":{"exhaustive":true,"added":added,"existing":[]}});
+        let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"d":{"kind":"delegate@1","data":{"result":result}}}});
+        s.put("doc", &doc.to_string());
+    };
+    let head = "delegate@1 could not read source d through delegate d_test: its openbindings.source-puller.pullSource answer";
+    let hint = "hint: ob delegate list shows registration d_test\n";
+    // The report names a binding the additions do not hold.
+    put(
+        json!({}),
+        json!([{"binding":"ghost.d","operation":"ghost"}]),
+    );
+    let original = s.text("doc");
+    let named = s.cmd(&["pull", "doc", "d"]).code(2);
+    let why = "does not report each binding it adds exactly once (at /report/added/0)";
+    assert_eq!(named.stderr, format!("error: {head} {why}\n{hint}"));
+    assert_eq!(s.text("doc"), original);
+    let bare = s.cmd(&["pull", "doc", "--check"]).code(4);
+    assert_eq!(
+        bare.stderr,
+        format!(
+            "d   delegate@1   skipped: {head} {why}\nfound nothing stale, unmatched or in conflict; 1 source skipped\n"
+        )
+    );
+    let j = s.cmd(&["pull", "doc", "-F", "json"]).code(4).json();
+    assert_eq!(j["sources"][0]["skipped"], "unreadable");
+    assert_eq!(j["sources"][0]["message"], format!("{head} {why}"));
+    // A binding of another source, located at its report row.
+    put(
+        json!({"operations":{"op":{}},"bindings":{"op.x":{"operation":"op","source":"x"}}}),
+        json!([{"binding":"op.x","operation":"op"}]),
+    );
+    assert_eq!(
+        s.cmd(&["pull", "doc", "d"]).code(2).stderr,
+        format!(
+            "error: {head} adds a binding that does not name source d (at /report/added/0)\n{hint}"
+        )
+    );
+    // Additions under which the document would break a rule.
+    put(
+        json!({"operations":{"op":{"input":{"type":"nonsense"}}},"bindings":{"op.d":{"operation":"op","source":"d"}}}),
+        json!([{"binding":"op.d","operation":"op"}]),
+    );
+    let original = s.text("doc");
+    let broken = s.cmd(&["pull", "doc", "d"]).code(2);
+    assert!(
+        broken
+            .stderr
+            .starts_with(&format!("error: {head} adds entries that violate OBI-")),
+        "{}",
+        broken.stderr
+    );
+    assert!(broken.stderr.ends_with(hint), "{}", broken.stderr);
     assert_eq!(s.text("doc"), original);
 }
 

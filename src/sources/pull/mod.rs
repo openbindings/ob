@@ -4,7 +4,8 @@ use openbindings::{ConformantDocument, JsonStringRef};
 use openbindings_context::Context;
 use openbindings_source_pull::{
     Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure, PullLimits,
-    PullReport, PullRequest, PullResult, SourcePullerExt,
+    PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
+    SourcePullerExt,
 };
 use std::collections::HashSet;
 mod additions;
@@ -139,9 +140,7 @@ pub(super) fn run(
                 }
                 row.pulled = Some(pulled);
             }
-            Err(Skip(reason, e))
-                if all && reason != "invalid-result" && e.status != Status::Cancelled =>
-            {
+            Err(Skip(reason, e)) if all && e.status != Status::Cancelled => {
                 row.skipped = Some((reason, e));
                 status = status.and(Status::NoVerdict);
             }
@@ -491,15 +490,7 @@ fn observe(
                 ctx = Some(v);
             }
             Err(PullError::Cancelled) => return Err(Skip("cancelled", Error::cancelled())),
-            Err(PullError::Validation(e)) => {
-                return Err(Skip(
-                    "invalid-result",
-                    Error::refuse(format!(
-                        "the puller returned an invalid result for {}: {e}",
-                        text::visible(key)
-                    )),
-                ));
-            }
+            Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
             Err(PullError::Provider(PullFailure::Operational(e))) => {
                 return Err(unreadable(failed(
                     format!(
@@ -520,6 +511,96 @@ fn observe(
                 ))));
             }
         }
+    }
+}
+/// A pull result ob cannot use, which the SDK found when it checked the
+/// result against the document. As an answer that fails the operation's
+/// output schema is worded (choice 73, STYLE S4): the kind, the source and
+/// the delegate that answered, then what is wrong, located in the answer
+/// where the SDK locates it; the source could not be read.
+fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationError) -> Skip {
+    let why = match error {
+        PullValidationError::Cancelled => return Skip("cancelled", Error::cancelled()),
+        PullValidationError::Relationship(e) => {
+            let mut why = contradiction(e.kind(), &text::visible(key));
+            if let Some(pointer) = e.pointer() {
+                why.push_str(&format!(" (at {})", text::at(pointer)));
+            }
+            why
+        }
+        PullValidationError::LimitExceeded(resource) => format!("exceeds ob's {resource} limit"),
+        PullValidationError::Prospective(validation) => {
+            let report = validation.report();
+            let violated = report.conclusion == Conformance::NonConformant;
+            let evidence = if violated {
+                Evidence::Violated
+            } else {
+                Evidence::Inconclusive
+            };
+            let rules: Vec<&str> = report
+                .evidence
+                .iter()
+                .filter(|(_, e)| **e == evidence)
+                .map(|(rule, _)| *rule)
+                .collect();
+            let rules = rules.join(", ");
+            if violated {
+                format!("adds entries that violate {rules}")
+            } else {
+                format!(
+                    "adds entries that leave the document's conformance to {rules} undetermined"
+                )
+            }
+        }
+        _ => "is not a pull result ob can use".into(),
+    };
+    let message = format!(
+        "{} could not read source {}",
+        text::visible(kind),
+        text::visible(key)
+    );
+    let id = provider.origin();
+    unreadable(if id == "built-in" {
+        Error::usage(format!("{message}: its pull result {why}"))
+    } else {
+        Error::usage(format!(
+            "{message} through delegate {}: its {} answer {why}",
+            text::visible(id),
+            openbindings_source_pull::PULL_SOURCE
+        ))
+        .hint(crate::install::bridge::registration_hint(id))
+    })
+}
+/// The document relationship a pull result contradicts, in the Source
+/// Puller's terms, said after "its <op> answer ". `key` is the source.
+fn contradiction(kind: RelationshipErrorKind, key: &str) -> String {
+    use RelationshipErrorKind as K;
+    match kind {
+        K::Identifier => "names an entry by a key no document can hold".into(),
+        K::KeyCollision => "adds an entry under a key or alias the document already has".into(),
+        K::BindingSource => format!("adds a binding that does not name source {key}"),
+        K::AddedCoverage => "does not report each binding it adds exactly once".into(),
+        K::BindingOperation => {
+            "reports an added binding with an operation other than the binding's".into()
+        }
+        K::Reuse => "reports as reused an operation the document lacks, \
+                     or as added one it does not add"
+            .into(),
+        K::ExistingCoverage => {
+            format!("does not report each binding of source {key} that the document has")
+        }
+        K::ExistingTarget => {
+            format!(
+                "reports as existing an entry the document lacks or source {key} does not account for"
+            )
+        }
+        K::ReferenceTarget => "lists a reference to no schema, operation input or \
+                               operation output the document has"
+            .into(),
+        K::OmittedTarget => "reports an omitted item against an entry the document lacks".into(),
+        K::DuplicateTarget => "reports the same existing entry twice".into(),
+        K::Uses => "lists a uses label that names no other addition, or repeats one".into(),
+        _ => "contradicts the document".into(),
     }
 }
 /// A source whose kind nothing this ob asked supports for pull. When a
