@@ -501,7 +501,15 @@ fn selection_error(
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
-        if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
+        // --binding takes a binding's key or its source's key (choice 65),
+        // so a close match is looked for among both, bindings first.
+        let mut names: Vec<&str> = all.iter().map(Binding::key).collect();
+        for b in &all {
+            if !names.contains(&b.source_key()) {
+                names.push(b.source_key());
+            }
+        }
+        if let Some(key) = crate::names::closest(name, names) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(key)));
         } else if all.is_empty() {

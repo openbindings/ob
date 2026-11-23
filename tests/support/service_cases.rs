@@ -2334,6 +2334,13 @@ fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
         "",
         "error: echo has no binding named \"echo.zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.zeta?\n",
     );
+    // consumer F8: a source's key is a --binding too, so a misspelt one
+    // gets the close source key, not the list.
+    call(&["--binding", "zeat"]).exact(
+        2,
+        "",
+        "error: echo has no binding named \"zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean zeta?\n",
+    );
     call(&["--input", "1"]).exact(
         3,
         "",
