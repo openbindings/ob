@@ -49,13 +49,15 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
             text::visible(op.key())
         )
     };
+    // ob bundle changes a file, so a document read from a URL is bundled
+    // through standard input into a file of its own (choice 64).
     let hint = if obi::is_url(doc) {
         format!(
-            "ob fetch {} -o <file>, then ob schema bundle <file> embeds it",
+            "ob show {} -F json | ob bundle - > <file> embeds it",
             copyable(doc)
         )
     } else {
-        format!("ob schema bundle {} embeds it", copyable(doc))
+        format!("ob bundle {} embeds it", copyable(doc))
     };
     let mut e = Error::new(
         3,

@@ -148,8 +148,8 @@ verdict with ERR_SCHEMA_UNRESOLVED, and the call may have taken effect
 value that fails or gets no verdict ends the call the same way. ob never
 fetches a schema: when the input or output schema refers, even indirectly,
 to one the document does not contain, ob refuses before sending
-(ERR_EXTERNAL_SCHEMA), names each, and gives the ob schema bundle command
-that embeds them; for a URL, save a copy with ob fetch -o first.
+(ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command that
+embeds them, through ob show for a document read from a URL.
 
 Errors: an error's message goes to standard error and, when the failure
 has a code, ends with it: one the interfaces define for the call, such as
@@ -168,19 +168,21 @@ the final complete or error frame. Every failure with a code ends with its
 error frame, carrying the code and any data, such as a CONTEXT_REQUIRED
 challenge, but not ob's message; one with none prints no frame.
 
-Choosing a binding: --binding names one; repeat it to give an ordered
-list, and ob uses the first one whose kind it can invoke and says which
-one carried the call. The list is not failover: ob chooses before the
-call, and when the call through the chosen binding fails, it does not try
-the next one. A binding of another operation, a list with none ob can
+Choosing a binding: --binding names one, by its key or by its source's
+key, which names the operation's binding through that source (when there
+are several there, ob lists them and stops, exit 3). Repeat it to give an
+ordered list: ob uses the first one whose kind it can invoke and says
+which one carried the call. The list is not failover: ob chooses before
+the call, and when the call through the chosen binding fails, it does not
+try the next one. A binding of another operation, a list with none ob can
 invoke, and an operation with no binding ob can invoke are all
 ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
 consumes, the message names the dependency that consumes it; any other key
-gets the close one or the list, and a source's key its binding through
-that source. ob never uses a binding you did not name. Without --binding,
-ob uses the operation's only binding it can invoke; if there are several,
-it stops and lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
-Preference and deprecation are shown, never used to choose.
+gets the close one or the list. ob never uses a binding you did not name.
+Without --binding, ob uses the operation's only binding it can invoke; if
+there are several, it stops and lists them
+(ERR_BINDING_SELECTION_REQUIRED, exit 3). Preference and deprecation are
+shown, never used to choose.
 
 Context: what a binding needs beyond the input, such as a credential,
 comes from what is stored for the binding's source (ob context --help says
@@ -197,7 +199,7 @@ stored, the hint names the stored members to keep.
 
 Before a call that runs something the source's or the binding's data
 names, such as a command, ob says what a call under the kind does, as
-ob kind describe shows it, and asks; --yes answers for a script.
+ob kind <kind> shows it, and asks; --yes answers for a script.
 
 --timeout gives the call a deadline, which ob keeps itself. It covers
 everything the call does, reading the document and asking delegates
@@ -238,25 +240,23 @@ Arguments:
                  lists the document's operations
 
 Options:
-      --input <value>         A value to send: JSON, @FILE, or - to
-                              stream from standard input (repeatable,
-                              in order)
-      --binding <key>         Use this binding; repeat for an ordered
+      --input <value>         A value to send: JSON, @FILE, or - for
+                              standard input (repeatable, in order)
+      --binding <key>         Use this binding, or the operation's binding
+                              through this source; repeat for an ordered
                               list, read before the call (not failover)
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
-      --yes                   Run a call that executes something without
-                              asking
+      --yes                   Run a call that executes without asking
       --frames                Print every frame of the call
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing
-      --timeout <duration>    A deadline for the call, such as 30s; none
-                              unless given
+      --timeout <duration>    A deadline for the call, such as 30s
   -h, --help                  Print help (see a summary with '-h')
 
 Examples:
-  # Call an operation through a binding, with one input value
-  ob invoke tasks.obi.json createTask --binding createTask.http \
+  # Call an operation through its binding to one source, with one input
+  ob invoke tasks.obi.json createTask --binding httpApi \
       --input '{"title":"Plan the release"}'
 
   # Call the operation a service publishes, by an alias, with a deadline
@@ -265,9 +265,6 @@ Examples:
   # In CI: what the binding will ask for, then the call with a context file
   ob invoke tasks.obi.json listTasks --preflight
   ob invoke tasks.obi.json listTasks --context @ci-context.json
-
-  # Every frame of the call, for a script
-  ob invoke tasks.obi.json acme.tasks.listTasks --frames
 
 Exit status:
   0    the call completed; with --preflight, no requirement the binding
@@ -286,10 +283,11 @@ Exit status:
   3    refused, with no effect: ob refused before sending (the document
        does not conform, an external schema, an inline or file input
        value that failed, a call that executes not confirmed, missing
-       context ob cannot ask for, or several bindings and none chosen),
-       or the binding answered CONTEXT_REQUIRED or ERR_REFUSED
-       (output printed before ERR_REFUSED stays printed); with
-       --preflight, also a requirement ob cannot ask for, or ERR_REFUSED
+       context ob cannot ask for, or several bindings, or several
+       through the source named, and none chosen), or the binding
+       answered CONTEXT_REQUIRED or ERR_REFUSED (output printed before
+       ERR_REFUSED stays printed); with --preflight, also a requirement
+       ob cannot ask for, or ERR_REFUSED
   4    with --preflight: the binding could not answer
   130  cancelled (Ctrl-C)
   See 'ob help exit-codes'."####;

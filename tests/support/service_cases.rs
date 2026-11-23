@@ -341,6 +341,38 @@ fn j21_j23_selection_validation_frames_and_delegate() {
         "using binding createTask.mcp\n",
     );
     d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
+    // A source's key names the operation's one binding through that source
+    // (choice 65), alone or in an ordered list.
+    d.invoke(&["createTask", "--binding", "mcpServer", "--input", input])
+        .exact(
+            0,
+            "{\"id\":\"t_6\",\"title\":\"Plan\",\"done\":false}\n",
+            "using binding createTask.mcp\n",
+        );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "mcpServer",
+        "--binding",
+        "httpApi",
+        "--input",
+        input,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_7\",\"title\":\"Plan\",\"done\":false}\n",
+        "using binding createTask.mcp\n",
+    );
+    // Several bindings through the source named: ob lists them and stops.
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("tasks.obi.json")).unwrap()).unwrap();
+    doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask", "--binding", "httpApi", "--input", input]).exact(
+        3,
+        "",
+        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+    );
 }
 #[test]
 fn j18_reachable_external_refuses_before_context_and_dispatch() {
@@ -348,7 +380,7 @@ fn j18_reachable_external_refuses_before_context_and_dispatch() {
     let doc=TASKS.replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
     assert_ne!(TASKS, doc);
     fs::write(d.path("tasks.obi.json"), doc).unwrap();
-    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob schema bundle tasks.obi.json embeds it\n";
+    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob bundle tasks.obi.json embeds it\n";
     d.invoke(&["listTasks"]).exact(3, "", expected);
     d.invoke(&["listTasks", "--preflight"])
         .exact(3, "", expected);
@@ -737,7 +769,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
         2,
         "",
-        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind list shows the kinds this ob supports, and for what\n",
+        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
     );
 }
 
@@ -2516,10 +2548,12 @@ fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
         "",
         &format!("error: echo has no binding named \"nope\" (ERR_BINDING_NOT_FOUND)\n{rows}"),
     );
-    call(&["--binding", "alpha"]).exact(
-        2,
-        "",
-        "error: echo has no binding named \"alpha\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.alpha, its binding through source alpha?\n",
+    // A source's key names the operation's one binding through it (choice
+    // 65), where it used to get a did-you-mean naming that binding.
+    let alpha = call(&["--binding", "alpha"]);
+    assert_eq!(
+        (alpha.code, alpha.err.as_str()),
+        (0, "using binding echo.alpha\n")
     );
     call(&["--binding", "echo.zeat"]).exact(
         2,
