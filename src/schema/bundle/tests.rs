@@ -368,7 +368,7 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
             let (first, findings) = error.message.split_once('\n').unwrap();
             assert_eq!(
                 first,
-                "the edit introduces a violation of OBI-12, a rule the document met, so nothing was written"
+                "the bundle introduces a violation of OBI-12, a rule the document met, so nothing was written"
             );
             assert!(findings.starts_with("  tasks.obi.json:"));
             assert!(findings.contains("/operations/o/input/$ref"));

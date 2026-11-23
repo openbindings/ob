@@ -1134,7 +1134,7 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert!(
         r.stderr.contains(
-            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  doc:1:"
+            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the pull changed the schema for its input value, which now fails the input schema\n  doc:1:"
         ),
         "{}",
         r.stderr
@@ -1147,13 +1147,13 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     // The guard every edit command shares, in the draft's words (R3).
     assert!(
         r.stderr
-            .starts_with("error: the edit introduces a violation of OBI-"),
+            .starts_with("error: the pull introduces a violation of OBI-"),
         "{}",
         r.stderr
     );
     assert!(
         r.stderr.contains(
-            ", a rule the document met, so nothing was written\n  doc after the edit: OBI-"
+            ", a rule the document met, so nothing was written\n  doc after the pull: OBI-"
         )
     );
     assert_eq!(s.doc(), d);

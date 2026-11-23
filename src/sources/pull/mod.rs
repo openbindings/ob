@@ -203,7 +203,7 @@ pub(super) fn run(
         result.summary = summary;
         result.reported = true;
         let mut edit = Output::default();
-        edit::finish(loaded, m, plan, result, &mut edit)?;
+        edit::finish("pull", loaded, m, plan, result, &mut edit)?;
         let (out, err) = edit.split();
         io.append(out);
         io.append(rendered);

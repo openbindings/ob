@@ -101,7 +101,10 @@ impl Finish {
         }
     }
 }
+/// Write the change `command` ("source add" or "pull") made, guarded as
+/// every change to a document is, the guard's messages naming the command.
 pub(super) fn finish(
+    command: &'static str,
     loaded: &Loaded,
     m: &ArgMatches,
     plan: Plan,
@@ -112,10 +115,10 @@ pub(super) fn finish(
     let dry = flag(m, "dry-run");
     let path = one(m, "obi");
     // Warnings follow the summary (STYLE S2): the guard's, about examples
-    // the edit makes fail, and a dry run's, about context it would remove.
+    // the change makes fail, and a dry run's, about context it would remove.
     let mut warnings = Vec::new();
     if changed {
-        warnings = crate::documents::Guard::edit().check(loaded, &plan.doc)?;
+        warnings = crate::documents::Guard::named(command).check(loaded, &plan.doc)?;
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
