@@ -229,6 +229,11 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A delegate that answers with a value no operation returns.
+                "garbage" => {
+                    let _ = io.next().await;
+                    exact(json!({"kind": 5, "added": "x"}))
+                }
                 // What the built-in OpenAPI kind answers when nothing answered it.
                 "down" => {
                     return Err(InvocationError::new(

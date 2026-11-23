@@ -61,8 +61,20 @@ pub(crate) enum Unasked {
     Failed(&'static str, Failure),
     /// The answer is not a list of kinds with unique names.
     Invalid,
-    /// The describeKind answer is not a description of the kind asked.
-    NotDescribed,
+    /// The answer to the operation is not what the operation returns: a
+    /// call that ended in ERR_FRAME_PROTOCOL, which the bridge gives an
+    /// answer it cannot read as the operation's output.
+    Malformed(&'static str),
+}
+/// What a delegate's answer to `op` must be, in the words of the interface
+/// that declares it.
+fn returns(op: &str) -> &'static str {
+    match op {
+        DESCRIBE_KIND => "a description of the kind",
+        CHECK_SOURCE => "a source entry",
+        PULL_SOURCE => "the additions and report of a pull",
+        _ => "what the operation returns",
+    }
 }
 /// A failed listKinds call: its code and, when it gave one, its message.
 pub(crate) struct Failure {
@@ -96,6 +108,9 @@ impl std::fmt::Display for Failure {
 }
 impl Unasked {
     fn failed(op: &'static str, error: &InvocationError) -> Self {
+        if error.code() == InvocationError::frame_protocol().code() {
+            return Self::Malformed(op);
+        }
         let failure = Failure::new(error);
         if failure.code == NO_RESPONSE {
             Self::Unreached(failure)
@@ -135,10 +150,7 @@ impl std::fmt::Display for Unasked {
             Self::Unreached(failure) => write!(f, "it could not be reached{failure}"),
             Self::Failed(op, failure) => write!(f, "its {op} call failed{failure}"),
             Self::Invalid => f.write_str("its answer is not a list of kinds with unique names"),
-            Self::NotDescribed => write!(
-                f,
-                "its {DESCRIBE_KIND} answer is not a description of the kind"
-            ),
+            Self::Malformed(op) => write!(f, "its {op} answer is not {}", returns(op)),
         }
     }
 }
@@ -160,10 +172,8 @@ pub(crate) fn undescribed(
     };
     let cause = match call {
         Some(e) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
-        Some(e) if e.code() != InvocationError::frame_protocol().code() => {
-            Unasked::failed(DESCRIBE_KIND, e)
-        }
-        _ => Unasked::NotDescribed,
+        Some(e) => Unasked::failed(DESCRIBE_KIND, e),
+        None => Unasked::Malformed(DESCRIBE_KIND),
     };
     (
         format!(
@@ -186,7 +196,8 @@ pub(crate) fn registration_hint(id: &str) -> String {
 
 /// Why a delegate's `op` call failed, for ob's error after "through
 /// delegate <id>: ": the failure as the binding carrying the call reported
-/// it (S4), in the words a describe failure uses.
+/// it (S4), or an answer that is not what `op` returns, in the words a
+/// describe failure uses.
 pub(crate) fn call_failed(op: &'static str, error: &InvocationError) -> String {
     Unasked::failed(op, error).to_string()
 }
