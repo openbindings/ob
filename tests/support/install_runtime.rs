@@ -30,35 +30,29 @@ fn registration(
         document: install_fake::bridge_document(name, version, kind, supports),
     }
 }
-fn output(answer: Answer) -> (String, String) {
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    answer.write(&mut stdout, &mut stderr).unwrap();
+/// What ob kind <kind> says of one job, from the registrations given: its
+/// row in the jobs table, its JSON entry, and the warnings, each line as
+/// printed.
+async fn choose(
+    builtins: crate::kinds::Registry,
+    rows: Vec<store::Registration>,
+    job: &str,
+    kind: &str,
+) -> (String, JsonValue, String) {
+    let (_, choices, warnings) = resolve::survey_rows(builtins, rows, kind)
+        .await
+        .unwrap_or_else(|p| panic!("{}", p.text()));
+    let choice = choices
+        .iter()
+        .find(|c| c.row()[0] == job)
+        .expect("one choice per job");
+    let mut report = Vec::new();
+    crate::json::write(&mut report, &choice.report()).unwrap();
     (
-        String::from_utf8(stdout).unwrap(),
-        String::from_utf8(stderr).unwrap(),
+        resolve::jobs_table(std::slice::from_ref(choice)),
+        JsonValue::parse(&report).unwrap(),
+        warnings.iter().map(|w| format!("warning: {w}\n")).collect(),
     )
-}
-#[test]
-fn session_j29_describes_only_the_build_byte_for_byte() {
-    let result = runtime()
-        .unwrap_or_else(|_| panic!("runtime"))
-        .block_on(describe::describe(
-            &install_fake::registry(Local::default()),
-            false,
-        ));
-    let (description, hint) = output(result.unwrap_or_else(|p| panic!("{}", p.text())));
-    assert_eq!(
-        hint,
-        "hint: ob kind list shows current support, delegates included\n"
-    );
-    assert_eq!(
-        description + &hint,
-        include_str!("../fixtures/install/describe.txt").replacen(
-            "ob 0.3.0",
-            concat!("ob ", env!("CARGO_PKG_VERSION")),
-            1
-        )
-    );
 }
 #[test]
 fn session_j28_selects_the_advertised_bridge_byte_for_byte() {
@@ -82,21 +76,30 @@ fn session_j28_selects_the_advertised_bridge_byte_for_byte() {
             &["invoke"],
         ),
     ];
-    let answer = runtime()
+    // J28: ob kind example.grpc@1 | tail -3, and its invoke candidates.
+    let (_, choices, warnings) = runtime()
         .unwrap_or_else(|_| panic!("runtime"))
-        .block_on(resolve::resolve(
+        .block_on(resolve::survey_rows(
             install_fake::registry(local),
             rows,
-            "invoke",
             "example.grpc@1",
-            false,
-        ));
+        ))
+        .unwrap_or_else(|p| panic!("{}", p.text()));
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(
-        output(answer),
-        (
-            include_str!("../fixtures/install/resolve.txt").into(),
-            String::new()
-        )
+        resolve::jobs_table(&choices),
+        include_str!("../fixtures/install/resolve.txt")
+    );
+    let mut report = Vec::new();
+    crate::json::write(&mut report, &choices[1].report()).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(
+        report["candidates"],
+        serde_json::json!([
+            {"provider":"built-in","preference":0,"supported":false},
+            {"provider":"d_91c2","preference":0,"supported":false},
+            {"provider":"d_4e07","preference":0,"supported":true}
+        ])
     );
     assert_eq!(count.get(), 2);
 }
@@ -262,23 +265,14 @@ fn descriptor_and_job_roles_are_selected_independently() {
                 [PULL_SOURCE]
             );
             for (job, id) in [("invoke", "d_0001"), ("pull", "d_0002")] {
-                let candidates = rows
-                    .iter()
-                    .filter(|r| r.settings.jobs.contains(job))
-                    .cloned()
-                    .collect();
-                let answer =
-                    resolve::resolve(builtins.clone(), candidates, job, install_fake::KIND, true)
-                        .await;
-                let (stdout, stderr) = output(answer);
-                let report = JsonValue::parse(&stdout).unwrap();
-                assert_eq!(report.get("provider").unwrap().as_str(), Some(id));
-                assert_eq!(
-                    report.get("reason").unwrap().as_str(),
-                    Some("higher-preference")
-                );
+                let (_, report, warnings) =
+                    choose(builtins.clone(), rows.clone(), job, install_fake::KIND).await;
+                let member = |at: &str| report.at(at).and_then(|v| v.as_str().map(str::to_owned));
+                assert_eq!(member("/provider").as_deref(), Some(id));
+                assert_eq!(member("/reason").as_deref(), Some("higher-preference"));
+                // The unreachable puller ranks first: it might have been chosen.
+                assert!(warnings.contains("might have ranked above"));
                 if job == "pull" {
-                    assert!(stderr.contains("might have ranked above"));
                     assert_eq!(
                         report.at("/candidates/0/answered").unwrap().as_bool(),
                         Some(false)
@@ -308,18 +302,16 @@ fn builtins_then_earlier_registration_win_numeric_ties() {
             &[INVOKE_BINDING],
             &["invoke"],
         );
-        let answers = runtime()
+        let (_, report, _) = runtime()
             .unwrap_or_else(|_| panic!("runtime"))
-            .block_on(resolve::resolve(
+            .block_on(choose(
                 builtins.clone(),
                 vec![first, second],
                 "invoke",
                 kind,
-                true,
             ));
-        let report: serde_json::Value = serde_json::from_str(&output(answers).0).unwrap();
-        assert_eq!(report["provider"], expected);
-        assert_eq!(report["reason"], reason);
+        assert_eq!(report.at("/provider").unwrap().as_str(), Some(expected));
+        assert_eq!(report.at("/reason").unwrap().as_str(), Some(reason));
     }
 }
 
@@ -825,22 +817,20 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
             tokio::time::pause();
             tokio::time::timeout(
                 bridge::DEADLINE * 12,
-                resolve::resolve(
+                choose(
                     install_fake::registry(Local::default()),
                     vec![row],
                     "invoke",
                     "example.slow@1",
-                    false,
                 ),
             )
             .await
         });
-    let answer = answer.unwrap_or_else(|_| {
-        panic!("resolve was still waiting on an unresponsive delegate past its deadline")
+    let (table, _, warnings) = answer.unwrap_or_else(|_| {
+        panic!("ob kind was still waiting on an unresponsive delegate past its deadline")
     });
-    let (stdout, stderr) = output(answer);
-    assert!(stderr.contains("could not be asked"), "{stderr}");
-    assert!(stdout.contains("could not be asked"), "{stdout}");
+    assert!(warnings.contains("could not be asked"), "{warnings}");
+    assert!(table.contains("could be asked"), "{table}");
 }
 
 #[test]
@@ -934,20 +924,13 @@ fn every_could_not_be_asked_warning_says_why() {
         row
     };
     let ask = |local: Local, rows: Vec<store::Registration>| {
-        let answer = runtime()
+        runtime()
             .unwrap_or_else(|_| panic!("runtime"))
             .block_on(async {
                 tokio::time::pause();
-                resolve::resolve(
-                    install_fake::registry(local),
-                    rows,
-                    "invoke",
-                    "example.x@1",
-                    false,
-                )
-                .await
-            });
-        output(answer).1
+                choose(install_fake::registry(local), rows, "invoke", "example.x@1").await
+            })
+            .2
     };
     let listing = "openbindings.kind-descriptor.listKinds";
     assert_eq!(
@@ -1039,23 +1022,31 @@ fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
         .unwrap(),
     };
     let resolve = |rows| {
-        let answer = runtime()
+        runtime()
             .unwrap_or_else(|_| panic!("runtime"))
-            .block_on(resolve::resolve(
+            .block_on(choose(
                 install_fake::registry(Local::default()),
                 rows,
                 "invoke",
                 "example.x@1",
-                false,
-            ));
-        output(answer).0
+            ))
     };
+    let (table, report, _) = resolve(vec![unbound.clone()]);
     assert_eq!(
-        resolve(vec![unbound.clone()]),
-        "invoke example.x@1: nothing that could be asked supports the kind\n\n\
-         CANDIDATE                                       PREFERENCE    SUPPORTS THE KIND\n\
-         built in                                        0 (fixed)     no\n\
-         d_0001 (Binding Invoker with Kind Descriptor)   0 (not set)   could not be asked\n"
+        table,
+        "JOB      PROVIDER   REASON\n\
+         invoke   none       nothing that could be asked supports the kind\n"
     );
-    assert!(resolve(Vec::new()).starts_with("invoke example.x@1: nothing supports the kind\n"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(report.bytes()).unwrap(),
+        serde_json::json!({"job":"invoke","candidates":[
+            {"provider":"built-in","preference":0,"supported":false},
+            {"provider":"d_0001","preference":0,"answered":false,"reason":"delegate-unavailable"}
+        ]})
+    );
+    assert!(
+        resolve(Vec::new())
+            .0
+            .ends_with("invoke   none       nothing supports the kind\n")
+    );
 }

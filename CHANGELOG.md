@@ -10,27 +10,41 @@ is tagged.
 
 ## 0.2.0 (working draft)
 
-This is the canonical Rust command-surface preview. It does not yet implement
-OpenBindings document semantics or the operational capabilities of the archived
-Go draft. The former Go 0.2 working-draft changelog is preserved on
+This is the canonical Rust implementation of `ob`, built on the maintained
+Rust SDK (pinned by git revision). The former Go 0.2 working-draft changelog is
+preserved on
 [`legacy/go-cli`](https://github.com/openbindings/ob/blob/legacy/go-cli/CHANGELOG.md).
 
 ### Added
 
-- `ob validate`, the first implemented command, on the maintained Rust SDK
-  (`openbindings`, its default evaluator and HTTP discovery, pinned by git
-  revision): documents checked against OBI-01 to OBI-14 with located findings
-  and the alias hint, values checked against an operation's schemas, examples
-  checked, `-q`, `-F json`, and the draft's exit statuses across several
-  documents. `--kinds` reports unsupported kinds per source and binding, and a
-  URL is read as every command reads one (R1): an origin at its well-known
-  path, any other URL as given. Its help page is brought up to the current draft.
-- A Rust `ob` binary with all 73 designed domain commands, help, argument
-  parsing, version output, and Bash/Zsh/Fish/PowerShell completion generation.
-  Operational commands exit 3 with an explicit unimplemented message and no
-  operation performed.
-- Tests covering all 127 preserved help examples and checks for argument rules,
-  output/exit behavior, unchanged files, no network contact, and unread stdin.
+- Eighteen commands, on the rule that ob does what needs OpenBindings and you
+  edit the file:
+  - documents: `ob init`; `ob show <obi> [<part>]`, a document or one part of
+    it; `ob validate`, conformance to OBI-01 to OBI-14 with located findings,
+    and with `--kinds` and `--examples` the kind data and examples, or with
+    `--operation` values against an operation's schemas; `ob compat`, under
+    the OB-2020-12 comparison profile, against a shared contract or for a
+    dependency; `ob merge`; `ob bundle`; and `ob fmt`, with the RFC 8785
+    canonical form;
+  - sources: `ob source add` and `ob source pull`, through the Kind Descriptor
+    and the Source Puller, with `pull --check` as a CI gate;
+  - using a service: `ob invoke`, through the Operation Invoker and a binding,
+    with `--frames`, `--preflight` and `--timeout`; and `ob context set`,
+    `list` and `remove`, keeping what calls need beyond their input outside
+    the document, in the system's credential store where there is one;
+  - this installation: `ob kind [<kind>]`, which also names the provider ob
+    would use for each job, and `ob delegate add`, `list` and `remove`;
+  - `ob completion` for Bash, Zsh, Fish and PowerShell.
+- The built-in `example.openapi@1` kind, a preview.
+- Every command that reads a document takes a path, standard input or a URL,
+  an origin read at its well-known path.
+- Help: every page, the root help and five topics (`ob help obi`, `documents`,
+  `exit-codes`, `output`, `interfaces`); `-h` prints a summary cut from the
+  page. `ob --version` names the OpenBindings release and revision the build
+  applies.
+- `-F json` reports for scripts and agents, with report schemas under
+  `schemas/reports/`.
+- A fixed hint for each command an earlier draft had, naming its replacement.
 - Required Rust CI on Linux, macOS, and Windows, including an optimized build
   and executable smoke checks.
 

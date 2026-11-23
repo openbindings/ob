@@ -8,12 +8,10 @@ pub(super) struct Additions {
     values: Vec<(String, JsonValue)>,
     edges: HashMap<String, Vec<String>>,
     pub chosen: BTreeSet<String>,
-    blocked: BTreeSet<String>,
     staged: BTreeSet<String>,
     /// What this pull wrote, as labels: not what another source of the run
     /// had already added.
     written: BTreeSet<String>,
-    pub withheld: Vec<(String, String)>,
 }
 impl Additions {
     pub fn select(result: &PullResult, full: &Document, m: &ArgMatches) -> Result<Self> {
@@ -30,10 +28,8 @@ impl Additions {
             values: vec![],
             edges: HashMap::new(),
             chosen: BTreeSet::new(),
-            blocked: BTreeSet::new(),
             staged: BTreeSet::new(),
             written: BTreeSet::new(),
-            withheld: vec![],
         };
         let added = result.additions();
         for map in ["operations", "schemas", "bindings"] {
@@ -75,10 +71,7 @@ impl Additions {
             if selected.contains(&b.as_str()) {
                 found.insert(b.clone());
             }
-            if flag(m, "no-reuse") && row.reused() {
-                s.blocked.insert(id);
-                s.withheld.push((b, op));
-            } else if selected.is_empty() || (!after && selected.contains(&b.as_str())) {
+            if selected.is_empty() || (!after && selected.contains(&b.as_str())) {
                 roots.push(id);
             }
         }
@@ -103,7 +96,7 @@ impl Additions {
         let traced = match references(full) {
             Ok(traced) => traced,
             // Too large to trace: every addition, as a pull without names applies.
-            Err(_) if selected.is_empty() && s.blocked.is_empty() && !after => {
+            Err(_) if selected.is_empty() && !after => {
                 s.chosen.extend(s.values.iter().map(|(k, _)| k.clone()));
                 return Ok(s);
             }
@@ -114,23 +107,17 @@ impl Additions {
                 s.edges.entry(from).or_default().push(target);
             }
         }
-        s.include(roots)?;
+        s.include(roots);
         Ok(s)
     }
-    fn include(&mut self, mut queue: Vec<String>) -> Result<()> {
+    fn include(&mut self, mut queue: Vec<String>) {
         while let Some(id) = queue.pop() {
-            if self.blocked.contains(&id) {
-                return Err(Error::refuse(format!(
-                    "the selected change requires {id}, withheld by --no-reuse"
-                )));
-            }
             if self.chosen.insert(id.clone())
                 && let Some(needs) = self.edges.get(&id)
             {
                 queue.extend(needs.iter().cloned());
             }
         }
-        Ok(())
     }
     pub fn has_unselected(&self) -> bool {
         self.values
@@ -157,7 +144,8 @@ impl Additions {
                 }
             }
         }
-        self.include(roots)
+        self.include(roots);
+        Ok(())
     }
     pub fn apply(&mut self, plan: &mut Plan) -> Result<()> {
         let mut changes = Vec::new();

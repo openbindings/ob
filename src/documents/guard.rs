@@ -21,9 +21,6 @@ pub(crate) struct Guard<'a> {
     /// What messages call the change: "merge" for ob merge, "edit"
     /// otherwise.
     noun: &'static str,
-    /// A part the edit renamed, as its pointers before and after: findings
-    /// under the old pointer moved with it, and so did its examples.
-    renamed: Option<(String, String)>,
     /// The line for a finding the edit wrote outside the document's own
     /// text, such as inside a schema it fetched.
     locate: Option<Locate<'a>>,
@@ -39,16 +36,7 @@ impl<'a> Guard<'a> {
         Self::named("merge")
     }
     fn named(noun: &'static str) -> Self {
-        Self {
-            noun,
-            renamed: None,
-            locate: None,
-        }
-    }
-    #[must_use]
-    pub(crate) fn renamed(mut self, from: String, to: String) -> Self {
-        self.renamed = Some((from, to));
-        self
+        Self { noun, locate: None }
     }
     #[must_use]
     pub(crate) fn locate(mut self, locate: Locate<'a>) -> Self {
@@ -102,12 +90,12 @@ impl<'a> Guard<'a> {
         let earlier = findings::shown(before);
         let mut prior = HashMap::new();
         for item in &earlier {
-            *prior.entry(self.identity(item, true)).or_insert(0usize) += 1;
+            *prior.entry(identity(item)).or_insert(0usize) += 1;
         }
         let mut lines = Vec::new();
         let mut hinted = Hinted::new(before);
         for item in shown.iter().filter(|s| unmet(s.finding.status)) {
-            if let Some(left) = prior.get_mut(&self.identity(item, false))
+            if let Some(left) = prior.get_mut(&identity(item))
                 && *left > 0
             {
                 *left -= 1;
@@ -210,11 +198,10 @@ impl<'a> Guard<'a> {
             .validation
             .document()
             .and_then(|d| d.value().at_pointer(pointer));
-        let earlier = self.earlier_pointer(&pointer.to_string());
         let was = before
             .validation
             .document()
-            .zip(earlier.parse::<openbindings::Pointer>().ok())
+            .zip(pointer.to_string().parse::<openbindings::Pointer>().ok())
             .and_then(|(d, p)| d.value().at_pointer(&p).map(|v| (v, p)));
         if let (Some(now), Some((was, p))) = (now, was)
             && now.text() == was.text()
@@ -238,67 +225,6 @@ impl<'a> Guard<'a> {
             item.message,
             text::at(pointer)
         )
-    }
-
-    /// Where a pointer of the edited document was before the edit, across
-    /// the part the edit renamed.
-    fn earlier_pointer(&self, pointer: &str) -> String {
-        if let Some((from, to)) = &self.renamed
-            && let Some(rest) = pointer.strip_prefix(to.as_str())
-            && (rest.is_empty() || rest.starts_with('/'))
-        {
-            return format!("{from}{rest}");
-        }
-        pointer.to_owned()
-    }
-
-    /// A finding, by what it says and where; one from before the edit is
-    /// placed where a rename moved it.
-    fn identity<'s>(
-        &self,
-        s: &'s findings::Shown<'s>,
-        earlier: bool,
-    ) -> (
-        &'static str,
-        &'static str,
-        Option<&'static str>,
-        String,
-        &'s str,
-    ) {
-        let mut pointer = s
-            .place
-            .as_ref()
-            .and_then(|p| p.pointer.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        if earlier
-            && let Some((from, to)) = &self.renamed
-            && let Some(rest) = pointer.strip_prefix(from.as_str())
-            && (rest.is_empty() || rest.starts_with('/'))
-        {
-            pointer = format!("{to}{rest}");
-        }
-        (
-            s.finding.rule,
-            s.finding.code,
-            s.finding.keyword,
-            pointer,
-            &s.message,
-        )
-    }
-
-    /// The key an operation had before the edit.
-    fn earlier<'k>(&self, key: &'k str) -> std::borrow::Cow<'k, str> {
-        if let Some((from, to)) = &self.renamed
-            && let (Some(from), Some(to)) = (
-                from.strip_prefix("/operations/"),
-                to.strip_prefix("/operations/"),
-            )
-            && to == escape(key)
-        {
-            return unescape(from).into();
-        }
-        key.into()
     }
 
     /// The lines for the examples a change of `old` into `new` makes fail,
@@ -329,7 +255,7 @@ impl<'a> Guard<'a> {
                 continue;
             };
             // An operation the edit added has only new examples.
-            let prior = old.operation(&self.earlier(op.key()));
+            let prior = old.operation(op.key());
             for side in ["input", "output"] {
                 self.example_side(
                     (old, prior.as_ref()),
@@ -548,6 +474,31 @@ pub(crate) fn schema_reference(name: &str, rest: &str) -> String {
     format!("#{}", utf8_percent_encode(&pointer, FRAGMENT))
 }
 
+/// A finding, by what it says and where.
+fn identity<'s>(
+    s: &'s findings::Shown<'s>,
+) -> (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    String,
+    &'s str,
+) {
+    let pointer = s
+        .place
+        .as_ref()
+        .and_then(|p| p.pointer.as_ref())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    (
+        s.finding.rule,
+        s.finding.code,
+        s.finding.keyword,
+        pointer,
+        &s.message,
+    )
+}
+
 fn escape(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
@@ -603,17 +554,6 @@ mod tests {
                 "hint: a field of your own is an extension, named with x- (spec §12), such as /x-team",
             ]
         );
-    }
-
-    #[test]
-    fn findings_a_rename_moved_are_not_new() {
-        let before = loaded(r#"{"openbindings":"0.2.0","operations":{"a":{"x":1}},"bindings":{}}"#);
-        let after =
-            Document::parse(r#"{"openbindings":"0.2.0","operations":{"b":{"x":1}},"bindings":{}}"#)
-                .unwrap();
-        let guard = Guard::edit().renamed("/operations/a".into(), "/operations/b".into());
-        assert_eq!(guard.check(&before, &after).unwrap(), Vec::<String>::new());
-        assert!(!Guard::edit().check(&before, &after).unwrap().is_empty());
     }
 
     // Round two: an example the edit adds is a claim it makes, so one that

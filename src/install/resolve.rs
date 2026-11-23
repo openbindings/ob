@@ -1,16 +1,13 @@
 use super::{
-    Answer, Result, arg,
+    Result,
     bridge::{Delegate, Unasked},
-    job,
     store::{Registration, Store},
     table,
 };
 use crate::{
     json::Json,
-    kinds::{self, Provider, Registry},
-    text::visible,
+    kinds::{Provider, Registry},
 };
-use clap::ArgMatches;
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::KindSummary;
@@ -131,7 +128,7 @@ fn built_in(builtins: &Registry, job: &str, kind: &str) -> bool {
     })
 }
 /// Whether the delegate's answer could decide which provider serves one of
-/// `kinds`, by the job's rule (ob delegate jobs): for some job it is
+/// `kinds`, by the job's rule (ob delegate --help): for some job it is
 /// registered for, built-in support does not cover one of the kinds, or
 /// the delegate's preference ranks it above built-in support's fixed 0.
 /// Otherwise built-in support outranks it for every one of them, winning
@@ -185,91 +182,48 @@ pub(super) async fn assemble(
     Ok((registry, warnings))
 }
 
+/// One provider ob considers for a job on a kind: built-in support, or a
+/// delegate registered for the job, with its effective preference and
+/// whether it supports the kind (unknown for one that could not be asked).
 struct Candidate {
     provider: String,
     name: Option<String>,
-    version: Option<String>,
     preference: String,
     rank: Decimal,
-    annotation: &'static str,
     supported: Option<bool>,
-    /// The warning saying why a delegate could not be asked, when it could not.
-    unasked: Option<String>,
 }
 impl Candidate {
     fn builtin(registry: &Registry, job: &str, kind: &str) -> Self {
-        let supported = registry.get(kind).is_some_and(|p| {
-            if job == "pull" {
-                p.puller().is_some()
-            } else {
-                p.invoker().is_some()
-            }
-        });
         Self {
             provider: "built-in".into(),
             name: None,
-            version: None,
             preference: "0".into(),
             rank: Decimal::parse("0"),
-            annotation: " (fixed)",
-            supported: Some(supported),
-            unasked: None,
+            supported: Some(built_in(registry, job, kind)),
         }
     }
-    fn delegate(o: Observation, job: &str, kind: &str) -> Self {
-        let (supported, unasked) = match &o.kinds {
-            Ok(items) => (
-                Some(
-                    items
-                        .iter()
-                        .any(|k| k.kind().as_str() == Some(kind) && supports(k, job)),
-                ),
-                None,
-            ),
-            Err(cause) => (None, Some(cause.warning(&o.row.id))),
-        };
+    fn delegate(o: &Observation, job: &str, kind: &str) -> Self {
+        let supported = o.kinds.as_ref().ok().map(|items| {
+            items
+                .iter()
+                .any(|k| k.kind().as_str() == Some(kind) && supports(k, job))
+        });
         let preference = preference(&o.row, job).to_owned();
-        let annotation = if o.row.settings.preferences.contains_key(job) {
-            ""
-        } else {
-            " (not set)"
-        };
         Self {
             name: Some(o.row.name()),
-            version: o.row.document.version().map(|v| visible(v).into_owned()),
-            provider: o.row.id,
+            provider: o.row.id.clone(),
             rank: Decimal::parse(&preference),
             preference,
-            annotation,
             supported,
-            unasked,
         }
     }
-    fn label(&self, full: bool) -> String {
-        let Some(name) = &self.name else {
-            return "built in".into();
-        };
-        if !full {
-            return format!("{} ({name})", self.provider);
+    /// The provider as the jobs table names it: built in, or the delegate's
+    /// registration ID and its OBI's name.
+    fn label(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{} ({name})", self.provider),
+            None => "built in".into(),
         }
-        let version = self
-            .version
-            .as_ref()
-            .map_or(String::new(), |v| format!(" {v}"));
-        format!("delegate {} ({name}{version})", self.provider)
-    }
-
-    fn text_row(&self) -> Vec<String> {
-        let support = match self.supported {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "could not be asked",
-        };
-        vec![
-            self.label(false),
-            format!("{}{}", self.preference, self.annotation),
-            support.into(),
-        ]
     }
     fn report(&self) -> Json {
         let mut fields = vec![
@@ -302,106 +256,143 @@ fn reason(winner: &Candidate, runner: Option<&Candidate>) -> (&'static str, &'st
         _ => ("earlier-registration", "the earlier registration"),
     }
 }
-fn explain(job: &str, kind: &str, mut candidates: Vec<Candidate>, json: bool) -> Answer {
-    // Stable sort preserves built-in-first and registration order at ties.
-    candidates.sort_by(|a, b| b.rank.compare(&a.rank));
-    let mut eligible = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.supported == Some(true));
-    let winner = eligible.next();
-    let why = winner.map(|(_, c)| reason(c, eligible.next().map(|(_, c)| c)));
-    let warnings = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| Some((i, c.unasked.as_ref()?)))
-        .map(|(i, warning)| {
-            let detail = if winner.is_some_and(|(index, _)| i < index) {
-                "; it might have ranked above the provider chosen"
-            } else {
-                ""
-            };
-            format!("{warning}{detail}")
+
+/// What ob would use for one job on a kind, and why: the job's rule (ob
+/// delegate --help) applied to built-in support and each delegate
+/// registered for the job, as ob kind <kind> shows it (choice 68).
+pub(crate) struct Choice {
+    job: &'static str,
+    /// Every provider considered, eligible or not, in rank order.
+    candidates: Vec<Candidate>,
+    /// The candidate ob uses, and the part of the rule that decided.
+    winner: Option<(usize, (&'static str, &'static str))>,
+}
+impl Choice {
+    fn new(job: &'static str, mut candidates: Vec<Candidate>) -> Self {
+        // Stable sort preserves built-in-first and registration order at ties.
+        candidates.sort_by(|a, b| b.rank.compare(&a.rank));
+        let mut eligible = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.supported == Some(true));
+        let winner = eligible
+            .next()
+            .map(|(i, c)| (i, reason(c, eligible.next().map(|(_, c)| c))));
+        Self {
+            job,
+            candidates,
+            winner,
+        }
+    }
+    /// Whether the delegate `id` could not be asked and ranks above the
+    /// provider chosen, so it might have been chosen.
+    fn passed_over(&self, id: &str) -> bool {
+        self.winner.is_some_and(|(index, _)| {
+            self.candidates[..index]
+                .iter()
+                .any(|c| c.provider == id && c.supported.is_none())
         })
-        .collect();
-    let choice = winner.map(|(_, c)| c).zip(why);
-    let answer = if json {
-        let winner = choice.map(|(candidate, (key, _))| (candidate, key));
-        json_report(job, kind, &candidates, winner)
-    } else {
-        let winner = choice.map(|(candidate, (_, why))| (candidate, why));
-        text_report(job, kind, &candidates, winner)
-    };
-    answer.warnings(warnings)
-}
-
-fn json_report(
-    job: &str,
-    kind: &str,
-    candidates: &[Candidate],
-    winner: Option<(&Candidate, &str)>,
-) -> Answer {
-    let mut fields = vec![("job", Json::string(job)), ("kind", Json::string(kind))];
-    if let Some((candidate, reason)) = winner {
-        fields.extend([
-            ("provider", Json::string(&candidate.provider)),
-            ("reason", Json::string(reason)),
-        ]);
     }
-    fields.push((
-        "candidates",
-        Json::Array(candidates.iter().map(Candidate::report).collect()),
-    ));
-    Answer::fields(fields)
-}
-
-fn text_report(
-    job: &str,
-    kind: &str,
-    candidates: &[Candidate],
-    winner: Option<(&Candidate, &str)>,
-) -> Answer {
-    let mut text = format!("{job} {}: ", visible(kind));
-    if let Some((candidate, reason)) = winner {
-        text.push_str(&format!("{}\nreason: {reason}\n", candidate.label(true)));
-    } else if candidates.iter().any(|c| c.supported.is_none()) {
-        // A delegate that could not be asked might support it.
-        text.push_str("nothing that could be asked supports the kind\n");
-    } else {
-        text.push_str("nothing supports the kind\n");
+    /// The job's row: the job, the provider ob would use, and why.
+    pub(crate) fn row(&self) -> Vec<String> {
+        let (provider, why) = match self.winner {
+            Some((index, (_, why))) => (self.candidates[index].label(), why),
+            None if self.candidates.iter().any(|c| c.supported.is_none()) => {
+                // A delegate that could not be asked might support it.
+                (
+                    "none".into(),
+                    "nothing that could be asked supports the kind",
+                )
+            }
+            None => ("none".into(), "nothing supports the kind"),
+        };
+        vec![self.job.into(), provider, why.into()]
     }
-    let mut rows = vec![vec![
-        "CANDIDATE".into(),
-        "PREFERENCE".into(),
-        "SUPPORTS THE KIND".into(),
-    ]];
-    rows.extend(candidates.iter().map(Candidate::text_row));
-    text.push('\n');
-    text.push_str(&table(&rows, &[3, 3]));
-    Answer::text(text)
+    /// The job's entry in ob kind's JSON report: job, provider and reason
+    /// (both absent when nothing supports the kind), and the candidates.
+    pub(crate) fn report(&self) -> Json {
+        let mut fields = vec![("job", Json::string(self.job))];
+        if let Some((index, (key, _))) = self.winner {
+            fields.extend([
+                ("provider", Json::string(&self.candidates[index].provider)),
+                ("reason", Json::string(key)),
+            ]);
+        }
+        fields.push((
+            "candidates",
+            Json::Array(self.candidates.iter().map(Candidate::report).collect()),
+        ));
+        Json::Object(fields)
+    }
+}
+/// The jobs table ob kind <kind> ends with, one row per job (S8).
+pub(crate) fn jobs_table(choices: &[Choice]) -> String {
+    let mut rows = vec![vec!["JOB".into(), "PROVIDER".into(), "REASON".into()]];
+    rows.extend(choices.iter().map(Choice::row));
+    table(&rows, &[3, 3])
 }
 
-pub(super) async fn resolve(
+/// What ob kind <kind> consults: the registry, with every registered
+/// delegate asked once, and what ob would use for pull and invoke on the
+/// kind. Explaining the choice lists every candidate, so every delegate is
+/// asked, as no command that only does a job needs (installed). A delegate
+/// that could not be asked is named in a warning, which says when its
+/// preference ranked it above the provider chosen.
+pub(crate) async fn survey(
+    builtins: Registry,
+    kind: &str,
+) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
+    let found = registrations(None)?;
+    let (mut registry, choices, warnings) = survey_rows(builtins, found.rows, kind).await?;
+    for id in found.unreadable {
+        registry.unavailable(id);
+    }
+    Ok((
+        registry,
+        choices,
+        found.warnings.into_iter().chain(warnings).collect(),
+    ))
+}
+pub(super) async fn survey_rows(
     builtins: Registry,
     rows: Vec<Registration>,
-    job: &str,
     kind: &str,
-    json: bool,
-) -> Answer {
-    let mut candidates = vec![Candidate::builtin(&builtins, job, kind)];
-    let builtins = Rc::new(builtins);
+) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
+    let shared = Rc::new(builtins.clone());
+    let mut registry = builtins.clone();
+    let mut budget = super::SnapshotBudget::default();
+    let mut observations = Vec::new();
     for row in rows {
-        let obs = observe(builtins.clone(), row).await;
-        candidates.push(Candidate::delegate(obs, job, kind));
+        let o = observe(shared.clone(), row).await;
+        if o.kinds.is_err() {
+            registry.unavailable(o.row.id.clone());
+        }
+        o.register(&mut registry, &mut budget)?;
+        observations.push(o);
     }
-    explain(job, kind, candidates, json)
-}
-pub(super) fn run(args: &ArgMatches, json: bool) -> Result<Answer> {
-    let job = job(arg(args, "job")?)?;
-    let kind = arg(args, "kind")?;
-    let found = registrations(Some(job))?;
-    let mut answer =
-        super::runtime()?.block_on(resolve(kinds::registry(), found.rows, job, kind, json));
-    answer.warnings.splice(0..0, found.warnings);
-    Ok(answer)
+    let choices: Vec<_> = ["pull", "invoke"]
+        .into_iter()
+        .map(|job| {
+            let delegates = observations
+                .iter()
+                .filter(|o| o.row.settings.jobs.contains(job))
+                .map(|o| Candidate::delegate(o, job, kind));
+            let candidates = std::iter::once(Candidate::builtin(&builtins, job, kind))
+                .chain(delegates)
+                .collect();
+            Choice::new(job, candidates)
+        })
+        .collect();
+    let warnings = observations
+        .iter()
+        .filter_map(|o| {
+            let cause = o.kinds.as_ref().err()?;
+            let mut warning = cause.warning(&o.row.id);
+            if choices.iter().any(|c| c.passed_over(&o.row.id)) {
+                warning.push_str("; it might have ranked above the provider chosen");
+            }
+            Some(warning)
+        })
+        .collect();
+    Ok((registry, choices, warnings))
 }

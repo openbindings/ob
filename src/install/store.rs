@@ -151,29 +151,6 @@ impl Store {
         let n = sequence(id)?;
         (id == format!("d_{n:04x}")).then(|| self.dir.join(format!("{id}.obi")))
     }
-    pub fn require(&self, id: &str) -> Result<PathBuf> {
-        self.record(id)
-            .filter(|_| self.lock.is_some())
-            .ok_or_else(|| Self::unknown(id))
-    }
-    fn unknown(id: &str) -> Problem {
-        // An ID the user typed that identifies nothing is quoted (S3).
-        trouble(format!(
-            "no registration with ID {}",
-            crate::json::quoted(id)
-        ))
-    }
-    pub fn get(&self, id: &str) -> Result<Registration> {
-        let path = self.require(id)?;
-        self.load(id, &path).map_err(|failure| match failure {
-            Unreadable::Missing => Self::unknown(id),
-            other => trouble(format!(
-                "cannot read registration {id}: {}",
-                other.reason(&path)
-            ))
-            .hint(format!("ob delegate remove {id} removes it")),
-        })
-    }
     /// A registration to list. One that cannot be read is skipped with a
     /// warning naming its file and the command that removes it: it must not
     /// stop every other registration from being listed or asked.

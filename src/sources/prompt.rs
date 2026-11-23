@@ -128,7 +128,7 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
         .ok_or_else(|| Error::usage("choose a listed number or name"))
 }
 /// Source data from answers to the kind's schema: its titled forms as a
-/// menu, then its members, never the raw schema (ob kind describe shows it).
+/// menu, then its members, never the raw schema (ob kind <kind> shows it).
 pub(super) fn data(schema: &JsonValue) -> Result<JsonValue> {
     fill(schema.view(), "Data", false, 0)
 }
@@ -191,7 +191,7 @@ fn fill(schema: JsonRef<'_>, label: &str, private: bool, depth: usize) -> Result
     JsonValue::parse(input).map_err(|_| Error::usage("the answer must be one JSON value"))
 }
 /// Source data, given or answered, against the kind's source-data schema,
-/// with each problem as ob binding add reports one for binding data.
+/// with each problem as ob validate --kinds reports one for binding data.
 pub(super) fn validate(kind: &str, schema: &JsonValue, value: &JsonValue) -> Result<()> {
     let prepared = crate::kind_data::prepare(schema.clone()).map_err(Error::refuse)?;
     match prepared.explain(value) {
@@ -210,7 +210,7 @@ pub(super) fn validate(kind: &str, schema: &JsonValue, value: &JsonValue) -> Res
                 ));
             }
             Err(Error::usage(message).hint(format!(
-                "ob kind describe {} shows the source-data schema",
+                "ob kind {} shows the source-data schema",
                 text::shell(kind)
             )))
         }

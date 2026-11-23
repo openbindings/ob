@@ -31,10 +31,7 @@ fn input_reference(value: &str) -> bool {
 /// the document (spine, R5).
 fn edits_document(id: CommandId) -> bool {
     use CommandId::*;
-    matches!(
-        id,
-        Merge | Bundle | SourceAdd | SourcePull | SourceRename | SourceRemove
-    )
+    matches!(id, Merge | Bundle | SourceAdd | SourcePull)
 }
 
 pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Result<(), String> {
@@ -54,7 +51,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                     name,
                     "obi" | "shared-contract" | "from" | "delegate-obi" | "value"
                 ) && id != Init
-                    && !matches!(id, ContextSet | ContextShow | ContextRemove if name == "obi")
+                    && !matches!(id, ContextSet | ContextList | ContextRemove if name == "obi")
             } else {
                 matches!(name, "obi" | "input" | "output" | "data" | "context")
             };
@@ -190,15 +187,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 && !input_reference(value)
             {
                 return usage("<value> takes @FILE or -; context values stay off the command line");
-            }
-        }
-        DelegateSet => {
-            let added = values(m, "add-job");
-            if values(m, "remove-job")
-                .iter()
-                .any(|job| added.contains(job))
-            {
-                return usage("--add-job and --remove-job name the same job");
             }
         }
         _ => {}
@@ -430,7 +418,7 @@ fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> 
 }
 
 /// A name typed where the document goes and the document typed after it,
-/// as in `ob operation add newOp tasks.obi.json`: the name names no file,
+/// as in `ob invoke createTask tasks.obi.json`: the name names no file,
 /// and the word in the name's place is a file or a URL. ob says what the
 /// command would have said, that the first does not exist, and gives the
 /// command with the two in their places. `exists` and `is_file` ask the

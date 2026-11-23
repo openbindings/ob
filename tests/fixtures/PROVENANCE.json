@@ -1,79 +1,160 @@
 {
   "sourceDesign": "design/ob-cli-surface-rethink-2026-10-22/surface in the openbindings-project container repository",
   "generator": "design/ob-cli-surface-rethink-2026-10-22/tools/gen_ob_surface.py",
-  "domainCommands": 46,
+  "domainCommands": 17,
   "sourceHashes": {
-    "help/documents.md": "46e6c6e06e86d45377d83ed13f285880162af85c51437be993b23acf14895940",
-    "help/parts.md": "88b3dc8f7cb215014f191d2d5e465d05f4e0161f5ae0650622505d28a8b9dadc",
-    "help/service.md": "02034f5f35da33b07f4f3e94b59ccfdea0cb40c7a4dbba6dbb2b5dc7540ae787",
-    "help/sources.md": "a6223fe43148fbab5f072b7890b28740cf836df8d7b938e8cdc689c89e1a56c2",
-    "README.md": "cbdbb6595cdcecf372a3c8093349a611546686b3c3297cffa8301265f43d99d8"
+    "README.md": "9b3fc1c428262a8149333aacc4e68ad6a8e6d2a97775faf4f5e1dc5693e172e9",
+    "help/documents.md": "be1441073fce84c3dd7f8293dce81cf005e2dcd10f3ea5767915ddf0cb9a03ec",
+    "help/service.md": "50bb2f3fbe88e86014b690f9afb5c9435265484c3d1ceb6629cf58eed88a3bec",
+    "help/shell.md": "207c95056004103d4ab4c7c050a90c4f4cb3ca4e193ff525c33db7888ea710ba",
+    "help/sources.md": "f6b8d52db09fa9e5e60d385a71b76786a2e0ce38a47b15d077bbf5f0a2ac5132"
   },
   "intentionalDifferences": [
-    "Domain commands refuse with exit 3, no document, store, network or process work.",
     "Help pages are printed as written; -h prints the summary cut from the page at run time, and usage errors are ob's own error: and hint: lines (STYLE S4), not the parser's.",
     "Singleton options reject repeated assignments instead of silent last-write.",
-    "Stdin conflicts count only input sources, not literal dashes in descriptions or output paths.",
-    "Argument grammar is checked; document, value and policy validation await handlers."
+    "Stdin conflicts count only input sources, not literal dashes in descriptions or output paths."
   ],
   "adoptedPages": {
+    "ob init": {
+      "source": "help/documents.md",
+      "pageSha256": "eea32428cf1f8f84b09b8e9fb07d2c8480c875bf9ec6ce8da6f9a2f6c6162193",
+      "adopted": "2026-11-23"
+    },
+    "ob show": {
+      "source": "help/documents.md",
+      "pageSha256": "7f87271f5b1da6b0763d05150a83da866d606b1ebed81bbe10d115af83d87414",
+      "adopted": "2026-11-23"
+    },
     "ob validate": {
       "source": "help/documents.md",
-      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "c8c8460b977049f02b6461124ab2f98969bcd346ebd5d8505618c823f973861b",
-      "adopted": "2026-11-20",
-      "copy": "tests/fixtures/validate-page.txt",
-      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
-    },
-    "ob operation add": {
-      "source": "HELP.md",
-      "pageSha256": "f241cabddc4dea553944ad2dd51f779e95e8b98978573e43adad260dada82b29",
-      "adopted": "2026-11-20",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
-    },
-    "ob operation example add": {
-      "source": "HELP.md",
-      "pageSha256": "4c4dc6a3534ac3a24045a75f38c3860f8af994a47dab4b126a0e5fb7b8e1b149",
-      "adopted": "2026-11-20",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
-    },
-    "ob schema add": {
-      "source": "2026-11-20 owner ruling for add commands",
-      "adopted": "2026-11-20",
-      "copy": "HELP.md",
-      "pageSha256": "60f916b96fb08d5dfc8d01b44efd84a178d872b52489d822078c9be5370fb58c",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
-    },
-    "ob dependency add": {
-      "source": "2026-11-20 owner ruling for add commands",
-      "adopted": "2026-11-20",
-      "copy": "HELP.md",
-      "pageSha256": "2dcfda8ab0896500761556f3191f8441f442f7a19a60c89509cac673f9467e97",
-      "note": "Owner's add-command ruling; round-two help pass, 2026-11-20: the drafted page conventions (shared edit paragraph, standard option rows, commented examples, refused exit rows). Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
-    },
-    "ob diff": {
-      "source": "help/documents.md",
-      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "4e440a721a78f7652dc29c6f0dbdad0d21227d5a57088ffb874b989594a2bf3b",
-      "adopted": "2026-11-20",
-      "copy": "tests/fixtures/compare/diff-page.txt",
-      "note": "Brought up to the draft after the compare review found the generated page described older behavior. One sentence is added to the --patch paragraph for the test operations --patch now emits (draft issue D3), pending the same sentence in the draft. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
+      "pageSha256": "3f10ead5f2d6a7be76e39b08c66f1ed6537857f8fdefde81cc40880b205125f5",
+      "adopted": "2026-11-23"
     },
     "ob compat": {
       "source": "help/documents.md",
-      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "457aba361cda7fe73782e8c570325c0eee373721d299ee50d59c5d632d7640ea",
-      "adopted": "2026-11-20",
-      "copy": "tests/fixtures/compare/compat-page.txt",
-      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
+      "pageSha256": "81ef6526ef0c62af6f5939609203cf47e1d0c1760330dba2c81ea14846ba024a",
+      "adopted": "2026-11-23"
     },
     "ob merge": {
       "source": "help/documents.md",
-      "sourceSha256": "a9b1e7015f9d38989ba653e7f4df9d385e04bd0c23f8bf09b6b7f9dee6592f7f",
-      "pageSha256": "f2e3a2918a89ad494f198d30725b1b5da96496a5269e4b755711dbee1ce74c0d",
-      "adopted": "2026-11-20",
-      "copy": "tests/fixtures/compare/merge-page.txt",
-      "note": "Round-two help pass, 2026-11-20: the first paragraph, examples and exit rows that -h prints were shortened, and the text describes the review fixes; the long form stays on the full page. Round-three help pass, 2026-11-20: plain words for section numbers and interface names, shorter long pages, and the merged round-three behaviour."
+      "pageSha256": "f4da673c63ccea706326385a3796a5520e93689e0df1d2fc4da8ec981f0eb174",
+      "adopted": "2026-11-23"
+    },
+    "ob fmt": {
+      "source": "help/documents.md",
+      "pageSha256": "df722ab36327d5a5fc1c341f1c6ebdd268873b9ebd1bd17337313a18c6afdff4",
+      "adopted": "2026-11-23"
+    },
+    "ob bundle": {
+      "source": "help/documents.md",
+      "pageSha256": "7135af4b81ce2dd0de3f63842ea3b41832056e316f9ba264d2b828cb3f2f753d",
+      "adopted": "2026-11-23"
+    },
+    "ob invoke": {
+      "source": "help/service.md",
+      "pageSha256": "aa6a89a0ba93e7050d41b6933a5821e15fbfc8ec9f0b08024a85e22178f62fe8",
+      "adopted": "2026-11-23"
+    },
+    "ob context": {
+      "source": "help/service.md",
+      "pageSha256": "45b1f3c594bd37fc8f9e80ac607cd12ecc7a2f9f74b8d9aa52a87f1cf30e3567",
+      "adopted": "2026-11-23"
+    },
+    "ob context set": {
+      "source": "help/service.md",
+      "pageSha256": "8c1bf85ed128ed94a3c7a1eb6315fbdf92c457316b28e532104834d5a6238cde",
+      "adopted": "2026-11-23"
+    },
+    "ob context list": {
+      "source": "help/service.md",
+      "pageSha256": "441053741ff296ed486dcec252d737f81495772cc863496604da6dbc2a539497",
+      "adopted": "2026-11-23"
+    },
+    "ob context remove": {
+      "source": "help/service.md",
+      "pageSha256": "4b9d7c02f1f938a906f04f668ada1beb935ecb5538e020cc223442afaabbe3c3",
+      "adopted": "2026-11-23"
+    },
+    "ob kind": {
+      "source": "help/service.md",
+      "pageSha256": "e08b9d88dab02fd174d16d3bc3fe5853b837fb51f42479207f2b567e08c31c1b",
+      "adopted": "2026-11-23"
+    },
+    "ob delegate": {
+      "source": "help/service.md",
+      "pageSha256": "dfbf9e25b04caef5dfd11ff2ce1f1393eb49dc2f0e0fc3ccb11d0d7b8521c451",
+      "adopted": "2026-11-23"
+    },
+    "ob delegate add": {
+      "source": "help/service.md",
+      "pageSha256": "6b4b6bf7d5af753e33878add647fbba0d96d3f2b7593c0c774be4c0d79f92bf9",
+      "adopted": "2026-11-23"
+    },
+    "ob delegate list": {
+      "source": "help/service.md",
+      "pageSha256": "91cfb5295c8cfabcf96b63f3cf56671357ca6106186e9004c33c4581534b200f",
+      "adopted": "2026-11-23"
+    },
+    "ob delegate remove": {
+      "source": "help/service.md",
+      "pageSha256": "f87b1c0f1f76badec81c910d2b567fc947573c4fe4f617070edc24d5b2507488",
+      "adopted": "2026-11-23"
+    },
+    "ob help": {
+      "source": "help/shell.md",
+      "pageSha256": "785c04e000f484c9a1104194f0195d91738671c5cb62ebb9f45bc63ffd2fe8eb",
+      "adopted": "2026-11-23"
+    },
+    "ob completion": {
+      "source": "help/shell.md",
+      "pageSha256": "8be4dd7dde6136480b1ca6535353aff551f68d62ce180096ccc11c27e54640b1",
+      "adopted": "2026-11-23"
+    },
+    "ob source": {
+      "source": "help/sources.md",
+      "pageSha256": "b3ac8f1429eeedb74acab8b14e426dc4c669942a1d7e0abdb68222a6658d67ab",
+      "adopted": "2026-11-23"
+    },
+    "ob source add": {
+      "source": "help/sources.md",
+      "pageSha256": "64235c942a4f73909e1ae3fcf83ed7c4b66deb3a9d24c9110eb49145af4e2076",
+      "adopted": "2026-11-23"
+    },
+    "ob source pull": {
+      "source": "help/sources.md",
+      "pageSha256": "cd3d5ca7b87008eb0df0d22ecbecf74c2372fd9670be203a3606735bd480cec9",
+      "adopted": "2026-11-23"
+    },
+    "ob (root help)": {
+      "source": "README.md section 2",
+      "pageSha256": "a6980962b76d8815e94633d2b53b289f61748b305c8c9c14389c17b42bfd5a80",
+      "adopted": "2026-11-23"
+    },
+    "ob help obi": {
+      "source": "README.md section 4",
+      "pageSha256": "dc8d4f4cc490a096339419fa7121f91393944b56c6614228a5795f2fe6ba9de0",
+      "adopted": "2026-11-23"
+    },
+    "ob help documents": {
+      "source": "README.md section 4",
+      "pageSha256": "da1bb6ded6db04cf5a6bd8a5e95c0f56dad964cd42a78b784330f1baa8009c7f",
+      "adopted": "2026-11-23"
+    },
+    "ob help exit-codes": {
+      "source": "README.md section 4",
+      "pageSha256": "02e1380e062fc423138412881d5defebe86ab32f8afbd4f22c2033b96f306191",
+      "adopted": "2026-11-23"
+    },
+    "ob help output": {
+      "source": "README.md section 4",
+      "pageSha256": "260b68dee43309d05adf5f65cc8504b087b3b9c8a5699c5287f08a26d5ce0fcb",
+      "adopted": "2026-11-23"
+    },
+    "ob help interfaces": {
+      "source": "README.md section 4",
+      "pageSha256": "f4a63c8880441cf319236601b2ac0a9bfbfaa24fec071dcf2156d3c7798aafd4",
+      "adopted": "2026-11-23"
     }
-  }
+  },
+  "note": "Since the command audit of 2026-11-23 every page, the root help and the five topics are the draft's text as written, adopted by hand rather than generated; pageSha256 is the hash of each drafted text block."
 }

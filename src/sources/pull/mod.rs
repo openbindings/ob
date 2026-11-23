@@ -378,10 +378,8 @@ fn orphan_hints(
     };
     for op in orphans {
         notes.hint(format!(
-            "{} {verb} no bindings left; ob operation remove {} {} removes it",
-            text::visible(op),
-            hint_document(one(m, "obi")),
-            text::shell(op)
+            "{} {verb} no bindings left; remove it in your editor if it is gone",
+            text::visible(op)
         ));
     }
 }
@@ -526,7 +524,7 @@ fn observe(
 }
 /// A source whose kind nothing this ob asked supports for pull. When a
 /// delegate registered for pull could not be asked, that is the cause the
-/// row names, as ob delegate resolve does: the delegate may support it.
+/// row names, as ob kind does: the delegate may support it.
 fn unsupported(registry: &Registry, kind: &str) -> Skip {
     let kind_text = text::visible(kind);
     let unasked = registry.unasked();
@@ -534,7 +532,7 @@ fn unsupported(registry: &Registry, kind: &str) -> Skip {
         return Skip(
             "unsupported-kind",
             Error::refuse(format!("this ob does not support {kind_text} for pull"))
-                .hint("ob kind list shows the kinds it supports, and for what"),
+                .hint("ob kind shows the kinds it supports, and for what"),
         );
     }
     let ids: Vec<String> = unasked
@@ -553,7 +551,7 @@ fn unsupported(registry: &Registry, kind: &str) -> Skip {
             edit::series(&ids)
         ))
         .hint(format!(
-            "ob delegate resolve --job pull --kind {} shows each candidate",
+            "ob kind {} shows each candidate",
             text::shell(kind)
         )),
     )

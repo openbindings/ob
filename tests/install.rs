@@ -114,40 +114,23 @@ fn combined() -> Value {
 #[test]
 fn j28_advertise_register_inspect_and_resolve() {
     let s = Install::new();
-    assert_eq!(
-        s.call(&["delegate", "jobs"], 0).stdout,
-        include_bytes!("fixtures/install/jobs.txt")
-    );
-    let jobs = s.json(&["delegate", "jobs"]);
-    assert_eq!(jobs["formatVersion"], 1);
-    for (i, (id, contract)) in [("pull", PULL), ("invoke", INVOKE)].iter().enumerate() {
-        let job = &jobs["jobs"][i];
-        assert_eq!(job["id"], *id);
-        assert!(
-            job["description"]
-                .as_str()
-                .unwrap()
-                .contains("earlier registration")
-        );
-        assert_eq!(
-            job["acceptedInterfaces"],
-            json!([serde_json::from_str::<Value>(contract).unwrap()])
-        );
-        // Prose for a program: no columns, no hard wraps inside a part.
-        let description = job["description"].as_str().unwrap();
-        assert!(!description.contains("  "), "{description}");
-        assert_eq!(
-            description
-                .lines()
-                .skip(1)
-                .map(|l| l.split(':').next().unwrap())
-                .collect::<Vec<_>>(),
-            ["eligible", "rank", "unreachable", "use"]
-        );
-        assert!(description.contains("checkSource is optional"));
-        let obi = &job["acceptedInterfaces"][0];
+    // The delegate group states the jobs, the interfaces each accepts and
+    // the job rule, which ob delegate jobs printed (choice 70).
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).to_owned();
+    for said in [
+        "ob accepts Source Puller for pull and Binding Invoker for invoke",
+        "\n  eligible ",
+        "\n  rank ",
+        "\n  unreachable ",
+        "\n  use ",
+    ] {
+        assert!(page.contains(said), "{said}");
+    }
+    // Each accepted interface ob carries is a complete unbound OBI, a slice
+    // of published interfaces that claims no version of its own.
+    for contract in [PULL, INVOKE] {
+        let obi: Value = serde_json::from_str(contract).unwrap();
         assert!(obi.get("bindings").is_none() && obi.get("dependencies").is_none());
-        // A slice of published interfaces claims no version of its own.
         assert!(obi.get("version").is_none());
         assert!(
             obi["description"]
@@ -156,7 +139,7 @@ fn j28_advertise_register_inspect_and_resolve() {
                 .contains("No interface publishes this slice")
         );
         assert!(
-            openbindings::validate_document(obi.to_string().as_bytes())
+            openbindings::validate_document(contract.as_bytes())
                 .unwrap()
                 .conformant()
                 .is_some()
@@ -180,25 +163,22 @@ fn j28_advertise_register_inspect_and_resolve() {
     doc["version"] = "0.4.0".into();
     let grpc = s.add(&doc.to_string(), "invoke");
     assert_ne!(mcp, grpc);
-    let result = s.call(
-        &[
-            "delegate",
-            "resolve",
-            "--job",
-            "invoke",
-            "--kind",
-            "example.grpc@1",
-            "-F",
-            "json",
-        ],
-        0,
-    );
-    // The shipping stand-in has no bootstrap invoker. A successful descriptor
-    // response and the exact J28 table are exercised with the test-only host.
+    // ob kind <kind> applies the job rule to every candidate (choice 68).
+    // The shipping stand-in has no bootstrap invoker, so neither delegate
+    // can be asked; the J28 table itself is exercised with the test-only
+    // host.
+    let result = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
-        serde_json::from_slice::<Value>(&result.stdout).unwrap(),
-        json!({"formatVersion":1,"job":"invoke","kind":"example.grpc@1","candidates":[
-        {"provider":"built-in","preference":0,"supported":false},{"provider":mcp,"preference":0,"answered":false,"reason":"delegate-unavailable"},{"provider":grpc,"preference":0,"answered":false,"reason":"delegate-unavailable"}]})
+        report["jobs"],
+        json!([
+            {"job":"pull","provider":"built-in","reason":"only-supporter","candidates":[
+                {"provider":"built-in","preference":0,"supported":true}]},
+            {"job":"invoke","provider":"built-in","reason":"only-supporter","candidates":[
+                {"provider":"built-in","preference":0,"supported":true},
+                {"provider":mcp,"preference":0,"answered":false,"reason":"delegate-unavailable"},
+                {"provider":grpc,"preference":0,"answered":false,"reason":"delegate-unavailable"}]}
+        ])
     );
     let cause = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in";
     assert_eq!(
@@ -207,73 +187,22 @@ fn j28_advertise_register_inspect_and_resolve() {
             "warning: delegate {mcp} could not be asked: {cause}\nwarning: delegate {grpc} could not be asked: {cause}\n"
         )
     );
-    assert!(
-        s.json(&["delegate", "list", "--job", "pull"])["delegates"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    // A kind only a delegate that could not be asked might support: no
+    // verdict, and no report.
+    let none = s.call(&["kind", "example.grpc@1"], 4);
+    assert!(none.stdout.is_empty());
 }
 
 #[test]
-fn j29_build_identity_is_stable_and_version_has_one_line() {
+fn describe_is_gone_and_the_version_has_one_line() {
     let s = Install::new();
-    let before = s.call(&["describe"], 0);
+    // ob --version takes describe's facts (choice 3); describe goes (choice 62).
+    let gone = s.call(&["describe"], 2);
+    assert!(gone.stdout.is_empty());
     assert_eq!(
-        before.stderr,
-        b"hint: ob kind list shows current support, delegates included\n"
+        text(&gone.stderr),
+        "error: ob has no describe command\nhint: ob --version prints the version; ob help interfaces lists what ob follows\n"
     );
-    let expected = include_str!("fixtures/install/describe.txt").replacen(
-        "ob 0.3.0",
-        concat!("ob ", env!("CARGO_PKG_VERSION")),
-        1,
-    );
-    assert_eq!(
-        format!("{}{}", text(&before.stdout), text(&before.stderr)),
-        expected
-    );
-    let descriptor = s.json(&["describe"]);
-    assert_eq!(descriptor["name"], "ob");
-    assert_eq!(descriptor["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(
-        descriptor["repository"],
-        "https://github.com/openbindings/ob"
-    );
-    assert_eq!(
-        descriptor["openbindings"],
-        json!({"line":"0.2","release":"0.2.0","revision":"c1419c9"})
-    );
-    assert_eq!(
-        descriptor["profiles"],
-        json!([{"name":"OB-2020-12","version":"0.1"}])
-    );
-    // Each contract with its canonical URL, which addresses it; a name is a
-    // label. The context document has no contract, so no URL; each version
-    // is spelled as its authority spells it.
-    let url =
-        |dir: &str, file: &str| format!("https://openbindings.com/interfaces/{dir}/{file}.json");
-    assert_eq!(
-        descriptor["interfaces"],
-        json!([
-            {"name":"Operation Invoker","version":"0.1.0","url":url("operation-invoker","0.1")},
-            {"name":"Binding Invoker","version":"0.1.0","url":url("binding-invoker","0.1")},
-            {"name":"Source Puller","version":"0.1.0","url":url("source-puller","0.1")},
-            {"name":"Kind Descriptor","version":"0.1.0","url":url("kind-descriptor","0.1")},
-            {"name":"the context document","version":"0.1"},
-            {"name":"Delegate Manager","version":"0.1.0","url":url("delegate-manager","0.1")},
-            {"name":"Software Descriptor","version":"0.2.0","url":url("software-descriptor","0.2")}
-        ])
-    );
-    assert_eq!(
-        descriptor["kinds"],
-        json!([{"kind":"example.openapi@1","supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}])
-    );
-    // The hint's command exists in this build and answers.
-    let listed = s.call(&["kind", "list"], 0);
-    assert!(text(&listed.stdout).starts_with("KIND "));
-    // Even unreadable state cannot change a description of this build.
-    fs::write(s.0.join("config"), b"not a directory").unwrap();
-    assert_eq!(s.call(&["describe"], 0).stdout, before.stdout);
     for version in ["--version", "-V"] {
         assert_eq!(
             text(&s.call(&[version], 0).stdout),
@@ -330,12 +259,15 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
         .unwrap()
         .to_owned();
     fs::remove_file(s.0.join("bridge")).unwrap();
-    let show = s.call(&["delegate", "show", &id, "-F", "json"], 0);
-    assert_eq!(show.stdout, out.stdout);
-    assert!(
-        text(&s.call(&["delegate", "show", &id], 0).stdout)
-            .contains("openbindings.kind-descriptor.listKinds")
+    // The list carries each registration whole, as add reported it.
+    let listed = s.call(&["delegate", "list", "-F", "json"], 0);
+    let added: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed.stdout).unwrap()["delegates"][0],
+        added["delegate"]
     );
+    assert!(tokens(text(&listed.stdout)).contains(&tokens(&original)));
+    assert!(text(&listed.stdout).contains("\"invoke\": -0.000"));
     let record = fs::read(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
     assert!(record.ends_with(original.as_bytes()));
     #[cfg(unix)]
@@ -345,11 +277,14 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
             fs::metadata(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
         assert_eq!(metadata.permissions().mode() & 0o077, 0);
     }
+    s.file("bridge", &original);
     s.call(
         &[
             "delegate",
-            "set",
-            &id,
+            "add",
+            "bridge",
+            "--job",
+            "invoke",
             "--preference",
             "invoke=900719925474099312345.00000",
         ],
@@ -358,11 +293,6 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
     assert!(
         text(&s.call(&["delegate", "list", "-F", "json"], 0).stdout)
             .contains("\"invoke\": 900719925474099312345.00000")
-    );
-    s.call(&["delegate", "set", &id, "--unset", "preference.invoke"], 0);
-    assert_eq!(
-        s.json(&["delegate", "show", &id])["delegate"]["jobPreferences"],
-        json!({})
     );
 }
 
@@ -379,7 +309,8 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     operation["aliases"] = json!([key]);
     doc["operations"]["describeOne"] = operation;
     let id = s.add(&doc.to_string(), "invoke");
-    // Refuse a narrower input and a broader output while preserving the original record.
+    let before = s.json(&["delegate", "list"]);
+    // Refuse a narrower input and a broader output, registering nothing.
     for (slot, bad) in [
         ("input", json!({"type":"null"})),
         ("output", json!({"type":"string"})),
@@ -389,10 +320,10 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         let output = s.input(
             &[
                 "delegate",
-                "set",
-                &id,
-                "--obi",
+                "add",
                 "-",
+                "--job",
+                "invoke",
                 "--preference",
                 "invoke=3",
             ],
@@ -401,10 +332,9 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         );
         assert!(text(&output.stderr).contains(&format!("the {slot} of {key} is incompatible")));
         assert!(output.stdout.is_empty());
-        let kept = &s.json(&["delegate", "show", &id])["delegate"];
-        assert_eq!(kept["interface"], doc);
-        assert_eq!(kept["jobPreferences"], json!({}));
+        assert_eq!(s.json(&["delegate", "list"]), before);
     }
+    assert_eq!(before["delegates"][0]["id"], id);
     doc["operations"]["describeOne"]["aliases"] = json!(["different"]);
     let no = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
@@ -415,9 +345,9 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     assert_eq!(
         text(&no.stderr),
         "error: cannot register for invoke: missing operation openbindings.kind-descriptor.describeKind\n\
-         hint: compare the OBI with the job's accepted interface to see each difference:\n    \
-         ob delegate jobs -F json | jq '.jobs[] | select(.id == \"invoke\") | .acceptedInterfaces[0]' > invoke-job.obi.json\n    \
-         ob compat <delegate-obi> invoke-job.obi.json\n"
+         hint: compare the OBI with the interfaces the job accepts to see each difference:\n    \
+         ob compat <delegate-obi> https://openbindings.com/interfaces/binding-invoker/0.1.json\n    \
+         ob compat <delegate-obi> https://openbindings.com/interfaces/kind-descriptor/0.1.json --operation openbindings.kind-descriptor.listKinds --operation openbindings.kind-descriptor.describeKind\n"
     );
     s.file("-bridge.json", doc.to_string());
     let named = s.call(
@@ -425,7 +355,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         3,
     );
     assert!(
-        text(&named.stderr).ends_with("    ob compat ./-bridge.json invoke-job.obi.json\n"),
+        text(&named.stderr).contains("\n    ob compat ./-bridge.json https://openbindings.com/interfaces/binding-invoker/0.1.json\n"),
         "{}",
         text(&named.stderr)
     );
@@ -442,106 +372,9 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
 }
 
 #[test]
-fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
+fn registrations_are_added_and_removed_idempotently() {
     let s = Install::new();
-    let doc = combined();
-    let id = s.add(&doc.to_string(), "invoke");
-    let updated = s.json(&[
-        "delegate",
-        "set",
-        &id,
-        "--add-job",
-        "pull",
-        "--preference",
-        "pull=-1.5",
-        "--preference",
-        "invoke=0",
-    ]);
-    assert_eq!(
-        updated["delegate"]["jobPreferences"],
-        json!({"pull":-1.5,"invoke":0})
-    );
-    assert_eq!(
-        s.json(&["delegate", "list", "--job", "pull"])["delegates"][0],
-        updated["delegate"]
-    );
-    // Summaries go to standard error and say what changed (R5, R7).
-    let same = s.call(&["delegate", "set", &id, "--add-job", "pull"], 0);
-    assert!(same.stdout.is_empty());
-    assert_eq!(text(&same.stderr), "no change\n");
-    let set = s.call(&["delegate", "set", &id, "--preference", "invoke=10"], 0);
-    assert!(set.stdout.is_empty());
-    assert_eq!(
-        text(&set.stderr),
-        format!("updated registration {id}; set the invoke preference to 10\n")
-    );
-    let set = s.call(
-        &[
-            "delegate",
-            "set",
-            &id,
-            "--preference",
-            "invoke=0",
-            "--unset",
-            "preference.pull",
-        ],
-        0,
-    );
-    assert_eq!(
-        text(&set.stderr),
-        format!(
-            "updated registration {id}; set the invoke preference to 0; removed the explicit pull preference\n"
-        )
-    );
-    s.call(&["delegate", "set", &id, "--preference", "pull=-1.5"], 0);
-    s.call(
-        &[
-            "delegate",
-            "set",
-            &id,
-            "--remove-job",
-            "pull",
-            "--remove-job",
-            "invoke",
-        ],
-        2,
-    );
-    assert_eq!(s.json(&["delegate", "show", &id]), updated);
-    s.call(&["delegate", "set", &id, "--remove-job", "pull"], 0);
-    s.call(&["delegate", "set", &id, "--add-job", "pull"], 0);
-    assert_eq!(
-        s.json(&["delegate", "show", &id])["delegate"]["jobPreferences"],
-        json!({"invoke":0})
-    );
-    let change = s.input(
-        &[
-            "delegate",
-            "set",
-            &id,
-            "--obi",
-            "-",
-            "--remove-job",
-            "invoke",
-            "-F",
-            "json",
-        ],
-        PULL.as_bytes(),
-        0,
-    );
-    assert!(
-        text(&change.stderr).contains(&format!(
-            "updated registration {id}; replaced its OBI with Source Puller with Kind Descriptor; removed job invoke\n"
-        )),
-        "{}",
-        text(&change.stderr)
-    );
-    let changed = serde_json::from_slice::<Value>(&change.stdout).unwrap();
-    assert_eq!(changed["delegate"]["id"], id);
-    assert_eq!(changed["delegate"]["jobs"], json!(["pull"]));
-    assert_eq!(
-        changed["delegate"]["interface"],
-        serde_json::from_str::<Value>(PULL).unwrap()
-    );
+    let id = s.add(PULL, "pull");
     // delegate add prints the ID as its result, and its summary (S1, S7),
     // with -F json too; a warning follows the summary (S2).
     let added = s.input(
@@ -594,8 +427,6 @@ fn edits_apply_atomically_preserve_identity_and_remove_idempotently() {
             .unwrap()
             .is_empty()
     );
-    s.call(&["delegate", "set", &id, "--preference", "pull=9"], 2);
-    s.call(&["delegate", "show", &id], 2);
     assert_ne!(s.add(PULL, "pull"), id);
 }
 
@@ -604,12 +435,12 @@ fn a_left_out_or_mistyped_job_gets_a_suggestion() {
     let s = Install::new();
     for (args, expected) in [
         (
-            vec!["delegate", "resolve", "invoke", "example.openapi@1"],
-            "error: ob delegate resolve takes no further argument \"invoke\"\n\
+            vec!["delegate", "add", "bridge.obi.json", "invoke"],
+            "error: ob delegate add takes no further argument \"invoke\"\n\
              hint: did you mean --job invoke?\n",
         ),
         (
-            vec!["delegate", "resolve", "--job", "invok", "--kind", "k"],
+            vec!["delegate", "add", "bridge.obi.json", "--job", "invok"],
             "error: --job takes pull or invoke, not \"invok\"\n\
              hint: did you mean --job invoke?\n",
         ),
@@ -738,26 +569,14 @@ fn bad_arguments_and_refusals_leave_no_partial_enrollment() {
         );
     }
     assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
-    let id = s.add(INVOKE, "invoke");
-    let before = s.json(&["delegate", "show", &id]);
-    for flags in [
-        vec!["--add-job", "pull", "--remove-job", "pull"],
-        vec!["--unset", "bad"],
-        vec!["--unset", "preference.pull"],
-        vec!["--unset", "preference.invoke", "--preference", "invoke=1"],
-        vec!["--remove-job", "invoke"],
-    ] {
-        let mut args = vec!["delegate", "set", &id];
-        args.extend(flags);
-        s.call(&args, 2);
-    }
-    assert_eq!(s.json(&["delegate", "show", &id]), before);
+    s.add(INVOKE, "invoke");
+    let before = s.json(&["delegate", "list"]);
     s.call(&["delegate", "remove", "../../other"], 0);
-    assert_eq!(s.json(&["delegate", "show", &id]), before);
+    assert_eq!(s.json(&["delegate", "list"]), before);
 }
 
 #[test]
-fn concurrent_registrations_and_independent_preferences_are_not_lost() {
+fn concurrent_registrations_are_not_lost() {
     let s = Install::new();
     s.file("bridge", combined().to_string());
     let ids: Vec<_> = thread::scope(|scope| {
@@ -790,17 +609,10 @@ fn concurrent_registrations_and_independent_preferences_are_not_lost() {
             .len(),
         4
     );
-    let id = &ids[0];
-    thread::scope(|scope| {
-        for pref in ["pull=-13.5", "invoke=0"] {
-            let s = &s;
-            scope.spawn(move || s.call(&["delegate", "set", id, "--preference", pref], 0));
-        }
-    });
-    assert_eq!(
-        s.json(&["delegate", "show", id])["delegate"]["jobPreferences"],
-        json!({"pull":-13.5,"invoke":0})
-    );
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 4, "{ids:?}");
 }
 
 #[test]
@@ -841,15 +653,11 @@ fn help_topics_and_full_and_short_command_pages() {
         include_bytes!("../src/install/help/completion.txt")
     );
     for parts in [
-        vec!["describe"],
+        vec!["kind"],
         vec!["delegate"],
-        vec!["delegate", "jobs"],
         vec!["delegate", "add"],
-        vec!["delegate", "set"],
         vec!["delegate", "list"],
-        vec!["delegate", "show"],
         vec!["delegate", "remove"],
-        vec!["delegate", "resolve"],
         vec!["completion"],
         vec!["source", "pull"],
     ] {
@@ -1008,7 +816,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
             ] {
                 calls.push_str(&format!("COMP_WORDS=({words}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); _ob ob {word} {previous}; [[ -z \"${{COMPREPLY[*]}}\" ]] || {{ echo '{previous} offers files'; exit 1; }}\n"));
             }
-            calls.push_str("COMP_WORDS=(ob delegate set d_1 --obi ob.ba); COMP_CWORD=5; _ob ob ob.ba --obi; [[ \"${COMPREPLY[*]}\" == ob.bash ]] || exit 1\n");
+            calls.push_str("COMP_WORDS=(ob delegate add ob.ba); COMP_CWORD=3; _ob ob ob.ba add; [[ \"${COMPREPLY[*]}\" == ob.bash ]] || exit 1\n");
             s.file("check.bash", calls);
             let run = Command::new("bash")
                 .current_dir(&s.0)
@@ -1046,7 +854,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
                 }
             }
             assert_eq!(
-                model["ob delegate resolve"]["choices"]["--job"],
+                model["ob delegate add"]["choices"]["--job"],
                 json!(["pull", "invoke"])
             );
             assert_eq!(
@@ -1066,7 +874,7 @@ foreach ($case in @(
     @{ line = 'ob help ex'; expected = 'exit-codes' },
     @{ line = 'ob delegate add bridge --jo'; expected = '--job' },
     @{ line = 'ob delegate add bridge --job in'; expected = 'invoke' },
-    @{ line = 'ob describe --format=j'; expected = '--format=json' }
+    @{ line = 'ob kind --format=j'; expected = '--format=json' }
 )) {
     $matches = (TabExpansion2 $case.line ($case.line.Length)).CompletionMatches.CompletionText
     if ($matches -cnotcontains $case.expected) { throw "Completion failed for $($case.line)" }
@@ -1176,15 +984,12 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
         );
         ids.push(text(&out.stdout).trim().to_owned());
     }
-    // Parse as exact JSON: this report includes a finite number outside binary64.
-    let out = s.call(
-        &[
-            "delegate", "resolve", "--job", "invoke", "--kind", "?", "-F", "json",
-        ],
-        0,
-    );
+    // Parse as exact JSON: this report includes a finite number outside
+    // binary64. ob kind <kind> lists every candidate in rank order.
+    let out = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
     let value = openbindings::JsonValue::parse(out.stdout).unwrap();
-    let order: Vec<_> = value
+    let invoke = value.at("/jobs/1").unwrap();
+    let order: Vec<_> = invoke
         .get("candidates")
         .unwrap()
         .elements()
@@ -1207,7 +1012,13 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
             (&*ids[3], "-1e-9999")
         ]
     );
-    assert!(value.get("provider").is_none() && value.get("reason").is_none());
+    // Only built-in support could be asked; the three that rank above it
+    // could not, and might have been chosen.
+    assert_eq!(invoke.get("provider").unwrap().as_str(), Some("built-in"));
+    assert_eq!(
+        text(&out.stderr).matches("might have ranked above").count(),
+        3
+    );
 }
 
 #[test]
@@ -1266,8 +1077,15 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
         server.join().unwrap();
         if code == 0 {
             let id = text(&result.stdout).trim();
+            let listed = s.json(&["delegate", "list"]);
+            let row = listed["delegates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == id)
+                .unwrap();
             assert_eq!(
-                s.json(&["delegate", "show", id])["delegate"]["interface"],
+                row["interface"],
                 serde_json::from_str::<Value>(INVOKE).unwrap()
             );
         }
@@ -1295,47 +1113,36 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
 }
 
 #[test]
-fn published_schemas_accept_the_actual_five_reports() {
+fn published_schemas_accept_the_actual_delegate_reports() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
     use openbindings_json_schema_evaluator::DefaultEvaluator;
     let s = Install::new();
-    let id = s.add(INVOKE, "invoke");
-    let cases: [(&str, &str, Vec<&str>); 5] = [
-        (
-            "describe",
-            include_str!("../schemas/reports/1/describe.schema.json"),
-            vec!["describe"],
-        ),
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "invoke", "-F", "json"],
+        INVOKE.as_bytes(),
+        0,
+    );
+    let listed = s.call(&["delegate", "list", "-F", "json"], 0);
+    let cases = [
         (
             "delegate",
             include_str!("../schemas/reports/1/delegate.schema.json"),
-            vec!["delegate", "show", &id],
+            added.stdout,
         ),
         (
             "delegate-list",
             include_str!("../schemas/reports/1/delegate-list.schema.json"),
-            vec!["delegate", "list"],
-        ),
-        (
-            "delegate-jobs",
-            include_str!("../schemas/reports/1/delegate-jobs.schema.json"),
-            vec!["delegate", "jobs"],
-        ),
-        (
-            "delegate-resolve",
-            include_str!("../schemas/reports/1/delegate-resolve.schema.json"),
-            vec!["delegate", "resolve", "--job", "invoke", "--kind", "?"],
+            listed.stdout,
         ),
     ];
     let uri = |name: &str| format!("https://example.test/reports/1/{name}.schema.json");
     let resources = ExternalSchemas::new(cases.iter().map(|(name, data, _)| ExternalSchema {
         uri: uri(name),
-        document: JsonValue::parse(data).unwrap(),
+        document: JsonValue::parse(*data).unwrap(),
     }))
     .unwrap();
-    for (name, _, mut args) in cases {
-        args.extend(["-F", "json"]);
-        let json = JsonValue::parse(s.call(&args, 0).stdout).unwrap();
+    for (name, _, report) in cases {
+        let json = JsonValue::parse(report).unwrap();
         let schema = resources
             .prepare(&uri(name), &DefaultEvaluator::new())
             .unwrap();
@@ -1343,32 +1150,6 @@ fn published_schemas_accept_the_actual_five_reports() {
             matches!(schema.evaluate(&json), ValueOutcome::Satisfies),
             "{name}"
         );
-    }
-}
-
-#[test]
-fn invalid_replacement_options_are_rejected_before_document_acquisition() {
-    let s = Install::new();
-    let id = s.add(INVOKE, "invoke");
-    for (flag, value, expected) in [
-        ("--preference", "invoke=NaN", "finite number for invoke"),
-        ("--remove-job", "invoke", "would leave"),
-        (
-            "--unset",
-            "preference.pull",
-            "--unset is for job pull, which",
-        ),
-    ] {
-        let result = s.call(
-            &["delegate", "set", &id, flag, value, "--obi", "missing"],
-            2,
-        );
-        assert!(
-            text(&result.stderr).contains(expected),
-            "{}",
-            text(&result.stderr)
-        );
-        assert!(!text(&result.stderr).contains("cannot read missing"));
     }
 }
 
@@ -1413,8 +1194,8 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     // Every listing and every assembly of the installed kinds goes on.
     for args in [
         vec!["delegate", "list", "-F", "json"],
-        vec!["delegate", "resolve", "--job", "invoke", "--kind", "x@1"],
-        vec!["kind", "list"],
+        vec!["kind", "example.openapi@1"],
+        vec!["kind"],
     ] {
         let out = s.call(&args, 0);
         let err = text(&out.stderr);
@@ -1429,15 +1210,7 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
         first.as_str()
     );
     // It might have supported the kind, so nothing supports it is no verdict.
-    s.call(&["kind", "describe", "x@1"], 4);
-    let show = s.call(&["delegate", "show", &second], 2);
-    assert_eq!(
-        text(&show.stderr),
-        format!(
-            "error: cannot read registration {second}: {} is not a valid registration record\nhint: ob delegate remove {second} removes it\n",
-            damaged.display()
-        )
-    );
+    s.call(&["kind", "x@1"], 4);
     s.call(&["delegate", "remove", &first], 0);
     fs::remove_file(dir.join("sequence")).unwrap();
     let add = s.input(
@@ -1536,30 +1309,31 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         0,
     );
     let id = text(&puller.stdout).trim().to_owned();
-    // Gaining invoke, or a replacement OBI, gets the same check.
-    let gained = s.call(&["delegate", "set", &id, "--add-job", "invoke"], 3);
-    assert_eq!(text(&gained.stderr), refusal);
+    // The same OBI for invoke too gets the same check, and nothing is
+    // registered.
+    let both = s.input(
+        &["delegate", "add", "-", "--job", "pull", "--job", "invoke"],
+        combined_doc.to_string().as_bytes(),
+        3,
+    );
+    assert_eq!(text(&both.stderr), refusal);
     let fine = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
         reachable().to_string().as_bytes(),
         0,
     );
     let invoker = text(&fine.stdout).trim().to_owned();
-    let replaced = s.input(
-        &["delegate", "set", &invoker, "--obi", "-"],
-        one_value.as_bytes(),
-        3,
-    );
-    assert_eq!(text(&replaced.stderr), refusal);
-    let kept = s.json(&["delegate", "show", &invoker]);
-    assert_eq!(kept["delegate"]["jobs"], json!(["invoke"]));
+    let listed = s.json(&["delegate", "list"]);
+    let jobs: Vec<_> = listed["delegates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["id"].as_str().unwrap().to_owned(), d["jobs"].clone()))
+        .collect();
+    assert_eq!(jobs, [(id, json!(["pull"])), (invoker, json!(["invoke"]))]);
     assert_eq!(
-        kept["delegate"]["interface"]["sources"]["frames"]["kind"],
+        listed["delegates"][1]["interface"]["sources"]["frames"]["kind"],
         "example.frames@1"
-    );
-    assert_eq!(
-        s.json(&["delegate", "show", &id])["delegate"]["jobs"],
-        json!(["pull"])
     );
 }
 
@@ -1719,7 +1493,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     let s = seeded(&doc);
     // The failure as the binding carrying describeKind reports it, relayed
     // after ob's sentence, with the registration to look at.
-    let describe = s.call(&["kind", "describe", "mini.echo@1"], 4);
+    let describe = s.call(&["kind", "mini.echo@1"], 4);
     let stderr = text(&describe.stderr);
     let cause = "error: could not describe mini.echo@1 through delegate d_0001: \
          its openbindings.kind-descriptor.describeKind call failed: ";
@@ -1727,7 +1501,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
     assert!(
         stderr.ends_with(
             " answered HTTP 500, which the operation does not declare: not implemented. \
-             (example.openapi.status)\nhint: ob delegate show d_0001\n"
+             (example.openapi.status)\nhint: ob delegate list shows registration d_0001\n"
         ),
         "{stderr}"
     );
@@ -1768,7 +1542,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
         assert!(
             stderr.ends_with(
                 " answered HTTP 500, which the operation does not declare: not implemented. \
-                 (example.openapi.status)\nhint: ob delegate show d_0001\n"
+                 (example.openapi.status)\nhint: ob delegate list shows registration d_0001\n"
             ),
             "{stderr}"
         );
@@ -1820,11 +1594,10 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
         s.command(args).output().unwrap();
     };
     // Built-in support serves example.openapi@1 for invoke and wins at the
-    // delegate's preference, 0, whatever the delegate would answer.
+    // delegate's preference, 0, whatever the delegate would answer. (ob kind
+    // <kind> asks every delegate: it lists every candidate.)
     for args in [
         &["validate", "--kinds", "api.obi.json"][..],
-        &["kind", "describe", "example.openapi@1"],
-        &["source", "list", "api.obi.json"],
         &["invoke", "api.obi.json"],
         &["invoke", "api.obi.json", "get"],
     ] {
@@ -1833,15 +1606,23 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
     }
     // A kind built-in support does not cover, or a preference above it,
     // can change the provider, so the delegate is asked.
-    run(&["kind", "describe", "mini.echo@1"]);
+    run(&["kind", "mini.echo@1"]);
     assert_eq!(
         paths.lock().unwrap().drain(..).next().unwrap(),
         "/listKinds"
     );
-    s.call(
-        &["delegate", "set", "d_0001", "--preference", "invoke=1"],
-        0,
-    );
+    // The registration as removed and added again with a preference.
+    let record = s.0.join("config/delegates/d_0001.obi");
+    let text = fs::read_to_string(&record).unwrap();
+    fs::write(
+        &record,
+        text.replacen(
+            "\"preferences\":{}",
+            "\"preferences\":{\"invoke\":\"1\"}",
+            1,
+        ),
+    )
+    .unwrap();
     run(&["validate", "--kinds", "api.obi.json"]);
     assert_eq!(*paths.lock().unwrap(), ["/listKinds"]);
 }
@@ -1877,18 +1658,7 @@ fn registration_says_when_ob_could_never_ask_the_delegate() {
         "added registration d_0001 (Binding Invoker with Kind Descriptor)\n\
          warning: ob cannot ask this delegate which kinds it supports: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n\
          warning: ob cannot ask this delegate to describe a kind: no binding of its openbindings.kind-descriptor.describeKind uses a kind this ob invokes built in\n\
-         hint: ob reaches a delegate only through a kind it invokes built in without executing anything; ob describe lists the built-in kinds\n"
-    );
-    let id = text(&unbound.stdout).trim().to_owned();
-    let replaced = s.input(
-        &["delegate", "set", &id, "--obi", "-"],
-        reachable().to_string().as_bytes(),
-        0,
-    );
-    assert!(
-        !text(&replaced.stderr).contains("warning:"),
-        "{}",
-        text(&replaced.stderr)
+         hint: ob reaches a delegate only through a kind it invokes built in without executing anything; ob kind lists the kinds this ob supports, and for what\n"
     );
     let fine = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
@@ -1900,15 +1670,6 @@ fn registration_says_when_ob_could_never_ask_the_delegate() {
         "{}",
         text(&fine.stderr)
     );
-    // Only --obi changes what can be reached; other edits do not recheck it.
-    let back = s.input(
-        &["delegate", "set", &id, "--obi", "-"],
-        INVOKE.as_bytes(),
-        0,
-    );
-    assert!(text(&back.stderr).contains("ob cannot ask this delegate"));
-    let preference = s.call(&["delegate", "set", &id, "--preference", "invoke=1"], 0);
-    assert!(!text(&preference.stderr).contains("warning:"));
 }
 
 #[test]
@@ -1930,8 +1691,8 @@ fn a_command_asks_only_the_delegates_registered_for_its_job() {
         asked(&["source", "pull", "doc.obi.json", "s"]),
         (true, false)
     );
-    assert_eq!(asked(&["kind", "list"]), (true, true));
-    assert_eq!(asked(&["source", "list", "doc.obi.json"]), (true, true));
+    assert_eq!(asked(&["kind"]), (true, true));
+    assert_eq!(asked(&["kind", "test.none@1"]), (true, true));
 }
 
 #[test]
@@ -1942,21 +1703,9 @@ fn a_delegates_own_text_cannot_reorder_a_table_row() {
     doc["version"] = "1\u{200f}".into();
     let id = s.add(&doc.to_string(), "invoke");
     let shown = "Bridge\\u202eexe.\\u2066x";
-    for (args, expected) in [
-        (vec!["delegate", "list"], format!("{shown} 1\\u200f")),
-        (
-            vec!["delegate", "show", &id],
-            format!("{id} ({shown} 1\\u200f)"),
-        ),
-        (
-            vec!["delegate", "resolve", "--job", "invoke", "--kind", "k"],
-            format!("{id} ({shown})"),
-        ),
-    ] {
-        let out = text(&s.call(&args, 0).stdout).to_owned();
-        assert!(out.contains(&expected), "{args:?}: {out}");
-        assert!(!out.contains(['\u{202e}', '\u{2066}', '\u{200f}']), "{out}");
-    }
+    let out = text(&s.call(&["delegate", "list"], 0).stdout).to_owned();
+    assert!(out.contains(&format!("{id}   {shown} 1\\u200f")), "{out}");
+    assert!(!out.contains(['\u{202e}', '\u{2066}', '\u{200f}']), "{out}");
 }
 
 #[cfg(not(windows))]
@@ -2143,56 +1892,10 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
         let out = s.call(&args, 2);
         assert_eq!(text(&out.stderr), format!("error: {error}\n{add}"));
     }
-    // S3: an ID that identifies nothing is quoted as typed.
-    for command in ["show", "set"] {
-        assert_eq!(
-            text(&s.call(&["delegate", command, "d_00ff"], 2).stderr),
-            "error: no registration with ID \"d_00ff\"\n"
-        );
-    }
-    let id = s.add(INVOKE, "invoke");
-    let set = "hint: ob delegate set --help shows the syntax\n";
-    for (flags, expected) in [
-        (
-            vec!["--preference", "pull=1"],
-            format!(
-                "error: --preference is for job pull, which {id} is not registered for\n\
-                 hint: --add-job pull registers it for pull\n"
-            ),
-        ),
-        (
-            vec!["--unset", "preference.pull"],
-            format!("error: --unset is for job pull, which {id} is not registered for\n{set}"),
-        ),
-        (
-            vec![
-                "--unset",
-                "preference.invoke",
-                "--unset",
-                "preference.invoke",
-            ],
-            format!("error: --unset names preference.invoke twice\n{set}"),
-        ),
-        (
-            vec!["--unset", "preference.invoke", "--preference", "invoke=1"],
-            format!("error: --preference and --unset both change the invoke preference\n{set}"),
-        ),
-        (
-            vec!["--remove-job", "invoke"],
-            format!(
-                "error: --remove-job would leave {id} with no job\n\
-                 hint: ob delegate remove {id} removes the registration\n"
-            ),
-        ),
-    ] {
-        let mut args = vec!["delegate", "set", &id];
-        args.extend(flags);
-        assert_eq!(text(&s.call(&args, 2).stderr), expected);
-    }
 }
 
 #[test]
-fn registration_views_follow_the_show_and_list_forms() {
+fn registration_views_follow_the_list_form() {
     let s = Install::new();
     // S8: an empty list is its header row, as every other list prints it.
     let header = "ID   INTERFACE   JOBS   PREFERENCES\n";
@@ -2202,32 +1905,16 @@ fn registration_views_follow_the_show_and_list_forms() {
     doc["version"] = "1.2.0".into();
     let id = s.add(&doc.to_string(), "invoke");
     assert_eq!(
-        text(&s.call(&["delegate", "list", "--job", "pull"], 0).stdout),
-        header
-    );
-    // S9: the key, a blank line, then rows whose values share one column.
-    assert_eq!(
-        text(&s.call(&["delegate", "show", &id], 0).stdout),
+        text(&s.call(&["delegate", "list"], 0).stdout),
         format!(
-            "{id} (Bridge 1.2.0)\n\
-             \n\
-             Jobs          invoke\n\
-             Preferences   none\n\
-             Operations    openbindings.binding-invoker.invokeBinding\n\
-             \x20             openbindings.binding-invoker.preflightBinding\n\
-             \x20             openbindings.kind-descriptor.describeKind\n\
-             \x20             openbindings.kind-descriptor.listKinds\n"
+            "ID       INTERFACE      JOBS     PREFERENCES\n{id}   Bridge 1.2.0   invoke   none\n"
         )
     );
-    // S12: an accepted interface keeps every token, laid out at its depth.
-    let jobs = text(&s.call(&["delegate", "jobs", "-F", "json"], 0).stdout).to_owned();
-    assert!(
-        jobs.contains(
-            "\"acceptedInterfaces\": [\n        {\n          \"openbindings\": \"0.2.0\",\n"
-        ),
-        "{jobs}"
-    );
-    assert!(tokens(&jobs).contains(&tokens(INVOKE)) && tokens(&jobs).contains(&tokens(PULL)));
+    // delegate list loses --job (choice 69).
+    s.call(&["delegate", "list", "--job", "pull"], 2);
+    // S12: the retained OBI keeps every token, laid out at its depth.
+    let listed = text(&s.call(&["delegate", "list", "-F", "json"], 0).stdout).to_owned();
+    assert!(tokens(&listed).contains(&tokens(&doc.to_string())));
 }
 
 #[test]
@@ -2236,8 +1923,8 @@ fn completion_offers_only_what_each_word_can_be() {
     let script = |shell: &str| text(&s.call(&["completion", shell], 0).stdout).to_owned();
     // bash: options only for a word that starts with -; file names only
     // where a file goes, never as a fallback (e2e3-ci F3), and after an @
-    // for a value given as @FILE; URL schemes for fetch; no values after a
-    // flag whose value must follow = (e2e-ci).
+    // for a value given as @FILE; no values after a flag whose value must
+    // follow = (e2e-ci).
     if Command::new("bash").arg("--version").output().is_ok() {
         let bash = script("bash");
         assert!(
@@ -2257,8 +1944,7 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob validate x.json --examples ''", files),
             ("ob validate x.json -F json ''", files),
             ("ob init x.json --force ''", ""),
-            ("ob describe ''", ""),
-            ("ob kind describe ''", ""),
+            ("ob kind ''", ""),
             ("ob invoke ''", files),
             ("ob invoke x.json ''", ""),
             ("ob invoke -- -x.json ''", ""),
@@ -2269,12 +1955,10 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob invoke x.json op --context @c", "@ctx.json"),
             ("ob invoke x.json op --input @c", "@ctx.json"),
             ("ob invoke x.json op --input ''", ""),
-            ("ob fetch ''", "http:// https://"),
-            ("ob fetch ht", "http:// https://"),
             ("ob completion ''", "bash fish powershell zsh"),
             // A positional's fixed values only at its place (e2e4-ci step 1).
             ("ob completion zsh ''", ""),
-            ("ob source ''", "add list pull remove rename show"),
+            ("ob source ''", "add pull"),
             ("ob show -", "--format --help -F -h"),
         ] {
             calls.push_str(&format!(
@@ -2302,7 +1986,6 @@ fn completion_offers_only_what_each_word_can_be() {
         !zsh.contains("_urls"),
         "zsh offers file:, ftp:// and gopher://"
     );
-    assert!(zsh.contains(r#"{_wanted urls expl URL compadd -S "" -- http\:// https\://}"#));
     assert!(
         zsh.contains("'--examples[Also check the examples")
             && !zsh.contains("'--examples=[Also check the examples")
@@ -2316,20 +1999,6 @@ fn completion_offers_only_what_each_word_can_be() {
             .all(|line| !line.contains(" -r")),
         "fish offers values after a flag"
     );
-    assert!(fish.contains(
-        "complete -c ob -n \"__fish_ob_using_subcommand fetch\" -f -a \"http:// https://\"\n"
-    ));
-    let powershell = script("powershell");
-    let model: Value = serde_json::from_str(
-        &powershell
-            .lines()
-            .find_map(|l| l.strip_prefix("$obCommands = ConvertFrom-Json -InputObject '"))
-            .unwrap()
-            .trim_end_matches('\'')
-            .replace("''", "'"),
-    )
-    .unwrap();
-    assert_eq!(model["ob fetch"]["values"], json!(["http://", "https://"]));
     // A real interactive zsh, pressing Tab.
     if cfg!(unix)
         && Command::new("zsh").arg("--version").output().is_ok()
@@ -2339,7 +2008,6 @@ fn completion_offers_only_what_each_word_can_be() {
         s.file("functions/_ob", &zsh);
         s.file("x.json", "{}");
         let lines = [
-            "ob fetch ",
             "ob validate x.json --exa",
             "ob validate x.json -",
             "ob validate x.json --input @x",
@@ -2360,30 +2028,20 @@ fn completion_offers_only_what_each_word_can_be() {
         assert!(run.status.success(), "{}", text(&run.stderr));
         let shown: Vec<String> = serde_json::from_slice(&run.stdout).unwrap();
         assert!(
-            shown[0].contains("http://") && shown[0].contains("https://"),
+            shown[0].contains("--examples ") && !shown[0].contains("true"),
             "{}",
             shown[0]
         );
-        assert!(
-            !shown[0].contains("ftp://") && !shown[0].contains("file:"),
-            "{}",
-            shown[0]
-        );
-        assert!(
-            shown[1].contains("--examples ") && !shown[1].contains("true"),
-            "{}",
-            shown[1]
-        );
-        assert!(shown[2].contains("--kinds"), "{}", shown[2]);
+        assert!(shown[1].contains("--kinds"), "{}", shown[1]);
         // A value given as @FILE completes file names after its @, and an
         // option whose value is always @FILE offers them with it (e2e4-ci).
-        for shown in &shown[3..6] {
+        for shown in &shown[2..5] {
             assert!(shown.contains("@x.json"), "{shown}");
         }
         assert!(
-            shown[6].contains("--context @") && shown[6].contains("x.json"),
+            shown[5].contains("--context @") && shown[5].contains("x.json"),
             "{}",
-            shown[6]
+            shown[5]
         );
     }
 }
@@ -2478,21 +2136,10 @@ fn the_obi_topic_gives_the_route_to_publish_a_document() {
     let s = Install::new();
     let page = text(&s.call(&["help", "obi"], 0).stdout).replace('\n', " ");
     let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
-    let fetch = text(&s.call(&["fetch", "--help"], 0).stdout).to_owned();
-    let fetch = fetch.split_whitespace().collect::<Vec<_>>().join(" ");
-    // In the fetch page's words (e2e4-provider F4).
-    for (words, topic) in [
-        (
-            "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
-            "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
-        ),
-        (
-            "find it from the origin alone",
-            "finds it from the origin alone",
-        ),
-    ] {
-        assert!(fetch.contains(words), "fetch: {words}");
-        assert!(page.contains(topic), "obi: {topic}");
-    }
-    assert!(page.contains("publish one serve it at"), "{page}");
+    // e2e4-provider F4: where a document is published, which every command
+    // that reads a URL finds from the origin alone.
+    assert!(
+        page.contains("publish one serve it at /.well-known/openbindings"),
+        "{page}"
+    );
 }

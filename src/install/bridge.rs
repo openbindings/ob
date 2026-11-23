@@ -153,7 +153,7 @@ pub(crate) fn undescribed(
     kind: &str,
     error: &KindError<std::io::Error>,
 ) -> (String, String) {
-    use crate::text::{shell, visible};
+    use crate::text::visible;
     let call = match error {
         KindError::Provider(e) => crate::kinds::invocation_error(e),
         _ => None,
@@ -171,7 +171,16 @@ pub(crate) fn undescribed(
             visible(kind),
             visible(id)
         ),
-        format!("ob delegate show {}", shell(id)),
+        registration_hint(id),
+    )
+}
+
+/// The hint after a delegate's failure: the command that shows its
+/// registration, which names the OBI ob calls it through.
+pub(crate) fn registration_hint(id: &str) -> String {
+    format!(
+        "ob delegate list shows registration {}",
+        crate::text::visible(id)
     )
 }
 

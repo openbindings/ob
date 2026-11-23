@@ -18,7 +18,6 @@ use std::{
 };
 
 const ADD: &str = "delegate add";
-const SET: &str = "delegate set";
 
 fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> {
     args.get_many::<String>(key)
@@ -97,66 +96,6 @@ impl Settings {
             ))
         }
     }
-    /// Apply set's options to registration `id`. Every option is checked
-    /// before anything is changed.
-    fn change(&mut self, args: &ArgMatches, id: &str) -> Result<()> {
-        self.jobs.extend(job_set(args, "add-job", SET)?);
-        for j in job_set(args, "remove-job", SET)? {
-            self.jobs.remove(&j);
-            self.preferences.remove(&j);
-        }
-        if self.jobs.is_empty() {
-            return Err(
-                trouble(format!("--remove-job would leave {id} with no job"))
-                    .hint(format!("ob delegate remove {id} removes the registration")),
-            );
-        }
-        let registered = |option: &str, j: &str| {
-            if self.jobs.contains(j) {
-                Ok(())
-            } else {
-                Err(trouble(format!(
-                    "{option} is for job {j}, which {id} is not registered for"
-                )))
-            }
-        };
-        let set = preferences(args, SET)?;
-        for j in set.keys() {
-            registered("--preference", j)
-                .map_err(|p| p.hint(format!("--add-job {j} registers it for {j}")))?;
-        }
-        let mut unset = BTreeSet::new();
-        for field in values(args, "unset") {
-            let j = field
-                .strip_prefix("preference.")
-                .and_then(|j| job(j).ok())
-                .ok_or_else(|| {
-                    usage(
-                        SET,
-                        format!(
-                            "--unset takes preference.pull or preference.invoke, not {}",
-                            quoted(field)
-                        ),
-                    )
-                })?;
-            registered("--unset", j)
-                .map_err(|p| p.hint(format!("ob {SET} --help shows the syntax")))?;
-            if !unset.insert(j) {
-                return Err(usage(SET, format!("--unset names preference.{j} twice")));
-            }
-            if set.contains_key(j) {
-                return Err(usage(
-                    SET,
-                    format!("--preference and --unset both change the {j} preference"),
-                ));
-            }
-        }
-        for j in unset {
-            self.preferences.remove(j);
-        }
-        self.preferences.extend(set);
-        Ok(())
-    }
 }
 
 /// Check each job's correspondence. `given` is the delegate OBI argument
@@ -180,8 +119,10 @@ fn admit(
     }
     Ok(warnings)
 }
-/// The commands that save a job's accepted interface and compare the
-/// delegate's OBI with it (ob delegate jobs --help gives the same two).
+/// The commands that compare the delegate's OBI with the interfaces the
+/// job accepts, published with the interfaces at their canonical URLs
+/// (ob delegate --help, "Jobs"): the job's own, and Kind Descriptor's
+/// listKinds and describeKind, which every delegate provides.
 fn compare_hint(job: &str, given: Option<&str>) -> String {
     let obi = given
         .filter(|a| *a != "-" && !a.contains(['?', '#']))
@@ -189,15 +130,35 @@ fn compare_hint(job: &str, given: Option<&str>) -> String {
             || "<delegate-obi>".to_owned(),
             |a| crate::text::document_argument(&visible(a)).into_owned(),
         );
+    let (directory, version) = if job == "pull" {
+        ("source-puller", openbindings_source_pull::INTERFACE_VERSION)
+    } else {
+        (
+            "binding-invoker",
+            openbindings_invocation::INTERFACE_VERSION,
+        )
+    };
     format!(
-        "compare the OBI with the job's accepted interface to see each difference:\n    \
-         ob delegate jobs -F json | jq '.jobs[] | select(.id == \"{job}\") | .acceptedInterfaces[0]' > {job}-job.obi.json\n    \
-         ob compat {obi} {job}-job.obi.json"
+        "compare the OBI with the interfaces the job accepts to see each difference:\n    \
+         ob compat {obi} {}\n    \
+         ob compat {obi} {} --operation {LIST_KINDS} --operation {DESCRIBE_KIND}",
+        canonical_url(directory, version),
+        canonical_url(
+            "kind-descriptor",
+            openbindings_kind_description::INTERFACE_VERSION
+        ),
     )
+}
+/// An interface's canonical URL, which addresses its contract: the file is
+/// named by the major and minor parts of its version (the interfaces
+/// README).
+fn canonical_url(directory: &str, version: &str) -> String {
+    let file = version.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+    format!("https://openbindings.com/interfaces/{directory}/{file}.json")
 }
 
 const UNREACHABLE: &str = "ob reaches a delegate only through a kind it invokes built in \
-without executing anything; ob describe lists the built-in kinds";
+without executing anything; ob kind lists the kinds this ob supports, and for what";
 
 /// Warn, calling nothing, when ob could never ask this delegate about kinds:
 /// each of listKinds and describeKind needs a binding that a built-in kind
@@ -269,86 +230,6 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     ))
 }
 
-pub(super) fn set(args: &ArgMatches, json: bool) -> Result<Answer> {
-    let id = super::arg(args, "id")?;
-    let replacement = if let Some(obi) = args.get_one::<String>("obi") {
-        // Validate the proposed edit before consuming stdin or fetching a URL.
-        // Recheck against the latest record under the write lock after acquisition.
-        let mut current = Store::read()?.get(id)?;
-        current.settings.change(args, id)?;
-        Some(read::document(obi, SET, "<delegate-obi>")?)
-    } else {
-        None
-    };
-    let unreachable = match &replacement {
-        Some(doc) => reachability(doc)?,
-        None => Vec::new(),
-    };
-    let store = Store::update()?;
-    let mut row = store.get(id)?;
-    let original = row.settings.clone();
-    row.settings.change(args, id)?;
-    let to_check = if replacement.is_some() {
-        row.settings.jobs.clone()
-    } else {
-        row.settings
-            .jobs
-            .difference(&original.jobs)
-            .cloned()
-            .collect()
-    };
-    let mut replaced = false;
-    if let Some(doc) = replacement {
-        replaced = doc.as_bytes() != row.document.as_bytes();
-        row.document = doc;
-    }
-    let changed = replaced || original != row.settings;
-    let given = args.get_one::<String>("obi").map(String::as_str);
-    let warnings = admit(&row, to_check.into_iter(), given)?;
-    let summary = if changed {
-        store.save(&row)?;
-        changes(&original, &row, replaced)
-    } else {
-        "no change".to_owned()
-    };
-    let answer = if json {
-        single(true, &row, "")
-    } else {
-        Answer::text(String::new())
-    };
-    Ok(warn(answer.summary(summary), warnings, unreachable))
-}
-/// One line saying what a set changed, clause by clause.
-fn changes(before: &Settings, row: &Registration, replaced: bool) -> String {
-    let after = &row.settings;
-    let mut said = Vec::new();
-    if replaced {
-        said.push(format!("replaced its OBI with {}", row.label()));
-    }
-    said.extend(
-        after
-            .jobs
-            .difference(&before.jobs)
-            .map(|j| format!("added job {j}")),
-    );
-    said.extend(
-        before
-            .jobs
-            .difference(&after.jobs)
-            .map(|j| format!("removed job {j}")),
-    );
-    for (j, n) in &after.preferences {
-        if before.preferences.get(j) != Some(n) {
-            said.push(format!("set the {j} preference to {n}"));
-        }
-    }
-    for j in before.preferences.keys() {
-        if after.jobs.contains(j) && !after.preferences.contains_key(j) {
-            said.push(format!("removed the explicit {j} preference"));
-        }
-    }
-    format!("updated registration {}; {}", row.id, said.join("; "))
-}
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;
     let store = Store::update()?;
@@ -418,33 +299,7 @@ fn settings(row: &Registration) -> (String, String) {
     }
     (jobs, prefs)
 }
-pub(super) fn show(args: &ArgMatches, json: bool) -> Result<Answer> {
-    let row = Store::read()?.get(super::arg(args, "id")?)?;
-    if json {
-        return Ok(single(true, &row, ""));
-    }
-    let (jobs, prefs) = settings(&row);
-    // A show view (S9): the key, a blank line, then labelled rows whose
-    // values, continuations included, start in one column.
-    const COLUMN: &str = "              ";
-    let mut operations = row
-        .document
-        .operations()
-        .iter()
-        .map(|op| visible(op.key()).into_owned())
-        .collect::<Vec<_>>()
-        .join(&format!("\n{COLUMN}"));
-    if operations.is_empty() {
-        operations.push_str("none");
-    }
-    Ok(Answer::text(format!(
-        "{} ({})\n\nJobs          {jobs}\nPreferences   {prefs}\nOperations    {operations}\n",
-        row.id,
-        row.label()
-    )))
-}
-pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
-    let filter = args.get_one::<String>("job");
+pub(super) fn list(json: bool) -> Result<Answer> {
     let store = Store::read()?;
     let mut entries = Vec::new();
     let mut budget = super::SnapshotBudget::default();
@@ -459,9 +314,6 @@ pub(super) fn list(args: &ArgMatches, json: bool) -> Result<Answer> {
         let Some(row) = store.listed(&id, &mut warnings) else {
             continue;
         };
-        if filter.is_some_and(|j| !row.settings.jobs.contains(j)) {
-            continue;
-        }
         budget.charge(row.metadata_bytes())?;
         if json {
             budget.charge(row.document.value().text().len())?;

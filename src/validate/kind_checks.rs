@@ -313,7 +313,7 @@ impl Unread {
 /// of `bindings` was not checked against their source `source` in document
 /// `argument`, with the command that checks it when the kind supports pull
 /// (S5): pull --check reads the source and reports each binding it does
-/// not match. ob binding add gives the same warning for one binding.
+/// not match.
 pub(crate) fn unchecked_binding(
     argument: &str,
     source: &str,

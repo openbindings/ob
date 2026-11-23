@@ -215,7 +215,7 @@ fn listing(e: &mut Error, holder: &str, doc: &str, keys: &[&str]) {
         holder,
         noun: ("operation", "operations"),
         names: keys,
-        list: Some(format!("ob operation list {}", copyable(doc))),
+        list: Some(format!("ob show {}", copyable(doc))),
     }
     .fallback();
     e.message.push_str(&fallback.clause);
@@ -317,15 +317,16 @@ async fn execute(
         ExternalSchemas::default(),
     )
     .with_validation_detail(Detail::Explain);
+    let named = named_bindings(registry, &op, opts)?;
     let binding = invoker
         .select(
             op.document(),
             &OperationAddress::Operation {
                 name: op.key().into(),
-                selection: (!opts.bindings.is_empty()).then(|| opts.bindings.clone()),
+                selection: (!named.is_empty()).then(|| named.clone()),
             },
         )
-        .map_err(|e| selection_error(registry, &op, opts, e.code()))?;
+        .map_err(|e| selection_error(registry, &op, opts, &named, e.code()))?;
     let provider = registry
         .for_invoke(binding.source().kind())
         .ok_or_else(|| {
@@ -412,16 +413,58 @@ async fn execute(
     }
 }
 
+/// The bindings --binding names, in order: each name is the key of one of
+/// the operation's bindings, or the key of a source through which the
+/// operation has exactly one binding, which it then names (choice 65).
+/// Naming a source through which the operation has several is refused
+/// (exit 3) with each of them listed, since a source's key never makes ob
+/// choose among bindings. Any other name is left for the selection, whose
+/// error says what it names.
+fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Result<Vec<String>> {
+    let all = ordered_bindings(op);
+    let mut named = Vec::with_capacity(opts.bindings.len());
+    for name in &opts.bindings {
+        let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
+        let binding = all.iter().any(|b| b.key() == name);
+        match through[..] {
+            [one] if !binding => named.push(one.key().to_owned()),
+            [_, _, ..] if !binding => {
+                let key = text::visible(op.key());
+                let mut err = Error::new(
+                    3,
+                    "ERR_BINDING_SELECTION_REQUIRED",
+                    format!(
+                        "{key} has {} bindings through source {}; choose one with --binding",
+                        through.len(),
+                        text::visible(name)
+                    ),
+                );
+                let through: Vec<Binding> = through.into_iter().cloned().collect();
+                err.details = binding_rows(registry, &through);
+                err.hints = through.iter().map(|b| opts.retry(b.key())).collect();
+                return Err(err);
+            }
+            _ => named.push(name.clone()),
+        }
+    }
+    Ok(named)
+}
 /// The status of ERR_BINDING_NOT_FOUND, one for every case (STYLE S13): the
 /// operation has no binding ob can use, as named or as the document gives
 /// them, so ob could not do what was asked as given, like a name that
 /// identifies no operation (exit 2). Several to choose from
 /// (ERR_BINDING_SELECTION_REQUIRED) is a refusal instead (exit 3).
 const NO_BINDING: u8 = 2;
-fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code: &str) -> Error {
+fn selection_error(
+    registry: &Registry,
+    op: &Operation,
+    opts: &Options<'_>,
+    named: &[String],
+    code: &str,
+) -> Error {
     let key = text::visible(op.key());
     let all = ordered_bindings(op);
-    for name in &opts.bindings {
+    for name in named {
         if all.iter().any(|b| b.key() == name) {
             continue;
         }
@@ -447,7 +490,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
                     .collect();
                 if own.is_empty() {
                     err.hints
-                        .push("ob kind list shows the kinds this ob supports, and for what".into());
+                        .push("ob kind shows the kinds this ob supports, and for what".into());
                 }
                 err.hints.extend(own);
             }
@@ -458,17 +501,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
-        // A source's key names the bindings through that source.
-        let through: Vec<_> = all.iter().filter(|b| b.source_key() == name).collect();
-        if !through.is_empty() {
-            for b in through {
-                err.hints.push(format!(
-                    "did you mean {}, its binding through source {}?",
-                    text::visible(b.key()),
-                    text::visible(name)
-                ));
-            }
-        } else if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
+        if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(key)));
         } else if all.is_empty() {
@@ -495,7 +528,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
             )
         } else if all.is_empty() {
             format!("{key} has no bindings")
-        } else if opts.bindings.is_empty() {
+        } else if named.is_empty() {
             format!("{key} has no binding this ob can invoke")
         } else {
             format!("this ob cannot invoke any of the named bindings of {key}")
@@ -503,7 +536,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         let mut err = Error::new(NO_BINDING, code, message);
         if !all.is_empty() {
             err.hints
-                .push("ob kind list shows the kinds this ob supports, and for what".into());
+                .push("ob kind shows the kinds this ob supports, and for what".into());
         }
         return err;
     }
@@ -936,7 +969,7 @@ fn unreachable(binding: &Binding, code: &str) -> bool {
 /// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
 /// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
 /// that may have taken effect. A connection that could not be made is a
-/// network failure, as ob show and ob fetch report one (exit 2). A message
+/// network failure, as ob show reports one (exit 2). A message
 /// the kind carries as its data, a JSON string, follows ob's sentence after a
 /// colon; other data is shown below it. A failure in carrying the call to
 /// a delegate names the delegate's own binding, whose kind governs the code.

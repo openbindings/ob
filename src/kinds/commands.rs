@@ -1,6 +1,6 @@
 use crate::{
-    command_id::CommandId,
     exit::Status,
+    install::resolve::{self, Choice},
     json::{self, Json},
     kinds::Registry,
     text::visible,
@@ -20,26 +20,21 @@ const OPS: [(&str, &str); 3] = [
     ("invoke", INVOKE_BINDING),
 ];
 
-pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
+/// ob kind [<kind>]: with no kind, the kinds this ob supports (every
+/// delegate's answer is needed); given one, its description and, for pull
+/// and invoke, the provider ob would use and why (choice 68), for which
+/// every registered delegate is asked.
+pub(crate) fn run(args: &ArgMatches) -> io::Result<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    // ob kind list needs every delegate's answer; describe only those that
-    // could decide which provider serves the kind.
-    let kind = if id == CommandId::KindList {
-        None
-    } else {
-        Some(
-            args.get_one::<String>("kind")
-                .ok_or_else(|| io::Error::other("missing kind"))?,
-        )
-    };
+    let kind = args.get_one::<String>("kind");
     let installed = match kind {
-        Some(kind) => crate::installed_kinds::registry_for_kinds(None, std::slice::from_ref(kind)),
-        None => crate::installed_kinds::registry(),
+        Some(kind) => crate::installed_kinds::survey(kind),
+        None => crate::installed_kinds::registry().map(|r| (r, Vec::new())),
     };
-    let registry = match installed {
-        Ok(r) => r,
+    let (registry, jobs) = match installed {
+        Ok(found) => found,
         Err(e) => {
             crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
             return Ok(e.status.code());
@@ -51,14 +46,10 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     let status = match kind {
-        Some(kind) => runtime.block_on(describe(&registry, kind, json, &mut out, &mut err))?,
-        None => {
-            let filter = args
-                .get_one::<String>("supports")
-                .and_then(|s| OPS.iter().find(|(name, _)| name == s))
-                .map(|p| p.1);
-            runtime.block_on(list(&registry, filter, json, &mut out, &mut err))?
+        Some(kind) => {
+            runtime.block_on(describe(&registry, &jobs, kind, json, &mut out, &mut err))?
         }
+        None => runtime.block_on(list(&registry, json, &mut out, &mut err))?,
     };
     Ok(status.code())
 }
@@ -81,7 +72,7 @@ fn origin(id: &str) -> String {
         format!("delegate {}", visible(id))
     }
 }
-/// The provider as a table cell, with the preview mark ob describe shows.
+/// The provider as a table cell, with the preview mark ob kind <kind> shows.
 fn provider_cell(id: &str, preview: bool) -> String {
     if preview {
         format!("{} (preview)", origin(id))
@@ -92,7 +83,6 @@ fn provider_cell(id: &str, preview: bool) -> String {
 
 async fn list(
     registry: &Registry,
-    filter: Option<&str>,
     as_json: bool,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -141,9 +131,7 @@ async fn list(
                 .supports()
                 .map(|s| String::from_utf16_lossy(&s.utf16_units().collect::<Vec<_>>()))
                 .collect::<Vec<_>>();
-            if filter.is_none_or(|f| supports.iter().any(|s| s == f)) {
-                kinds.push((kind.to_owned(), supports, id, provider.preview()));
-            }
+            kinds.push((kind.to_owned(), supports, id, provider.preview()));
         }
     }
     // Assembling the registry already warned about its unasked delegates.
@@ -162,7 +150,7 @@ async fn list(
                     ),
                     ("provider", Json::string(id)),
                 ];
-                // As ob describe marks it: present only for a preview.
+                // Present only for a preview, as ob kind <kind> marks it.
                 if preview {
                     row.push(("preview", Json::Bool(true)));
                 }
@@ -220,6 +208,7 @@ async fn list(
 
 async fn describe(
     registry: &Registry,
+    jobs: &[Choice],
     kind: &str,
     as_json: bool,
     out: &mut impl Write,
@@ -239,7 +228,12 @@ async fn describe(
             .await
         {
             Ok(d) => {
-                render_description(out, &d, provider.origin(), provider.preview(), as_json)?;
+                let about = Provided {
+                    id: provider.origin(),
+                    preview: provider.preview(),
+                    jobs,
+                };
+                render_description(out, &d, &about, as_json)?;
                 return Ok(Status::Done);
             }
             Err(e) if provider.origin() != "built-in" => {
@@ -290,13 +284,20 @@ async fn describe(
     }
 }
 
+/// What ob adds to a provider's description: whose it is, whether it is a
+/// preview, and what ob would use for each job on the kind.
+struct Provided<'a> {
+    id: &'a str,
+    preview: bool,
+    jobs: &'a [Choice],
+}
 fn render_description(
     out: &mut impl Write,
     d: &KindDescription,
-    id: &str,
-    preview: bool,
+    about: &Provided<'_>,
     as_json: bool,
 ) -> io::Result<()> {
+    let (id, preview) = (about.id, about.preview);
     if as_json {
         writeln!(out, "{{\n  \"formatVersion\": 1,")?;
         for m in d.value().value().view().members().into_iter().flatten() {
@@ -314,9 +315,14 @@ fn render_description(
         if preview {
             write!(out, ",\n  \"preview\": true")?;
         }
+        let jobs = Json::Array(about.jobs.iter().map(Choice::report).collect());
+        write!(out, ",\n  \"jobs\": {}", json::member_text(&jobs, 1))?;
         writeln!(out, "\n}}")?;
     } else {
         show_description(out, d, id, preview)?;
+        // Last, the job rule applied to the kind (ob delegate --help).
+        writeln!(out)?;
+        out.write_all(resolve::jobs_table(about.jobs).as_bytes())?;
     }
     Ok(())
 }

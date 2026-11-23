@@ -12,12 +12,8 @@ pub(super) fn cmd_source() -> Command {
         PAGE_SOURCE,
         "ob source <command> [options]",
     )
-    .subcommand(cmd_source_list())
-    .subcommand(cmd_source_show())
     .subcommand(cmd_source_add())
     .subcommand(cmd_source_pull())
-    .subcommand(cmd_source_rename())
-    .subcommand(cmd_source_remove())
 }
 const PAGE_SOURCE: &str = r####"Add sources and pull what they offer
 
@@ -37,146 +33,30 @@ has the kind check and complete the entry before writing it. pull reads a
 source under its kind and brings what it offers into the document: new
 operations, the schemas they need and bindings naming the source, applied
 directly, with proposals for what it would change and a report of what it
-left out. list, show, rename and remove work with any kind, since they
-read nothing under it.
+left out. ob show <obi> sources/<key> shows one source. To rename or
+remove a source, edit the document, with the bindings that name it, and
+run ob validate, which finds a binding left naming a source that is gone.
+Context is stored for a source's exact entry, so a source renamed or
+changed by hand starts with none (ob context --help).
 
 What a source's data means, and what the kind consults to read it, is the
 kind's definition. ob never interprets it: it shows the kind's schemas,
 records what the kind returns, and keeps the data exactly as stored.
-ob kind list shows which kinds this ob supports, and for which
-operations: check (ob source add), pull (ob source pull) and invoke
-(ob invoke); ob help interfaces says where those names come from. The
+ob kind lists the kinds this ob supports, and for which operations:
+check (ob source add), pull (ob source pull) and invoke (ob invoke);
+ob help interfaces says where those names come from. The
 descriptor ob consults for a kind, for its schemas and its check, is the
 one of the provider ob would pull the kind with, or, where nothing pulls
 it, invoke it with (ob kind --help).
 
 Commands:
-  list      List sources, with their kinds and what this ob supports
-  show      Show one source
   add       Add a source, as its kind describes it
   pull      Pull what a source offers into the document
-  rename    Rename a source and update the bindings that name it
-  remove    Remove a source
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
 Run 'ob source <command> --help' for details."####;
-
-pub(super) fn cmd_source_list() -> Command {
-    leaf(
-        "list",
-        "List sources, with their kinds and what this ob supports",
-        PAGE_SOURCE_LIST,
-        "ob source list [options] <obi>",
-    )
-    .arg(positional(
-        "obi",
-        "The document: a path, - for standard input, or a URL",
-        true,
-        false,
-    ))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_SOURCE_LIST: &str = r####"List sources, with their kinds and what this ob supports
-
-Usage: ob source list [options] <obi>
-
-List each source in document order: its key, its kind, its description,
-the number of bindings that name it, and which of check, pull and invoke
-this ob supports for its kind, built in or through a delegate, as ob kind
-list reports it. A source whose kind this ob supports for nothing is still
-listed; a document may use any kind.
-
-With -F json, the report's sources array lists the same facts in
-document order: key, kind, description when stated, bindingCount, and
-supports, the operations this ob supports for the kind, by their keys,
-each with its provider (built-in, or a delegate's registration ID).
-
-In a document that does not conform, ob warns once and lists a source
-whose shape is wrong as unreadable, with its location (see
-'ob help documents'). In JSON, such an entry is
-
-  {"key": "<key>", "unreadable": true, "location": {...}}
-
-and when the document's sources member is not an object, the report's
-sources member, instead of an array, is
-
-  {"unreadable": true, "location": {...}}
-
-Arguments:
-  <obi>    The document: a path, - for standard input, or a URL
-
-Options:
-  -F, --format <format>    Output format: text or json [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # Every source, its kind, and what this ob supports for it
-  ob source list tasks.obi.json
-
-  # The same, for a script
-  ob source list tasks.obi.json -F json
-
-  # The sources a service publishes
-  ob source list https://api.example.com
-
-Exit status:
-  0    listed
-  1    no OBI is published at the origin given
-  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL
-       that is not found included)
-  3    refused: the document declares a version outside the 0.2 line
-  See 'ob help exit-codes'."####;
-
-pub(super) fn cmd_source_show() -> Command {
-    leaf(
-        "show",
-        "Show one source",
-        PAGE_SOURCE_SHOW,
-        "ob source show [options] <obi> <key>",
-    )
-    .arg(positional(
-        "obi",
-        "The document: a path, - for standard input, or a URL",
-        true,
-        false,
-    ))
-    .arg(positional("key", "The source's key", true, false))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_SOURCE_SHOW: &str = r####"Show one source
-
-Usage: ob source show [options] <obi> <key>
-
-Show one source: its kind, its description, its data exactly as stored,
-and the bindings that name it. ob does not read the data under the kind
-here, so show works for any kind. -F json prints the stored source
-exactly.
-
-Arguments:
-  <obi>    The document: a path, - for standard input, or a URL
-  <key>    The source's key
-
-Options:
-  -F, --format <format>    Output format: text, or json for the source as
-                           stored [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # One source: its kind, data and the bindings that name it
-  ob source show tasks.obi.json httpApi
-
-  # The source as stored
-  ob source show tasks.obi.json httpApi -F json
-
-Exit status:
-  0    shown
-  1    no OBI is published at the origin given
-  2    the arguments are wrong, <obi> cannot be read or fetched (a URL
-       that is not found included), or no source has the key <key>
-  3    refused: the document declares a version outside the 0.2 line
-  See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_source_add() -> Command {
     leaf(
@@ -200,7 +80,6 @@ pub(super) fn cmd_source_add() -> Command {
         )
         .value_name("value"),
     )
-    .arg(text("description", "The source's description").value_name("text"))
     .arg(boolean("replace", "Replace a source already under <key>"))
     .arg(boolean(
         "yes",
@@ -219,13 +98,13 @@ kind's source-data schema from --data, or at a terminal from your
 answers, has the kind check the entry, and writes the entry the kind
 returns. ob source pull then brings in what the source offers.
 
-ob asks the kind for its source-data schema (what ob kind describe
+ob asks the kind for its source-data schema (what ob kind <kind>
 shows) and fills it: from --data, or at a terminal from what you enter
 for the schema's titled branches and members. It then has the kind check
-the entry and return the one the kind stands behind, completed as the kind defines (a
-description fetched and embedded, a server's name read, a default
-filled), and writes that. What the data means is the kind's; ob records
-what the kind returns.
+the entry and return the one the kind stands behind, completed as the
+kind defines (a description fetched and embedded, a server's name read,
+a default filled), and writes that. What the data means is the kind's;
+ob records what the kind returns.
 
 --kind names the kind, and a name close to a supported kind, such as
 openapi, gets a did-you-mean; without it, at a terminal, ob lists the
@@ -234,9 +113,9 @@ gives the data as the schema describes it: JSON, @FILE, or - for standard
 input; --data null is the JSON value null. Without --data, at a terminal,
 ob prompts from the schema; without a terminal, --data is required. A kind
 whose sources carry no data has no source-data schema: the entry is the
-kind alone, and --data is a usage error for it. --description sets the
-source's description; without it, ob records the description the kind's
-check derives, if any. A kind's check may need context, such as a token to
+kind alone, and --data is a usage error for it. ob records the
+description the kind's check derives, if any; one of your own is written
+in your editor. A kind's check may need context, such as a token to
 read a description behind sign-in. Stored context belongs to one exact
 source entry, its key, kind and data (ob context --help), so the check
 gets what is stored only for the entry it checks: with --replace, only
@@ -251,12 +130,12 @@ starting a server to read it, ob says what the kind's check does and asks;
 A source already under <key> is replaced only when you confirm at a
 terminal or give --replace; one identical to what the kind writes is no
 change, with or without --replace. A replaced source keeps a description
-you wrote unless --description gives another. Replacing a source is how a
+you wrote. Replacing a source is how a
 document takes a newer API description: ob reads nothing behind an
 embedded document on its own, so bringing a new version in is your act,
 and ob source pull then brings in what changed. Context stored for the
-source is kept only when the new entry has the same kind and data, as when
-only --description changes. A newer API description is new data, so the
+source is kept only when the new entry has the same kind and data. A
+newer API description is new data, so the
 context stored for the old entry is removed with it, and the summary says
 so; whoever calls through the source acquires it again.
 
@@ -267,25 +146,26 @@ sees the API as it is now. "Embed the document fetched from a URL" and
 "Embed a document you have" store the document in the source, and the
 URL of a fetched one is not kept, so --check compares with that copy,
 and a job that checks such a source against the API re-adds it first
-(ob source pull --help). ob kind describe lists each kind's forms.
+(ob source pull --help). ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
 support the kind for check, built in or through a delegate: the descriptor
-ob consults for the kind (ob kind describe) must support it. ob kind list
---supports check shows which kinds qualify. A kind this ob supports only
-otherwise, such as for invoke, is refused, and the hint gives the ob
-patch that writes the entry as given, unchecked (ob validate --kinds
-checks its data later where it can). The kind built into this ob,
+ob consults for the kind (ob kind <kind>) must support it; ob kind lists
+what each kind supports. A kind this ob supports only otherwise, such as
+for invoke, is refused, and the hint says to write the entry in your
+editor, unchecked (ob validate --kinds checks its data later where it
+can). The kind built into this ob,
 example.openapi@1, is a preview: how its operations take input, report
 error responses and use credentials may change.
 
-Like every edit, it changes <obi> in place, or filters - to standard
-output, keeps the bytes it does not change, refuses a result that breaks
-a rule the document met, and warns about an example it makes fail (see
-'ob help documents'). --dry-run runs the check and prints the change
-instead of writing it, and removes no stored context: it warns about
-the context the edit would remove. With -F json, the
+Like every command that changes a document, it changes <obi> in place,
+or filters - to standard output, keeps the bytes it does not change,
+refuses a result that breaks a rule the document met, and warns about an
+example it makes fail (see 'ob help documents'). --dry-run runs the
+check and prints the change instead of writing it, and removes no stored
+context: it warns about the context the change would remove. With
+-F json, the
 report adds the array added (the source's key), or replaced when a
 source was replaced, and locations (where the entry is);
 contextRemoved is true when stored context went with the replaced
@@ -300,8 +180,6 @@ Options:
                                omitted
       --data <value>           The source's data, as the kind's schema
                                describes it: JSON, @FILE, or -
-      --description <text>     The source's description, in place of the
-                               one the kind derives
       --replace                Replace a source already under <key>
       --yes                    Run a check that executes something without
                                asking
@@ -375,10 +253,6 @@ pub(super) fn cmd_source_pull() -> Command {
         "Remove bindings the source no longer offers",
     ))
     .arg(boolean(
-        "no-reuse",
-        "Never bind to an existing operation; leave such items out as conflicts",
-    ))
-    .arg(boolean(
         "check",
         "Write nothing; exit 1 when anything is stale, unmatched or in conflict",
     ))
@@ -397,7 +271,7 @@ the source no longer offers for --prune.
 
 Pull reads a source as the document holds it: an embedded description from
 the document, a referenced one from where its kind says, and nothing else
-(ob kind describe shows what a kind consults). With no <key>, a source
+(ob kind <kind> shows what a kind consults). With no <key>, a source
 this ob cannot pull is skipped and named, with why, and the run exits 4
 unless something failed; a source named by <key> is pulled or refused.
 
@@ -409,7 +283,8 @@ What pull writes, and what it leaves to you:
     input and output schemas are equal (reused); otherwise it is left
     out as a conflict: its row names the entry it meets, and a hint the
     remedy (applying the proposal that writes that entry, after which
-    the run pulls again and adds it; ob binding add; or another key).
+    the run pulls again and adds it; a binding written in your editor;
+    or another key).
     --add applies only the addition it names, by its added binding
     (bindings/<key>) or its key, with the operation and schemas it
     needs, and lists the rest as what a pull would add; it takes one
@@ -438,10 +313,10 @@ What pull writes, and what it leaves to you:
     and not applied; a pull of one source with --apply=<entry> chooses.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
-    never removes an operation; the hint names ob operation remove when
-    one has no bindings left. An entry the kind could not judge
-    (unassessed) is listed with its reason and left as it is, with no
-    proposal and no second binding beside it.
+    never removes an operation; when one has no bindings left, the hint
+    says so, for you to remove in your editor if it is gone. An entry
+    the kind could not judge (unassessed) is listed with its reason and
+    left as it is, with no proposal and no second binding beside it.
 
 --prune needs a complete pull: the kind read the whole source
 (exhaustive), left nothing out as unsupported and judged every existing
@@ -460,9 +335,7 @@ with the current getPet); its applied row keeps both. The report lists
 what the source offers that pull did not represent (omitted), with the
 reason: a conflict, in its row, or, in a warning after the closing line,
 a rule of the kind, invalid in the source, or not supported by this ob's
-implementation of the kind. Pulling again changes nothing. --no-reuse
-leaves out every item that would bind to an existing operation, listed
-as withheld, apart from the kind's own conflicts.
+implementation of the kind. Pulling again changes nothing.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched, or an item is left out as a conflict, and its closing
@@ -484,17 +357,18 @@ it stops (exit 3) and gives the ob context set command. When --apply
 changes the source entry itself, the old entry's stored context is not
 kept, and an answer acquired at a terminal is offered for storing only
 against the exact entry ob writes. A pull that runs something the source's
-data names, such as a server, is confirmed first, with what ob kind
-describe says the pull does; --yes answers for a script.
+data names, such as a server, is confirmed first, with what
+ob kind <kind> says the pull does; --yes answers for a script.
 
 Pull relies on what the document means, so it refuses a document that is
 non-conformant or whose conformance is undetermined (exit 3), and never
-writes a result that violates a rule. Like every edit, it changes <obi>
-in place, or filters - to standard output (see 'ob help documents').
+writes a result that violates a rule. Like every command that changes a
+document, it changes <obi> in place, or filters - to standard output
+(see 'ob help documents').
 With -F json, the report holds the patch applied and, per source, the
 kind's report exactly as returned (added, existing, omitted, exhaustive,
 limitation) and ob's members: provider (built-in or a delegate's ID),
-appliedProposals, pruned, withheld, affected, contested, compatibility,
+appliedProposals, pruned, affected, contested, compatibility,
 reportAfterApply (the pull made again after --apply), droppedAnnotations
 and skipped; with --check, there is no patch.
 
@@ -512,8 +386,6 @@ Options:
                                applied either way
       --prune                  Remove unmatched bindings; needs a complete
                                pull
-      --no-reuse               Never bind to an existing operation; leave
-                               such items out, as withheld
       --check                  Write nothing; exit 1 when anything is
                                stale, unmatched or in conflict
       --yes                    Run a pull that executes something without
@@ -564,149 +436,4 @@ Exit status:
   4    with no <key>, a source was skipped and nothing failed; with
        --check, nothing fails but an entry is unassessed, or unmatched
        in a pull that is not complete
-  See 'ob help exit-codes'."####;
-
-pub(super) fn cmd_source_rename() -> Command {
-    leaf(
-        "rename",
-        "Rename a source and update the bindings that name it",
-        PAGE_SOURCE_RENAME,
-        "ob source rename [options] <obi> <key> <new-key>",
-    )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional("key", "The source's key", true, false))
-    .arg(positional("new-key", "Its new key", true, false))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_SOURCE_RENAME: &str = r####"Rename a source and update the bindings that name it
-
-Usage: ob source rename [options] <obi> <key> <new-key>
-
-Change the key of the source <key> to <new-key>, and update every binding
-that names it to name the new key. Bindings are the only parts of a
-document that name a source. The source is the same entry under a new key,
-so context stored for it (ob context set) moves with it, and the summary
-says so. Binding keys are names, not references: a hint names each binding
-whose key still spells the old key, and gives the ob patch command that
-renames it.
-
-It refuses a <new-key> that another source already has, or one that does
-not match the name grammar (OBI-04).
-
-Like every edit, it changes <obi> in place, or filters - to standard
-output, keeps the bytes it does not change, refuses a result that breaks
-a rule the document met, and warns about an example it makes fail (see
-'ob help documents'). --dry-run prints the change instead of writing
-it. With -F json, the report adds two arrays: renamed (the old key and
-the new) and updated (the locations of the bindings it updated);
-contextMoved is true when stored context moved with it.
-
-Arguments:
-  <obi>        The document to change: a path, or - for standard input
-  <key>        The source's key
-  <new-key>    Its new key
-
-Options:
-      --dry-run            Write nothing; print the change
-  -F, --format <format>    Output format: text (with --dry-run, a unified
-                           diff) or json (a report holding the RFC 6902
-                           patch that would apply, or that was applied)
-                           [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # Rename a source and the bindings' references to it
-  ob source rename tasks.obi.json httpApi restApi
-
-  # Preview the change first
-  ob source rename tasks.obi.json httpApi restApi --dry-run
-
-Exit status:
-  0    renamed, or no change (<new-key> is already its key)
-  2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -; <obi> is a URL or cannot be read; or no source has
-       the key <key>
-  3    refused: <new-key> is taken or breaks the name grammar, the
-       result would break another rule, or the document declares no
-       OpenBindings version, or one outside the 0.2 line; nothing was
-       written
-  See 'ob help exit-codes'."####;
-
-pub(super) fn cmd_source_remove() -> Command {
-    leaf(
-        "remove",
-        "Remove a source",
-        PAGE_SOURCE_REMOVE,
-        "ob source remove [options] <obi> <key>",
-    )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional("key", "The source's key", true, false))
-    .arg(boolean(
-        "cascade",
-        "Also remove the bindings that name the source",
-    ))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_SOURCE_REMOVE: &str = r####"Remove a source
-
-Usage: ob source remove [options] <obi> <key>
-
-Remove the source <key>. It refuses while bindings name the source, and
-lists them; --cascade removes those bindings too. Operations stay: one
-whose last binding is removed is no longer realized in this document.
-Context stored for the source (ob context set) is removed with it, and
-the summary says so; a dry run removes nothing, and warns about the
-context the removal would remove.
-
-Like every edit, it changes <obi> in place, or filters - to standard
-output, keeps the bytes it does not change, refuses a result that breaks
-a rule the document met, and warns about an example it makes fail (see
-'ob help documents'). --dry-run prints the change instead of writing
-it. With -F json, the report adds the array removed (the source's key)
-and, with --cascade, the array cascaded (the locations of the bindings
-removed with it); contextRemoved is true when stored context went with
-the source.
-
-Arguments:
-  <obi>    The document to change: a path, or - for standard input
-  <key>    The source's key
-
-Options:
-      --cascade            Also remove the bindings that name the source
-      --dry-run            Write nothing; print the change
-  -F, --format <format>    Output format: text (with --dry-run, a unified
-                           diff) or json (a report holding the RFC 6902
-                           patch that would apply, or that was applied)
-                           [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # Refused: the bindings createTask.http, listTasks.http and
-  # completeTask.http name httpApi
-  ob source remove tasks.obi.json httpApi
-
-  # Preview removing it with those bindings
-  ob source remove tasks.obi.json httpApi --cascade --dry-run
-
-Exit status:
-  0    removed
-  2    the arguments are wrong, such as -F json without --dry-run when
-       <obi> is -; <obi> is a URL or cannot be read; or no source has
-       the key <key>
-  3    refused: bindings name the source and --cascade was not given,
-       the result would break another rule, or the document declares no
-       OpenBindings version, or one outside the 0.2 line; nothing was
-       written
   See 'ob help exit-codes'."####;

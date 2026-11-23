@@ -7,8 +7,6 @@ pub(crate) use guard::Guard;
 mod layout;
 #[cfg(test)]
 pub(crate) use layout::format;
-mod renames;
-pub(crate) use renames::stale_binding_keys;
 mod show;
 mod write;
 use crate::{
@@ -127,28 +125,6 @@ pub(crate) fn count(n: usize, noun: &str) -> String {
         _ => format!("{noun}s"),
     };
     format!("{n} {plural}")
-}
-
-/// The refusal of a remove that other parts still name, one shape for every
-/// part (STYLE S4): `<part> is still named by <n> <things>, so nothing was
-/// written`, then a detail line for each, `<thing> <key> (at <pointer>)`.
-/// The caller adds the hint for its next step.
-pub(crate) fn still_named(part: &str, namers: &[(&str, usize)], details: &[String]) -> String {
-    let counts: Vec<_> = namers
-        .iter()
-        .filter(|(_, n)| *n != 0)
-        .map(|(noun, n)| count(*n, noun))
-        .collect();
-    let counts = match counts.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => counts.concat(),
-    };
-    let mut message = format!("{part} is still named by {counts}, so nothing was written");
-    for line in details {
-        message.push_str("\n  ");
-        message.push_str(line);
-    }
-    message
 }
 
 fn hint(path: &str) -> String {

@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 29);
+    assert_eq!(count, 17);
 }
 
 #[test]
@@ -193,10 +193,9 @@ fn explicit_false_repetition_and_opaque_values_are_preserved() {
 fn missing_required_flags_invalid_types_and_repeated_singletons_refuse() {
     for args in [
         vec!["ob", "delegate", "add", "x"],
-        vec!["ob", "delegate", "resolve", "--job", "invoke"],
         vec!["ob", "show", "x", "-F", "yaml"],
         vec!["ob", "show", "x", "-F", "json", "-F", "text"],
-        vec!["ob", "kind", "list", "--supports", "synthesize"],
+        vec!["ob", "kind", "example.openapi@1", "example.other@1"],
         vec!["ob", "delegate", "add", "x", "--job", "inspect"],
         vec!["ob", "show", "x", "createTask", "extra"],
         vec!["ob", "bundle"],
@@ -261,7 +260,6 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
         vec!["ob", "source", "pull", "x", "--check", "--apply"],
         vec!["ob", "source", "pull", "x", "--check", "--dry-run"],
         vec!["ob", "source", "pull", "x", "--apply", "--apply=entry"],
-        vec!["ob", "source", "rename", "-", "a", "b", "-F", "json"],
         vec!["ob", "invoke", "x", "op", "--frames", "--preflight"],
         vec![
             "ob",
@@ -272,16 +270,6 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "{\"token\":\"SECRET\"}",
         ],
         vec!["ob", "context", "set", "x", "s", "{\"token\":\"SECRET\"}"],
-        vec![
-            "ob",
-            "delegate",
-            "set",
-            "d",
-            "--add-job",
-            "pull",
-            "--remove-job",
-            "pull",
-        ],
     ] {
         let (id, matches, command) = parsed(&args);
         let error =
@@ -464,7 +452,7 @@ fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
                     let named = word.starts_with("example.") && word.contains('@');
                     let kind = named
                         && (words[i - 1] == "--kind"
-                            || words[i - 1] == "describe"
+                            || words[i - 1] == "kind"
                             || words[i - 1].starts_with("--kind"));
                     if kind && word != "example.openapi@1" {
                         assert!(
@@ -487,7 +475,8 @@ fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
             );
         }
     }
-    assert!(checked > 100, "{checked}");
+    // 71 example runs on the eighteen commands' pages (2026-11-23).
+    assert!(checked > 60, "{checked}");
 }
 
 /// The root page's Start here commands parse as written, and teach no
@@ -552,9 +541,9 @@ fn page_text(path: &[&str]) -> String {
 }
 
 /// Command pages are CLI-shaped (e2e2-newcomer): no section numbers and
-/// no interface operation names outside ob help interfaces, and the
-/// pages for the delegate jobs and ob describe, whose subject the
-/// interfaces are; and no page of 180 lines or more.
+/// no interface operation names outside ob help interfaces and the
+/// delegate pages, whose subject the interfaces are; and no page of 180
+/// lines or more.
 #[test]
 fn command_pages_use_plain_words_and_stay_short() {
     fn walk(command: &Command, path: &str, out: &mut Vec<(String, String)>) {
@@ -582,7 +571,7 @@ fn command_pages_use_plain_words_and_stay_short() {
         "Operation Invoker's",
     ];
     for (path, page) in &pages {
-        let about_interfaces = path.starts_with("ob delegate") || path == "ob describe";
+        let about_interfaces = path.starts_with("ob delegate");
         for word in jargon {
             assert!(
                 about_interfaces || !page.contains(word),
@@ -638,10 +627,8 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
 }
 
 /// The pages describe what the round-four service seat changed: an error
-/// ends with a code only when it has one (consumer C4), list and show
-/// judge staleness alike (consumer F4, C12), fetch says orphaned context
-/// once (consumer C6) and warns about a media type HTTP Discovery does
-/// not name (provider F6).
+/// ends with a code only when it has one (consumer C4), and list judges
+/// staleness (consumer F4, C12).
 #[test]
 fn pages_describe_the_round_four_service_behaviour() {
     let words = |path: &[&str]| {
@@ -657,12 +644,6 @@ fn pages_describe_the_round_four_service_behaviour() {
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE says whether a call would still use each record"));
     assert!(list.contains("not checked for a URL"));
-    let show = words(&["context", "show"]);
-    assert!(show.contains("ob context show shows any record ob context list lists"));
-    assert!(show.contains("0 shown, a stale record included"));
-    let fetch = words(&["fetch"]);
-    assert!(!fetch.contains("the summary ends with the sources"));
-    assert!(fetch.contains("serves the document as another media type, or names none"));
 }
 
 /// The pages describe what the round-three safety, kinds and sources
@@ -680,14 +661,11 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(documents.contains("refuse a file that declares no OpenBindings version"));
     assert!(documents.contains("<doc> after the change"));
     assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
-    assert!(page_text(&["kind", "list"]).contains("listed as built in\n(preview)"));
-    assert!(page_text(&["kind", "describe"]).contains("(executes nothing on this machine)"));
+    assert!(page_text(&["kind"]).contains("(executes nothing on this machine)"));
     let pull = page_text(&["source", "pull"]);
     assert!(pull.contains("left out as a conflict"));
     assert!(pull.contains("ob source pull - httpApi --check"));
     assert!(!pull.contains("headed as --check heads its report"));
-    let rename = page_text(&["source", "rename"]);
-    assert!(rename.contains("contextMoved") && !rename.contains("contextRemoved"));
     assert!(page_text(&["source", "add"]).contains("did-you-mean"));
 }
 

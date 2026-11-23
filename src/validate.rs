@@ -993,8 +993,8 @@ fn check_examples(
     }
 }
 
-/// The operations in document order, as ob show and ob operation list give
-/// them (the SDK's list is sorted by key).
+/// The operations in document order, as ob show gives them (the SDK's list
+/// is sorted by key).
 fn in_order(document: &ConformantDocument) -> Vec<Operation> {
     names(document.document().value().get("operations"))
         .filter_map(|key| document.operation(key))

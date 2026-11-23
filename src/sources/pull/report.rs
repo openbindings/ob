@@ -151,19 +151,6 @@ fn details(p: &Pulled) -> edit::Fields {
             ]));
         }
     }
-    let withheld = p
-        .additions
-        .withheld
-        .iter()
-        .chain(p.after.iter().flat_map(|a| &a.additions.withheld))
-        .map(|(b, op)| {
-            Json::Object(vec![
-                ("binding", Json::string(b)),
-                ("operation", Json::string(op)),
-                ("reason", Json::string("no-reuse")),
-            ])
-        })
-        .collect();
     let dropped = p
         .dropped
         .iter()
@@ -181,7 +168,6 @@ fn details(p: &Pulled) -> edit::Fields {
         ("report", Json::Laid(p.report.value().value().clone())),
         ("appliedProposals", strings(&p.applied)),
         ("pruned", strings(&p.pruned)),
-        ("withheld", Json::Array(withheld)),
         ("affected", Json::Array(affected)),
         ("contested", Json::Array(contested)),
         ("compatibility", Json::Array(compatibility)),
@@ -281,9 +267,7 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
             } else {
                 format!("operations/{op}, bindings/{b}")
             };
-            let label = if additions.withheld.iter().any(|(k, _)| k == &b) {
-                "withheld"
-            } else if !mode.written() || !additions.chosen.contains(&format!("bindings/{b}")) {
+            let label = if !mode.written() || !additions.chosen.contains(&format!("bindings/{b}")) {
                 "would add"
             } else {
                 "added"
@@ -534,13 +518,12 @@ impl Steps {
         // leaves the rest, and a check applies none.
         let unwritten = added(p).any(|(report, additions)| {
             report.added().any(|a| {
-                let b = word(a.binding());
-                !additions.withheld.iter().any(|(k, _)| k == &b)
-                    && !additions.chosen.contains(&format!("bindings/{b}"))
+                !additions
+                    .chosen
+                    .contains(&format!("bindings/{}", word(a.binding())))
             })
         });
-        let offered =
-            p.report.added().len() > 0 && p.additions.withheld.len() < p.report.added().len();
+        let offered = p.report.added().len() > 0;
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
         }
@@ -774,9 +757,10 @@ fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
 }
 /// The remedy for a conflict. When a proposal of the same pull writes what
 /// the item conflicts with, applying it lets the pull add the item, in the
-/// same run. An operation already under the item's name is bound by hand
-/// (draft, ob source pull). A schema with no proposal is the author's to
-/// change; the report's offered member shows the source's.
+/// same run. An operation already under the item's name gets a binding
+/// written in the editor (draft, ob source pull and J16), its data in the
+/// form the kind's binding-data schema gives. A schema with no proposal is
+/// the author's to change; the report's offered member shows the source's.
 fn conflict_remedy(
     notes: &mut Notes,
     row: &Row,
@@ -805,8 +789,10 @@ fn conflict_remedy(
             .unwrap_or(rest)
     }) {
         notes.hint(format!(
-            "ob binding add {doc} <binding-key> --operation {} --source {key} --data <data> binds it by hand",
-            text::shell(operation),
+            "write a binding of {} through {} in your editor, its data as ob kind {} gives it; ob validate --kinds checks it",
+            text::visible(operation),
+            text::visible(&row.key),
+            text::shell(&row.kind),
         ));
     } else {
         notes.hint(format!(

@@ -215,7 +215,7 @@ mod tests {
             holder: "it",
             noun: ("operation", "operations"),
             names: &names,
-            list: Some("ob operation list tasks.obi.json".into()),
+            list: Some("ob show tasks.obi.json".into()),
         };
         assert_eq!(
             unknown(
@@ -234,7 +234,7 @@ mod tests {
         };
         assert_eq!(
             unknown("m", "zzzzzzzzzz", many.iter().copied(), &there),
-            "m; it has 21 operations\nhint: ob operation list tasks.obi.json lists them"
+            "m; it has 21 operations\nhint: ob show tasks.obi.json lists them"
         );
         let there = There {
             holder: "it",

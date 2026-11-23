@@ -40,6 +40,22 @@ fn service_driver() {
             .unwrap(),
     ));
 }
+/// Prints the object stored for the document and source the environment
+/// names, for a test that checks what was stored (ob prints none).
+#[test]
+fn stored_context_reader() {
+    let Ok(args) = std::env::var("OB_STORED_CONTEXT_ARGS") else {
+        return;
+    };
+    let [doc, source]: [String; 2] = serde_json::from_str(&args).unwrap();
+    match service::context::stored_text(&doc, &source) {
+        Some(text) => {
+            print!("{text}");
+            std::process::exit(0)
+        }
+        None => std::process::exit(2),
+    }
+}
 struct Dir(tempfile::TempDir);
 struct Run {
     code: i32,
@@ -80,6 +96,30 @@ impl Dir {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
         cmd
+    }
+    /// The object stored for `doc` and `source`, as stored, if any.
+    fn stored(&self, doc: &str, source: &str) -> Option<String> {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service_cases::stored_context_reader",
+                "--nocapture",
+                "--quiet",
+            ])
+            .current_dir(self.0.path())
+            .env(
+                "OB_STORED_CONTEXT_ARGS",
+                serde_json::to_string(&[doc, source]).unwrap(),
+            )
+            .env("OB_CONFIG_DIR", self.path("config"))
+            .output()
+            .unwrap();
+        let run = Run::from_output(output);
+        (run.code == 0).then_some(run.out)
+    }
+    /// The stored object, read as JSON.
+    fn stored_json(&self, doc: &str, source: &str) -> serde_json::Value {
+        serde_json::from_str(&self.stored(doc, source).expect("context is stored")).unwrap()
     }
     fn run(&self, args: &[&str], stdin: &str) -> Run {
         let mut child = self.command(args).spawn().unwrap();
@@ -128,107 +168,41 @@ impl Run {
     }
 }
 #[test]
-fn j1_j30_discovery_direct_url_and_atomic_save() {
+fn j1_j30_discovery_and_direct_urls() {
     let d = Dir::new();
-    let fetch = |args: &[&str]| {
-        let mut cmd = vec!["fetch"];
-        cmd.extend(args);
-        d.run(&cmd, "")
-    };
-    fetch(&["https://api.example.com"]).exact(0, TASKS, "");
-    fetch(&["https://api.example.com","-o","published.obi.json"]).exact(0,"","wrote published.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings)\n");
-    assert_eq!(
-        fs::read(d.path("published.obi.json")).unwrap(),
-        TASKS.as_bytes()
-    );
-    fs::write(d.path("acme-tasks.obi.json"), "keep").unwrap();
-    let direct = "https://contracts.example.com/acme/tasks-2.0.0.obi.json";
-    fetch(&[direct, "-o", "acme-tasks.obi.json"]).exact(
-        3,
-        "",
-        "error: acme-tasks.obi.json already exists; give --force to replace it\n",
-    );
-    assert_eq!(fs::read(d.path("acme-tasks.obi.json")).unwrap(), b"keep");
-    fetch(&[direct, "-o", "acme-tasks.obi.json", "--force"]).exact(
-        0,
-        "",
-        "wrote acme-tasks.obi.json (Acme Tasks 2.0.0)\n",
-    );
-    fetch(&["https://www.example.com"]).exact(
-        1,
-        "",
-        "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found\n",
-    );
-    fetch(&["https://partners.example.com","-o","partners.obi.json"]).exact(2,"","error: https://partners.example.com/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n");
-    assert!(!d.path("partners.obi.json").exists());
-}
-#[test]
-fn fetch_keeps_query_values_out_of_diagnostics_and_retry_commands() {
-    let d = Dir::new();
-    for (resource, status) in [("denied", 2), ("absent", 2), ("next", 0)] {
-        let url = format!("https://test.example/{resource}?ticket=fixture-private");
-        let r = d.run(&["fetch", &url], "");
-        assert_eq!(r.code, status);
-        assert!(r.err.contains(&format!("https://test.example/{resource}")));
-        assert!(!r.err.contains("ticket") && !r.err.contains("fixture-private"));
-        if resource == "denied" {
-            assert!(
-                r.err
-                    .contains("hint: fetch it with a tool that holds the credential")
-            );
-        }
-    }
-}
-
-#[test]
-fn fetch_admission_redirects_and_original_bytes() {
-    let d = Dir::new();
-    for path in [
-        "unversioned",
-        "repeated",
-        "broken",
-        "bad-direct",
-        "absent",
-        "denied",
-        "credentials",
+    // An origin is looked up at its well-known path, any other URL as given
+    // (R1); every command reads a URL, so ob invoke lists what it read.
+    for url in [
+        "https://api.example.com",
+        "https://contracts.example.com/acme/tasks-2.0.0.obi.json",
     ] {
-        let r = d.run(
-            &[
-                "fetch",
-                &format!("https://test.example/{path}"),
-                "-o",
-                "copy",
-            ],
-            "",
+        let r = d.run(&["invoke", url], "");
+        assert_eq!(r.code, 2, "{}", r.err);
+        assert!(
+            r.err.starts_with("error: ob invoke needs <operation>"),
+            "{}",
+            r.err
         );
-        assert_eq!(r.code, 2, "{path}: {}", r.err);
-        assert!(r.out.is_empty());
-        assert!(!d.path("copy").exists());
-        assert!(!r.err.contains("secret"));
     }
-    for url in ["https://test.example/redirect", "https://redirect.example"] {
-        d.run(&["fetch", url], "").exact(0, TASKS, "");
-    }
-    for url in ["https://test.example/a/..", "https://test.example/%2e/"] {
-        d.run(&["fetch", url], "")
-            .exact(0, r#"{"openbindings":"0.2.0","operations":{}}"#, "");
-    }
-    let r = d.run(&["fetch", "https://test.example/next"], "");
-    assert_eq!(
-        r.out,
-        "{ \"openbindings\" : \"0.3.0\", \"x\": 1, \"x\":2 }\n"
+    let none = d.run(&["invoke", "https://www.example.com", "listTasks"], "");
+    assert_eq!(none.code, 1, "{}", none.err);
+    assert!(
+        none.err.starts_with(
+            "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found"
+        ),
+        "{}",
+        none.err
     );
-    assert_eq!(r.code, 0);
-    assert!(r.err.contains("0.3.0"));
-    let r = d.run(&["fetch", "https://test.example/draft"], "");
-    assert_eq!(r.code, 0);
-    assert!(r.err.contains("OBI-02"));
-    assert!(r.err.contains("ob validate"));
-    let r = d.run(&["fetch", "https://user:fixture-secret@example.com"], "");
-    assert_eq!(r.code, 2);
-    assert!(!r.err.contains("fixture-secret"));
+    let gated = d.run(&["invoke", "https://partners.example.com", "listTasks"], "");
+    assert_eq!(gated.code, 2, "{}", gated.err);
+    assert!(
+        gated.err.contains(
+            "asks for sign-in (401), which ob does not supply (ERR_DOCUMENT_UNREADABLE)\nhint: fetch it with a tool that holds the credential"
+        ),
+        "{}",
+        gated.err
+    );
 }
-
 #[test]
 fn j22_preflight_context_storage_replacement_and_masking() {
     let d = Dir::new();
@@ -247,8 +221,24 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n",
         "",
     );
-    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
-        .exact(0, "tasks.obi.json httpApi\n  apiKey   (masked)\n", "");
+    // Given a document and a source, that one record (choice 71); a
+    // document or source with nothing stored lists none, exit 0.
+    let one =
+        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n";
+    d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
+        .exact(0, one, "");
+    d.run(&["context", "list", "tasks.obi.json"], "")
+        .exact(0, one, "");
+    let none = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
+    d.run(&["context", "list", "tasks.obi.json", "mcpServer"], "")
+        .exact(0, none, "");
+    d.run(&["context", "list", "other.obi.json"], "")
+        .exact(0, none, "");
+    assert_eq!(
+        d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
+            .code,
+        2
+    );
     let json = d.run(&["context", "list", "-F", "json"], "");
     let report: serde_json::Value = serde_json::from_str(&json.out).unwrap();
     assert_eq!(
@@ -341,6 +331,38 @@ fn j21_j23_selection_validation_frames_and_delegate() {
         "using binding createTask.mcp\n",
     );
     d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
+    // A source's key names the operation's one binding through that source
+    // (choice 65), alone or in an ordered list.
+    d.invoke(&["createTask", "--binding", "mcpServer", "--input", input])
+        .exact(
+            0,
+            "{\"id\":\"t_6\",\"title\":\"Plan\",\"done\":false}\n",
+            "using binding createTask.mcp\n",
+        );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "mcpServer",
+        "--binding",
+        "httpApi",
+        "--input",
+        input,
+    ])
+    .exact(
+        0,
+        "{\"id\":\"t_7\",\"title\":\"Plan\",\"done\":false}\n",
+        "using binding createTask.mcp\n",
+    );
+    // Several bindings through the source named: ob lists them and stops.
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(d.path("tasks.obi.json")).unwrap()).unwrap();
+    doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask", "--binding", "httpApi", "--input", input]).exact(
+        3,
+        "",
+        "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+    );
 }
 #[test]
 fn j18_reachable_external_refuses_before_context_and_dispatch() {
@@ -348,7 +370,7 @@ fn j18_reachable_external_refuses_before_context_and_dispatch() {
     let doc=TASKS.replace("\"done\": { \"type\": \"boolean\" }",r#""done": { "type": "boolean" }, "dueDate": {"$ref":"https://schemas.example.com/common/date.json"}"#);
     assert_ne!(TASKS, doc);
     fs::write(d.path("tasks.obi.json"), doc).unwrap();
-    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob schema bundle tasks.obi.json embeds it\n";
+    let expected = "error: the output schema of listTasks references a schema tasks.obi.json does not contain, so nothing was sent (ERR_EXTERNAL_SCHEMA)\n  https://schemas.example.com/common/date.json, through #/schemas/Task (at /schemas/Task/properties/dueDate/$ref)\nhint: ob bundle tasks.obi.json embeds it\n";
     d.invoke(&["listTasks"]).exact(3, "", expected);
     d.invoke(&["listTasks", "--preflight"])
         .exact(3, "", expected);
@@ -611,20 +633,10 @@ fn context_admission_atomicity_and_explicit_reveal() {
         assert!(r.out.is_empty());
         assert!(!r.err.contains("secret"));
     }
-    let show = d.run(
-        &[
-            "context",
-            "show",
-            "tasks.obi.json",
-            "httpApi",
-            "--reveal",
-            "-F",
-            "json",
-        ],
-        "",
+    assert_eq!(
+        d.stored_json("tasks.obi.json", "httpApi"),
+        serde_json::json!({"apiKey":"fixture-key"})
     );
-    let json: serde_json::Value = serde_json::from_str(&show.out).unwrap();
-    assert_eq!(json["context"], serde_json::json!({"apiKey":"fixture-key"}));
     for args in [
         vec!["context", "set", "-", "httpApi", "-"],
         vec!["context", "set", "missing", "httpApi", "-"],
@@ -737,7 +749,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
         2,
         "",
-        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind list shows the kinds this ob supports, and for what\n",
+        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
     );
 }
 
@@ -908,7 +920,6 @@ fn context_json_reports_validate_against_their_published_schemas() {
         ));
     };
     const LIST_SCHEMA: &str = include_str!("../../schemas/reports/1/context-list.json");
-    const SHOW_SCHEMA: &str = include_str!("../../schemas/reports/1/context-show.json");
     check(LIST_SCHEMA, &d.run(&["context", "list", "-F", "json"], ""));
     fs::write(
         d.path("context.json"),
@@ -927,15 +938,15 @@ fn context_json_reports_validate_against_their_published_schemas() {
     )
     .exact(0, "", "stored context for tasks.obi.json httpApi\n");
     check(LIST_SCHEMA, &d.run(&["context", "list", "-F", "json"], ""));
-    let show = ["context", "show", "tasks.obi.json", "httpApi", "-F", "json"];
-    let masked = d.run(&show, "");
-    check(SHOW_SCHEMA, &masked);
+    let one = ["context", "list", "tasks.obi.json", "httpApi", "-F", "json"];
+    let masked = d.run(&one, "");
+    check(LIST_SCHEMA, &masked);
     assert!(!masked.out.contains("900719925474099312345"));
-    let mut reveal = show.to_vec();
-    reveal.push("--reveal");
-    let revealed = d.run(&reveal, "");
-    check(SHOW_SCHEMA, &revealed);
-    assert!(revealed.out.contains("900719925474099312345"));
+    assert!(
+        d.stored("tasks.obi.json", "httpApi")
+            .unwrap()
+            .contains("900719925474099312345")
+    );
     fs::remove_file(d.path("tasks.obi.json")).unwrap();
     d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
         .exact(
@@ -966,7 +977,7 @@ fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
         .unwrap()
         .path();
     let original = fs::read(&entry).unwrap();
-    let show = ["context", "show", "tasks.obi.json", "httpApi", "--reveal"];
+    let show = ["context", "list", "tasks.obi.json", "httpApi"];
     fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
     let unsafe_file = d.run(&show, "");
     assert_eq!(unsafe_file.code, 2);
@@ -999,18 +1010,8 @@ fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
 }
 
 #[test]
-fn concurrent_fetches_never_clobber_and_context_replacements_stay_whole() {
+fn concurrent_context_replacements_stay_whole() {
     let d = Dir::new();
-    let args = ["fetch", "https://api.example.com", "-o", "published"];
-    let children: Vec<_> = (0..5).map(|_| d.command(&args).spawn().unwrap()).collect();
-    let mut codes: Vec<_> = children
-        .into_iter()
-        .map(|child| child.wait_with_output().unwrap().status.code().unwrap())
-        .collect();
-    codes.sort();
-    assert_eq!(codes, [0, 3, 3, 3, 3]);
-    assert_eq!(fs::read(d.path("published")).unwrap(), TASKS.as_bytes());
-
     let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
     let children: Vec<_> = (0..5)
         .map(|i| {
@@ -1026,21 +1027,9 @@ fn concurrent_fetches_never_clobber_and_context_replacements_stay_whole() {
     for child in children {
         assert!(child.wait_with_output().unwrap().status.success());
     }
-    let revealed = d.run(
-        &[
-            "context",
-            "show",
-            "tasks.obi.json",
-            "httpApi",
-            "--reveal",
-            "-F",
-            "json",
-        ],
-        "",
-    );
-    let report: serde_json::Value = serde_json::from_str(&revealed.out).unwrap();
-    assert_eq!(report["context"]["first"], report["context"]["second"]);
-    assert!((0..5).contains(&report["context"]["first"].as_i64().unwrap()));
+    let stored = d.stored_json("tasks.obi.json", "httpApi");
+    assert_eq!(stored["first"], stored["second"]);
+    assert!((0..5).contains(&stored["first"].as_i64().unwrap()));
 }
 
 #[test]
@@ -1086,9 +1075,9 @@ fn service_documents_share_the_version_conformance_and_source_boundaries() {
     let distinct = d.run(&["invoke", direct, "listTasks", "--preflight"], "");
     assert_eq!(distinct.code, 3);
     assert!(distinct.out.contains(CHALLENGE.trim_end()));
-    let show = d.run(&["context", "show", url, "httpApi", "-F", "json"], "");
+    let one = d.run(&["context", "list", url, "httpApi", "-F", "json"], "");
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&show.out).unwrap()["document"],
+        serde_json::from_str::<serde_json::Value>(&one.out).unwrap()["contexts"][0]["document"],
         url
     );
     for (site, status) in [
@@ -1255,43 +1244,6 @@ fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
     assert_eq!(d.run(&[&args[..], &["--preflight"]].concat(), "").code, 4);
 }
 
-#[test]
-fn fetch_saves_versioned_bytes_when_full_document_admission_is_undetermined() {
-    let d = Dir::new();
-    for (path, warning) in [
-        ("deep", "conformance is undetermined"),
-        ("deep-foreign", "declares OpenBindings 0.3.0"),
-    ] {
-        let url = format!("https://test.example/{path}");
-        let fetched = d.run(&["fetch", &url], "");
-        assert_eq!(fetched.code, 0, "{}", fetched.err);
-        assert!(fetched.err.contains(warning));
-        assert!(fetched.out.starts_with(r#"{"\ud800":["#));
-        assert_eq!(fetched.out.bytes().filter(|b| *b == b'[').count(), 10_001);
-        let refused = d.run(&["invoke", &url, "run", "--frames"], "");
-        assert_eq!(refused.code, 3);
-        assert!(refused.out.contains(if path == "deep" {
-            "ERR_DOCUMENT_UNDETERMINED"
-        } else {
-            "ERR_UNSUPPORTED_VERSION"
-        }));
-    }
-    for path in ["deep-bad", "deep-duplicate"] {
-        let fetched = d.run(
-            &[
-                "fetch",
-                &format!("https://test.example/{path}"),
-                "-o",
-                "copy",
-            ],
-            "",
-        );
-        assert_eq!(fetched.code, 2);
-        assert!(fetched.out.is_empty());
-        assert!(!d.path("copy").exists());
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
@@ -1334,9 +1286,9 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     assert_eq!(later.code, 3);
     assert!(later.out.contains("CONTEXT_REQUIRED"));
     assert!(later.err.contains("delegate d_91c2"));
-    let show = d.run(&["context", "show", "echo", "s", "--reveal"], "");
-    assert!(show.out.contains("stored-fixture"));
-    assert!(!show.out.contains("delegate-fixture"));
+    let stored = d.stored("echo", "s").unwrap();
+    assert!(stored.contains("stored-fixture"));
+    assert!(!stored.contains("delegate-fixture"));
 }
 
 #[cfg(unix)]
@@ -1434,8 +1386,9 @@ fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
     d.store();
     let parent = d.0.path().file_name().unwrap().to_str().unwrap().to_owned();
     let dotted = format!("../{parent}/./tasks.obi.json");
-    let r = d.run(&["context", "show", &dotted, "httpApi"], "");
+    let r = d.run(&["context", "list", &dotted, "httpApi"], "");
     assert_eq!(r.code, 0, "same file through ..: {}", r.err);
+    assert!(r.out.contains("tasks.obi.json   httpApi"), "{}", r.out);
     // ob fmt-style whitespace inside the source's data changes no value.
     let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
     let reformatted = text.replace(
@@ -1497,33 +1450,33 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
             "error: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\n{unused}hint: supply it with ob context set tasks.obi.json httpApi - (an object the schema above describes), or for one call with --context @FILE\n"
         )
     );
-    // Show shows the record list lists, saying why no call uses it
-    // (consumer F4, C9).
-    let stale = "warning: the context stored for tasks.obi.json httpApi no longer applies, since it was acquired when httpApi had a different kind or data, so no call uses it\nhint: ob context set tasks.obi.json httpApi - stores an object for the source as it is now\n";
-    d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
-        .exact(0, "tasks.obi.json httpApi\n  apiKey   (masked)\n", stale);
-    let shown = d.run(
-        &[
-            "context",
-            "show",
-            "tasks.obi.json",
-            "httpApi",
-            "--reveal",
-            "-F",
-            "json",
-        ],
+    // One record, listed as list lists it: marked stale, since no call
+    // uses it, with the command that removes it (consumer F4, C9; choice
+    // 71). Its value stays masked.
+    let stale = "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n";
+    d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
+        .exact(
+            0,
+            "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    yes\n",
+            stale,
+        );
+    let one = d.run(
+        &["context", "list", "tasks.obi.json", "httpApi", "-F", "json"],
         "",
     );
-    assert_eq!((shown.code, shown.err.as_str()), (0, stale));
-    let report: serde_json::Value = serde_json::from_str(&shown.out).unwrap();
+    assert_eq!((one.code, one.err.as_str()), (0, stale));
+    let report: serde_json::Value = serde_json::from_str(&one.out).unwrap();
     assert_eq!(
-        (&report["context"], &report["stale"]),
         (
-            &serde_json::json!({"apiKey": "fixture-key"}),
+            &report["contexts"][0]["context"],
+            &report["contexts"][0]["stale"]
+        ),
+        (
+            &serde_json::json!({"apiKey": {"masked": true}}),
             &serde_json::json!(true)
         )
     );
-    // A document that no longer has the source: the record is shown, and
+    // A document that no longer has the source: the record is listed, and
     // the hint removes it.
     fs::write(d.path("gone.obi.json"), TASKS).unwrap();
     d.run(
@@ -1536,10 +1489,10 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
         TASKS.replace("\"httpApi\"", "\"restApi\""),
     )
     .unwrap();
-    d.run(&["context", "show", "gone.obi.json", "httpApi"], "").exact(
+    d.run(&["context", "list", "gone.obi.json", "httpApi"], "").exact(
         0,
-        "gone.obi.json httpApi\n  apiKey   (masked)\n",
-        "warning: the context stored for gone.obi.json httpApi no longer applies, since the document no longer has source httpApi, so no call uses it\nhint: ob context remove gone.obi.json httpApi removes it\n",
+        "DOCUMENT        SOURCE    MEMBERS   STALE\ngone.obi.json   httpApi   apiKey    yes\n",
+        "hint: ob context remove gone.obi.json httpApi removes stale context, which no call uses\n",
     );
     d.run(
         &["context", "set", "tasks.obi.json", "httpApi", "-"],
@@ -1552,32 +1505,6 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     );
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
-}
-#[test]
-fn fetch_names_a_redirect_target_without_its_query() {
-    let d = Dir::new();
-    let gated = |asked: &str| {
-        format!(
-            "error: {asked} (after a redirect to https://storage.example/private) asks for sign-in (403), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
-        )
-    };
-    d.run(
-        &["fetch", "https://test.example/presigned", "-o", "copy.json"],
-        "",
-    )
-    .exact(2, "", &gated("https://test.example/presigned"));
-    d.run(&["fetch", "https://gated.example", "-o", "copy.json"], "")
-        .exact(
-            2,
-            "",
-            &gated("https://gated.example/.well-known/openbindings"),
-        );
-    d.run(&["fetch", "https://test.example/credentials"], "").exact(
-        2,
-        "",
-        "error: https://test.example/credentials redirected to a URL ob does not fetch; ob fetches only http and https URLs without credentials\n",
-    );
-    assert!(!d.path("copy.json").exists());
 }
 #[test]
 fn a_predicted_challenge_does_not_stop_a_call_without_a_terminal() {
@@ -1673,13 +1600,8 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
         "2\n",
         "using binding b\nb needs context: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in the context store? [Y/n] y\nstored context for echo s\n",
     );
-    let show = d.run(
-        &["context", "show", "echo", "s", "--reveal", "-F", "json"],
-        "",
-    );
-    let report: serde_json::Value = serde_json::from_str(&show.out).unwrap();
     assert_eq!(
-        report["context"],
+        d.stored_json("echo", "s"),
         serde_json::json!({"pin": "private-fixture-pin", "count": 2})
     );
     // A schema with no properties: the whole object is asked for at once.
@@ -1710,13 +1632,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
 #[test]
 fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     let d = Dir::new();
-    let reveal = |d: &Dir| {
-        let show = d.run(
-            &["context", "show", "echo", "s", "--reveal", "-F", "json"],
-            "",
-        );
-        serde_json::from_str::<serde_json::Value>(&show.out).unwrap()["context"].clone()
-    };
+    let reveal = |d: &Dir| d.stored_json("echo", "s");
     d.echo("region", "fixture.echo", "");
     d.run(
         &["context", "set", "echo", "s", "-"],
@@ -1812,19 +1728,10 @@ fn context_reports_use_the_report_layout() {
     .unwrap();
     d.run(&["context", "set", &doc, "httpApi", "@context.json"], "")
         .exact(0, "", &format!("stored context for {doc} httpApi\n"));
-    d.run(&["context", "show", &doc, "httpApi", "--reveal", "-F", "json"], "")
-        .exact(
-            0,
-            &format!(
-                "{{\n  \"formatVersion\": 1,\n  \"document\": \"{}\",\n  \"source\": \"httpApi\",\n  \"context\": {{\n    \"secr\\u0065t\": 900719925474099312345,\n    \"scopes\": [\"a\", \"b\"],\n    \"nested\": {{\n      \"items\": [\n        {{\n          \"x\": 1.50\n        }}\n      ],\n      \"empty\": {{}}\n    }}\n  }},\n  \"stale\": false\n}}\n",
-                d.path(&doc).display()
-            ),
-            "",
-        );
-    d.run(&["context", "show", &doc, "httpApi"], "").exact(
-        0,
-        &format!("{doc} httpApi\n  nested   (masked)\n  scopes   (masked)\n  secret   (masked)\n"),
-        "",
+    // Stored as given, every token kept.
+    assert_eq!(
+        d.stored(&doc, "httpApi").unwrap(),
+        fs::read_to_string(d.path("context.json")).unwrap()
     );
     let absolute = d.path(&doc);
     let path = absolute.to_str().unwrap();
@@ -1901,39 +1808,6 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
         r.err,
         "hint: ob context remove <obi> <source> removes stale context, which no call uses\n"
     );
-}
-/// fetch takes a URL, -o - is standard output as - is everywhere (R5), and
-/// Ctrl-C while it waits says so and writes nothing.
-#[test]
-fn fetch_refuses_a_path_prints_for_dash_and_says_when_cancelled() {
-    let d = Dir::new();
-    d.run(&["fetch", "tasks.obi.json"], "").exact(
-        2,
-        "",
-        "error: tasks.obi.json is not an http or https URL\nhint: ob fetch --help shows the syntax\n",
-    );
-    fs::write(d.path("-"), "keep").unwrap();
-    d.run(&["fetch", "https://api.example.com", "-o", "-"], "")
-        .exact(0, TASKS, "");
-    assert_eq!(fs::read(d.path("-")).unwrap(), b"keep");
-    #[cfg(unix)]
-    for (extra, err) in [
-        (
-            &["-o", "copy.json"][..],
-            "error: cancelled; copy.json was not written\n",
-        ),
-        (&[][..], "error: cancelled\n"),
-    ] {
-        let mut args = vec!["fetch", "https://test.example/hang"];
-        args.extend(extra);
-        let child = d.command(&args).spawn().unwrap();
-        // Time for ob to start waiting on the server.
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
-        rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
-        Run::from_output(child.wait_with_output().unwrap()).exact(130, "", err);
-        assert!(!d.path("copy.json").exists());
-    }
 }
 /// A document read from standard input cannot be read twice, so a command
 /// ob prints for copying names it by its placeholder, never - (STYLE S6).
@@ -2181,7 +2055,7 @@ fn every_binding_not_found_exits_2_and_a_consumed_operation_says_so() {
     }
 }
 /// A connection the built-in kind could not make sent nothing: ob reports it
-/// as the network failure it is, with the status ob show and ob fetch give
+/// as the network failure it is, with the status ob show gives
 /// one (exit 2), never as a refusal. The code means this only under the
 /// kind that defines it.
 #[test]
@@ -2206,56 +2080,6 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
         1,
         "",
         "using binding b\nerror: b did not complete: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
-    );
-}
-/// Replacing a copy with --force can leave stored context behind: a source
-/// whose kind or data changed, or that is gone, no longer finds it. ob says
-/// so in the summary, and warns with what to do, as source add --replace
-/// does; a source whose entry is unchanged keeps its context silently.
-#[test]
-fn fetch_force_says_when_stored_context_no_longer_applies() {
-    let d = Dir::new();
-    let fetch = |url: &str| d.run(&["fetch", url, "-o", "tasks.obi.json", "--force"], "");
-    let published = "https://api.example.com";
-    let store = || {
-        let r = d.run(
-            &["context", "set", "tasks.obi.json", "httpApi", "-"],
-            r#"{"apiKey":"fixture-key"}"#,
-        );
-        assert_eq!(r.code, 0, "{}", r.err);
-    };
-    // The entry the published copy has is unchanged: nothing to say.
-    store();
-    fetch(published).exact(
-        0,
-        "",
-        "wrote tasks.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings)\n",
-    );
-    d.invoke(&["listTasks"])
-        .exact(0, LIST, "using binding listTasks.http\n");
-    // The local copy's source has other data than the published one.
-    fs::write(
-        d.path("tasks.obi.json"),
-        TASKS.replace(
-            "https://api.example.com/openapi.json",
-            "https://api.example.com/v2/openapi.json",
-        ),
-    )
-    .unwrap();
-    store();
-    fetch(published).exact(
-        0,
-        "",
-        // Said once, by the warning, with the next step as a hint after it
-        // (consumer C5, C6).
-        "wrote tasks.obi.json (Task Manager 1.4.0, from https://api.example.com/.well-known/openbindings)\nwarning: the context stored for source httpApi no longer applies, since the new copy gives the source another kind or data\nhint: ob context set tasks.obi.json httpApi - stores context for it again\n",
-    );
-    // A copy without the source at all.
-    store();
-    fetch("https://contracts.example.com/acme/tasks-2.0.0.obi.json").exact(
-        0,
-        "",
-        "wrote tasks.obi.json (Acme Tasks 2.0.0)\nwarning: the context stored for source httpApi no longer applies, since the new copy has no such source\nhint: ob context remove tasks.obi.json httpApi removes it\n",
     );
 }
 /// A deadline that passes while ob is still reading the document ends the
@@ -2357,20 +2181,6 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
 #[test]
 fn service_errors_say_where_the_problem_is_and_what_to_do() {
     let d = Dir::new();
-    d.run(
-        &[
-            "fetch",
-            "https://api.example.com",
-            "-o",
-            "nodir/tasks.obi.json",
-        ],
-        "",
-    )
-    .exact(
-        2,
-        "",
-        "error: cannot write nodir/tasks.obi.json: the directory nodir does not exist\n",
-    );
     let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
     set("missing.json", "httpApi").exact(2, "", "error: missing.json does not exist\n");
     set("tasks.obi.json", "htpApi").exact(
@@ -2381,9 +2191,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     // A name close to none: the sources there are to store context for.
     let unknown = "error: no source named \"billing\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n";
     set("tasks.obi.json", "billing").exact(2, "", unknown);
-    d.run(&["context", "show", "tasks.obi.json", "billing"], "")
-        .exact(2, "", unknown);
-    // consumer F10, C1, C2: remove names a source as show and set do, and
+    // consumer F10, C1, C2: remove names a source as set does, and
     // nothing stored for a source the document has hints the list.
     d.run(&["context", "remove", "tasks.obi.json", "billing"], "")
         .exact(2, "", unknown);
@@ -2394,10 +2202,8 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
             "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
         );
     let nothing = "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n";
-    for command in ["show", "remove"] {
-        d.run(&["context", command, "tasks.obi.json", "httpApi"], "")
-            .exact(2, "", nothing);
-    }
+    d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+        .exact(2, "", nothing);
     fs::write(
         d.path("unbound.obi.json"),
         r#"{"openbindings":"0.2.0","operations":{}}"#,
@@ -2516,10 +2322,12 @@ fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
         "",
         &format!("error: echo has no binding named \"nope\" (ERR_BINDING_NOT_FOUND)\n{rows}"),
     );
-    call(&["--binding", "alpha"]).exact(
-        2,
-        "",
-        "error: echo has no binding named \"alpha\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.alpha, its binding through source alpha?\n",
+    // A source's key names the operation's one binding through it (choice
+    // 65), where it used to get a did-you-mean naming that binding.
+    let alpha = call(&["--binding", "alpha"]);
+    assert_eq!(
+        (alpha.code, alpha.err.as_str()),
+        (0, "using binding echo.alpha\n")
     );
     call(&["--binding", "echo.zeat"]).exact(
         2,
@@ -2615,39 +2423,6 @@ fn invoke_of_an_origin_that_publishes_nothing_says_nothing_was_sent() {
             "",
             "error: no OBI is published at https://www.example.com: its well-known path https://www.example.com/.well-known/openbindings answered 404 Not Found, so nothing was sent (ERR_NO_OBI_PUBLISHED)\n",
         );
-}
-/// A response that is an OpenAPI description rather than an OBI gets the
-/// route that makes it a source (ci F12).
-#[test]
-fn fetch_of_an_openapi_description_hints_the_source_add_route() {
-    let d = Dir::new();
-    d.run(&["fetch", "https://api.example.com/openapi.json"], "").exact(
-        2,
-        "",
-        "error: https://api.example.com/openapi.json declares no OpenBindings version\nhint: it is an OpenAPI description, which a source of an OBI can stand for:\n    ob source add <obi> <key> --kind example.openapi@1 --data '{\"fetch\":\"https://api.example.com/openapi.json\"}'\n",
-    );
-    let r = d.run(&["fetch", "https://test.example/broken"], "");
-    assert_eq!((r.code, r.err.contains("hint:")), (2, false), "{}", r.err);
-}
-/// HTTP Discovery names the media types for the well-known path
-/// (DISC-S-02): another one, or none, gets a warning after the summary;
-/// application/json, with parameters and in any case, does not (provider F6).
-#[test]
-fn fetch_warns_when_the_well_known_path_serves_another_media_type() {
-    let d = Dir::new();
-    d.run(&["fetch", "https://octet.example", "-o", "a.obi.json"], "")
-        .exact(
-            0,
-            "",
-            "wrote a.obi.json (Task Manager 1.4.0, from https://octet.example/.well-known/openbindings)\nwarning: https://octet.example/.well-known/openbindings served the OBI as application/octet-stream; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json\n",
-        );
-    d.run(&["fetch", "https://untyped.example"], "").exact(
-        0,
-        TASKS,
-        "warning: https://untyped.example/.well-known/openbindings served the OBI with no media type; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json\n",
-    );
-    d.run(&["fetch", "https://json.example"], "")
-        .exact(0, TASKS, "");
 }
 /// A context store ob cannot write or read is named in STYLE S4's form,
 /// with where its directory came from when OB_CONFIG_DIR chose it, as the

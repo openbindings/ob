@@ -181,7 +181,7 @@ pub(super) struct Row {
     pub roles: Vec<Role>,
     pub verdict: Verdict,
     pub issues: Vec<Issue>,
-    /// Commands that let a comparison decide, such as ob schema bundle.
+    /// Commands that let a comparison decide, such as ob bundle.
     pub hints: Vec<String>,
     error: bool,
 }

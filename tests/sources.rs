@@ -237,7 +237,7 @@ fn a_source_that_cannot_be_read_says_why() {
     // The kind's reason follows ob's sentence, and the kind's code closes
     // the line (S4), as it does for ob invoke.
     let at = server.origin.trim_start_matches("http://");
-    let hint = "hint: ob kind describe example.openapi@1 shows what the kind reads\n";
+    let hint = "hint: ob kind example.openapi@1 shows what the kind reads\n";
     let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
     assert_eq!(
         r.stderr,
@@ -373,7 +373,7 @@ fn data_that_fails_the_kinds_schema_names_the_problem() {
     );
     assert!(
         r.stderr
-            .ends_with("hint: ob kind describe example.openapi@1 shows the source-data schema\n"),
+            .ends_with("hint: ob kind example.openapi@1 shows the source-data schema\n"),
         "{}",
         r.stderr
     );
@@ -648,7 +648,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         r.stderr.contains(
             "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
         ) && r.stderr.ends_with(
-            "\nhint: ob delegate resolve --job pull --kind example.text@1 shows each candidate\n"
+            "\nhint: ob kind example.text@1 shows each candidate\n"
         ),
         "{}",
         r.stderr
