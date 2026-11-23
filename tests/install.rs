@@ -817,6 +817,22 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
                 calls.push_str(&format!("COMP_WORDS=({words}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); _ob ob {word} {previous}; [[ -z \"${{COMPREPLY[*]}}\" ]] || {{ echo '{previous} offers files'; exit 1; }}\n"));
             }
             calls.push_str("COMP_WORDS=(ob delegate add ob.ba); COMP_CWORD=3; _ob ob ob.ba add; [[ \"${COMPREPLY[*]}\" == ob.bash ]] || exit 1\n");
+            // A value attached with = is its option's, as zsh has it
+            // (e2e6-ci step 1). bash 4 and later split --format=json at the
+            // =, which is then the word being completed or the one before
+            // it; bash 3 keeps the word whole.
+            for (words, word, previous, expected) in [
+                ("ob validate --format = ''", "''", "=", "text json"),
+                ("ob validate --format = j", "j", "=", "json"),
+                ("ob validate --format =", "''", "--format", "text json"),
+                ("ob validate -F = ''", "''", "=", "text json"),
+                ("ob validate --format = ob.ba", "ob.ba", "=", ""),
+                ("ob show --format = json ob.ba", "ob.ba", "json", "ob.bash"),
+                ("ob source pull x.json k --apply = ''", "''", "=", ""),
+            ] {
+                calls.push_str(&format!("COMP_WORDS=({words}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); _ob ob {word} {previous}; [[ \"${{COMPREPLY[*]}}\" == \"{expected}\" ]] || {{ echo '[{words}] offers '\"${{COMPREPLY[*]}}\"; exit 1; }}\n"));
+            }
+            calls.push_str("if ((BASH_VERSINFO[0] < 4)); then COMP_WORDS=(ob validate --format=j); COMP_CWORD=2; _ob ob j validate; [[ \"${COMPREPLY[*]}\" == json ]] || exit 1; fi\n");
             s.file("check.bash", calls);
             let run = Command::new("bash")
                 .current_dir(&s.0)

@@ -3,7 +3,8 @@
 //! be attached with `=` is completed as a flag, a URL argument offers only
 //! the schemes ob reads, bash offers file names only where a file goes (a
 //! positional that takes a document or a path, or a value given as @FILE)
-//! and a positional's fixed values only at its place, and zsh still offers
+//! and a positional's fixed values only at its place, and completes a value
+//! attached with `=` (`--format=json`) as its option's, and zsh still offers
 //! options after a repeatable positional and completes a value given as
 //! @FILE as bash does.
 use clap::{Command, ValueHint};
@@ -192,14 +193,25 @@ fn blocks(command: &Command) -> BTreeMap<String, Block> {
 const BASH_HELPERS: &str = r#"# The index, from 0, of the positional argument the word being completed
 # is: the words after the command's own that are neither an option nor the
 # value of one of the options named in $2, everything after -- counting.
+# A value attached to its option with =, which bash 4 and later split into
+# the option, = and the value (COMP_WORDBREAKS), is the option's: -1 when
+# it is the word being completed.
 _ob_positional() {
     local takes=" $2 " i n=0 skip=0 rest=0 w
+    if [[ ${COMP_WORDS[COMP_CWORD]} == -?*=* ]] ||
+        [[ ${COMP_WORDS[COMP_CWORD]} == = && ${COMP_WORDS[COMP_CWORD-1]} == -?* ]] ||
+        [[ ${COMP_WORDS[COMP_CWORD-1]} == = && ${COMP_WORDS[COMP_CWORD-2]} == -?* ]]; then
+        echo -1
+        return
+    fi
     for ((i = $1 + 1; i < COMP_CWORD; i++)); do
         w="${COMP_WORDS[i]}"
-        if ((skip)); then
-            skip=0
-        elif ((rest)); then
+        if ((rest)); then
             n=$((n + 1))
+        elif [[ $w == = && ${COMP_WORDS[i-1]} == -?* ]]; then
+            skip=1
+        elif ((skip)); then
+            skip=0
         elif [[ $w == -- ]]; then
             rest=1
         elif [[ $takes == *" $w "* ]]; then
@@ -234,6 +246,22 @@ _ob_at_files() {
         compopt -o nospace
     fi
 }
+"#;
+
+/// Read a value attached to its option with `=`, such as `--format=json`,
+/// as that option's value, as zsh and fish do. bash 4 and later split the
+/// word at the `=`, which COMP_WORDBREAKS holds, so the `=` is the word
+/// being completed or the one before it; bash 3 keeps the word whole, and
+/// readline replaces only what follows the `=`. clap's completer takes
+/// `prev` for the option, so `--format=` offered file names.
+const ATTACHED_VALUE: &str = r#"    if [[ ${COMP_WORDS[COMP_CWORD]} == = && ${prev} == -?* ]]; then
+        cur=""
+    elif [[ ${prev} == = && ${COMP_CWORD} -ge 2 && ${COMP_WORDS[COMP_CWORD-2]} == -?* ]]; then
+        prev="${COMP_WORDS[COMP_CWORD-2]}"
+    elif [[ ${cur} == -?*=* && $2 != *=* ]]; then
+        prev="${cur%%=*}"
+        cur="${cur#*=}"
+    fi
 "#;
 
 /// clap's bash completer offers a command's options for any word that is
@@ -285,6 +313,10 @@ fn bash(script: &str, blocks: &BTreeMap<String, Block>) -> String {
                 list.extend(SCHEMES);
             }
             words = list.join(" ");
+        } else if body == "    prev=\"$3\"" {
+            out.push_str(line);
+            out.push_str(ATTACHED_VALUE);
+            continue;
         } else if body.starts_with("            if [[ ${cur} == -* || ${COMP_CWORD} -eq ") {
             out.push_str("            if [[ ${cur} == -* ]] ; then\n");
             continue;
