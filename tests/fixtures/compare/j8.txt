@@ -8,4 +8,6 @@ acme.tasks.listTasks    listTasks    alias           realized     incompatible
 acme.tasks.deleteTask   -            -               -            missing
   no operation of tasks.obi.json carries it, so this breaks callers of acme-tasks.obi.json served by tasks.obi.json
 
+not in acme-tasks.obi.json: completeTask, notifications.send
+
 verdict: incompatible (1 compatible, 1 incompatible, 1 missing)

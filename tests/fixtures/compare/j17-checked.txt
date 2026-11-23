@@ -8,4 +8,6 @@ acme.tasks.listTasks    listTasks               alias           realized        
 acme.tasks.deleteTask   acme.tasks.deleteTask   key             realized, consumed   compatible
   acme.tasks.deleteTask has no binding in tasks.obi.json
 
+not in acme-tasks.obi.json: completeTask, notifications.send
+
 verdict: incompatible (2 compatible, 1 incompatible)

@@ -5,6 +5,7 @@
   "profile": "OB-2020-12",
   "profileVersion": "0.1",
   "verdict": "incompatible",
+  "additionalOperations": ["completeTask", "notifications.send"],
   "operations": [
     {
       "publishedName": "acme.tasks.createTask",

@@ -682,6 +682,69 @@ fn a_row_names_each_slot_only_one_document_states() {
     assert_eq!(r["operations"][2]["notCompared"], json!([]));
 }
 
+/// <obi>'s operations that no published name of the shared contract
+/// identifies are listed after the table, apart from the result, in <obi>'s
+/// order: never checked, never counted. --operation and --dependency check
+/// part of the shared contract, so neither the line nor the member appears.
+#[test]
+fn operations_no_published_name_identifies_are_listed_apart() {
+    let f = Files::notes();
+    let cmd = ["compat", "new.obi.json", "old.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert!(
+        stdout(&out).ends_with(
+            "  output not compared: new.obi.json states no output schema\n\n\
+             not in old.obi.json: listNotes\n\n\
+             verdict: compatible (2 compatible)\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+    assert_eq!(r["additionalOperations"], json!(["listNotes"]));
+    for extra in [&["--operation", "revoke"][..], &["--check-as", "realized"]] {
+        let r = report(&f.run(&[&cmd[..], extra, &["-F", "json"]].concat(), 0));
+        assert_eq!(
+            r.get("additionalOperations").is_some(),
+            extra[0] == "--check-as"
+        );
+    }
+    let out = f.run(&[&cmd[..], &["--operation", "revoke"]].concat(), 0);
+    assert!(!stdout(&out).contains("not in"));
+    let mut old: Value = serde_json::from_str(NOTES_OLD).unwrap();
+    old["dependencies"] = json!({"notes": {"operation": "getNote"}});
+    f.json("old.obi.json", old);
+    let dependency = [&cmd[..], &["--dependency", "notes"]].concat();
+    assert!(!stdout(&f.run(&dependency, 1)).contains("not in"));
+    let r = report(&f.run(&[&dependency[..], &["-F", "json"]].concat(), 1));
+    assert!(r.get("additionalOperations").is_none());
+    // An alias identifies as a key does; with none left over, the member is
+    // empty and the line absent. Past 20 keys, the count of the rest.
+    let out = f.run(&["compat", "old.obi.json", "new.obi.json"], 1);
+    assert!(!stdout(&out).contains("not in"), "{}", stdout(&out));
+    let mut ops = serde_json::Map::new();
+    for i in 0..23 {
+        ops.insert(format!("op{i:02}"), json!({}));
+    }
+    ops.insert("kept".into(), json!({"aliases": ["shared"]}));
+    f.two(doc(Value::Object(ops)), doc(json!({"shared": {}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    let listed: Vec<String> = (0..20).map(|i| format!("op{i:02}")).collect();
+    assert!(
+        stdout(&out).contains(&format!("\nnot in b: {} and 3 more\n", listed.join(", "))),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 0));
+    assert_eq!(r["additionalOperations"].as_array().unwrap().len(), 23);
+    f.two(
+        doc(json!({"kept": {"aliases": ["shared"]}})),
+        doc(json!({"shared": {}})),
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 0));
+    assert_eq!(r["additionalOperations"], json!([]));
+}
+
 /// In a document with bindings, an operation with none is one it does not
 /// serve: the row says so with the operation as its subject, and one hint
 /// names the step, whatever the number of rows. Verdict and exit status
@@ -1163,7 +1226,17 @@ fn report_schemas_accept_real_reports() {
     let mut claimed: Value = serde_json::from_str(TASKS).unwrap();
     claimed["operations"]["completeTask"]["aliases"] = json!([DELETE]);
     f.json("claimed.obi.json", claimed);
+    // The notes choice 73 added: names not carried, a slot not compared,
+    // additional operations.
+    f.write("notes-old.obi.json", NOTES_OLD);
+    f.write("notes-new.obi.json", NOTES_NEW);
     for (command, input, schema, status) in [
+        (
+            "compat",
+            vec!["notes-new.obi.json", "notes-old.obi.json"],
+            include_str!("../schemas/reports/1/compat.json"),
+            0,
+        ),
         (
             "compat",
             vec![

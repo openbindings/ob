@@ -355,6 +355,19 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             r.provided.as_ref().and_then(|key| ours.get(key)).copied(),
         )
     });
+    // <obi>'s operations that no published name of the shared contract
+    // identifies, which are never checked (an added operation is
+    // compatible, the profile says): listed only when every operation of
+    // the shared contract was checked (choice 73).
+    let additional = keys.is_empty().then(|| {
+        let identified: BTreeSet<&str> =
+            rows.iter().filter_map(|r| r.provided.as_deref()).collect();
+        crate::names::keys(provided.doc.document().value().view(), "operations")
+            .into_iter()
+            .filter(|key| !identified.contains(key))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()
@@ -379,6 +392,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             &required,
             &entries,
             verdict,
+            additional.as_deref(),
             dep.as_ref(),
             answer,
         ))?;
@@ -388,6 +402,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             &required,
             &entries,
             verdict,
+            additional.as_deref(),
             dep.as_ref(),
             answer,
         )?;
@@ -524,6 +539,7 @@ fn json(
     required: &Side,
     entries: &[Entry],
     verdict: Verdict,
+    additional: Option<&[String]>,
     dep: Option<&Dependency>,
     answer: Answer,
 ) -> Json {
@@ -534,11 +550,17 @@ fn json(
         ("profile", Json::string(PROFILE)),
         ("profileVersion", Json::string(PROFILE_VERSION)),
         ("verdict", Json::string(name(verdict))),
-        (
-            "operations",
-            Json::Array(entries.iter().map(Entry::json).collect()),
-        ),
     ];
+    if let Some(keys) = additional {
+        object.push((
+            "additionalOperations",
+            report::strings(keys.iter().map(String::as_str)),
+        ));
+    }
+    object.push((
+        "operations",
+        Json::Array(entries.iter().map(Entry::json).collect()),
+    ));
     if let Some(d) = dep {
         let mut fields = vec![
             ("key", Json::string(d.key())),
@@ -557,6 +579,7 @@ fn show(
     required: &Side,
     entries: &[Entry],
     verdict: Verdict,
+    additional: Option<&[String]>,
     dep: Option<&Dependency>,
     answer: Answer,
 ) -> io::Result<()> {
@@ -597,6 +620,26 @@ fn show(
         writeln!(out)?;
     }
     show_operations(&mut out, provided, required, entries)?;
+    // Apart from the result, which they never change.
+    if let Some(keys @ [_, ..]) = additional {
+        let shown: Vec<_> = keys
+            .iter()
+            .take(crate::names::LISTED)
+            .map(|key| text::visible(key))
+            .collect();
+        let rest = keys.len() - shown.len();
+        let more = if rest == 0 {
+            String::new()
+        } else {
+            format!(" and {rest} more")
+        };
+        writeln!(
+            out,
+            "\nnot in {}: {}{more}",
+            text::visible(&required.name),
+            shown.join(", ")
+        )?;
+    }
     let counts: Vec<_> = [
         "compatible",
         "incompatible",
