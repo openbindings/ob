@@ -686,20 +686,25 @@ fn pages_describe_the_round_five_edits_behaviour() {
 }
 
 /// The pages describe what the round-five follow-up edits seat changed:
-/// ob fmt says what it writes without claiming the edits write it, and
-/// agrees with ob help documents that an edit keeps the document's own
-/// indent unit (e2e5-dogfood F1, F3).
+/// ob fmt says what it writes without claiming the edits write it (e2e5-
+/// dogfood F1, F3), and, since choice 73, agrees with ob help documents
+/// that fmt and the edits both lay out in the document's own whitespace.
 #[test]
 fn pages_describe_the_round_five_follow_up_edits_behaviour() {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let fmt = words(&page_text(&["fmt"]));
     assert!(!fmt.contains("the one ob's edits write"));
-    assert!(fmt.contains("Rewrite each document in ob's layout: two-space indentation"));
-    assert!(fmt.contains("do not reformat it: they keep its own indent unit"));
+    assert!(fmt.contains("Rewrite each document in its own whitespace and ob's field order"));
+    assert!(
+        fmt.contains("do not reformat it: they lay out only what they insert, in its whitespace")
+    );
     let documents = TOPICS
         .iter()
         .find(|(name, _)| *name == "documents")
         .unwrap()
         .1;
-    assert!(words(documents).contains("as ob fmt does, in the document's own indent unit"));
+    assert!(
+        words(documents)
+            .contains("in the document's own whitespace, as ob fmt lays out a whole document")
+    );
 }

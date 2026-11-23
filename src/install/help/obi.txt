@@ -53,8 +53,8 @@ The jobs, and the command for each:
 Writing by hand. ob has no command that adds, renames or removes a part:
 you write the document in your editor, or a script writes it with jq,
 and ob validate checks the result, naming each reference left behind
-with its line and column; ob fmt tidies the layout a JSON tool leaves.
-The smallest pieces:
+with its line and column; ob fmt then makes the layout consistent and
+puts fields in ob's order. The smallest pieces:
 
   an operation   "archiveTask": {"input": {"$ref": "#/schemas/TaskId"}}
                  under operations
