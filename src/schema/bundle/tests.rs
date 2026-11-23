@@ -802,3 +802,24 @@ fn an_embedded_schema_keeps_a_formatted_document_formatted() {
     assert_eq!(crate::documents::format(&change.doc).unwrap(), written);
     assert!(written.contains("\"format\": \"date\",\n      \"x-n\": 1.0e1\n"));
 }
+
+/// e2e6-ci F6. A schema whose embedding would pass the byte limit is
+/// declined in the words ob help documents gives the limit, as every
+/// change declines it, and nothing is written.
+#[test]
+fn an_embedding_past_the_byte_limit_is_declined_in_the_limits_words() {
+    let pad = "x".repeat(20 << 20);
+    let doc = Document::parse(format!(
+        r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{{"$ref":"https://test/big"}}}}}},"x-pad":"{pad}"}}"#
+    ))
+    .unwrap();
+    let body = format!(r#"{{"description":"{pad}"}}"#);
+    let error = plan(&doc, "tasks.obi.json", &[], |uri| at(uri, &body))
+        .err()
+        .unwrap();
+    assert_eq!(error.status.code(), 3);
+    assert_eq!(
+        error.message,
+        "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written"
+    );
+}

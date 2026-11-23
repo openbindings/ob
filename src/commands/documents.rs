@@ -339,9 +339,9 @@ warns of a target it could not check (ob source pull --check checks it),
 and warns when the operation's input and what the target takes share no
 JSON type; a warning never changes the result, and in JSON it is in the
 binding's warnings. Data that fails is a finding in the format above,
-with the kind in place of the rule and the problem at a JSON Pointer
-into the data; a kind that nothing this ob can ask describes gives that
-entry no verdict, and ob says so.
+with the kind in place of the rule and <pointer> a JSON Pointer to the
+problem's place in the document; a kind that nothing this ob can ask
+describes gives that entry no verdict, and ob says so.
 
 Checking examples. --examples adds a check of the examples of every
 operation, or with --operation, of that one. An example claims that each
@@ -1092,9 +1092,9 @@ Exit status:
   2    bad arguments, such as a URL, or --canonical with more than one
        document or with --check, --dry-run or -F json; a file that does
        not exist; input that is not JSON
-  3    refused: --canonical on a document JCS cannot carry exactly, or a
+  3    refused: --canonical on a document JCS cannot carry exactly; a
        document that declares no OpenBindings version, or one outside
-       the 0.2 line
+       the 0.2 line; or a result past the admission limit
   With several documents, the most serious status wins: 2, then 3, then
   1, then 0.
   See 'ob help exit-codes'."####;

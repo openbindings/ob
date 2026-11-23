@@ -838,6 +838,73 @@ fn merge_theirs_reports_only_what_it_replaced() {
         .collect();
     assert_eq!(replaced, vec![json!("/schemas/T")]);
 }
+/// A named-schema conflict with no side chosen hints --theirs only where
+/// --theirs would not refuse: when an operation outside the merge reaches
+/// the schema, the hint renames, or names that operation too where <from>
+/// has it (choice 32; e2e6-contracts F1).
+#[test]
+fn merge_conflict_offers_theirs_only_where_it_would_succeed() {
+    let f = Files::new();
+    let with = |ops: Value, t: Value| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"T": t});
+        d
+    };
+    let rename =
+        "rename one of the two schemas in your editor, with the references to it, to make room";
+    let conflict =
+        "error: schema T of a conflicts with b's, which #/schemas/T reaches; nothing was written";
+    // No operation of a reaches T: --theirs settles it.
+    let get = json!({"get":{"output":{"$ref":"#/schemas/T"}}});
+    f.two(
+        with(json!({"other":{}}), json!({"type":"string"})),
+        with(get.clone(), json!({"type":"number"})),
+    );
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!("{conflict}\nhint: {rename}, or choose --theirs\n")
+    );
+    f.run(&["merge", "a", "b", "--theirs"], 0);
+    // login, outside the merge, reaches T, and b has no login: --theirs
+    // would refuse, so only the rename is offered.
+    let login = json!({"login":{"output":{"$ref":"#/schemas/T"}}});
+    f.two(
+        with(login.clone(), json!({"type":"string"})),
+        with(get, json!({"type":"number"})),
+    );
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert_eq!(stderr(&out), format!("{conflict}\nhint: {rename}\n"));
+    f.run(&["merge", "a", "b", "--theirs"], 3);
+    // b has login too: naming it with --theirs is the other way on.
+    f.two(
+        with(login, json!({"type":"string"})),
+        with(
+            json!({
+                "get":{"output":{"$ref":"#/schemas/T"}},
+                "login":{"output":{"$ref":"#/schemas/T"}}}),
+            json!({"type":"number"}),
+        ),
+    );
+    let out = f.run(&["merge", "a", "b", "--operation", "get"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!("{conflict}\nhint: {rename}, or choose --theirs and also name --operation login\n")
+    );
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--operation",
+            "get",
+            "--operation",
+            "login",
+            "--theirs",
+        ],
+        0,
+    );
+}
 /// A binding <obi> keeps was written for its operation as it was: where
 /// --theirs changes what that operation takes or returns, by replacing it
 /// or a schema it reaches, merge warns after the summary, once per source,
@@ -1081,6 +1148,25 @@ fn merge_guard_rejects_duplicate_resource_identity_and_stale_claims() {
         doc(json!({"incoming":{"input":{"type":"number"}}})),
     );
     f.run(&["merge", "a", "b", "--operation", "incoming"], 3);
+}
+
+/// A merge whose result would pass the byte limit is declined in the words
+/// ob help documents gives the limit, as fmt and every change declines it,
+/// never the SDK's (e2e6-ci F6).
+#[test]
+fn merge_past_the_byte_limit_is_declined_in_the_limits_words() {
+    let f = Files::new();
+    let pad = "x".repeat(33_554_432 - 200);
+    let a = format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-pad":"{pad}"}}"#);
+    f.write("a", &a);
+    f.json("b", doc(json!({"get":{"description":"d".repeat(300)}})));
+    let refusal = "error: the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written\n";
+    for extra in [&[][..], &["--dry-run", "-F", "json"]] {
+        let out = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
+        assert_eq!(stderr(&out), refusal, "{extra:?}");
+        assert_eq!(stdout(&out), "");
+    }
+    assert_eq!(f.read("a"), a);
 }
 
 #[test]
@@ -1601,7 +1687,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at\n"
+            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared allows only strings, at /properties/at\n"
         ),
         "{}",
         stdout(&out)
@@ -1616,7 +1702,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
             {"issue":"output_incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
-             "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at",
+             "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared allows only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
     );
@@ -1682,7 +1768,7 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 revoke           revoke      key             realized     incompatible
   this breaks callers of new served by old (checked as realized):
-    output: old does not declare the property \"issuer\", so the profile reads it as allowing every type there; new returns only strings, at /properties/issuer
+    output: old does not declare the property \"issuer\", so the profile reads it as allowing every type there; new allows only strings, at /properties/issuer
   this may break callers of new served by old (checked as realized):
     input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
 
@@ -1749,7 +1835,7 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a accepts only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b returns only objects\n"
+            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a allows only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects\n"
         ),
         "{}",
         stdout(&out)
@@ -1763,7 +1849,7 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "a states no type of its own there, so the profile reads it as allowing every type; b returns only strings or null, at /properties/x"
+        "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x"
     );
 }
 /// A oneOf stops the profile at a position where the schemas differ (rule

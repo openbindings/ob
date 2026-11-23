@@ -164,7 +164,17 @@ fn one(
             listed: false,
         });
     }
-    let after = layout::format(doc).map_err(failing(None))?;
+    // A layout ob declines names its document, as each of several
+    // documents' errors does (STYLE S2).
+    let after = layout::format(doc)
+        .map_err(|error| match error {
+            Error::Command(status, cause) => Error::Command(
+                status,
+                format!("cannot format {}: {cause}", text::name(&loaded.name)),
+            ),
+            error => error,
+        })
+        .map_err(failing(None))?;
     let before = std::str::from_utf8(doc.as_bytes()).expect("admitted JSON is UTF-8");
     let changed = before != after;
     let dry = m.get_flag("dry-run");

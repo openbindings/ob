@@ -90,7 +90,10 @@ impl Output {
         mut entry: Vec<(&'static str, Json)>,
         problem: &Problem,
     ) -> io::Result<Status> {
-        self.error(&problem.text())?;
+        self.error(&problem.line())?;
+        for line in &problem.details {
+            writeln!(io::stderr(), "  {line}")?;
+        }
         for hint in &problem.hints {
             self.note("hint", hint)?;
         }
@@ -168,7 +171,10 @@ fn check_document(
         Some(None) => Some(in_order(&document)),
         Some(Some(name)) => match operation(&document, name, argument) {
             Ok(operation) => Some(vec![operation]),
-            Err(problem) => return output.problem(not_checked(), &problem),
+            Err(problem) => {
+                let problem = listed(problem, &document, argument, "<obi>");
+                return output.problem(not_checked(), &problem);
+            }
         },
     };
     let mut status = Status::Done;
@@ -669,10 +675,7 @@ pub(crate) fn listed(
     };
     let fallback = there.fallback();
     problem.message.push_str(&fallback.clause);
-    for line in fallback.details {
-        problem.message.push_str("\n  ");
-        problem.message.push_str(&line);
-    }
+    problem.details.extend(fallback.details);
     problem.hints.extend(fallback.hint);
     problem
 }
@@ -773,7 +776,10 @@ fn check_values(
     };
     let operation = match operation(&document, name, argument) {
         Ok(operation) => operation,
-        Err(problem) => return output.problem(entry, &problem),
+        Err(problem) => {
+            let problem = listed(problem, &document, argument, "<obi>");
+            return output.problem(entry, &problem);
+        }
     };
     let mut checked = Vec::new();
     for (side, values) in &sides {

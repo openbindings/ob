@@ -274,11 +274,11 @@ impl<'a> Writer<'a> {
             expanded: Expanded::default(),
         }
     }
+    /// A layout past the byte limit is a result ob declines (exit 3), as
+    /// any change it cannot admit is.
     fn reserve(&self, n: usize) -> Result<()> {
         if self.output.len().saturating_add(n) > JsonLimits::default().max_bytes {
-            return Err(Error::usage(
-                "the formatted document exceeds the SDK document byte limit",
-            ));
+            return Err(Error::refused(super::past_limit()));
         }
         Ok(())
     }

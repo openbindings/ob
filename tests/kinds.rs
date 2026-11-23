@@ -177,9 +177,9 @@ fn a_target_in_a_referenced_document_is_written_with_a_warning_that_it_went_unch
     let origin = json!({"openbindings":"0.2.0","operations":{"getNote":{}},
         "sources":{"notesApi":{"kind":KIND,"data":{"origin":"https://api.example.com/openapi.json"}}}});
     std::fs::write(&doc, serde_json::to_string_pretty(&origin).unwrap()).unwrap();
-    let warning = "binding getNote.http's target was not checked: source notesApi references \
-                   its OpenAPI document instead of embedding it; ob source pull notes.obi.json \
-                   notesApi --check checks it";
+    let warning = "binding getNote.http's target in notes.obi.json was not checked: source \
+                   notesApi references its OpenAPI document instead of embedding it; ob source \
+                   pull notes.obi.json notesApi --check checks it";
     // The binding is written in the editor (choice 62).
     let mut bound_value = origin.clone();
     bound_value["bindings"] = json!({"getNote.http":{"operation":"getNote","source":"notesApi","data":{"target":"#/paths/~1nope/get"}}});
@@ -190,7 +190,7 @@ fn a_target_in_a_referenced_document_is_written_with_a_warning_that_it_went_unch
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
-        format!("warning: notes.obi.json: {warning}\n")
+        format!("warning: {warning}\n")
     );
     let result = ob_at(
         dir.path(),
@@ -217,7 +217,7 @@ fn a_target_in_a_referenced_document_is_written_with_a_warning_that_it_went_unch
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
-        "warning: notes.obi.json: the target of each of 2 bindings was not checked: source \
+        "warning: the target of each of 2 bindings in notes.obi.json was not checked: source \
          notesApi references its OpenAPI document instead of embedding it; ob source pull \
          notes.obi.json notesApi --check checks them\n  \
          binding getNote.http (at /bindings/getNote.http/data/target)\n  \

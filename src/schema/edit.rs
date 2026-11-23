@@ -108,8 +108,13 @@ mod tests {
             let outcomes = [a.join().unwrap(), b.join().unwrap()];
             assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
             let err = outcomes.into_iter().find_map(|r| r.err()).unwrap();
+            // The file as given, what was not done, and the way on (STYLE
+            // S4, S6; e2e6-ci F7).
+            let name = path.to_str().unwrap();
             assert!(
-                matches!(err, Error::Command(_, message) if message.contains("changed since it was read"))
+                matches!(&err, Error::Command(status, message) if *status == crate::exit::Status::Refused
+                    && *message == format!("{name} changed after ob read it; nothing was written\nhint: run the same command again to start from the file as it is now")),
+                "{err:?}"
             );
         });
         assert!(matches!(

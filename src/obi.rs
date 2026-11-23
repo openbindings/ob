@@ -24,7 +24,11 @@ pub(crate) struct Problem {
     /// ob's code for the class: shown in text for a refusal or no verdict
     /// (spine, R7), and always in JSON.
     pub(crate) code: &'static str,
+    /// The error's sentence, which is all a JSON report carries.
     pub(crate) message: String,
+    /// Detail lines under the `error:` line (STYLE S2), bare and visible:
+    /// text only.
+    pub(crate) details: Vec<String>,
     pub(crate) hints: Vec<String>,
 }
 
@@ -34,6 +38,7 @@ impl Problem {
             status,
             code,
             message,
+            details: Vec::new(),
             hints: Vec::new(),
         }
     }
@@ -43,15 +48,26 @@ impl Problem {
         self
     }
 
-    /// The `error:` line's text. A refusal no drafted class covers carries
-    /// no code (an empty one).
-    pub(crate) fn text(&self) -> String {
+    /// The `error:` line's own text. A refusal no drafted class covers
+    /// carries no code (an empty one).
+    pub(crate) fn line(&self) -> String {
         match self.status {
             Status::Refused | Status::NoVerdict if !self.code.is_empty() => {
                 format!("{} ({})", self.message, self.code)
             }
             _ => self.message.clone(),
         }
+    }
+
+    /// The `error:` line's text, then its detail lines, each indented two
+    /// spaces.
+    pub(crate) fn text(&self) -> String {
+        let mut text = self.line();
+        for detail in &self.details {
+            text.push_str("\n  ");
+            text.push_str(detail);
+        }
+        text
     }
 }
 

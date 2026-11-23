@@ -26,6 +26,22 @@ use clap::ArgMatches;
 use openbindings::{Document, Edit, Evidence, JsonKind, JsonValue};
 use std::io::{self, Write};
 
+/// The refusal of a change whose result would pass an admission limit, by
+/// the SDK's code (exit 3), in every command that changes a document
+/// (STYLE S4).
+pub(crate) fn beyond_limit(code: &str) -> Option<String> {
+    let passed = findings::admission_limit(code)?;
+    Some(format!(
+        "the result {} {}; nothing was written",
+        passed.would, passed.limit
+    ))
+}
+
+/// [beyond_limit] for the byte limit, which ob's own writers measure.
+pub(crate) fn past_limit() -> String {
+    beyond_limit("byte-limit").expect("the byte limit's code")
+}
+
 fn finish(result: Result<Status>) -> io::Result<Status> {
     match result {
         Ok(status) => Ok(status),

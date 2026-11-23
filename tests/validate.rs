@@ -1193,6 +1193,41 @@ fn bad_values_and_names_are_bad_arguments() {
 }
 
 #[test]
+fn an_unknown_operation_with_no_close_name_lists_the_operations() {
+    // As every name that identifies nothing (ob help documents, Names), in
+    // values mode and with --examples alike; the JSON message is the
+    // error's sentence, and the keys are text detail lines.
+    let dir = Dir::new();
+    let listed = "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n";
+    for args in [
+        &["--input", "{}"][..],
+        &["--examples"],
+        &["--examples", "-F", "json"],
+    ] {
+        let run = dir.run(&[&["validate", "tasks.obi.json", "--operation", "zzzz"], args].concat());
+        assert_eq!((run.code, run.stderr.as_str()), (2, listed), "{args:?}");
+    }
+    let json = dir
+        .run(&[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "zzzz",
+            "--examples",
+            "-F",
+            "json",
+        ])
+        .json();
+    assert_eq!(
+        json["documents"][0]["error"],
+        serde_json::json!({
+            "code": "ERR_UNKNOWN_OPERATION",
+            "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
+        })
+    );
+}
+
+#[test]
 fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     let dir = Dir::new();
     dir.write("empty", r#"{"openbindings":"0.2.0","operations":{}}"#);
@@ -1262,7 +1297,7 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
         text,
         "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
 tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
-warning: tasks.obi.json: the target of each of 3 bindings was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks them
+warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks them
   binding createTask.http (at /bindings/createTask.http/data/target)
   binding listTasks.http (at /bindings/listTasks.http/data/target)
   binding completeTask.http (at /bindings/completeTask.http/data/target)
@@ -1334,6 +1369,23 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
         format!("/bindings/{}/data", bad["key"].as_str().unwrap())
     );
     assert!(loc["line"].as_u64().unwrap() > 1);
+    // The result counts the failures of the sources and bindings checked,
+    // never "1 of 1 source" (STYLE S7).
+    let run = dir.run(&["validate", "builtin", "--kinds"]);
+    let result = run.stdout.lines().last().unwrap();
+    assert_eq!(
+        result,
+        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's schema (OpenBindings 0.2.0, revision c1419c9)"
+    );
+    for binding in contract["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["data"] = serde_json::json!({});
+    }
+    dir.write("builtin", serde_json::to_string_pretty(&contract).unwrap());
+    let run = dir.run(&["validate", "builtin", "--kinds"]);
+    assert_eq!(
+        run.stdout.lines().last().unwrap(),
+        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)"
+    );
 }
 
 // ---- Reading documents and values

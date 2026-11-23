@@ -56,7 +56,7 @@ fn reindent(value: &str, indent: &str, newline: &str) -> Result<String> {
             .saturating_add(newline.len() + line.len() + indent.len())
             > JsonLimits::default().max_bytes
         {
-            return Err(refused("the merged document exceeds the admission limit"));
+            return Err(refused(crate::documents::past_limit()));
         }
         out.push_str(newline);
         if !line.trim().is_empty() {
@@ -77,7 +77,7 @@ fn splice(source: &str, mut edits: Vec<Splice>) -> Result<String> {
         n.saturating_sub(s.end - s.at).saturating_add(s.value.len())
     });
     if size > JsonLimits::default().max_bytes {
-        return Err(refused("the merged document exceeds the admission limit"));
+        return Err(refused(crate::documents::past_limit()));
     }
     let mut result = String::with_capacity(size);
     let mut cursor = 0;
@@ -207,7 +207,7 @@ fn render_members(fields: Vec<Member>, indent: &str, newline: &str, sep: &str) -
             .saturating_add(key.len() + value.len() + sep.len() + 2)
             > JsonLimits::default().max_bytes
         {
-            return Err(refused("the merged document exceeds the admission limit"));
+            return Err(refused(crate::documents::past_limit()));
         }
         if !pairs.is_empty() {
             pairs.push_str(sep);

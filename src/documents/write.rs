@@ -169,8 +169,8 @@ fn laid(
     lay(value, &path, column, comma, style)
 }
 
-/// `value` in ob's layout for its role. A layout past the SDK's byte limit
-/// is an edit ob declines (exit 3), as any result it cannot admit is.
+/// `value` in ob's layout for its role. A layout past the byte limit is a
+/// change ob declines (exit 3), as any result it cannot admit is.
 fn lay(
     value: JsonRef<'_>,
     path: &[&str],
@@ -179,7 +179,6 @@ fn lay(
     style: &Style,
 ) -> Result<String> {
     layout::fragment_in(value, path, column, comma, style)
-        .map_err(|_| Error::refused("the formatted entry exceeds the SDK document byte limit"))
 }
 
 /// The column after `text` written from `column`.
@@ -442,14 +441,21 @@ impl<'a> Splices<'a> {
             bytes.extend_from_slice(text.as_bytes());
             previous = range.end;
             if bytes.len() > limit {
-                return Err(Error::refused(
-                    "the edited document exceeds the SDK byte limit",
-                ));
+                return Err(Error::refused(super::past_limit()));
             }
         }
         bytes.extend_from_slice(&old[previous..]);
-        Document::parse_owned_with_limits(bytes, self.doc.limits())
-            .map_err(|e| Error::refused(format!("cannot admit the edited document: {e}")))
+        if bytes.len() > limit {
+            return Err(Error::refused(super::past_limit()));
+        }
+        // A result past another admission limit says which, in the words
+        // a document past it gets (STYLE S4).
+        Document::parse_owned_with_limits(bytes, self.doc.limits()).map_err(|e| {
+            Error::refused(
+                super::beyond_limit(e.code())
+                    .unwrap_or_else(|| format!("cannot admit the changed document: {e}")),
+            )
+        })
     }
 }
 

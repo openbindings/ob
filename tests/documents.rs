@@ -817,10 +817,31 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
     );
     let r = d.run(&["fmt", "--canonical", "-"], &deep);
     r.expect(0, &deep, "");
-    let r = d.run(&["fmt", "-"], deep);
-    r.code(2);
-    assert!(r.stdout.is_empty());
-    assert!(r.err().contains("byte limit"));
+    // A result past the limit is a change ob declines (exit 3), as every
+    // command that changes a document declines it, and each error names its
+    // document, in the words ob help documents gives the limit (STYLE S2,
+    // S4; e2e6-ci F6).
+    let limit = "the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written";
+    let r = d.run(&["fmt", "-"], &deep);
+    r.expect(3, "", &format!("error: cannot format <stdin>: {limit}\n"));
+    d.put("deep.obi.json", &deep);
+    d.put("deep2.obi.json", &deep);
+    let r = d.run(&["fmt", "--check", "deep.obi.json", "deep2.obi.json"], "");
+    r.expect(
+        3,
+        "",
+        &format!(
+            "error: cannot format deep.obi.json: {limit}\nerror: cannot format deep2.obi.json: {limit}\n"
+        ),
+    );
+    let r = d.run(&["fmt", "deep.obi.json", "-F", "json"], "");
+    r.code(3);
+    let report: serde_json::Value = serde_json::from_str(r.out()).unwrap();
+    assert_eq!(
+        report["documents"][0]["error"],
+        serde_json::json!({ "message": format!("cannot format deep.obi.json: {limit}") })
+    );
+    assert_eq!(d.get("deep.obi.json"), deep);
 }
 
 #[cfg(unix)]

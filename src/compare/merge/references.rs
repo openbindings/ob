@@ -80,6 +80,10 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
     let source = Inventory::new(merge.from.doc.document())?;
     let needed = source.reached(e.copied.keys().map(|k| entry("operations", k)), true);
     let mut replacements = BTreeSet::new();
+    // Each schema the two documents hold differently, with no side chosen,
+    // as its conflict's sentence; its hint waits for what --theirs would
+    // find (choice 32).
+    let mut conflicting = BTreeMap::new();
     for (key, spelling) in needed {
         let incoming = merge
             .from
@@ -115,28 +119,35 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                     continue;
                 }
                 Choice::Neither => {
-                    e.conflict(
-                        Conflict::new(format!(
-                            "schema {} of {} conflicts with {}'s, which {} reaches{cause}",
-                            text::visible(&key),
-                            text::visible(&merge.ours.name),
-                            text::visible(&merge.from.name),
-                            text::visible(&spelling)
-                        ))
-                        .hint(format!("{RENAME}, or choose --theirs")),
+                    let sentence = format!(
+                        "schema {} of {} conflicts with {}'s, which {} reaches{cause}",
+                        text::visible(&key),
+                        text::visible(&merge.ours.name),
+                        text::visible(&merge.from.name),
+                        text::visible(&spelling)
                     );
+                    conflicting.insert(key, sentence);
                     continue;
                 }
             }
         }
         e.set("schemas", &key, incoming, old.as_ref().map(JsonValue::view));
     }
+    if !conflicting.is_empty() {
+        settle(merge, e, conflicting);
+    }
     if !replacements.is_empty() {
         protect(merge, e, &replacements)?;
     }
     Ok(())
 }
-fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Result<()> {
+/// The operations of <obi> outside the merge that reach each of `schemas`:
+/// those whose contracts replacing the schema would change behind the merge.
+fn users(
+    merge: &Merge<'_>,
+    e: &Edits,
+    schemas: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<String>>> {
     let inventory = Inventory::new(merge.ours.doc.document())?;
     let mut users = BTreeMap::<String, Vec<String>>::new();
     for op in merge.ours.doc.operations() {
@@ -146,17 +157,46 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Res
         for key in inventory
             .reached([entry("operations", op.key())], false)
             .keys()
-            .filter(|k| replaced.contains(*k))
+            .filter(|k| schemas.contains(*k))
         {
             users.entry(key.clone()).or_default().push(op.key().into());
         }
     }
-    for (key, ops) in users {
-        let add: Vec<_> = ops
-            .iter()
-            .filter_map(|op| merge.from.doc.resolve_operation(op))
-            .map(|op| format!("--operation {}", text::shell(op.key())))
-            .collect();
+    Ok(users)
+}
+/// The `--operation` options naming those of `ops` that <from> has too,
+/// which would bring them into the merge.
+fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
+    ops.iter()
+        .filter_map(|op| merge.from.doc.resolve_operation(op))
+        .map(|op| format!("--operation {}", text::shell(op.key())))
+        .collect()
+}
+/// Conflicts with no side chosen, each hinting the ways on that work:
+/// --theirs only where it would not change an operation outside the merge
+/// (choice 32), and with those operations named too where <from> has them.
+fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String>) {
+    // Where <obi>'s references cannot be established, --theirs refuses for
+    // that reason, so only the rename is a way on.
+    let users = users(merge, e, &conflicting.keys().cloned().collect()).ok();
+    for (key, sentence) in conflicting {
+        let hint = match users.as_ref().map(|users| users.get(&key)) {
+            None => RENAME.to_owned(),
+            Some(None) => format!("{RENAME}, or choose --theirs"),
+            Some(Some(ops)) => match also_named(merge, ops).as_slice() {
+                [] => RENAME.to_owned(),
+                add => format!(
+                    "{RENAME}, or choose --theirs and also name {}",
+                    add.join(" ")
+                ),
+            },
+        };
+        e.conflict(Conflict::new(sentence).hint(hint));
+    }
+}
+fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Result<()> {
+    for (key, ops) in users(merge, e, replaced)? {
+        let add = also_named(merge, &ops);
         let also = if add.is_empty() {
             String::new()
         } else {
