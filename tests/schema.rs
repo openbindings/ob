@@ -562,6 +562,74 @@ mod http {
         }
     }
 
+    /// Choice 72: external means a schema neither the document nor ob holds,
+    /// for validate's warning and for bundle alike. Beside the JSON Schema
+    /// meta-schemas ob holds, validate names only the real external schema
+    /// and bundle embeds only it. The proxy variables send a request for any
+    /// other host to this server, so its log is every request ob made.
+    #[test]
+    #[ignore = "requires a loopback listener"]
+    fn meta_schemas_are_neither_named_nor_fetched() {
+        let server = Open::new(|path| {
+            Some(match path {
+                "/real.json" => (200, String::new(), r#"{"type":"string"}"#.into()),
+                _ => (404, String::new(), String::new()),
+            })
+        });
+        let real = format!("{}/real.json", server.url);
+        let doc = json!({"openbindings":"0.2.0","operations":{"o":{"input":{"anyOf":[
+            {"$ref":"https://json-schema.org/draft/2020-12/schema"},
+            {"$ref":"https://json-schema.org/draft/2020-12/meta/validation#/$defs/simpleTypes"},
+            {"$ref":"http://json-schema.org/draft-07/schema#"},
+            {"$ref":real}]}}}});
+        let dir = dir();
+        let path = dir.path().join("d.obi.json");
+        fs::write(&path, doc.to_string()).unwrap();
+        let cli = |args: &[&str], status| {
+            let run = Command::new(env!("CARGO_BIN_EXE_ob"))
+                .current_dir(dir.path())
+                .args(args)
+                .env("OB_CONFIG_DIR", dir.path().join("config"))
+                .env("HTTP_PROXY", &server.url)
+                .env("HTTPS_PROXY", &server.url)
+                .env("ALL_PROXY", &server.url)
+                .env("NO_PROXY", "127.0.0.1")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            output(run, status)
+        };
+        assert_eq!(
+            cli(&["validate", "d.obi.json"], 0).1,
+            format!(
+                "warning: d.obi.json references a schema it does not contain\n  \
+                 {real} (at /operations/o/input/anyOf/3/$ref)\nhint: ob bundle d.obi.json embeds it\n"
+            )
+        );
+        assert_eq!(
+            cli(&["bundle", "d.obi.json"], 0),
+            (String::new(), format!("embedded {real} as schemas/real\n"))
+        );
+        let bundled = parse(&fs::read_to_string(&path).unwrap());
+        assert_eq!(
+            bundled["schemas"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["real"]
+        );
+        assert_eq!(bundled["operations"], doc["operations"]);
+        // What is left references only meta-schemas: nothing to embed.
+        assert_eq!(cli(&["bundle", "d.obi.json"], 0).1, "no change\n");
+        let meta = "https://json-schema.org/draft/2020-12/schema";
+        assert_eq!(
+            cli(&["bundle", "d.obi.json", meta], 2).1,
+            format!("error: \"{meta}\" is not an external schema the document references\n")
+        );
+        assert_eq!(server.paths(), ["/real.json"]);
+    }
+
     #[test]
     #[ignore = "requires a loopback listener"]
     fn j18_bundle_over_http_dry_run_apply_then_show_and_validate() {

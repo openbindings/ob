@@ -204,20 +204,24 @@ fn check_document(
         0,
         summary.as_deref(),
     ))?;
-    // --examples lists every value, so only the plain check warns of one
-    // that fails.
+    // --examples lists every value, so only the plain check counts those
+    // that fail and warns of them; with --examples the count is not taken,
+    // which is not the same as 0 (choice 72).
     let failing = match &listed {
         None => warn_about_examples(argument, &document, output)?,
-        Some(_) => 0,
+        Some(_) => None,
     };
     let external = external_schemas(&document, &loaded);
     warn_about_external_schemas(argument, &loaded, &external, output)?;
     output.entry(|| {
-        let mut entry = document_entry(argument, &loaded, &[], failing);
+        let mut entry = document_entry(argument, &loaded, &[]);
         entry.push((
             "externalSchemas",
             Json::Array(external.iter().map(ExternalSchema::json).collect()),
         ));
+        if let Some(failing) = failing {
+            entry.push(("failingExampleValues", Json::Number(failing)));
+        }
         if let Some(rows) = rows {
             entry.push(("kinds", Json::Array(rows)));
         }
@@ -255,7 +259,7 @@ fn check_rules(
     if let Some(route) = crate::documents::openapi_hint(loaded, argument) {
         output.note("hint", &route)?;
     }
-    output.entry(|| Json::Object(document_entry(argument, loaded, &shown, 0)))?;
+    output.entry(|| Json::Object(document_entry(argument, loaded, &shown)))?;
     Ok(match report.conclusion {
         Conformance::Conformant => Status::Done,
         Conformance::NonConformant => Status::No,
@@ -283,12 +287,15 @@ impl ExternalSchema {
     }
 }
 
-/// A reference to a schema the document does not contain: one that,
+/// A reference to a schema neither the document nor ob holds: one that,
 /// resolved against any enclosing `$id`, names a resource no schema of the
 /// document declares, which the SDK leaves unresolved for want of that
-/// resource and ob never fetches (choice 33). This is ob's one reading of an
-/// external reference: ob validate warns of each (choice 66), and ob invoke
-/// refuses an operation whose schemas reach one (ERR_EXTERNAL_SCHEMA).
+/// resource and ob never fetches for a check (choice 33). A JSON Schema
+/// meta-schema the evaluator carries resolves, so a reference to one is not
+/// external. This is ob's one reading of an external reference: ob validate
+/// warns of each (choice 66), ob bundle embeds each and no other (choice 72),
+/// and ob invoke refuses an operation whose schemas reach one
+/// (ERR_EXTERNAL_SCHEMA).
 pub(crate) struct External<'a> {
     /// The resource, which ob bundle embeds under its `$id`.
     pub(crate) resource: &'a str,
@@ -379,17 +386,21 @@ fn warn_about_external_schemas(
     )
 }
 
+/// The number of example values whose outcome is `fails`, after one warning
+/// when there are any. A value with no verdict or an undefined result is not
+/// counted. -q prints neither the warning nor a report, so nothing is
+/// counted then.
 fn warn_about_examples(
     argument: &str,
     doc: &ConformantDocument,
     output: &Output,
-) -> io::Result<usize> {
+) -> io::Result<Option<usize>> {
     if output.quiet {
-        return Ok(0);
+        return Ok(None);
     }
     let failing = values::failing_examples(doc);
     if failing == 0 {
-        return Ok(0);
+        return Ok(Some(0));
     }
     let command = format!("ob validate {} --examples", operand(argument, "<obi>"));
     let warning = if failing == 1 {
@@ -398,7 +409,7 @@ fn warn_about_examples(
         format!("{failing} example values fail their schemas; {command} lists them")
     };
     output.note("warning", &warning)?;
-    Ok(failing)
+    Ok(Some(failing))
 }
 
 /// The last line for a document: its result, with the number of findings
@@ -434,11 +445,12 @@ fn short(revision: &str) -> &str {
     revision.get(..7).unwrap_or(revision)
 }
 
+/// The members every checked document's entry has; a conformant document's
+/// check adds what it found beyond the rules.
 fn document_entry(
     argument: &str,
     loaded: &Loaded,
     shown: &[Shown<'_>],
-    failing_examples: usize,
 ) -> Vec<(&'static str, Json)> {
     let report = loaded.validation.report();
     let conclusion = match report.conclusion {
@@ -464,7 +476,7 @@ fn document_entry(
         }
         Json::Object(members)
     });
-    let mut entry = vec![
+    vec![
         ("document", Json::string(argument)),
         (
             "specification",
@@ -486,11 +498,7 @@ fn document_entry(
         ),
         ("findings", Json::Array(findings.collect())),
         ("findingsTruncated", Json::Bool(report.findings_truncated)),
-    ];
-    if failing_examples > 0 {
-        entry.push(("failingExampleValues", Json::Number(failing_examples)));
-    }
-    entry
+    ]
 }
 
 fn evidence(status: Evidence) -> &'static str {

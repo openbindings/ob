@@ -1580,6 +1580,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             "conclusion",
             "document",
             "externalSchemas",
+            "failingExampleValues",
             "findings",
             "findingsTruncated",
             "rules",
@@ -2205,16 +2206,58 @@ fn json_alias_findings_include_the_canonical_operation_key() {
     assert!(typo.get("operation").is_none());
 }
 
+/// Choice 72: failingExampleValues carries the warning's count on every
+/// conformant document checked without --examples, 0 when no value fails,
+/// and counts only values that fail (an undefined result is not one). It is
+/// absent where the examples were not checked, and with --examples, whose
+/// examples list each value.
 #[test]
 fn json_keeps_the_number_of_failing_example_values_from_the_warning() {
     let dir = Dir::new();
     dir.write("claims", r#"{"openbindings":"0.2.0","operations":{"op":{"input":false,"examples":{"one":{"input":null},"two":{"input":10}}}}}"#);
-    let run = dir.run(&["validate", "claims", "tasks.obi.json", "-F", "json"]);
+    dir.write(
+        "undecided",
+        r##"{"openbindings":"0.2.0","operations":{"op":{"input":{"pattern":"["},"examples":{"one":{"input":"x"}}}}}"##,
+    );
+    let run = dir.run(&[
+        "validate",
+        "claims",
+        "tasks.obi.json",
+        "undecided",
+        "-F",
+        "json",
+    ]);
     assert_eq!(run.code, 0);
     assert!(run.stderr.contains("2 example values fail"));
     let report = run.json();
-    assert_eq!(report["documents"][0]["failingExampleValues"], 2);
-    assert!(report["documents"][1].get("failingExampleValues").is_none());
+    let counts: Vec<_> = report["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.get("failingExampleValues").cloned())
+        .collect();
+    assert_eq!(counts, [Some(2.into()), Some(0.into()), Some(0.into())]);
+    // Not checked: a document that does not conform, or that was not read.
+    let report = dir
+        .run(&[
+            "validate",
+            "draft.obi.json",
+            "missing.obi.json",
+            "-F",
+            "json",
+        ])
+        .json();
+    let entries = report["documents"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert!(entry.get("failingExampleValues").is_none(), "{entry}");
+    }
+    // --examples lists each value in its place.
+    let run = dir.run(&["validate", "claims", "--examples", "-F", "json"]);
+    assert_eq!(run.code, 1);
+    let entry = &run.json()["documents"][0];
+    assert!(entry.get("failingExampleValues").is_none(), "{entry}");
+    assert_eq!(entry["examples"].as_array().unwrap().len(), 2);
 }
 
 #[test]

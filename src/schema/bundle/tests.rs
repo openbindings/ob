@@ -112,6 +112,64 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
     }
 }
 
+/// Choice 72: bundle reads external as ob validate does, a schema neither the
+/// document nor ob holds. A reference to a JSON Schema meta-schema ob holds,
+/// even through a fragment that identifies nothing, is left as it is and
+/// never fetched; a fetched copy's reference to one is not followed into the
+/// document; and one named as <uri> is not an external schema.
+#[test]
+fn meta_schema_references_are_held_not_external() {
+    const REAL: &str = "https://test/real.json";
+    const OTHER: &str = "https://test/other.json";
+    const META: [&str; 4] = [
+        "https://json-schema.org/draft/2020-12/schema",
+        "https://json-schema.org/draft/2020-12/meta/validation#/$defs/simpleTypes",
+        "http://json-schema.org/draft-07/schema#",
+        "https://json-schema.org/draft/2020-12/schema#/nope",
+    ];
+    let document = |uris: &[&str]| {
+        let refs: Vec<_> = uris
+            .iter()
+            .map(|uri| format!(r#"{{"$ref":"{uri}"}}"#))
+            .collect();
+        Document::parse(format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{{"anyOf":[{}]}}}}}}}}"#,
+            refs.join(",")
+        ))
+        .unwrap()
+    };
+    let doc = document(&[&META[..], &[REAL, OTHER]].concat());
+    assert_eq!(Inventory::read(&doc).unwrap().uris, [REAL, OTHER]);
+    let mut requests = Vec::new();
+    let change = plan(&doc, "tasks.obi.json", &[REAL], |uri| {
+        requests.push(uri.to_owned());
+        at(uri, format!(r#"{{"$ref":"{}","type":"object"}}"#, META[0]))
+    })
+    .unwrap();
+    assert_eq!(requests, [REAL]);
+    assert_eq!(change.summary, format!("embedded {REAL} as schemas/real"));
+    for meta in META {
+        let error = plan(&doc, "tasks.obi.json", &[meta], |uri| {
+            panic!("unexpected GET {uri}")
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.status.code(), 2);
+        assert!(
+            error
+                .message
+                .ends_with(" is not an external schema the document references"),
+            "{}",
+            error.message
+        );
+    }
+    let held = plan(&document(&META), "tasks.obi.json", &[], |uri| {
+        panic!("unexpected GET {uri}")
+    })
+    .unwrap();
+    assert!(held.patch.is_empty());
+}
+
 #[test]
 fn partial_bundle_follows_nested_ids_and_anchors_across_existing_resources_and_cycles() {
     let src = r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://EX.test/a/main.json#entry"}}},"schemas":{
