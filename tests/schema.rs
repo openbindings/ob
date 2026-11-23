@@ -595,7 +595,11 @@ mod http {
             };
             let err = std::io::read_to_string(child.stderr.take().unwrap()).unwrap();
             assert_eq!(status.code(), Some(2), "{args:?}: {err}");
-            assert_eq!(err, format!("error: {uri} timed out\n"), "{args:?}");
+            assert_eq!(
+                err,
+                format!("error: cannot read {uri}: it did not answer within 30 seconds\n"),
+                "{args:?}"
+            );
         }
         assert_eq!(
             fs::read_to_string(dir.path().join("d.obi.json")).unwrap(),

@@ -1497,7 +1497,9 @@ fn a_stalled_server_times_out() {
         .collect();
     for (url, child) in children {
         let out = checked(child.wait_with_output().unwrap(), 2, &[&url]);
-        assert!(stderr(&out).contains("timed out"), "{}", stderr(&out));
+        // STYLE S4's read failure, naming the deadline (e2e7 ci F12).
+        let said = format!("cannot read {url}: it did not answer within 30 seconds");
+        assert!(stderr(&out).contains(&said), "{}", stderr(&out));
     }
     assert!(start.elapsed() < std::time::Duration::from_secs(90));
 }

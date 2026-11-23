@@ -95,9 +95,9 @@ async fn within(url: &Url, exchange: impl Future<Output = Result<Value>>) -> Res
     tokio::time::timeout(crate::network::DEADLINE, exchange)
         .await
         .unwrap_or_else(|_| {
-            Err(refused(&format!(
-                "{} timed out",
-                text::public_url(url.as_str())
+            Err(refused(&crate::network::unanswered(
+                &text::public_url(url.as_str()),
+                crate::network::DEADLINE,
             )))
         })
 }
@@ -452,6 +452,18 @@ mod tests {
         ] {
             assert!(endpoint(Some(url)).is_err());
         }
+    }
+    // e2e7 ci F12: an OAuth server that does not answer in time is said
+    // as every other read of ob's is (STYLE S4).
+    #[tokio::test(start_paused = true)]
+    async fn an_oauth_server_that_does_not_answer_says_how_long_ob_waited() {
+        let url = Url::parse("https://example.com/token?ticket=1").unwrap();
+        let error = within(&url, std::future::pending()).await.err().unwrap();
+        assert_eq!(
+            error.message,
+            "cannot read https://example.com/token: it did not answer within 30 seconds"
+        );
+        assert_eq!((error.status, error.code.as_str()), (3, "ERR_REFUSED"));
     }
     #[tokio::test]
     async fn browser_handoff_and_callback_work_over_an_in_process_stream() {

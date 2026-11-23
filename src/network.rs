@@ -6,7 +6,8 @@
 //! - one deadline, [`DEADLINE`], for a whole retrieval: connecting, every
 //!   redirect and reading the body share it, as the SDK's discovery deadline
 //!   bounds a whole attempt; a server that stalls or trickles fails the read
-//!   with `<url> timed out` (exit 2) instead of holding the command;
+//!   with `cannot read <url>: it did not answer within 30 seconds` (exit 2)
+//!   instead of holding the command;
 //! - no credentials of ob's own, `User-Agent: ob/<version>`, the `Accept` of
 //!   what is read, and identity encoding: a coded body is refused;
 //! - ob follows redirects itself, at most the SDK's ten, each `Location`
@@ -14,7 +15,10 @@
 //!   a URL ob would not fetch;
 //! - the URI that served the body is returned, as the base of its relative
 //!   references (RFC 3986 §5.1.3);
-//! - a body is admitted up to the SDK's default JSON size limit, as a file is;
+//! - a body is read to one byte past the SDK's default admission limit, as a
+//!   file is: the SDK judges a document fetched as given, and finds a longer
+//!   one undetermined; a longer schema is refused, as is a longer document
+//!   at an origin, of which the SDK's discovery keeps nothing;
 //! - messages name a URL without its userinfo, query or fragment, which can
 //!   hold a secret, and say where a redirect led.
 //!
@@ -153,9 +157,21 @@ impl Failure {
     fn other(purpose: Purpose, message: String) -> Self {
         Self::new(purpose, Reason::Other, message)
     }
-    fn timed_out(purpose: Purpose, place: &str) -> Self {
-        Self::new(purpose, Reason::TimedOut, format!("{place} timed out"))
+    fn timed_out(purpose: Purpose, place: &str, limit: Duration) -> Self {
+        Self::new(purpose, Reason::TimedOut, unanswered(place, limit))
     }
+}
+
+/// A read that did not finish within its deadline, `limit` (STYLE S4):
+/// `cannot read <place>: it did not answer within 30 seconds`.
+pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
+    let (n, unit) = if limit.subsec_nanos() == 0 {
+        (limit.as_secs(), "second")
+    } else {
+        (limit.as_millis() as u64, "millisecond")
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
@@ -301,7 +317,7 @@ where
 {
     let purpose = Purpose::Document;
     if limit.is_zero() {
-        return Err(Failure::timed_out(purpose, &text::public_url(url)));
+        return Err(Failure::timed_out(purpose, &text::public_url(url), limit));
     }
     if is_origin(url) {
         checked_url(url)?;
@@ -369,15 +385,16 @@ where
     F: Future<Output = Result<HttpResponse<B>, RequestError>>,
 {
     let hops = RefCell::new(Hops::new(uri));
-    match tokio::time::timeout(limit, direct(uri, purpose, &hops, get)).await {
+    match tokio::time::timeout(limit, direct(uri, purpose, limit, &hops, get)).await {
         Ok(result) => result,
-        Err(_) => Err(Failure::timed_out(purpose, &hops.borrow().place())),
+        Err(_) => Err(Failure::timed_out(purpose, &hops.borrow().place(), limit)),
     }
 }
 
 async fn direct<B, F>(
     uri: &str,
     purpose: Purpose,
+    limit: Duration,
     hops: &RefCell<Hops>,
     mut get: impl FnMut(String, &'static str) -> F,
 ) -> Result<Fetched, Failure>
@@ -392,7 +409,7 @@ where
         let target = wire(&current, purpose)?;
         let mut response = get(target, purpose.accept())
             .await
-            .map_err(|e| unreadable(&hops.borrow().place(), purpose, &e))?;
+            .map_err(|e| unreadable(&hops.borrow().place(), purpose, limit, &e))?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let next = follow(&hops.borrow(), purpose, &current, &response.headers)?;
             drop(response);
@@ -404,7 +421,7 @@ where
         }
         check_status(&hops.borrow(), purpose, response.status)?;
         let place = hops.borrow().place();
-        let bytes = body(&place, purpose, &mut response.body).await?;
+        let bytes = body(&place, purpose, limit, &mut response.body).await?;
         return Ok(Fetched {
             uri: current,
             bytes,
@@ -489,9 +506,14 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
     Ok(())
 }
 
+/// The body, read to at most one byte past the SDK's default admission
+/// limit. A document's bytes are returned, as a file's are
+/// ([`obi::admitted`]), so the SDK judges a longer one by that byte
+/// (byte-limit); a schema past the limit is refused.
 async fn body(
     place: &str,
     purpose: Purpose,
+    deadline: Duration,
     body: &mut impl ResponseBody,
 ) -> Result<Vec<u8>, Failure> {
     let limit = JsonLimits::default().max_bytes;
@@ -501,27 +523,41 @@ async fn body(
         let n = body
             .read(&mut buffer)
             .await
-            .map_err(|e| unreadable(place, purpose, &e))?;
+            .map_err(|e| unreadable(place, purpose, deadline, &e))?;
         if n == 0 {
             return Ok(bytes);
         }
-        if n > buffer.len() || n > limit - bytes.len() {
-            return Err(too_large(place, purpose, limit));
+        let read = buffer.get(..n).ok_or_else(|| {
+            Failure::other(
+                purpose,
+                format!("cannot read {place}: the response broke off"),
+            )
+        })?;
+        bytes.extend_from_slice(&read[..n.min(limit + 1 - bytes.len())]);
+        if bytes.len() > limit {
+            return match purpose {
+                Purpose::Document => Ok(bytes),
+                Purpose::Schema => Err(too_large(place, purpose)),
+            };
         }
-        bytes.extend_from_slice(&buffer[..n]);
     }
 }
 
-fn too_large(place: &str, purpose: Purpose, limit: usize) -> Failure {
+/// A body past the SDK's default admission limit, said in the limit's own
+/// words (STYLE S4).
+fn too_large(place: &str, purpose: Purpose) -> Failure {
+    let passed = crate::findings::admission_limit("byte-limit").expect("the byte limit's code");
     Failure::other(
         purpose,
-        format!("{place} served more than {limit} bytes, the most ob reads from a URL"),
+        format!("cannot read {place}: it {} {}", passed.passes, passed.limit),
     )
 }
 
-fn unreadable(place: &str, purpose: Purpose, error: &RequestError) -> Failure {
+/// A failed request or body read. ob's client has no deadline of its own,
+/// so a timeout is the retrieval's, `limit`.
+fn unreadable(place: &str, purpose: Purpose, limit: Duration, error: &RequestError) -> Failure {
     if error.kind == ErrorKind::Timeout {
-        return Failure::timed_out(purpose, place);
+        return Failure::timed_out(purpose, place, limit);
     }
     Failure::other(purpose, format!("cannot read {place}: {}", error.message))
 }
@@ -601,8 +637,10 @@ where
             let status = result.metadata.as_ref().map_or(0, |m| m.status);
             return Err(fail(format!("{place} answered HTTP {status}")));
         }
-        DiscoveryOutcome::BodyLimit { limit } => return Err(too_large(&place, purpose, limit)),
-        DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place)),
+        // The SDK's discovery publishes no part of a body past the limit,
+        // which it was given as `max_document_bytes`.
+        DiscoveryOutcome::BodyLimit { .. } => return Err(too_large(&place, purpose)),
+        DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place, limit)),
         DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
             // The SDK refused a redirect: say why, as a direct read does.
             if error.kind == ErrorKind::RedirectPolicy
@@ -613,7 +651,7 @@ where
                 return Err(refusal);
             }
             return Err(if error.kind == ErrorKind::Timeout {
-                Failure::timed_out(purpose, &place)
+                Failure::timed_out(purpose, &place, limit)
             } else {
                 fail(format!("cannot read {place}: {}", error.message))
             });
@@ -743,12 +781,28 @@ fn transport(error: reqwest::Error) -> RequestError {
     RequestError::new(kind, reason)
 }
 
-/// A cause in plain words: an OS reason by its kind, and a failed host name
-/// lookup, which the HTTP client reports as a "dns error" around the
-/// resolver's own text.
+/// A cause in plain words: an OS reason by its kind; a failed TLS handshake,
+/// which the TLS library reports as its own error, or as "tls handshake
+/// eof" when the server closes the connection during it; and a failed host
+/// name lookup, which the HTTP client reports as a "dns error" around the
+/// resolver's own text. An I/O error keeps the error it wraps out of its
+/// sources, and the client wraps a TLS failure in one, so that is read too.
 fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
     use std::io::ErrorKind::*;
+    const UNSECURED: &str = "the secure connection could not be set up";
+    if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+        return Some(match tls {
+            rustls::Error::InvalidCertificate(_) => "its certificate could not be verified",
+            _ => UNSECURED,
+        });
+    }
     if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+        let wrapped = io
+            .get_ref()
+            .map(|e| e as &(dyn std::error::Error + 'static));
+        if let Some(reason) = wrapped.and_then(plain_reason) {
+            return Some(reason);
+        }
         return match io.kind() {
             ConnectionRefused => Some("the connection was refused"),
             ConnectionReset => Some("the connection was reset"),
@@ -756,6 +810,7 @@ fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static st
             NetworkUnreachable => Some("the network is unreachable"),
             HostUnreachable => Some("the host is unreachable"),
             AddrNotAvailable => Some("the address is not available"),
+            UnexpectedEof if io.to_string() == "tls handshake eof" => Some(UNSECURED),
             _ => None,
         };
     }
@@ -949,24 +1004,67 @@ mod tests {
         );
         let error = runtime().block_on(retrieval).unwrap_err();
         assert!(matches!(error.reason, Reason::TimedOut));
+        // e2e7 ci F12: a read failure in STYLE S4's words, naming the
+        // deadline the read was given.
         assert_eq!(
             error.message,
-            "http://test/slow.json (after a redirect to http://test/slower.json) timed out"
+            "cannot read http://test/slow.json (after a redirect to http://test/slower.json): it did not answer within 20 milliseconds"
         );
     }
 
     #[test]
-    fn a_body_past_the_sdk_default_size_stops_before_json_admission() {
+    fn a_deadline_reads_in_whole_seconds_or_milliseconds() {
+        assert_eq!(
+            unanswered("https://test/x", DEADLINE),
+            "cannot read https://test/x: it did not answer within 30 seconds"
+        );
+        assert_eq!(
+            unanswered("https://test/x", Duration::from_secs(1)),
+            "cannot read https://test/x: it did not answer within 1 second"
+        );
+        assert_eq!(
+            unanswered("https://test/x", Duration::from_millis(1500)),
+            "cannot read https://test/x: it did not answer within 1500 milliseconds"
+        );
+    }
+
+    #[test]
+    fn a_schema_past_the_sdk_default_size_is_refused_in_the_limits_words() {
         let big = vec![b' '; JsonLimits::default().max_bytes + 1];
         let error = fetch("https://test/schema", Purpose::Schema, |_, _| {
             answered(response(200, None, &big))
         })
         .unwrap_err();
-        assert!(
-            error
-                .message
-                .starts_with("https://test/schema served more than")
+        assert_eq!(
+            error.message,
+            "cannot read https://test/schema: it exceeds the admission limit of 32 MiB (33,554,432 bytes)"
         );
+        assert_eq!(obi::Problem::from(error).status.code(), 2);
+    }
+
+    // e2e7 ci F2, C3: a document fetched by URL is admitted as a file is,
+    // to one byte past the limit, and the SDK finds a longer one
+    // undetermined (byte-limit), not unreadable.
+    #[test]
+    fn a_document_past_the_sdk_default_size_is_judged_as_a_file_is() {
+        let limit = JsonLimits::default().max_bytes;
+        let mut big = br#"{"openbindings":"0.2.0","description":""#.to_vec();
+        big.resize(limit + 4096, b'x');
+        big.extend_from_slice(br#"","operations":{}}"#);
+        let served = runtime()
+            .block_on(read_document(
+                "https://test/huge.obi.json",
+                DEADLINE,
+                |_, _| answered(response(200, None, &big)),
+            ))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(served.bytes.len(), limit + 1);
+        let read = obi::admitted(big.as_slice()).unwrap();
+        assert_eq!(&*served.bytes, read.as_slice());
+        let report = served.validation.unwrap();
+        let report = report.report();
+        assert_eq!(report.conclusion, openbindings::Conformance::Undetermined);
+        assert!(report.findings.iter().any(|f| f.code == "byte-limit"));
     }
 
     #[test]
@@ -1051,6 +1149,63 @@ mod tests {
         );
         let other = std::io::Error::other("something else");
         assert_eq!(plain_reason(&other), None);
+    }
+
+    /// A failed TLS handshake in plain words, never the TLS library's own
+    /// text such as "tls handshake eof" (e2e7 cons F10).
+    #[test]
+    fn a_failed_tls_handshake_reads_in_plain_words() {
+        use std::io::{Error, ErrorKind};
+        let unsecured = Some("the secure connection could not be set up");
+        let closed = Error::new(ErrorKind::UnexpectedEof, "tls handshake eof");
+        assert_eq!(plain_reason(&closed), unsecured);
+        let alert = rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure);
+        assert_eq!(
+            plain_reason(&Error::new(ErrorKind::InvalidData, alert)),
+            unsecured
+        );
+        let issuer = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        assert_eq!(
+            plain_reason(&Error::new(ErrorKind::InvalidData, issuer)),
+            Some("its certificate could not be verified")
+        );
+        // An end of input after the handshake is not a failed handshake.
+        let late = Error::new(ErrorKind::UnexpectedEof, "peer closed connection");
+        assert_eq!(plain_reason(&late), None);
+    }
+
+    /// The same, through the client, against a loopback server that speaks
+    /// no TLS: one that closes the connection, and one that answers in
+    /// plain HTTP.
+    #[test]
+    #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+    fn https_to_a_server_without_tls_reads_in_plain_words() {
+        use std::io::Write;
+        use std::net::{Shutdown, TcpListener};
+        for answer in [
+            &b""[..],
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("https://{}/doc.json", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut hello = [0; 4096];
+                let _ = Read::read(&mut stream, &mut hello);
+                stream.write_all(answer).unwrap();
+                stream.shutdown(Shutdown::Write).unwrap();
+                std::thread::sleep(Duration::from_millis(500));
+            });
+            let error = runtime()
+                .block_on(document(&client().unwrap(), &url, DEADLINE))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.message,
+                format!("cannot read {url}: the secure connection could not be set up")
+            );
+            server.join().unwrap();
+        }
     }
 
     // One policy for both paths: a refused discovery redirect says why, as

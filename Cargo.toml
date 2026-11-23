@@ -24,6 +24,8 @@ openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = 
 openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
 percent-encoding = "2.3.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
+# reqwest's own TLS library, named only to recognise its errors.
+rustls = { version = "0.23.46", default-features = false }
 serde_json = { version = "1.0.151", features = ["raw_value"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "signal", "net", "io-util"] }
 
