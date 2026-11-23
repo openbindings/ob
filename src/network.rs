@@ -14,7 +14,10 @@
 //!   a URL ob would not fetch;
 //! - the URI that served the body is returned, as the base of its relative
 //!   references (RFC 3986 §5.1.3);
-//! - a body is admitted up to the SDK's default JSON size limit, as a file is;
+//! - a body is read to one byte past the SDK's default admission limit, as a
+//!   file is: the SDK judges a document fetched as given, and finds a longer
+//!   one undetermined; a longer schema is refused, as is a longer document
+//!   at an origin, of which the SDK's discovery keeps nothing;
 //! - messages name a URL without its userinfo, query or fragment, which can
 //!   hold a secret, and say where a redirect led.
 //!
@@ -489,6 +492,10 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
     Ok(())
 }
 
+/// The body, read to at most one byte past the SDK's default admission
+/// limit. A document's bytes are returned, as a file's are
+/// ([`obi::admitted`]), so the SDK judges a longer one by that byte
+/// (byte-limit); a schema past the limit is refused.
 async fn body(
     place: &str,
     purpose: Purpose,
@@ -505,17 +512,29 @@ async fn body(
         if n == 0 {
             return Ok(bytes);
         }
-        if n > buffer.len() || n > limit - bytes.len() {
-            return Err(too_large(place, purpose, limit));
+        let read = buffer.get(..n).ok_or_else(|| {
+            Failure::other(
+                purpose,
+                format!("cannot read {place}: the response broke off"),
+            )
+        })?;
+        bytes.extend_from_slice(&read[..n.min(limit + 1 - bytes.len())]);
+        if bytes.len() > limit {
+            return match purpose {
+                Purpose::Document => Ok(bytes),
+                Purpose::Schema => Err(too_large(place, purpose)),
+            };
         }
-        bytes.extend_from_slice(&buffer[..n]);
     }
 }
 
-fn too_large(place: &str, purpose: Purpose, limit: usize) -> Failure {
+/// A body past the SDK's default admission limit, said in the limit's own
+/// words (STYLE S4).
+fn too_large(place: &str, purpose: Purpose) -> Failure {
+    let passed = crate::findings::admission_limit("byte-limit").expect("the byte limit's code");
     Failure::other(
         purpose,
-        format!("{place} served more than {limit} bytes, the most ob reads from a URL"),
+        format!("cannot read {place}: it {} {}", passed.passes, passed.limit),
     )
 }
 
@@ -601,7 +620,9 @@ where
             let status = result.metadata.as_ref().map_or(0, |m| m.status);
             return Err(fail(format!("{place} answered HTTP {status}")));
         }
-        DiscoveryOutcome::BodyLimit { limit } => return Err(too_large(&place, purpose, limit)),
+        // The SDK's discovery publishes no part of a body past the limit,
+        // which it was given as `max_document_bytes`.
+        DiscoveryOutcome::BodyLimit { .. } => return Err(too_large(&place, purpose)),
         DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place)),
         DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
             // The SDK refused a redirect: say why, as a direct read does.
@@ -956,17 +977,42 @@ mod tests {
     }
 
     #[test]
-    fn a_body_past_the_sdk_default_size_stops_before_json_admission() {
+    fn a_schema_past_the_sdk_default_size_is_refused_in_the_limits_words() {
         let big = vec![b' '; JsonLimits::default().max_bytes + 1];
         let error = fetch("https://test/schema", Purpose::Schema, |_, _| {
             answered(response(200, None, &big))
         })
         .unwrap_err();
-        assert!(
-            error
-                .message
-                .starts_with("https://test/schema served more than")
+        assert_eq!(
+            error.message,
+            "cannot read https://test/schema: it exceeds the admission limit of 32 MiB (33,554,432 bytes)"
         );
+        assert_eq!(obi::Problem::from(error).status.code(), 2);
+    }
+
+    // e2e7 ci F2, C3: a document fetched by URL is admitted as a file is,
+    // to one byte past the limit, and the SDK finds a longer one
+    // undetermined (byte-limit), not unreadable.
+    #[test]
+    fn a_document_past_the_sdk_default_size_is_judged_as_a_file_is() {
+        let limit = JsonLimits::default().max_bytes;
+        let mut big = br#"{"openbindings":"0.2.0","description":""#.to_vec();
+        big.resize(limit + 4096, b'x');
+        big.extend_from_slice(br#"","operations":{}}"#);
+        let served = runtime()
+            .block_on(read_document(
+                "https://test/huge.obi.json",
+                DEADLINE,
+                |_, _| answered(response(200, None, &big)),
+            ))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(served.bytes.len(), limit + 1);
+        let read = obi::admitted(big.as_slice()).unwrap();
+        assert_eq!(&*served.bytes, read.as_slice());
+        let report = served.validation.unwrap();
+        let report = report.report();
+        assert_eq!(report.conclusion, openbindings::Conformance::Undetermined);
+        assert!(report.findings.iter().any(|f| f.code == "byte-limit"));
     }
 
     #[test]
