@@ -259,7 +259,7 @@ fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
         holder: "it",
         noun: ("dependency", "dependencies"),
         names: &keys,
-        list: Some(format!("ob dependency list {operand}")),
+        list: Some(format!("ob show {operand}")),
     };
     let message = format!(
         "no dependency named {} in {}",

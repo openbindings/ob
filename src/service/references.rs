@@ -96,14 +96,11 @@ fn reachable(refs: &[Reference], root: String) -> Vec<String> {
                 ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
                     queue.push_back(target.pointer.to_string())
                 }
-                ReferenceResolution::Unresolved { detail } if detail.resource_uri.is_some() => {
-                    let resource = detail.resource_uri.as_deref().unwrap_or_default();
-                    let fragment = r
-                        .spelling
-                        .as_deref()
-                        .and_then(|s| s.find('#').map(|i| &s[i..]))
-                        .unwrap_or("");
-                    let uri = format!("{resource}{fragment}");
+                // ob validate warns of the same references (choice 66).
+                _ => {
+                    let Some(external) = crate::validate::external(r) else {
+                        continue;
+                    };
                     let via = if node == root {
                         String::new()
                     } else {
@@ -111,11 +108,10 @@ fn reachable(refs: &[Reference], root: String) -> Vec<String> {
                     };
                     missing.push(format!(
                         "{}{via} (at {})",
-                        text::visible(&uri),
+                        text::visible(&external.uri),
                         text::visible(key)
                     ));
                 }
-                _ => (),
             }
         }
     }

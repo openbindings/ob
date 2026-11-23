@@ -263,7 +263,6 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "--examples",
         ],
         vec!["ob", "validate", "-", "--operation", "op", "--input", "-"],
-        vec!["ob", "validate", "x", "--kinds", "--examples"],
         vec![
             "ob",
             "validate",
@@ -666,7 +665,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(compat.contains("detail (the words the text prints)"));
     assert!(compat.contains("breaks the callers of <shared-contract> served by <obi>"));
     assert!(compat.contains("input-incompatible"));
-    assert!(page_text(&["validate"]).contains("such as OBI-01 to OBI-14"));
+    assert!(page_text(&["validate"]).contains("naming the rules (OBI-01 to OBI-14)"));
     assert!(!page_text(&["diff"]).contains("add --check-as realized"));
 }
 

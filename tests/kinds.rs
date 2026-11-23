@@ -375,7 +375,7 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
     assert_eq!(result.status.code(), Some(0), "{result:?}");
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
-        "warning: tasks.obi.json: binding op.httpApi's target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both; ob kind describe example.openapi@1 shows the input mapping\n"
+        "warning: tasks.obi.json: binding op.httpApi's target takes a string as its input (the path parameter id itself), but operation op's input is an object, so no input satisfies both; ob kind example.openapi@1 shows the input mapping\n"
     );
     let result = ob_at(
         dir.path(),
