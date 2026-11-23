@@ -1193,6 +1193,41 @@ fn bad_values_and_names_are_bad_arguments() {
 }
 
 #[test]
+fn an_unknown_operation_with_no_close_name_lists_the_operations() {
+    // As every name that identifies nothing (ob help documents, Names), in
+    // values mode and with --examples alike; the JSON message is the
+    // error's sentence, and the keys are text detail lines.
+    let dir = Dir::new();
+    let listed = "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n";
+    for args in [
+        &["--input", "{}"][..],
+        &["--examples"],
+        &["--examples", "-F", "json"],
+    ] {
+        let run = dir.run(&[&["validate", "tasks.obi.json", "--operation", "zzzz"], args].concat());
+        assert_eq!((run.code, run.stderr.as_str()), (2, listed), "{args:?}");
+    }
+    let json = dir
+        .run(&[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "zzzz",
+            "--examples",
+            "-F",
+            "json",
+        ])
+        .json();
+    assert_eq!(
+        json["documents"][0]["error"],
+        serde_json::json!({
+            "code": "ERR_UNKNOWN_OPERATION",
+            "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
+        })
+    );
+}
+
+#[test]
 fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
     let dir = Dir::new();
     dir.write("empty", r#"{"openbindings":"0.2.0","operations":{}}"#);

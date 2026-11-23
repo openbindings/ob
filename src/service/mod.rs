@@ -170,6 +170,7 @@ impl Error {
     /// there, as in validate's report.
     fn coded(p: Problem) -> Self {
         Self {
+            details: p.details,
             hints: p.hints,
             ..Self::new(p.status.code(), p.code, p.message)
         }
