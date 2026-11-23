@@ -134,7 +134,7 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
         e.set("schemas", &key, incoming, old.as_ref().map(JsonValue::view));
     }
     if !conflicting.is_empty() {
-        settle(merge, e, conflicting)?;
+        settle(merge, e, conflicting);
     }
     if !replacements.is_empty() {
         protect(merge, e, &replacements)?;
@@ -175,12 +175,15 @@ fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
 /// Conflicts with no side chosen, each hinting the ways on that work:
 /// --theirs only where it would not change an operation outside the merge
 /// (choice 32), and with those operations named too where <from> has them.
-fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String>) -> Result<()> {
-    let users = users(merge, e, &conflicting.keys().cloned().collect())?;
+fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String>) {
+    // Where <obi>'s references cannot be established, --theirs refuses for
+    // that reason, so only the rename is a way on.
+    let users = users(merge, e, &conflicting.keys().cloned().collect()).ok();
     for (key, sentence) in conflicting {
-        let hint = match users.get(&key) {
-            None => format!("{RENAME}, or choose --theirs"),
-            Some(ops) => match also_named(merge, ops).as_slice() {
+        let hint = match users.as_ref().map(|users| users.get(&key)) {
+            None => RENAME.to_owned(),
+            Some(None) => format!("{RENAME}, or choose --theirs"),
+            Some(Some(ops)) => match also_named(merge, ops).as_slice() {
                 [] => RENAME.to_owned(),
                 add => format!(
                     "{RENAME}, or choose --theirs and also name {}",
@@ -190,7 +193,6 @@ fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String
         };
         e.conflict(Conflict::new(sentence).hint(hint));
     }
-    Ok(())
 }
 fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Result<()> {
     for (key, ops) in users(merge, e, replaced)? {
