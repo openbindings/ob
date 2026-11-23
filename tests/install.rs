@@ -2086,6 +2086,35 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     );
 }
 
+/// The documents topic gives --dry-run and -F json to the commands that
+/// change a document apart from ob init, which takes neither (R5, choice
+/// 69; e2e6-ci C9).
+#[test]
+fn the_documents_topic_gives_dry_run_and_json_to_all_but_init() {
+    let s = Install::new();
+    let page = text(&s.call(&["help", "documents"], 0).stdout).replace('\n', " ");
+    assert!(
+        page.contains(
+            "All but ob init take --dry-run and -F json: --dry-run prints the change instead of \
+             writing it, a unified diff, or with -F json a report holding the RFC 6902 patch."
+        ),
+        "{page}"
+    );
+    for option in ["--dry-run", "-F"] {
+        let mut args = vec!["init", "x.obi.json", option];
+        if option == "-F" {
+            args.push("json");
+        }
+        let refused = s.call(&args, 2);
+        assert!(
+            text(&refused.stderr)
+                .starts_with(&format!("error: ob init takes no {option} option\n")),
+            "{}",
+            text(&refused.stderr)
+        );
+    }
+}
+
 #[test]
 fn the_interfaces_topic_lists_every_code_ob_emits() {
     fn visit(dir: &std::path::Path, codes: &mut std::collections::BTreeSet<String>) {
