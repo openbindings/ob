@@ -140,7 +140,7 @@ pub(super) fn run(
                 }
                 row.pulled = Some(pulled);
             }
-            Err(Skip(reason, e)) if all && e.status != Status::Cancelled => {
+            Err(Skip(reason, e)) if all && e.status != Status::Cancelled && reason != "refused" => {
                 row.skipped = Some((reason, e));
                 status = status.and(Status::NoVerdict);
             }
@@ -530,27 +530,7 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
         }
         PullValidationError::LimitExceeded(resource) => format!("exceeds ob's {resource} limit"),
         PullValidationError::Prospective(validation) => {
-            let report = validation.report();
-            let violated = report.conclusion == Conformance::NonConformant;
-            let evidence = if violated {
-                Evidence::Violated
-            } else {
-                Evidence::Inconclusive
-            };
-            let rules: Vec<&str> = report
-                .evidence
-                .iter()
-                .filter(|(_, e)| **e == evidence)
-                .map(|(rule, _)| *rule)
-                .collect();
-            let rules = rules.join(", ");
-            if violated {
-                format!("adds entries that violate {rules}")
-            } else {
-                format!(
-                    "adds entries that leave the document's conformance to {rules} undetermined"
-                )
-            }
+            return refused_result(key, provider, validation.report());
         }
         _ => "is not a pull result ob can use".into(),
     };
@@ -570,6 +550,44 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
         ))
         .hint(crate::install::bridge::registration_hint(id))
     })
+}
+/// A pull result whose additions would break a rule the document met: a
+/// refusal (exit 3, never skipped), worded as ob's guard words any change
+/// that would break a rule (STYLE S4), since writing it would break one.
+fn refused_result(key: &str, provider: &Provider, report: &openbindings::ValidationReport) -> Skip {
+    let named = |evidence: Evidence| {
+        report
+            .evidence
+            .iter()
+            .filter(|(_, e)| **e == evidence)
+            .map(|(rule, _)| *rule)
+            .collect::<Vec<_>>()
+    };
+    let (violated, undecided) = (named(Evidence::Violated), named(Evidence::Inconclusive));
+    let mut effects = Vec::new();
+    match violated.as_slice() {
+        [] => {}
+        [rule] => effects.push(format!("introduces a violation of {rule}")),
+        rules => effects.push(format!("introduces violations of {}", rules.join(", "))),
+    }
+    if !undecided.is_empty() {
+        effects.push(format!("leaves {} undecided", undecided.join(", ")));
+    }
+    let met = if violated.len() + undecided.len() == 1 {
+        "a rule the document met"
+    } else {
+        "rules the document met"
+    };
+    let mut error = Error::refuse(format!(
+        "the pull of source {} {}, {met}, so nothing was written",
+        text::visible(key),
+        effects.join(" and ")
+    ));
+    let id = provider.origin();
+    if id != "built-in" {
+        error = error.hint(crate::install::bridge::registration_hint(id));
+    }
+    Skip("refused", error)
 }
 /// The document relationship a pull result contradicts, in the Source
 /// Puller's terms, said after "its <op> answer ". `key` is the source.

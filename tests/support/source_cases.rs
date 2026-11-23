@@ -967,21 +967,24 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
             "error: {head} adds a binding that does not name source d (at /report/added/0)\n{hint}"
         )
     );
-    // Additions under which the document would break a rule.
+    // Additions under which the document would break a rule it met: a
+    // refusal, as the pull page's exit 3 row says ("a result that would
+    // break a rule"), worded as ob's guard words any such change, and never
+    // skipped by a bare pull.
     put(
         json!({"operations":{"op":{"input":{"type":"nonsense"}}},"bindings":{"op.d":{"operation":"op","source":"d"}}}),
         json!([{"binding":"op.d","operation":"op"}]),
     );
     let original = s.text("doc");
-    let broken = s.cmd(&["pull", "doc", "d"]).code(2);
-    assert!(
-        broken
-            .stderr
-            .starts_with(&format!("error: {head} adds entries that violate OBI-")),
-        "{}",
-        broken.stderr
+    let broken = s.cmd(&["pull", "doc", "d"]).code(3);
+    assert_eq!(
+        broken.stderr,
+        format!(
+            "error: the pull of source d introduces a violation of OBI-10, a rule the document met, so nothing was written\n{hint}"
+        )
     );
-    assert!(broken.stderr.ends_with(hint), "{}", broken.stderr);
+    assert_eq!(s.text("doc"), original);
+    s.cmd(&["pull", "doc", "--check"]).code(3);
     assert_eq!(s.text("doc"), original);
 }
 
