@@ -1833,6 +1833,28 @@ fn seeded_for(job: &str, doc: &Value) -> Install {
     s
 }
 
+/// A summary names the registration's OBI in parentheses only when the OBI
+/// has a name: an unnamed one's list label, "(unnamed)", is parenthesized
+/// already.
+#[test]
+fn an_unnamed_registration_is_summarized_by_its_id() {
+    let s = Install::new();
+    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    doc.as_object_mut().unwrap().remove("name");
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        doc.to_string().as_bytes(),
+        0,
+    );
+    let stderr = text(&added.stderr);
+    assert!(
+        stderr.starts_with("added registration d_0001\n"),
+        "{stderr}"
+    );
+    let removed = s.call(&["delegate", "remove", "d_0001"], 0);
+    assert_eq!(text(&removed.stderr), "removed registration d_0001\n");
+}
+
 #[test]
 fn registration_says_when_ob_could_never_ask_the_delegate() {
     let s = Install::new();

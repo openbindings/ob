@@ -27,10 +27,6 @@ struct Member {
     key: String,
     value: String,
 }
-fn offset(root: &str, slice: &str) -> usize {
-    // JsonRef::text returns an actual subslice of the exact parsed source.
-    slice.as_ptr().addr() - root.as_ptr().addr()
-}
 fn indentation(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
@@ -116,7 +112,7 @@ fn object(
     let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     for field in fields {
         if let Some(m) = by_name.get(field.key.as_str()) {
-            let at = offset(raw, m.value.text());
+            let at = crate::text::offset(raw.as_bytes(), m.value.text());
             edits.push(Splice {
                 at,
                 end: at + m.value.text().len(),
@@ -160,7 +156,7 @@ fn insertion(
     let multiline = raw.contains('\n') || (members.is_empty() && expand_empty);
     let indent = members
         .first()
-        .map(|m| indent_at(raw, offset(raw, m.name.text())).to_owned())
+        .map(|m| indent_at(raw, crate::text::offset(raw.as_bytes(), m.name.text())).to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "  ".repeat(depth + 1));
     let sep = if multiline {
@@ -170,10 +166,13 @@ fn insertion(
     };
     let pairs = render_members(fields, &indent, newline, &sep)?;
     let (at, text) = if let Some(m) = members.get(i) {
-        (offset(raw, m.name.text()), format!("{pairs}{sep}"))
+        (
+            crate::text::offset(raw.as_bytes(), m.name.text()),
+            format!("{pairs}{sep}"),
+        )
     } else if let Some(last) = members.last() {
         (
-            offset(raw, last.value.text()) + last.value.text().len(),
+            crate::text::offset(raw.as_bytes(), last.value.text()) + last.value.text().len(),
             format!("{sep}{pairs}"),
         )
     } else if multiline {

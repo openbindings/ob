@@ -39,6 +39,11 @@ impl Registration {
     pub(super) fn label(&self) -> String {
         label(&self.document)
     }
+    /// The label a summary puts in parentheses after the ID: none for an
+    /// OBI without a name, whose list label is itself parenthesized.
+    pub(super) fn titled(&self) -> Option<String> {
+        self.document.name().map(|_| self.label())
+    }
     pub(super) fn name(&self) -> String {
         name(&self.document)
     }

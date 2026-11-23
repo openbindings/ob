@@ -180,7 +180,10 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     row.id = store.allocate()?;
     store.save(&row)?;
     // The ID is the result (S1); the summary says what was added (S7).
-    let summary = format!("added registration {} ({})", row.id, row.label());
+    let summary = match row.titled() {
+        Some(label) => format!("added registration {} ({label})", row.id),
+        None => format!("added registration {}", row.id),
+    };
     Ok(warn(
         single(json, &row, &row.id).summary(summary),
         warnings,
@@ -191,7 +194,9 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;
     let store = Store::update()?;
-    let label = store.listed(id, &mut Vec::new()).map(|row| row.label());
+    let label = store
+        .listed(id, &mut Vec::new())
+        .and_then(|row| row.titled());
     let removed = store.remove(id)?;
     let id = visible(id);
     let summary = match (removed, label) {
