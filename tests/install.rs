@@ -2187,6 +2187,58 @@ fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
     );
 }
 
+/// The delegate page names each job's operation keys, which are the keys
+/// of the operations the job's slice holds (and both jobs' Kind Descriptor
+/// keys), and the ob init and ob merge commands that copy them into a new
+/// OBI; delegate add says a refusal names each missing key and each
+/// difference (choice 73).
+#[test]
+fn the_delegate_page_names_each_jobs_keys_and_how_to_copy_them() {
+    let s = Install::new();
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).to_owned();
+    let table = page
+        .split_once("Their keys:\n\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .unwrap()
+        .0;
+    let mut job = "";
+    let mut keys: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for line in table.lines() {
+        let mut words = line.split_whitespace().rev();
+        let key = words.next().unwrap();
+        if let Some(name) = words.next() {
+            job = name;
+        }
+        keys.entry(job).or_default().push(key);
+    }
+    let held = |contract: &str| -> Vec<String> {
+        let doc: Value = serde_json::from_str(contract).unwrap();
+        doc["operations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    for (job, contract) in [("pull", PULL), ("invoke", INVOKE)] {
+        let mut named: Vec<&str> = keys[job].iter().chain(&keys["both"]).copied().collect();
+        named.sort_unstable();
+        assert_eq!(named, held(contract), "{job}");
+    }
+    for line in [
+        "  ob init tool.obi.json\n",
+        "  ob merge tool.obi.json \\\n      https://openbindings.com/interfaces/source-puller/0.1.json\n",
+        "      --operation openbindings.kind-descriptor.listKinds \\\n      --operation openbindings.kind-descriptor.describeKind\n",
+    ] {
+        assert!(page.contains(line), "{line}");
+    }
+    let add = text(&s.call(&["delegate", "add", "--help"], 0).stdout).replace('\n', " ");
+    assert!(
+        add.contains("A refusal names each missing key and each difference, in ob compat's words."),
+        "{add}"
+    );
+}
+
 /// The documents topic gives --dry-run and -F json to the commands that
 /// change a document apart from ob init, which takes neither (R5, choice
 /// 69; e2e6-ci C9).
