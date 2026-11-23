@@ -2371,6 +2371,104 @@ fn merge_summary_counts_each_kind_of_change() {
     );
 }
 
+/// The summary and the report list what the merge did in the order of the
+/// document it wrote, where the entries copied keep <from>'s order (STYLE
+/// S12), never sorted by key (e2e7-contracts C4).
+#[test]
+fn merge_lists_follow_the_documents_order() {
+    let f = Files::new();
+    f.write(
+        "a",
+        r#"{"openbindings": "0.2.0", "operations": {
+  "late": {"description": "Ours."},
+  "early": {"description": "Ours."}
+}}"#,
+    );
+    f.write(
+        "b",
+        r##"{"openbindings": "0.2.0", "operations": {
+  "zeta": {"input": {"$ref": "#/schemas/Zed"}},
+  "alpha": {"output": {"$ref": "#/schemas/Able"}},
+  "mid": {},
+  "early": {},
+  "late": {}
+},
+"sources": {"web": {"kind": "k"}, "api": {"kind": "k"}},
+"bindings": {
+  "zeta.web": {"operation": "zeta", "source": "web"},
+  "alpha.api": {"operation": "alpha", "source": "api"}
+},
+"schemas": {"Zed": {"type": "string"}, "Able": {"type": "number"}}}"##,
+    );
+    let out = f.run(&["merge", "a", "b", "--dry-run", "-F", "json"], 0);
+    let r = report(&out);
+    let pointers: Vec<_> = r["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["pointer"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        pointers,
+        [
+            "/operations/zeta",
+            "/operations/alpha",
+            "/operations/mid",
+            "/sources/web",
+            "/sources/api",
+            "/bindings/zeta.web",
+            "/bindings/alpha.api",
+            "/schemas/Zed",
+            "/schemas/Able"
+        ]
+    );
+    assert_eq!(r["skipped"], json!(["late", "early"]));
+    let out = f.run(&["merge", "a", "b"], 0);
+    assert_eq!(
+        stderr(&out),
+        "added 3 operations: zeta, alpha, mid; added 2 sources: web, api; added 2 bindings: zeta.web, alpha.api; added 2 schemas: Zed, Able; skipped 2 operations as already compatible: late, early\n"
+    );
+    // The document written holds them in that order.
+    let written = f.read("a");
+    let at = |key: &str| written.find(&format!("\"{key}\":")).unwrap();
+    let keys: Vec<_> = "late early zeta alpha mid web api zeta.web alpha.api Zed Able"
+        .split(' ')
+        .collect();
+    assert!(keys.windows(2).all(|w| at(w[0]) < at(w[1])), "{written}");
+    // --theirs replaces in place: its sentences and the report follow <obi>.
+    f.write(
+        "a",
+        r#"{"openbindings": "0.2.0", "operations": {
+  "late": {"input": {"type": "string"}},
+  "early": {"input": {"type": "string"}}
+}}"#,
+    );
+    f.write(
+        "b",
+        r#"{"openbindings": "0.2.0", "operations": {
+  "early": {"input": {"type": "number"}},
+  "late": {"input": {"type": "number"}}
+}}"#,
+    );
+    let out = f.run(
+        &["merge", "a", "b", "--theirs", "--dry-run", "-F", "json"],
+        0,
+    );
+    let r = report(&out);
+    let replaced: Vec<_> = r["replaced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["pointer"].as_str().unwrap())
+        .collect();
+    assert_eq!(replaced, ["/operations/late", "/operations/early"]);
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced late with late from b; replaced early with early from b\n"
+    );
+}
+
 /// A command suggested for a document read from standard input names its
 /// placeholder, never `-`, whose bytes cannot be read twice (STYLE S6).
 #[test]

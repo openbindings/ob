@@ -19,7 +19,8 @@ struct Edits {
     aliases: Vec<String>,
     skipped: Vec<String>,
     bindings_skipped: Vec<String>,
-    messages: Vec<String>,
+    /// Each replaced operation's sentence, by the operation's entry path.
+    messages: Vec<(String, String)>,
     /// The guard's lines for the examples the merge makes fail, each
     /// warning followed by its problems, printed before the other warnings.
     examples: Vec<String>,
@@ -75,6 +76,26 @@ impl Edits {
             }
         }
         true
+    }
+    /// Puts each list in the order of the document it locates (STYLE S12),
+    /// for the summary and the report: the entries the merge added,
+    /// replaced, gave aliases or skipped, as the result holds them (the
+    /// entries it adds in <from>'s order), and the bindings it did not
+    /// bring, as <from> holds them.
+    fn in_document_order(&mut self, result: &Document, from: &Document) {
+        let place = |doc: &Document, pointer: &str| {
+            let pointer = pointer.parse::<openbindings::Pointer>().ok()?;
+            doc.value().locate(&pointer).map(|at| at.byte_offset)
+        };
+        for list in [&mut self.added, &mut self.replaced, &mut self.aliases] {
+            list.sort_by_cached_key(|pointer| place(result, pointer));
+        }
+        self.skipped
+            .sort_by_cached_key(|key| place(result, &entry("operations", key)));
+        self.messages
+            .sort_by_cached_key(|(pointer, _)| place(result, pointer));
+        self.bindings_skipped
+            .sort_by_cached_key(|pointer| place(from, pointer));
     }
     fn conflict(&mut self, conflict: Conflict) {
         if !self.conflicts.iter().any(|c| c.message == conflict.message) {
@@ -189,6 +210,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         bindings: !args.get_flag("no-bindings"),
     };
     let (mut edits, result, checked) = merge.candidate(args)?;
+    edits.in_document_order(&result, from.doc.document());
     if !edits.maps.is_empty() {
         // Every edit warns about an example it makes fail in one form.
         edits.examples =
@@ -580,11 +602,14 @@ impl Merge<'_> {
             ),
         };
         let dropped = dropped(e, "operations", key);
-        e.messages.push(format!(
-            "replaced {} with {} from {}{kept}{added}{dropped}",
-            text::visible(key),
-            text::visible(incoming.key()),
-            text::visible(&self.from.name)
+        e.messages.push((
+            entry("operations", key),
+            format!(
+                "replaced {} with {} from {}{kept}{added}{dropped}",
+                text::visible(key),
+                text::visible(incoming.key()),
+                text::visible(&self.from.name)
+            ),
         ));
         Ok(())
     }
@@ -816,7 +841,7 @@ fn dropped(e: &Edits, map: &str, key: &str) -> String {
 /// <key>` for one entry or `<verb> <n> <parts>: <keys>` for several, so a
 /// merge of twenty entries does not print twenty clauses.
 fn summary(e: &Edits, changed: bool) -> String {
-    let mut parts = e.messages.clone();
+    let mut parts: Vec<String> = e.messages.iter().map(|(_, m)| m.clone()).collect();
     if !changed {
         parts.insert(0, "no change".into());
     }
