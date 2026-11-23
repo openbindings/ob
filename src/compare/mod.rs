@@ -14,6 +14,8 @@ use std::{
     io::{self, Write},
 };
 
+pub(crate) use profile::{Side, realized};
+
 type Result<T> = std::result::Result<T, Error>;
 
 enum Error {

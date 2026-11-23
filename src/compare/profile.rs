@@ -155,6 +155,11 @@ impl Issue {
             None => self.detail.clone(),
         }
     }
+    /// The text line as printed, controls escaped: `output: new.obi.json
+    /// may produce the type "string", which old.obi.json does not allow`.
+    pub fn line(&self) -> String {
+        text::visible(&self.text()).into_owned()
+    }
     /// Whether the profile established the incompatibility, rather than
     /// leaving the comparison undecided.
     pub fn definite(&self) -> bool {
@@ -286,11 +291,7 @@ impl Row {
                     "this {verb} callers of {callers} served by {server} (checked as {}):",
                     role_name(role)
                 ));
-                lines.extend(
-                    issues
-                        .into_iter()
-                        .map(|i| format!("  {}", text::visible(&i.text()))),
-                );
+                lines.extend(issues.into_iter().map(|i| format!("  {}", i.line())));
             }
         }
         lines
@@ -464,6 +465,37 @@ pub(super) fn interface(
         }
     }
     Ok(rows)
+}
+
+/// What a realized check of one operation against another found, in the
+/// words compat prints under a row: each definite difference, and what
+/// keeps the check from deciding, each comparison the profile leaves
+/// undecided or treats as an error and each slot only one operation states
+/// a schema for. Delegate admission judges a delegate's operation this way
+/// against the one a job accepts (ob delegate add), so it words a refusal
+/// as compat words the difference.
+pub(crate) struct Realized {
+    pub(crate) differences: Vec<String>,
+    pub(crate) undecided: Vec<String>,
+}
+
+/// Check `provided`'s operation `candidate` as realizing `required`'s
+/// operation `key`: whether it accepts every input and returns only outputs
+/// that one allows. Both keys are the documents' own.
+pub(crate) fn realized(required: &Side, key: &str, provided: &Side, candidate: &str) -> Realized {
+    let target = required.doc.operation(key).expect("required key");
+    let operation = provided.doc.operation(candidate).expect("provided key");
+    let row = explicit(required, target, provided, operation, Role::Realized);
+    let lines = |definite: bool| {
+        row.issues
+            .iter()
+            .filter(move |i| i.definite() == definite)
+            .map(Issue::line)
+    };
+    Realized {
+        differences: lines(true).collect(),
+        undecided: lines(false).chain(row.not_compared_lines()).collect(),
+    }
 }
 
 /// One pair checked as `role` says, whatever its own role, as merge checks

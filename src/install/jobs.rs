@@ -1,9 +1,7 @@
 use super::{Result, refused, trouble};
-use crate::text::visible;
+use crate::{compare::Side, text::visible};
 use openbindings::{ConformantDocument, validate_document};
-use openbindings_schema_comparison::{
-    ComparisonContext, ComparisonLimits, Direction, Verdict, compare,
-};
+use std::collections::BTreeMap;
 
 /// Each job's accepted interface: the operations of the interface the job
 /// accepts and of Kind Descriptor that a delegate must provide, copied
@@ -70,7 +68,57 @@ fn and(names: &[String]) -> String {
     crate::text::series(names, "and")
 }
 
-pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<String>> {
+/// The published interface an accepted operation comes from, as the
+/// interfaces name it, such as `Kind Descriptor 0.1.0`: the interface its
+/// key's namespace names (`openbindings.kind-descriptor`), at the version
+/// of the SDK companion that implements that interface.
+fn interface(key: &str) -> String {
+    fn namespace(key: &str) -> Option<&str> {
+        key.rsplit_once('.').map(|(namespace, _)| namespace)
+    }
+    let version = [
+        (
+            openbindings_kind_description::LIST_KINDS,
+            openbindings_kind_description::INTERFACE_VERSION,
+        ),
+        (
+            openbindings_source_pull::PULL_SOURCE,
+            openbindings_source_pull::INTERFACE_VERSION,
+        ),
+        (
+            openbindings_invocation::INVOKE_BINDING,
+            openbindings_invocation::INTERFACE_VERSION,
+        ),
+    ]
+    .into_iter()
+    .find(|(operation, _)| namespace(operation) == namespace(key))
+    .map(|(_, version)| version)
+    .expect("an operation of an interface the SDK implements");
+    let words: Vec<String> = namespace(key)
+        .and_then(|namespace| namespace.strip_prefix("openbindings."))
+        .expect("an interface's namespace")
+        .split('-')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    format!("{} {version}", words.join(" "))
+}
+
+/// Admit `document` for `job` when each accepted operation's key identifies
+/// one of its operations and none is incompatible, checked as realized: the
+/// delegate serves ob's calls. `delegate` is the OBI's name, as compat's
+/// words name a document, and the argument that read it. Returns a warning
+/// for each operation whose check cannot decide.
+pub(super) fn admit(
+    document: &ConformantDocument,
+    (delegate, argument): (&str, &str),
+    job: &str,
+) -> Result<Vec<String>> {
     let (_, contract) = JOBS
         .iter()
         .find(|(id, _)| *id == job)
@@ -79,8 +127,6 @@ pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<Stri
         .ok()
         .and_then(|v| v.conformant())
         .ok_or_else(|| trouble("the built-in delegate job interface is invalid"))?;
-    let target = ComparisonContext::new(required.value().to_owned());
-    let candidate = ComparisonContext::new(document.value().to_owned());
     // Admission matches precisely each key, including aliases on the
     // provider only, and names every one the OBI lacks.
     let missing = required
@@ -98,39 +144,106 @@ pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<Stri
         return Err(refused(format!(
             "cannot register for {job}: missing {noun} {}",
             and(&missing)
-        )));
+        ))
+        .hint(
+            "ob delegate --help lists each job's operation keys and the commands that copy them in"
+                .into(),
+        ));
     }
+    let provided = Side::new(
+        document.clone(),
+        delegate.into(),
+        argument.into(),
+        "<delegate-obi>",
+    );
+    // One side per interface, each named as its operations' words name it;
+    // an embedded interface has no argument of its own.
+    let mut interfaces = BTreeMap::new();
+    let mut incompatible = Vec::new();
     let mut warnings = Vec::new();
     for expected in required.operations() {
-        let Some(actual) = document.resolve_operation(expected.key()) else {
-            continue;
+        let actual = document
+            .resolve_operation(expected.key())
+            .expect("no key is missing");
+        let name = interface(expected.key());
+        let accepted = interfaces.entry(name.clone()).or_insert_with(|| {
+            Side::new(required.clone(), name.clone(), String::new(), "<interface>")
+        });
+        let found = crate::compare::realized(accepted, expected.key(), &provided, actual.key());
+        let named = if actual.key() == expected.key() {
+            visible(actual.key()).into_owned()
+        } else {
+            format!("{} ({})", visible(actual.key()), expected.key())
         };
-        for (direction, left, right) in [
-            (Direction::Input, expected.input(), actual.input()),
-            (Direction::Output, expected.output(), actual.output()),
-        ] {
-            let slot = if direction == Direction::Input {
-                "input"
-            } else {
-                "output"
-            };
-            let verdict = match (left, right) {
-                (Some(left), Some(right)) => compare(
-                    direction,
-                    &target.schema(left.json()),
-                    &candidate.schema(right.json()),
-                    &ComparisonLimits::default(),
-                )
-                .map_or(Verdict::Indeterminate, |c| c.verdict()),
-                (None, None) => continue,
-                _ => Verdict::Indeterminate,
-            };
-            match verdict {
-                Verdict::Incompatible => return Err(refused(format!("cannot register for {job}: the {slot} of {} is incompatible", expected.key()))),
-                Verdict::Indeterminate => warnings.push(format!("could not establish compatibility of the {slot} of {} for {job}; accepting the delegate's correspondence claim", expected.key())),
-                Verdict::Compatible => (),
-            }
+        if !found.differences.is_empty() {
+            incompatible.push((
+                format!("{named} is incompatible with {name}"),
+                found.differences,
+            ));
+        } else if !found.undecided.is_empty() {
+            let details: String = found
+                .undecided
+                .iter()
+                .map(|line| format!("\n  {line}"))
+                .collect();
+            warnings.push(format!(
+                "could not establish compatibility of {named} with {name} for {job}; \
+                 accepting the delegate's correspondence claim{details}"
+            ));
         }
     }
-    Ok(warnings)
+    // One operation is the error's sentence; several are each a detail
+    // line with its differences under it, as merge lists its conflicts.
+    let mut problem = match incompatible.as_slice() {
+        [] => return Ok(warnings),
+        [(sentence, _)] => refused(format!("cannot register for {job}: {sentence}")),
+        many => refused(format!(
+            "cannot register for {job}: {} operations are incompatible with the interfaces the job accepts",
+            many.len()
+        )),
+    };
+    let several = incompatible.len() > 1;
+    for (sentence, differences) in incompatible {
+        let indent = if several {
+            problem.details.push(sentence);
+            "  "
+        } else {
+            ""
+        };
+        problem.details.extend(
+            differences
+                .into_iter()
+                .map(|line| format!("{indent}{line}")),
+        );
+    }
+    Err(problem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every operation a job accepts is named by the interface it comes
+    /// from, as the slices' descriptions name them.
+    #[test]
+    fn each_accepted_operation_names_its_interface() {
+        for (job, contract) in JOBS {
+            let document = validate_document(contract.as_bytes())
+                .unwrap()
+                .conformant()
+                .unwrap();
+            let description = document.value().get("description").unwrap();
+            for operation in document.operations() {
+                let name = interface(operation.key());
+                assert!(
+                    description.as_str().unwrap().contains(&name),
+                    "{job}: {name}"
+                );
+            }
+        }
+        assert_eq!(
+            interface("openbindings.kind-descriptor.describeKind"),
+            "Kind Descriptor 0.1.0"
+        );
+    }
 }
