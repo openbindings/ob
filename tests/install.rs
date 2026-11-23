@@ -115,14 +115,18 @@ fn combined() -> Value {
 fn j28_advertise_register_inspect_and_resolve() {
     let s = Install::new();
     // The delegate group states the jobs, the interfaces each accepts and
-    // the job rule, which ob delegate jobs printed (choice 70).
-    let page = text(&s.call(&["delegate", "--help"], 0).stdout).to_owned();
+    // the job rule, which ob delegate jobs printed (choice 70, as revised
+    // by choice 73: each job's operations and the interface and version
+    // each comes from).
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
     for said in [
-        "ob accepts Source Puller for pull and Binding Invoker for invoke",
-        "\n  eligible ",
-        "\n  rank ",
-        "\n  unreachable ",
-        "\n  use ",
+        "for pull, the Source Puller 0.1.0's pullSource; for invoke, the Binding Invoker 0.1.0's \
+         invokeBinding and preflightBinding; and for both, the Kind Descriptor 0.1.0's \
+         listKinds and describeKind",
+        "   eligible ",
+        "   rank ",
+        "   unreachable ",
+        "   use ",
     ] {
         assert!(page.contains(said), "{said}");
     }
