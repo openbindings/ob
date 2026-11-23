@@ -179,20 +179,20 @@ fn check_document(
     };
     let mut status = Status::Done;
     let mut summaries = Vec::new();
-    let mut rows = None;
+    let mut checks = None;
     if wanted.kinds {
         let kinds = crate::installed_kinds::source_kinds(document.value());
         let registry = match crate::installed_kinds::registry_for_kinds(None, &kinds) {
             Ok(registry) => registry,
             Err(problem) => return output.problem(not_checked(), &problem),
         };
-        let checks = kind_checks::Checks::run(argument, &document, &loaded, output, &registry)?;
-        summaries.push(checks.summary(
+        let run = kind_checks::Checks::run(argument, &document, &loaded, output, &registry)?;
+        summaries.push(run.summary(
             document.sources().map_or(0, |s| s.len()),
             document.bindings().map_or(0, |s| s.len()),
         ));
-        status = status.and(checks.status());
-        rows = Some(checks.rows);
+        status = status.and(run.status());
+        checks = Some(run);
     }
     let listed = operations.map(|operations| {
         let named = wanted.examples.is_some_and(|name| name.is_some());
@@ -210,6 +210,12 @@ fn check_document(
         0,
         summary.as_deref(),
     ))?;
+    // Every warning follows the result line (S2): the kind check's first,
+    // as its clause leads the summary, then the examples' and the external
+    // schemas'.
+    if let Some(checks) = &checks {
+        checks.warn(output)?;
+    }
     // --examples lists every value, so only the plain check counts those
     // that fail and warns of them; with --examples the count is not taken,
     // which is not the same as 0 (choice 72).
@@ -228,8 +234,8 @@ fn check_document(
         if let Some(failing) = failing {
             entry.push(("failingExampleValues", Json::Number(failing)));
         }
-        if let Some(rows) = rows {
-            entry.push(("kinds", Json::Array(rows)));
+        if let Some(checks) = checks {
+            entry.push(("kinds", Json::Array(checks.rows)));
         }
         if let Some(listed) = &listed {
             entry.push(("examples", results(listed.checked())));
