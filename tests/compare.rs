@@ -485,7 +485,7 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
     assert_eq!(ops[1]["verdict"], "compatible");
     assert_eq!(ops[1]["issues"], json!([]));
     assert_eq!(ops[2]["verdict"], "incompatible");
-    assert_eq!(ops[2]["issues"][0]["issue"], "input_incompatible");
+    assert_eq!(ops[2]["issues"][0]["issue"], "input-incompatible");
     assert_eq!(ops[2]["issues"][1]["issue"], "comparison-error");
     f.two(
         doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
@@ -1344,8 +1344,8 @@ fn compat_schema_enumerates_issue_values() {
         values,
         &json!([
             "missing",
-            "input_incompatible",
-            "output_incompatible",
+            "input-incompatible",
+            "output-incompatible",
             "outside-profile",
             "unresolved",
             "comparison-error"
@@ -1924,12 +1924,12 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     assert_eq!(
         r["operations"][0]["issues"],
         json!([
-            {"issue":"input_incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
+            {"issue":"input-incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
              "detail":"mine forbids additional properties, which shared allows, at /properties/meta",
              "locations":[
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
-            {"issue":"output_incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
+            {"issue":"output-incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
              "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared allows only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])

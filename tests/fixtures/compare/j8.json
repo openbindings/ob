@@ -29,7 +29,7 @@
       "verdict": "incompatible",
       "issues": [
         {
-          "issue": "output_incompatible",
+          "issue": "output-incompatible",
           "checkedAs": "realized",
           "slot": "output",
           "pointer": "",

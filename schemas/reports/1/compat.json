@@ -103,8 +103,8 @@
                 "issue": {
                   "enum": [
                     "missing",
-                    "input_incompatible",
-                    "output_incompatible",
+                    "input-incompatible",
+                    "output-incompatible",
                     "outside-profile",
                     "unresolved",
                     "comparison-error"
