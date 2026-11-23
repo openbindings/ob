@@ -36,6 +36,9 @@ pub struct Carrier {
     pub subject: String,
     /// The kind of that binding's source; empty when no binding was chosen.
     pub kind: String,
+    /// What is wrong with the delegate's answer, when that ended the call,
+    /// in ob's words, said after ob's sentence about the call.
+    pub why: Option<String>,
 }
 
 /// Binding data that breaks a rule of its kind the descriptor's schema

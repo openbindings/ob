@@ -1,12 +1,13 @@
 //! Invoke a delegate's own operations through bindings in the retained OBI.
 //! Only built-ins bootstrap these calls. A registration never selects its own
 //! transport, and caller/stored context is never copied into a delegate request.
-use crate::kinds::{Carrier, Provider, Registry};
-use openbindings::{ConformantDocument, ExternalSchemas, JsonValue};
+use crate::kinds::{Carrier, Provider, ProviderError, Registry};
+use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
     INVOKE_BINDING, InvocationError, InvocationSupport, OperationRequest, OutputEvent,
     PREFLIGHT_BINDING, ProviderIo,
+    operation::{Direction, ValidationEvidence},
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use openbindings_kind_description::{
@@ -59,22 +60,144 @@ pub(crate) enum Unasked {
     /// The call to the operation failed with this code, from the kind
     /// carrying it or from the delegate.
     Failed(&'static str, Failure),
-    /// The answer is not a list of kinds with unique names.
-    Invalid,
-    /// The answer to the operation is not what the operation returns: a
-    /// call that ended in ERR_FRAME_PROTOCOL, which the bridge gives an
-    /// answer it cannot read as the operation's output.
-    Malformed(&'static str),
+    /// The answer is not what the operation returns, or ob cannot use it.
+    Malformed(Unfit),
 }
-/// What a delegate's answer to `op` must be, in the words of the interface
-/// that declares it.
-fn returns(op: &str) -> &'static str {
-    match op {
-        DESCRIBE_KIND => "a description of the kind",
-        CHECK_SOURCE => "a source entry",
-        PULL_SOURCE => "the additions and report of a pull",
-        _ => "what the operation returns",
+
+/// Why a delegate's answer to one of its operations is not what the
+/// operation returns: where it fails the output schema ob holds for the
+/// operation, in the words ob validate gives a failing value, or, for an
+/// answer that satisfies it, what ob still cannot use.
+#[derive(Debug, Clone)]
+pub(crate) struct Unfit {
+    op: &'static str,
+    /// What is wrong, said after "its <op> answer ".
+    why: String,
+}
+impl Unfit {
+    /// An answer that fails the operation's output schema: the first
+    /// problem, at its pointer within the answer, and how many follow.
+    fn fails(op: &'static str, problems: &[crate::values::Problem]) -> Self {
+        use crate::text::{at, visible};
+        let Some(first) = problems.first() else {
+            return Self::unusable(op, "fails the operation's output schema");
+        };
+        let more = match problems.len() - 1 {
+            0 => String::new(),
+            1 => ", and 1 more problem".to_owned(),
+            n => format!(", and {n} more problems"),
+        };
+        Self::unusable(
+            op,
+            format!(
+                "fails the operation's output schema: {}: {} (at {}){more}",
+                visible(&first.keyword),
+                visible(&first.message),
+                at(&first.pointer)
+            ),
+        )
     }
+    /// An answer ob cannot use, `why` said after "its <op> answer ".
+    fn unusable(op: &'static str, why: impl Into<String>) -> Self {
+        Self {
+            op,
+            why: why.into(),
+        }
+    }
+    /// A limit of ob's reached reading the answer, by the SDK's name for it.
+    fn over(op: &'static str, resource: &str) -> Self {
+        Self::unusable(op, format!("exceeds ob's {resource} limit"))
+    }
+}
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "its {} answer {}", self.op, self.why)
+    }
+}
+impl std::error::Error for Unfit {}
+
+/// The output schemas ob holds for the operations it asks a delegate: the
+/// slices each job accepts, and Kind Descriptor 0.1.0, copied unchanged,
+/// for checkSource, which a delegate may carry and no slice holds, since a
+/// slice is what admission requires.
+const HELD: [&str; 3] = [
+    include_str!("contracts/pull.json"),
+    include_str!("contracts/invoke.json"),
+    include_str!("contracts/kind-descriptor.json"),
+];
+
+/// The problems of `answer` against the output schema ob holds for `op`,
+/// none when it does not establish that the answer fails it.
+fn misfit(op: &str, answer: &JsonValue) -> Vec<crate::values::Problem> {
+    use crate::values::{Outcome, Side};
+    let held = HELD.iter().find_map(|text| {
+        let document = openbindings::validate_document(text.as_bytes())
+            .ok()?
+            .conformant()?;
+        let operation = document.resolve_operation(op)?;
+        Some(Side::output(&operation).check(answer, &document))
+    });
+    match held {
+        Some(Outcome::Fails(problems)) => problems,
+        _ => Vec::new(),
+    }
+}
+
+/// Why ob cannot read `answer` as what `op` returns, after reading it
+/// failed with `error`: where it fails the output schema ob holds, or,
+/// when it satisfies that schema, what reading it found.
+pub(super) fn unread(op: &'static str, answer: &JsonValue, error: impl std::fmt::Display) -> Fault {
+    let problems = misfit(op, answer);
+    Fault::Answer(if problems.is_empty() {
+        Unfit::unusable(op, format!("is not what the operation returns: {error}"))
+    } else {
+        Unfit::fails(op, &problems)
+    })
+}
+
+/// An answer the SDK withheld because it fails the delegate's own output
+/// schema for `op`, named by where it fails it, as ob invoke names an
+/// output value it never received.
+pub(super) fn answered(
+    op: &'static str,
+    evidence: &ValidationEvidence,
+    document: &ConformantDocument,
+) -> Option<Fault> {
+    let ValidationEvidence::Evaluation(outcome) = evidence else {
+        return None;
+    };
+    match crate::values::judged(outcome, None, document) {
+        crate::values::Outcome::Fails(problems) => Some(Fault::Answer(Unfit::fails(op, &problems))),
+        _ => None,
+    }
+}
+
+/// How a call to a delegate's own operation failed: as the binding
+/// carrying it reported, or in an answer that is not what the operation
+/// returns.
+pub(crate) enum Fault {
+    Call(InvocationError),
+    Answer(Unfit),
+}
+impl From<InvocationError> for Fault {
+    fn from(error: InvocationError) -> Self {
+        Self::Call(error)
+    }
+}
+/// Each stays whole inside the `io::Error`, so a caller can still say what
+/// the call reported ([crate::kinds::invocation_error]) or what is wrong
+/// with the answer ([unfit]).
+impl ProviderError for Fault {
+    fn into_io(self) -> std::io::Error {
+        match self {
+            Self::Call(error) => std::io::Error::other(error),
+            Self::Answer(unfit) => std::io::Error::other(unfit),
+        }
+    }
+}
+/// What is wrong with a delegate's answer, when that is why `error` arose.
+pub(crate) fn unfit(error: &std::io::Error) -> Option<&Unfit> {
+    error.get_ref()?.downcast_ref()
 }
 /// A failed listKinds call: its code and, when it gave one, its message.
 pub(crate) struct Failure {
@@ -108,9 +231,6 @@ impl std::fmt::Display for Failure {
 }
 impl Unasked {
     fn failed(op: &'static str, error: &InvocationError) -> Self {
-        if error.code() == InvocationError::frame_protocol().code() {
-            return Self::Malformed(op);
-        }
         let failure = Failure::new(error);
         if failure.code == NO_RESPONSE {
             Self::Unreached(failure)
@@ -149,8 +269,7 @@ impl std::fmt::Display for Unasked {
             Self::Late => write!(f, "it did not answer within {} seconds", DEADLINE.as_secs()),
             Self::Unreached(failure) => write!(f, "it could not be reached{failure}"),
             Self::Failed(op, failure) => write!(f, "its {op} call failed{failure}"),
-            Self::Invalid => f.write_str("its answer is not a list of kinds with unique names"),
-            Self::Malformed(op) => write!(f, "its {op} answer is not {}", returns(op)),
+            Self::Malformed(unfit) => unfit.fmt(f),
         }
     }
 }
@@ -158,22 +277,34 @@ impl std::fmt::Display for Unasked {
 /// ob's error for `kind`, which delegate `id` could not describe, and the
 /// hint that shows the registration: the describeKind call's failure as
 /// the binding carrying it reported it (S4), its deadline, or an answer
-/// that describes no kind. ob cancels the query only at that deadline, so
-/// a cancelled call is a late one.
+/// that is not a description of the kind. ob cancels the query only at
+/// that deadline, so a cancelled call is a late one.
 pub(crate) fn undescribed(
     id: &str,
     kind: &str,
     error: &KindError<std::io::Error>,
 ) -> (String, String) {
     use crate::text::visible;
-    let call = match error {
-        KindError::Provider(e) => crate::kinds::invocation_error(e),
-        _ => None,
-    };
-    let cause = match call {
-        Some(e) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
-        Some(e) => Unasked::failed(DESCRIBE_KIND, e),
-        None => Unasked::Malformed(DESCRIBE_KIND),
+    let cause = match error {
+        KindError::Provider(e) => match (unfit(e), crate::kinds::invocation_error(e)) {
+            (Some(unfit), _) => Unasked::Malformed(unfit.clone()),
+            (None, Some(e)) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
+            (None, Some(e)) => Unasked::failed(DESCRIBE_KIND, e),
+            (None, None) => Unasked::Malformed(Unfit::unusable(
+                DESCRIBE_KIND,
+                format!(
+                    "is not what the operation returns: {}",
+                    visible(&e.to_string())
+                ),
+            )),
+        },
+        KindError::KindMismatch => {
+            Unasked::Malformed(Unfit::unusable(DESCRIBE_KIND, "describes another kind"))
+        }
+        KindError::LimitExceeded(resource) => {
+            Unasked::Malformed(Unfit::over(DESCRIBE_KIND, resource))
+        }
+        _ => Unasked::Late,
     };
     (
         format!(
@@ -197,9 +328,13 @@ pub(crate) fn registration_hint(id: &str) -> String {
 /// Why a delegate's `op` call failed, for ob's error after "through
 /// delegate <id>: ": the failure as the binding carrying the call reported
 /// it (S4), or an answer that is not what `op` returns, in the words a
-/// describe failure uses.
-pub(crate) fn call_failed(op: &'static str, error: &InvocationError) -> String {
-    Unasked::failed(op, error).to_string()
+/// describe failure uses; None when `error` is not a delegate's.
+pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<String> {
+    match (unfit(error), crate::kinds::invocation_error(error)) {
+        (Some(unfit), _) => Some(unfit.to_string()),
+        (None, Some(call)) => Some(Unasked::failed(op, call).to_string()),
+        (None, None) => None,
+    }
 }
 
 #[derive(Clone)]
@@ -265,11 +400,14 @@ impl BindingInvoker for Host {
 impl Delegate {
     pub(crate) fn new(id: String, interface: ConformantDocument, builtins: Rc<Registry>) -> Self {
         let host = Host(builtins);
+        // Explained, so an answer that fails the delegate's own output
+        // schema is named by where it fails it.
         let invoker = DefaultOperationInvoker::new(
             host.clone(),
             DefaultEvaluator::new(),
             ExternalSchemas::default(),
-        );
+        )
+        .with_validation_detail(Detail::Explain);
         Self {
             id: id.into(),
             label: super::store::label(&interface).into(),
@@ -312,23 +450,31 @@ impl Delegate {
         let items = match tokio::time::timeout(DEADLINE, query).await {
             Err(_) => return Err(Unasked::Late),
             Ok(Ok(items)) => items,
-            Ok(Err(KindError::Provider(e)))
-                if e.code() != InvocationError::frame_protocol().code() =>
-            {
+            Ok(Err(KindError::Provider(Fault::Call(e)))) => {
                 return Err(Unasked::failed(LIST_KINDS, &e));
             }
-            Ok(Err(_)) => return Err(Unasked::Invalid),
+            Ok(Err(KindError::Provider(Fault::Answer(unfit)))) => {
+                return Err(Unasked::Malformed(unfit));
+            }
+            Ok(Err(KindError::LimitExceeded(resource))) => {
+                return Err(Unasked::Malformed(Unfit::over(LIST_KINDS, resource)));
+            }
+            Ok(Err(_)) => return Err(Unasked::Late),
         };
         // A routing key has to be a unique scalar string.
         let mut seen = std::collections::BTreeSet::new();
-        if items
-            .iter()
-            .all(|k| k.kind().as_str().is_some_and(|s| seen.insert(s)))
-        {
-            Ok(items)
-        } else {
-            Err(Unasked::Invalid)
+        for (i, item) in items.iter().enumerate() {
+            let kind = item.kind();
+            let why = match kind.as_str() {
+                None => format!("names a kind that is not Unicode text (at /{i}/kind)"),
+                Some(name) if !seen.insert(name) => {
+                    format!("names {} twice (at /{i}/kind)", crate::text::visible(name))
+                }
+                Some(_) => continue,
+            };
+            return Err(Unasked::Malformed(Unfit::unusable(LIST_KINDS, why)));
         }
+        Ok(items)
     }
     fn request(&self, key: &'static str) -> OperationRequest {
         OperationRequest::operation(self.interface.clone(), key)
@@ -345,19 +491,37 @@ impl Delegate {
             Ok(binding) => Carrier {
                 subject: format!("binding {} of {delegate}", visible(binding.key())),
                 kind: binding.source().kind().to_owned(),
+                why: None,
             },
             Err(_) => Carrier {
                 subject: delegate,
                 kind: String::new(),
+                why: None,
             },
         }
     }
-    /// Record that carrying a call through the binding for `op` failed.
-    fn carrying(&self, op: &'static str, error: InvocationError) -> InvocationError {
+    /// Record that carrying a call through the binding for `op` failed, as
+    /// that binding reported, or in an answer that is not what `op`
+    /// returns. Such an answer ends a frame exchange with
+    /// ERR_FRAME_PROTOCOL, as the Binding Invoker names a malformed frame,
+    /// and a preflight with ERR_EXECUTION_FAILED, which claims no cause.
+    fn carrying(&self, op: &'static str, fault: impl Into<Fault>) -> InvocationError {
+        let mut carrier = self.carrier(op);
+        let error = match fault.into() {
+            Fault::Call(error) => error,
+            Fault::Answer(unfit) => {
+                carrier.why = Some(unfit.to_string());
+                if op == INVOKE_BINDING {
+                    InvocationError::frame_protocol()
+                } else {
+                    InvocationError::execution_failed()
+                }
+            }
+        };
         self.failed.set(Some(Carried {
             code: error.code().to_owned(),
             data: error.data().map(|d| d.bytes().to_vec()),
-            carrier: self.carrier(op),
+            carrier,
         }));
         error
     }
@@ -395,16 +559,19 @@ impl Delegate {
         fields.insert("context", answer.value().value().clone());
         JsonValue::from_serializable(&fields).map_err(|_| InvocationError::frame_protocol())
     }
+    /// Call the delegate's operation `key` with one value, or none, and
+    /// take its one answer.
     async fn one(
         &self,
         key: &'static str,
         value: Option<JsonValue>,
         control: CancellationToken,
-    ) -> Call<JsonValue> {
+    ) -> Result<JsonValue, Fault> {
         let invocation = self
             .invoker
             .invoke(self.request(key), control)
             .map_err(|_| InvocationError::execution_failed())?;
+        let checks = invocation.control();
         let (mut input, mut output) = invocation.split();
         if let Some(value) = value {
             input
@@ -417,38 +584,56 @@ impl Delegate {
         while let Some(event) = output.next().await {
             match event {
                 OutputEvent::Output(value) if result.is_none() => result = Some(value),
+                OutputEvent::Output(_) => {
+                    return Err(Fault::Answer(Unfit::unusable(
+                        key,
+                        "is more than one value",
+                    )));
+                }
                 OutputEvent::InputClosed => (),
-                OutputEvent::Complete => return result.ok_or_else(InvocationError::frame_protocol),
-                OutputEvent::Error(error) => return Err(error),
-                _ => return Err(InvocationError::frame_protocol()),
+                OutputEvent::Complete => {
+                    return result.ok_or_else(|| {
+                        Fault::Answer(Unfit::unusable(
+                            key,
+                            "is missing: the call completed without a value",
+                        ))
+                    });
+                }
+                OutputEvent::Error(error) => {
+                    return Err(match checks.validation_failure() {
+                        Some(failure) if failure.direction() == Direction::Output => {
+                            answered(key, failure.evidence(), &self.interface)
+                                .unwrap_or_else(|| error.into())
+                        }
+                        _ => error.into(),
+                    });
+                }
+                _ => return Err(InvocationError::frame_protocol().into()),
             }
         }
-        Err(InvocationError::transport_closed())
+        Err(InvocationError::transport_closed().into())
     }
 }
 
 impl KindDescriptor for Delegate {
-    type Error = InvocationError;
-    type List<'a> = Task<'a, Call<Vec<KindSummary>>>;
-    type Describe<'a> = Task<'a, Call<KindDescription>>;
+    type Error = Fault;
+    type List<'a> = Task<'a, Result<Vec<KindSummary>, Fault>>;
+    type Describe<'a> = Task<'a, Result<KindDescription, Fault>>;
     fn handle_list_kinds(&self, control: CancellationToken) -> Self::List<'_> {
         Box::pin(async move {
             let value = self.one(LIST_KINDS, None, control).await?;
-            let items = value
-                .view()
-                .elements()
-                .ok_or_else(InvocationError::frame_protocol)?;
-            if items.len()
-                > openbindings_kind_description::DescriptionLimits::default().max_listed_kinds
-            {
-                return Err(InvocationError::frame_protocol());
+            let limit =
+                openbindings_kind_description::DescriptionLimits::default().max_listed_kinds;
+            match value.view().elements() {
+                Some(items) if items.len() > limit => {
+                    Err(Fault::Answer(Unfit::over(LIST_KINDS, "listed-kinds")))
+                }
+                Some(items) => items
+                    .map(|i| KindSummary::from_json(i.to_owned()))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| unread(LIST_KINDS, &value, e)),
+                None => Err(unread(LIST_KINDS, &value, "it is not an array")),
             }
-            items
-                .map(|i| {
-                    KindSummary::from_json(i.to_owned())
-                        .map_err(|_| InvocationError::frame_protocol())
-                })
-                .collect()
         })
     }
     fn handle_describe_kind(
@@ -466,57 +651,61 @@ impl KindDescriptor for Delegate {
             let value = tokio::time::timeout(DEADLINE, query)
                 .await
                 .map_err(|_| InvocationError::cancelled())??;
-            KindDescription::from_json(value).map_err(|_| InvocationError::frame_protocol())
+            KindDescription::from_json(value.clone()).map_err(|e| unread(DESCRIBE_KIND, &value, e))
         })
     }
 }
 impl SourceChecker for Delegate {
-    type Error = InvocationError;
-    type Check<'a> = Task<'a, Result<CheckedSource, CheckFailure<InvocationError>>>;
+    type Error = Fault;
+    type Check<'a> = Task<'a, Result<CheckedSource, CheckFailure<Fault>>>;
     fn handle_check_source(
         &self,
         request: CheckSourceRequest,
         control: CancellationToken,
     ) -> Self::Check<'_> {
         Box::pin(async move {
-            let fail = || CheckFailure::Operational(InvocationError::frame_protocol());
-            let clean = check_payload(&request).map_err(CheckFailure::Operational)?;
-            let payload = self
-                .payload(CHECK_SOURCE, clean)
-                .map_err(CheckFailure::Operational)?;
+            let operational = |e: InvocationError| CheckFailure::Operational(e.into());
+            let clean = check_payload(&request).map_err(operational)?;
+            let payload = self.payload(CHECK_SOURCE, clean).map_err(operational)?;
             let result = self
                 .one(CHECK_SOURCE, Some(payload), control)
                 .await
-                .map_err(|e| match e.context_required() {
-                    Some(c) => CheckFailure::ContextRequired(c),
-                    None => CheckFailure::Operational(e),
+                .map_err(|fault| match fault {
+                    Fault::Call(e) => match e.context_required() {
+                        Some(c) => CheckFailure::ContextRequired(c),
+                        None => operational(e),
+                    },
+                    answer => CheckFailure::Operational(answer),
                 })?;
-            CheckedSource::from_json(result).map_err(|_| fail())
+            CheckedSource::from_json(result.clone())
+                .map_err(|e| CheckFailure::Operational(unread(CHECK_SOURCE, &result, e)))
         })
     }
 }
 impl SourcePuller for Delegate {
-    type Error = InvocationError;
-    type Pull<'a> = Task<'a, Result<PullResult, PullFailure<InvocationError>>>;
+    type Error = Fault;
+    type Pull<'a> = Task<'a, Result<PullResult, PullFailure<Fault>>>;
     fn handle_pull_source(
         &self,
         request: PullRequest,
         control: CancellationToken,
     ) -> Self::Pull<'_> {
         Box::pin(async move {
-            let fail = || PullFailure::Operational(InvocationError::frame_protocol());
-            let payload = pull_payload(&request).map_err(PullFailure::Operational)?;
-            let payload = self
-                .payload(PULL_SOURCE, payload)
-                .map_err(PullFailure::Operational)?;
+            let operational = |e: InvocationError| PullFailure::Operational(e.into());
+            let payload = pull_payload(&request).map_err(operational)?;
+            let payload = self.payload(PULL_SOURCE, payload).map_err(operational)?;
             let value = self
                 .one(PULL_SOURCE, Some(payload), control)
                 .await
-                .map_err(|e| match e.context_required() {
-                    Some(c) => PullFailure::ContextRequired(c),
-                    None => PullFailure::Operational(e),
+                .map_err(|fault| match fault {
+                    Fault::Call(e) => match e.context_required() {
+                        Some(c) => PullFailure::ContextRequired(c),
+                        None => operational(e),
+                    },
+                    answer => PullFailure::Operational(answer),
                 })?;
-            PullResult::from_json(value).map_err(|_| fail())
+            PullResult::from_json(value.clone())
+                .map_err(|e| PullFailure::Operational(unread(PULL_SOURCE, &value, e)))
         })
     }
 }
@@ -536,16 +725,20 @@ impl BindingInvoker for Delegate {
             let payload = self.payload(PREFLIGHT_BINDING, payload)?;
             // The delegate's preflight is one value each way, so any failure
             // is in calling it through its own binding, or in its answer.
+            // An answer that is not what preflightBinding returns ends it
+            // with no claim about its cause, and ob names what is wrong.
             let response = self
                 .one(PREFLIGHT_BINDING, Some(payload), control)
                 .await
-                .map_err(|e| self.carrying(PREFLIGHT_BINDING, e))?;
+                .map_err(|fault| self.carrying(PREFLIGHT_BINDING, fault))?;
             if response.view().kind() == openbindings::JsonKind::Null {
                 Ok(None)
             } else {
-                ContextChallenge::try_from(response).map(Some).map_err(|_| {
-                    self.carrying(PREFLIGHT_BINDING, InvocationError::frame_protocol())
-                })
+                ContextChallenge::try_from(response.clone())
+                    .map(Some)
+                    .map_err(|e| {
+                        self.carrying(PREFLIGHT_BINDING, unread(PREFLIGHT_BINDING, &response, e))
+                    })
             }
         })
     }
@@ -565,11 +758,11 @@ impl BindingInvoker for Delegate {
                 .invoker
                 .invoke(self.request(INVOKE_BINDING), control)
                 .map_err(|_| self.carrying(INVOKE_BINDING, InvocationError::refused()))?;
-            match super::frames::relay(opening, io, wire).await {
+            match super::frames::relay(opening, io, wire, &self.interface).await {
                 Ok(()) => Ok(()),
                 Err(super::frames::Failure::Answered(error)) => Err(error),
-                Err(super::frames::Failure::Carrying(error)) => {
-                    Err(self.carrying(INVOKE_BINDING, error))
+                Err(super::frames::Failure::Carrying(fault)) => {
+                    Err(self.carrying(INVOKE_BINDING, fault))
                 }
             }
         })
@@ -637,16 +830,14 @@ impl Delegate {
         challenge: &ContextChallenge,
         control: CancellationToken,
         ask: impl FnOnce(&str, &str, &ContextChallenge) -> Option<openbindings_context::Context>,
-    ) -> Result<
-        Option<CheckedSource>,
-        openbindings_kind_description::KindError<CheckFailure<InvocationError>>,
-    > {
+    ) -> Result<Option<CheckedSource>, openbindings_kind_description::KindError<CheckFailure<Fault>>>
+    {
         use openbindings_kind_description::{KindError, SourceCheckerExt};
         if control.is_cancelled() {
             return Err(KindError::Cancelled);
         }
         let clean = check_payload(&request)
-            .map_err(|error| KindError::Provider(CheckFailure::Operational(error)))?;
+            .map_err(|error| KindError::Provider(CheckFailure::Operational(error.into())))?;
         let Some(attempt) =
             self.prompted(CHECK_SOURCE, clean, ask(&self.id, source_key, challenge))
         else {

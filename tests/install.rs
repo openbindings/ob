@@ -115,14 +115,18 @@ fn combined() -> Value {
 fn j28_advertise_register_inspect_and_resolve() {
     let s = Install::new();
     // The delegate group states the jobs, the interfaces each accepts and
-    // the job rule, which ob delegate jobs printed (choice 70).
-    let page = text(&s.call(&["delegate", "--help"], 0).stdout).to_owned();
+    // the job rule, which ob delegate jobs printed (choice 70, as revised
+    // by choice 73: each job's operations and the interface and version
+    // each comes from).
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
     for said in [
-        "ob accepts Source Puller for pull and Binding Invoker for invoke",
-        "\n  eligible ",
-        "\n  rank ",
-        "\n  unreachable ",
-        "\n  use ",
+        "for pull, the Source Puller 0.1.0's pullSource; for invoke, the Binding Invoker 0.1.0's \
+         invokeBinding and preflightBinding; and for both, the Kind Descriptor 0.1.0's \
+         listKinds and describeKind",
+        "   eligible ",
+        "   rank ",
+        "   unreachable ",
+        "   use ",
     ] {
         assert!(page.contains(said), "{said}");
     }
@@ -417,9 +421,10 @@ fn registrations_are_added_and_removed_idempotently() {
         text(&removed.stderr),
         format!("removed registration {id} (Source Puller with Kind Descriptor)\n")
     );
+    // An ID no registration has is named as already absent (e2e6-ci).
     assert_eq!(
         text(&s.call(&["delegate", "remove", &id], 0).stderr),
-        "already absent\n"
+        format!("already absent: registration {id}\n")
     );
     assert!(
         s.json(&["delegate", "list"])["delegates"]
@@ -1499,6 +1504,35 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
 }
 
+/// A preflight answer that is neither a challenge nor null is named by
+/// where it fails preflightBinding's output schema, beside a code that
+/// claims no cause: preflight exchanges no frames (choice 73).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_malformed_preflight_answer_names_where_it_fails() {
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        _ => (200, r#"{"schema":{}}"#),
+    });
+    let s = seeded(&doc);
+    s.file(
+        "echo.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
+    );
+    let out = s.call(&["invoke", "echo.obi.json", "echo", "--preflight"], 4);
+    assert_eq!(
+        text(&out.stderr),
+        "error: binding preflightBinding.http of delegate d_0001 (Mini Invoker) could not answer \
+         preflight: its openbindings.binding-invoker.preflightBinding answer fails the \
+         operation's output schema: oneOf: the value does not satisfy exactly one of the \
+         alternatives (at /) (ERR_EXECUTION_FAILED)\n"
+    );
+}
+
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
@@ -1593,6 +1627,75 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
 }
 const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
+
+/// An answer that is not what its operation returns is named by where it
+/// fails the operation's output schema, in ob validate's words, and never
+/// as a bare ERR_FRAME_PROTOCOL (choice 73). The delegate's own OBI states
+/// the schemas, as one made by the delegate page's recipe does, so the
+/// call itself catches the answer; a delegate whose OBI states none is
+/// checked against the output schema ob holds.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_malformed_answer_names_where_it_fails_the_output_schema() {
+    // A listed kind lacking its name.
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, r#"[{"supports":[]}]"#),
+        _ => (500, r#"{"message":"not asked"}"#),
+    });
+    let s = seeded(&doc);
+    let listed = s.call(&["kind"], 0);
+    assert_eq!(
+        text(&listed.stderr),
+        "warning: delegate d_0001 could not be asked: its openbindings.kind-descriptor.listKinds \
+         answer fails the operation's output schema: required: \"kind\" is missing (at /0)\n"
+    );
+    // A description whose description is a number, from a delegate whose
+    // OBI states no output schema, so ob's own check names it with the
+    // value at hand.
+    let (mut doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (
+            200,
+            r#"{"kind":"mini.echo@1","description":5,"supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+    });
+    doc["operations"]["openbindings.kind-descriptor.describeKind"]
+        .as_object_mut()
+        .unwrap()
+        .remove("output");
+    let s = seeded(&doc);
+    let described = s.call(&["kind", "mini.echo@1"], 4);
+    assert_eq!(
+        text(&described.stderr),
+        "error: could not describe mini.echo@1 through delegate d_0001: its \
+         openbindings.kind-descriptor.describeKind answer fails the operation's output schema: \
+         type: 5 is not a string (at /description)\n\
+         hint: ob delegate list shows registration d_0001\n"
+    );
+    // A pull whose report says nothing of whether it read the whole source.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (200, r#"{"additions":{},"report":{"exhaustive":"yes"}}"#),
+    });
+    let s = seeded_for("pull", &doc);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
+    assert_eq!(
+        text(&pull.stderr),
+        "error: mini.text@1 could not read source t through delegate d_0001: its \
+         openbindings.source-puller.pullSource answer fails the operation's output schema: \
+         oneOf: the value does not satisfy exactly one of the alternatives (at /report), \
+         and 2 more problems\n\
+         hint: ob delegate list shows registration d_0001\n"
+    );
+}
 
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
@@ -2115,6 +2218,58 @@ fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
              delegate which kinds it supports."
         ),
         "{page}"
+    );
+}
+
+/// The delegate page names each job's operation keys, which are the keys
+/// of the operations the job's slice holds (and both jobs' Kind Descriptor
+/// keys), and the ob init and ob merge commands that copy them into a new
+/// OBI; delegate add says a refusal names each missing key and each
+/// difference (choice 73).
+#[test]
+fn the_delegate_page_names_each_jobs_keys_and_how_to_copy_them() {
+    let s = Install::new();
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).to_owned();
+    let table = page
+        .split_once("Their keys:\n\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .unwrap()
+        .0;
+    let mut job = "";
+    let mut keys: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for line in table.lines() {
+        let mut words = line.split_whitespace().rev();
+        let key = words.next().unwrap();
+        if let Some(name) = words.next() {
+            job = name;
+        }
+        keys.entry(job).or_default().push(key);
+    }
+    let held = |contract: &str| -> Vec<String> {
+        let doc: Value = serde_json::from_str(contract).unwrap();
+        doc["operations"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    for (job, contract) in [("pull", PULL), ("invoke", INVOKE)] {
+        let mut named: Vec<&str> = keys[job].iter().chain(&keys["both"]).copied().collect();
+        named.sort_unstable();
+        assert_eq!(named, held(contract), "{job}");
+    }
+    for line in [
+        "  ob init tool.obi.json\n",
+        "  ob merge tool.obi.json \\\n      https://openbindings.com/interfaces/source-puller/0.1.json\n",
+        "      --operation openbindings.kind-descriptor.listKinds \\\n      --operation openbindings.kind-descriptor.describeKind\n",
+    ] {
+        assert!(page.contains(line), "{line}");
+    }
+    let add = text(&s.call(&["delegate", "add", "--help"], 0).stdout).replace('\n', " ");
+    assert!(
+        add.contains("A refusal names each missing key and each difference, in ob compat's words."),
+        "{add}"
     );
 }
 

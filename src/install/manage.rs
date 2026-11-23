@@ -239,7 +239,8 @@ pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let summary = match (removed, label) {
         (true, Some(label)) => format!("removed registration {id} ({label})"),
         (true, None) => format!("removed registration {id}"),
-        (false, _) => "already absent".to_owned(),
+        // Named, as context remove names what is already absent.
+        (false, _) => format!("already absent: registration {id}"),
     };
     Ok(Answer::text(String::new()).summary(summary))
 }

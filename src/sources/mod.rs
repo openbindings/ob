@@ -375,12 +375,11 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
 /// as the binding carrying the call reported it, with the registration to
 /// look at, as for a kind a delegate could not describe.
 fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
-    if let Some(call) = crate::kinds::invocation_error(error) {
+    if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
         return Error::usage(format!(
-            "{message} through delegate {}: {}",
+            "{message} through delegate {}: {cause}",
             text::visible(id),
-            crate::install::bridge::call_failed(op, call)
         ))
         .hint(crate::install::bridge::registration_hint(id));
     }

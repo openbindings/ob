@@ -1,8 +1,10 @@
 //! Full duplex translation of Binding Invoker 0.1 frames into SDK events.
-use openbindings::JsonValue;
+use super::bridge::Fault;
+use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::{
-    Invocation, InvocationError, InvocationInput, InvocationOutput, OutputEvent, ProviderInput,
-    ProviderIo, ProviderOutput, WriteError,
+    INVOKE_BINDING, Invocation, InvocationControl, InvocationError, InvocationInput,
+    InvocationOutput, OutputEvent, ProviderInput, ProviderIo, ProviderOutput, WriteError,
+    operation::Direction,
 };
 use std::future::Future;
 use tokio::sync::oneshot;
@@ -11,15 +13,17 @@ type Outcome = Result<(), InvocationError>;
 
 /// How a relayed call ended unsuccessfully: in the delegate's answer, a
 /// terminal error frame about the binding it was asked to invoke, or in
-/// carrying the call to the delegate and back, through its own binding.
+/// carrying the call to the delegate and back, through its own binding,
+/// which includes a frame that is not what invokeBinding returns.
 pub(super) enum Failure {
     Answered(InvocationError),
-    Carrying(InvocationError),
+    Carrying(Fault),
 }
 impl From<Failure> for InvocationError {
     fn from(failure: Failure) -> Self {
         match failure {
-            Failure::Answered(error) | Failure::Carrying(error) => error,
+            Failure::Answered(error) | Failure::Carrying(Fault::Call(error)) => error,
+            Failure::Carrying(Fault::Answer(_)) => InvocationError::frame_protocol(),
         }
     }
 }
@@ -52,7 +56,7 @@ async fn transmit(
             // The transport can close input early and produce more outputs.
             // Its terminal outcome is still observed by the receive half.
             Err(SendFailure::Closed) => caller.close(),
-            Err(SendFailure::Error(error)) => return Err(Failure::Carrying(error)),
+            Err(SendFailure::Error(error)) => return Err(Failure::Carrying(error.into())),
             Ok(()) => (),
         },
     }
@@ -103,21 +107,53 @@ fn close_input(stop: &mut Option<oneshot::Sender<()>>) {
         let _ = tx.send(());
     }
 }
+/// The delegate's own invocation, for a frame its output schema withheld,
+/// and its OBI, whose schema that is.
+struct Checks<'a> {
+    control: InvocationControl,
+    interface: &'a ConformantDocument,
+}
 async fn receive<F: Future<Output = Outcome>>(
     mut caller: ProviderOutput,
     mut wire: InvocationOutput<F>,
     stop: oneshot::Sender<()>,
+    checks: Checks<'_>,
 ) -> Result<(), Failure> {
-    let carrying = |error| Err(Failure::Carrying(error));
+    let carrying = |error: InvocationError| Err(Failure::Carrying(error.into()));
     let mut stop = Some(stop);
     let mut terminal = None;
     while let Some(event) = wire.next().await {
         let inner = match event {
+            // A frame ob cannot read is named by where it fails the output
+            // schema ob holds for invokeBinding.
             OutputEvent::Output(value) if terminal.is_none() => match decode(&value) {
                 Ok(inner) => inner,
-                Err(error) => return carrying(error),
+                Err(_) => {
+                    let why = "it is not an output frame ob reads";
+                    return Err(Failure::Carrying(super::bridge::unread(
+                        INVOKE_BINDING,
+                        &value,
+                        why,
+                    )));
+                }
             },
-            OutputEvent::Error(error) => return carrying(error),
+            OutputEvent::Error(error) => {
+                let withheld = checks
+                    .control
+                    .validation_failure()
+                    .filter(|failure| failure.direction() == Direction::Output)
+                    .and_then(|failure| {
+                        super::bridge::answered(
+                            INVOKE_BINDING,
+                            failure.evidence(),
+                            checks.interface,
+                        )
+                    });
+                return match withheld {
+                    Some(fault) => Err(Failure::Carrying(fault)),
+                    None => carrying(error),
+                };
+            }
             OutputEvent::Complete => {
                 return terminal.unwrap_or_else(|| carrying(InvocationError::frame_protocol()));
             }
@@ -147,11 +183,16 @@ pub(super) async fn relay<F: Future<Output = Outcome>>(
     open: JsonValue,
     caller: ProviderIo,
     wire: Invocation<F>,
+    interface: &ConformantDocument,
 ) -> Result<(), Failure> {
+    let checks = Checks {
+        control: wire.control(),
+        interface,
+    };
     let (input, output) = wire.split();
     let (from_caller, to_caller) = caller.split();
     let (stop, stopped) = oneshot::channel();
-    let receive = receive(to_caller, output, stop);
+    let receive = receive(to_caller, output, stop, checks);
     tokio::pin!(receive);
     // Submit the opening to the fresh wire queue before driving the transport.
     // Afterwards either half can make progress, including a terminal while the

@@ -222,7 +222,9 @@ fn j22_preflight_context_storage_replacement_and_masking() {
         "",
     );
     // Given a document and a source, that one record (choice 71); a
-    // document or source with nothing stored lists none, exit 0.
+    // document or source with nothing stored lists none, exit 0, when ob
+    // can read the document and it has the source; one it cannot read is
+    // an error (choice 73).
     let one =
         "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    no\n";
     d.run(&["context", "list", "tasks.obi.json", "httpApi"], "")
@@ -232,8 +234,11 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     let none = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
     d.run(&["context", "list", "tasks.obi.json", "mcpServer"], "")
         .exact(0, none, "");
-    d.run(&["context", "list", "other.obi.json"], "")
-        .exact(0, none, "");
+    d.run(&["context", "list", "other.obi.json"], "").exact(
+        2,
+        "",
+        "error: other.obi.json does not exist\n",
+    );
     assert_eq!(
         d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
             .code,
@@ -954,13 +959,11 @@ fn context_json_reports_validate_against_their_published_schemas() {
             "",
             "removed the context stored for tasks.obi.json httpApi\n",
         );
-    // The record outlives its document: with neither, nothing is stored.
+    // The record outlived its document; with neither, ob reads the
+    // document to tell absent from mistyped, and says it does not exist
+    // (choice 73).
     d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
-        .exact(
-            2,
-            "",
-            "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n",
-        );
+        .exact(2, "", "error: tasks.obi.json does not exist\n");
 }
 
 #[cfg(unix)]
@@ -2191,6 +2194,65 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
         "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\n",
     );
 }
+/// Ruling 4 (choice 73): a stored record is removed whatever the document
+/// now holds; when nothing is stored, ob reads the document, and a source
+/// it has is already absent (exit 0), while a document it cannot read or a
+/// key it lacks is exit 2 with the did-you-mean. ob context list draws the
+/// same line for the document and source it is given.
+#[test]
+fn removing_or_listing_what_is_not_stored_reads_the_document() {
+    let d = Dir::new();
+    let remove = |doc: &str, source: &str| d.run(&["context", "remove", doc, source], "");
+    let list = |doc: &str, source: Option<&str>| {
+        let mut args = vec!["context", "list", doc];
+        args.extend(source);
+        d.run(&args, "")
+    };
+    let mistyped =
+        "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n";
+    let missing = "error: nope.json does not exist\n";
+    // A stored record.
+    d.store();
+    remove("tasks.obi.json", "httpApi").exact(
+        0,
+        "",
+        "removed the context stored for tasks.obi.json httpApi\n",
+    );
+    // A stale record, whose source the document no longer has.
+    d.store();
+    fs::write(
+        d.path("tasks.obi.json"),
+        TASKS.replace("\"httpApi\"", "\"restApi\""),
+    )
+    .unwrap();
+    list("tasks.obi.json", Some("httpApi")).exact(
+        0,
+        "DOCUMENT         SOURCE    MEMBERS   STALE\ntasks.obi.json   httpApi   apiKey    yes\n",
+        "hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n",
+    );
+    remove("tasks.obi.json", "httpApi").exact(
+        0,
+        "",
+        "removed the context stored for tasks.obi.json httpApi\n",
+    );
+    fs::write(d.path("tasks.obi.json"), TASKS).unwrap();
+    // Nothing stored, for a source the document has.
+    remove("tasks.obi.json", "httpApi").exact(
+        0,
+        "",
+        "already absent: context for tasks.obi.json httpApi\n",
+    );
+    let empty = "DOCUMENT   SOURCE   MEMBERS   STALE\n";
+    list("tasks.obi.json", Some("httpApi")).exact(0, empty, "");
+    list("tasks.obi.json", None).exact(0, empty, "");
+    // A mistyped source.
+    remove("tasks.obi.json", "htpApi").exact(2, "", mistyped);
+    list("tasks.obi.json", Some("htpApi")).exact(2, "", mistyped);
+    // A missing file.
+    remove("nope.json", "api").exact(2, "", missing);
+    list("nope.json", Some("api")).exact(2, "", missing);
+    list("nope.json", None).exact(2, "", missing);
+}
 #[test]
 fn service_errors_say_where_the_problem_is_and_what_to_do() {
     let d = Dir::new();
@@ -2205,7 +2267,8 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     let unknown = "error: no source named \"billing\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n";
     set("tasks.obi.json", "billing").exact(2, "", unknown);
     // consumer F10, C1, C2: remove names a source as set does, and
-    // nothing stored for a source the document has hints the list.
+    // nothing stored for a source the document has is already absent
+    // (choice 73).
     d.run(&["context", "remove", "tasks.obi.json", "billing"], "")
         .exact(2, "", unknown);
     d.run(&["context", "remove", "tasks.obi.json", "htpApi"], "")
@@ -2214,9 +2277,12 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
             "",
             "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n",
         );
-    let nothing = "error: no context stored for tasks.obi.json httpApi\nhint: ob context list lists the stored context\n";
     d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
-        .exact(2, "", nothing);
+        .exact(
+            0,
+            "",
+            "already absent: context for tasks.obi.json httpApi\n",
+        );
     fs::write(
         d.path("unbound.obi.json"),
         r#"{"openbindings":"0.2.0","operations":{}}"#,

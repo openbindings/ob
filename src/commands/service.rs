@@ -391,6 +391,11 @@ read. A hint gives the ob context remove command that removes a stale
 record, and -F json gives each record stale, true or false (absent when
 not checked). A record with no members shows - for them.
 
+Given a document, or a document and a source, for which nothing is stored,
+ob reads the document: one it cannot read, or a source key it does not
+have, is an error (exit 2), and the key gets the close key or the list, as
+ob context set gives them.
+
 Arguments:
   <obi>       Only this document: a path or a URL
   <source>    Only this source's record
@@ -411,7 +416,8 @@ Examples:
 
 Exit status:
   0    listed, including when nothing is stored
-  2    bad arguments
+  2    bad arguments; or nothing is stored, and <obi> cannot be read or
+       has no source <source>
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_remove() -> Command {
@@ -438,11 +444,16 @@ const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
 Usage: ob context remove <obi> <source>
 
-Remove the context object stored for one source of a document. To change
-a member, store the whole object again with ob context set. When nothing
-is stored, a source key the document does not have gets the close key or
-the list, as ob context set gives them; otherwise a hint names ob context
-list.
+Remove the context object stored for one source of a document. To change a
+member, store the whole object again with ob context set. A stored record
+is removed whatever the document now holds, so a record ob context list
+marks stale is removed the same way.
+
+When nothing is stored, ob reads the document. For a source it has, the
+record is already absent: ob says so and exits 0, so a script that removes
+what it stored can run twice. A document ob cannot read, or a source key
+it does not have, is an error (exit 2), and the key gets the close key or
+the list, as ob context set gives them.
 
 Arguments:
   <obi>       The document: a path or a URL, as ob context list shows it
@@ -456,8 +467,9 @@ Examples:
   ob context remove tasks.obi.json httpApi
 
 Exit status:
-  0    removed
-  2    bad arguments, or nothing is stored for that document and source
+  0    removed, or already absent
+  2    bad arguments; or nothing is stored, and <obi> cannot be read or
+       has no source <source>
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_kind() -> Command {
@@ -613,33 +625,57 @@ example.openapi@1 carries one value each way per call, so an HTTP API it
 describes can serve every operation of the pull job, and the Kind
 Descriptor and preflightBinding operations of the invoke job, but not
 invokeBinding, which exchanges a stream of frames: ob delegate add
-refuses an invoke registration whose invokeBinding is bound only
-through kinds that carry one value per call, and warns when ob could
-never ask a delegate which kinds it supports. A command asks only the
-delegates it needs: ob invoke asks the ones registered for
-invoke, ob source pull the ones registered for pull, and commands that
-need a kind's descriptor (ob kind, ob source add, ob validate --kinds)
-ask both. Each question has 5 seconds:
-a delegate that has not answered by then is skipped as could not be
-asked, with a warning naming the cause, and ob goes on without it.
+refuses an invoke registration whose invokeBinding is bound only through
+kinds that carry one value per call, and warns when ob could never ask a
+delegate which kinds it supports. A command asks only the delegates it
+needs: ob invoke asks the ones registered for invoke, ob source pull the
+ones registered for pull, and commands that need a kind's descriptor
+(ob kind, ob source add, ob validate --kinds) ask both. Each question
+has 5 seconds: a delegate that has not answered by then is skipped as
+could not be asked, with a warning naming the cause, and ob goes on
+without it. An answer that is not what its operation returns is named by
+where it fails that operation's output schema, as ob validate names a
+failing value.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
 per-user config directory. OB_CONFIG_DIR points ob at another directory
 for all its per-user state, registrations and stored context alike, so
 a CI job can register delegates in a throwaway store.
 
-Jobs. ob accepts Source Puller for pull and Binding Invoker for invoke,
-each together with Kind Descriptor for the kinds the delegate supports
-(ob help interfaces names each interface and its version). Each accepted
-interface is a complete unbound OBI, the operations a delegate must
-provide, published with the interfaces. A delegate is admitted for a job
-when its operations correspond to every operation of one accepted
-interface: each of that interface's operation keys is a key or alias in
-its OBI, and no comparison establishes that their contracts are
-incompatible. ob compat checks a tool's OBI against an accepted
-interface before it is registered, but it matches every published name,
-aliases included, so it can report a correspondence that admission,
-which matches the interface's keys only, does not accept.
+Jobs. Each job accepts operations copied unchanged, with the schemas
+they reference, from the published interfaces (ob help interfaces): for
+pull, the Source Puller 0.1.0's pullSource; for invoke, the Binding
+Invoker 0.1.0's invokeBinding and preflightBinding; and for both, the
+Kind Descriptor 0.1.0's listKinds and describeKind, for the kinds the
+delegate supports. Their keys:
+
+  pull      openbindings.source-puller.pullSource
+  invoke    openbindings.binding-invoker.invokeBinding
+            openbindings.binding-invoker.preflightBinding
+  both      openbindings.kind-descriptor.listKinds
+            openbindings.kind-descriptor.describeKind
+
+A delegate may also carry the Kind Descriptor's checkSource, which
+ob source add calls. A delegate is admitted for a job when each of the
+job's keys is a key or alias in its OBI and no comparison establishes
+that their contracts are incompatible; a refusal names each difference.
+To start a delegate's OBI, copy the operations in, with every schema
+they reach, then write a binding for each in your editor:
+
+  ob init tool.obi.json
+  ob merge tool.obi.json \
+      https://openbindings.com/interfaces/source-puller/0.1.json
+  ob merge tool.obi.json \
+      https://openbindings.com/interfaces/kind-descriptor/0.1.json \
+      --operation openbindings.kind-descriptor.listKinds \
+      --operation openbindings.kind-descriptor.describeKind
+
+For invoke, merge binding-invoker/0.1.json in place of source-puller's.
+ob compat checks a tool's OBI against an interface before it is
+registered, but it matches every published name, aliases included, so it
+can report a correspondence that admission, which matches the
+interface's keys only, does not accept; give it --check-as realized, the
+only side admission checks.
 
 A registration makes a delegate a candidate, not a trusted party. Every
 job chooses by the same rule, which ob documents and follows, as the
@@ -726,10 +762,11 @@ operations correspond to one of the job's accepted interfaces
 claim: it is refused only when an accepted interface's operation key
 identifies no operation of the OBI, or a comparison establishes that two
 contracts are incompatible, or, for invoke, when the OBI binds
-invokeBinding, which exchanges a stream of frames, only through kinds ob
-knows carry one value each way per call (ob delegate --help). A
-comparison that cannot decide does not refuse; ob reports it in a
-warning. Every job requested is admitted, or nothing is registered.
+invokeBinding, which exchanges a stream of frames, only through kinds
+ob knows carry one value each way per call (ob delegate --help). A
+comparison that cannot decide does not refuse; ob reports it in a warning.
+A refusal names each missing key and each difference, in ob compat's
+words. Every job requested is admitted, or nothing is registered.
 Registering calls nothing.
 
 On success ob prints the ID it assigned to the registration. ob keeps
