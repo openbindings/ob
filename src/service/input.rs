@@ -161,7 +161,7 @@ pub(super) fn details(outcome: Outcome) -> Vec<String> {
                 format!(
                     "at {}: {}: {}",
                     text::at(&p.pointer),
-                    text::visible(&p.code),
+                    text::visible(&p.keyword),
                     text::visible(&p.message)
                 )
             })

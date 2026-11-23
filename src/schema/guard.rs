@@ -53,7 +53,7 @@ mod tests {
             warnings,
             [
                 "warning: example e of op: the bundle changed the schema for its input value, which now fails the input schema",
-                "  draft.obi:1:104: falseSchema: no value is allowed here (at /)",
+                "  draft.obi:1:104: false: no value is allowed here (at /)",
             ]
         );
         let after = doc.set("/schemas/Slot", &JsonValue::boolean(true)).unwrap();

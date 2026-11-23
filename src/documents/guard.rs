@@ -574,7 +574,7 @@ mod tests {
             Guard::named("pull").check(&before, &after).unwrap(),
             [
                 "warning: example e of o: the pull added its input value, which fails the input schema",
-                "  doc:1:170: falseSchema: member \"notes\" is not allowed (at /notes)",
+                "  doc:1:170: additionalProperties: member \"notes\" is not allowed (at /notes)",
                 "warning: example f of p: the pull added its input value, which fails the input schema",
                 "  doc:1:232: type: 5 is not a string (at /)",
             ]
@@ -597,7 +597,7 @@ mod tests {
             Guard::named("pull").check(&before, &after).unwrap(),
             [
                 "warning: example e of o: the pull changed the schema for its input value, which now fails the input schema",
-                "  doc:1:109: falseSchema: member \"notes\" is not allowed (at /notes)",
+                "  doc:1:109: additionalProperties: member \"notes\" is not allowed (at /notes)",
             ]
         );
         let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();

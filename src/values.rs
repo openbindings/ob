@@ -263,7 +263,10 @@ impl Outcome {
 pub(crate) struct Problem {
     pub(crate) pointer: Pointer,
     pub(crate) place: Option<Place>,
+    /// The SDK's code, an open string, as JSON gives it.
     pub(crate) code: String,
+    /// The JSON Schema keyword text gives in place of the rule ([keyword]).
+    pub(crate) keyword: String,
     pub(crate) message: String,
     /// The one scalar type the schema takes for the whole value, when the
     /// evaluator reports that type problem at the root of an object.
@@ -279,7 +282,7 @@ impl Problem {
     pub(crate) fn line(&self, document: Option<&str>) -> String {
         let (at, code) = (
             crate::text::at(&self.pointer),
-            crate::text::visible(&self.code),
+            crate::text::visible(&self.keyword),
         );
         match (document, &self.place) {
             (Some(document), Some(place)) => format!(
@@ -347,6 +350,7 @@ pub(crate) fn judged(
                         pointer: p.instance.clone(),
                         place: None,
                         code: p.code.clone(),
+                        keyword: keyword(p).to_owned(),
                         message: described(p, "the value".to_owned(), schemas(p, document))
                             .unwrap_or_else(|| p.message.clone()),
                         // The value is not at hand to tell an object.
@@ -387,6 +391,7 @@ fn problem(problem: &ValueProblem, value: &JsonValue, document: &ConformantDocum
             .locate(&problem.instance)
             .map(|at| Place::new(value.original_source(), &at)),
         code: problem.code.clone(),
+        keyword: keyword(problem).to_owned(),
         message: at
             .and_then(|at| explanation(problem, at, schemas(problem, document)))
             .unwrap_or_else(|| problem.message.clone()),
@@ -512,6 +517,82 @@ fn count(bound: &str, unit: &str) -> String {
     format!("{bound} {unit}{}", if one { "" } else { "s" })
 }
 
+/// The JSON Schema keyword a problem is labelled with in text, in place of
+/// the rule ('ob validate --help'): the SDK's code, which names the keyword
+/// that failed, except for a false schema, where it is the keyword whose
+/// subschema is false, or `false` itself for a whole schema that is.
+fn keyword(problem: &ValueProblem) -> &str {
+    match problem.code.as_str() {
+        "falseSchema" => false_schema(problem).map_or("false", |(keyword, _)| keyword),
+        code => code,
+    }
+}
+
+/// Keywords whose value is one subschema, and those whose value is a map or
+/// a list of them.
+const ONE: [&str; 12] = [
+    "additionalProperties",
+    "unevaluatedProperties",
+    "items",
+    "additionalItems",
+    "unevaluatedItems",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contentSchema",
+];
+const MANY: [&str; 8] = [
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+    "dependencies",
+    "prefixItems",
+    "allOf",
+    "anyOf",
+    "oneOf",
+];
+
+/// Where the false schema a problem names sits: the keyword whose subschema
+/// it is, such as additionalProperties, or properties for a member's, and
+/// the JSON Pointer of the schema object holding that keyword. The pointer
+/// is read from the root of the schema it is in: an operation's input or
+/// output, or a schemas entry, in the document. `None` when the false
+/// schema is a whole schema (that root, or one a reference reaches through
+/// $defs), or sits where no schema root is known.
+fn false_schema(problem: &ValueProblem) -> Option<(&'static str, String)> {
+    let pointer = problem.schema.pointer.as_str()?;
+    let tokens: Vec<&str> = pointer.split('/').skip(1).collect();
+    let mut i = match (problem.schema.retrieval_uri.is_some(), tokens.as_slice()) {
+        // A resource of its own, such as a challenge's schema, is one schema.
+        (true, _) => 0,
+        (false, ["schemas", _, ..]) => 2,
+        (false, ["operations", _, "input" | "output", ..]) => 3,
+        _ => return None,
+    };
+    let mut found = None;
+    while let Some(&token) = tokens.get(i) {
+        let object = || tokens[..i].iter().map(|t| format!("/{t}")).collect();
+        if let Some(keyword) = ONE.into_iter().find(|k| *k == token) {
+            found = Some((keyword, object()));
+            i += 1;
+        } else if let Some(keyword) = MANY.into_iter().find(|k| *k == token)
+            && i + 1 < tokens.len()
+        {
+            found = Some((keyword, object()));
+            i += 2;
+        } else if matches!(token, "$defs" | "definitions") && i + 1 < tokens.len() {
+            found = None;
+            i += 2;
+        } else {
+            return None;
+        }
+    }
+    found
+}
+
 /// A member a false schema rules out: the evaluator locates the false schema
 /// under one of the keywords that apply to an object's members, and the
 /// value's pointer ends at the member. A close name the schema object
@@ -519,15 +600,13 @@ fn count(bound: &str, unit: &str) -> String {
 fn disallowed_member(problem: &ValueProblem, schemas: Option<JsonRef<'_>>) -> Option<String> {
     let (_, name) = problem.instance.as_str()?.rsplit_once('/')?;
     let name = name.replace("~1", "/").replace("~0", "~");
-    let at = problem.schema.pointer.as_str()?;
-    let (parent, keyword) = at.rsplit_once('/')?;
-    let object = match keyword {
-        "additionalProperties" | "unevaluatedProperties" => parent,
-        _ => match parent.rsplit_once('/')? {
-            (object, "properties" | "patternProperties") => object,
-            _ => return None,
-        },
-    };
+    let (keyword, object) = false_schema(problem)?;
+    if !matches!(
+        keyword,
+        "additionalProperties" | "unevaluatedProperties" | "properties" | "patternProperties"
+    ) {
+        return None;
+    }
     let declared = schemas
         .and_then(|text| text.at_pointer(&object.parse().ok()?))
         .and_then(|object| object.get("properties"))
@@ -730,6 +809,52 @@ mod tests {
                 (vec![message.to_owned()], vec![message.to_owned()]),
                 "{schema}"
             );
+        }
+    }
+
+    // provider F9, contracts F10, dogfood C2: a false schema's problem is
+    // labelled in text by the keyword whose subschema is false, `false` for
+    // a whole schema; JSON keeps the SDK's code.
+    #[test]
+    fn a_false_schema_is_labelled_by_the_keyword_that_holds_it() {
+        for (schema, value, label) in [
+            (r#"{"additionalProperties":false}"#, r#"{"a":1}"#, "additionalProperties"),
+            (r#"{"unevaluatedProperties":false}"#, r#"{"a":1}"#, "unevaluatedProperties"),
+            (r#"{"properties":{"items":false}}"#, r#"{"items":1}"#, "properties"),
+            (r#"{"patternProperties":{"^x":false}}"#, r#"{"xy":1}"#, "patternProperties"),
+            (r#"{"items":false}"#, "[1]", "items"),
+            (r#"{"prefixItems":[false]}"#, "[1]", "prefixItems"),
+            (
+                r#"{"properties":{"a":{"properties":{"b":{"items":false}}}}}"#,
+                r#"{"a":{"b":[1]}}"#,
+                "items",
+            ),
+            (r##"{"$ref":"#/schemas/Never"}"##, "{}", "false"),
+            (
+                r##"{"$defs":{"no":false},"properties":{"a":{"$ref":"#/operations/o/input/$defs/no"}}}"##,
+                r#"{"a":1}"#,
+                "false",
+            ),
+            ("false", "1", "false"),
+        ] {
+            let text = format!(
+                r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{schema}}}}},"schemas":{{"Never":false}}}}"#
+            );
+            let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
+                .loaded("doc")
+                .ok()
+                .expect("a 0.2 document");
+            let document = loaded.validation.conformant().expect("conformant");
+            let side = Side::input(&document.operations()[0]);
+            let value = JsonValue::parse(value).unwrap();
+            let Outcome::Fails(problems) = side.check(&value, &document) else {
+                panic!("{schema} fails");
+            };
+            let labels: Vec<_> = problems
+                .iter()
+                .map(|p| (p.code.as_str(), p.keyword.as_str()))
+                .collect();
+            assert_eq!(labels, [("falseSchema", label)], "{schema}");
         }
     }
 
