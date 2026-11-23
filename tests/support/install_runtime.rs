@@ -392,6 +392,63 @@ fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
         });
 }
 
+/// A frame that is not what invokeBinding returns ends the exchange with
+/// ERR_FRAME_PROTOCOL, as the Binding Invoker names a malformed frame, and
+/// is named by where it fails the output frame schema ob holds (choice 73).
+#[test]
+fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
+    use openbindings_invocation::{Invocation, InvocationError, InvocationLimits};
+    let failure = runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let (named, told) = tokio::sync::oneshot::channel();
+            let call = Invocation::new(
+                InvocationLimits::default(),
+                CancellationToken::new(),
+                |caller, control| async move {
+                    let wire = Invocation::new(
+                        InvocationLimits::default(),
+                        control,
+                        |mut io, _| async move {
+                            let _open = io.next().await.unwrap();
+                            io.send(JsonValue::parse(r#"{"kind":"output"}"#).unwrap())
+                                .await
+                        },
+                    )
+                    .unwrap();
+                    let result = super::frames::relay(
+                        JsonValue::parse("{}").unwrap(),
+                        caller,
+                        wire,
+                        &unbound(),
+                    )
+                    .await;
+                    let (error, why) = match result {
+                        Err(super::frames::Failure::Carrying(bridge::Fault::Answer(unfit))) => {
+                            (InvocationError::frame_protocol(), unfit.to_string())
+                        }
+                        _ => panic!("expected a malformed frame"),
+                    };
+                    named.send(why).unwrap();
+                    Err(error)
+                },
+            )
+            .unwrap();
+            let (_input, mut output) = call.split();
+            while let Some(event) = output.next().await {
+                if let OutputEvent::Error(e) = event {
+                    assert_eq!(e.code(), "ERR_FRAME_PROTOCOL");
+                }
+            }
+            told.await.unwrap()
+        });
+    assert_eq!(
+        failure,
+        "its openbindings.binding-invoker.invokeBinding answer fails the operation's output \
+         schema: oneOf: the value does not satisfy exactly one of the alternatives (at /)"
+    );
+}
+
 #[test]
 fn one_prompted_answer_stays_with_the_named_delegate_source_and_attempt() {
     use openbindings_context::{Context, ContextChallenge};

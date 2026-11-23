@@ -1500,6 +1500,35 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     assert_eq!(*paths.lock().unwrap(), ["/listKinds", "/describeKind"]);
 }
 
+/// A preflight answer that is neither a challenge nor null is named by
+/// where it fails preflightBinding's output schema, beside a code that
+/// claims no cause: preflight exchanges no frames (choice 73).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_malformed_preflight_answer_names_where_it_fails() {
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        _ => (200, r#"{"schema":{}}"#),
+    });
+    let s = seeded(&doc);
+    s.file(
+        "echo.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
+    );
+    let out = s.call(&["invoke", "echo.obi.json", "echo", "--preflight"], 4);
+    assert_eq!(
+        text(&out.stderr),
+        "error: binding preflightBinding.http of delegate d_0001 (Mini Invoker) could not answer \
+         preflight: its openbindings.binding-invoker.preflightBinding answer fails the \
+         operation's output schema: oneOf: the value does not satisfy exactly one of the \
+         alternatives (at /) (ERR_EXECUTION_FAILED)\n"
+    );
+}
+
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
