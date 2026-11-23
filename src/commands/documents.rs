@@ -1064,9 +1064,10 @@ follow in the order they had. Map entries (operations, sources,
 bindings and the other maps) keep their order, and so do the members of
 schemas, data and every other value.
 
-ob init writes this layout. The edits do not reformat a document: they
-keep its own indent unit and lay out only what they insert as ob fmt
-does, in that unit (see 'ob help documents'). ob fmt is what brings a
+ob init writes this layout. The other commands that change a document
+(ob merge, ob bundle, ob source add and ob source pull) do not reformat
+it: they keep its own indent unit and lay out only what they insert as
+ob fmt does, in that unit (see 'ob help documents'). ob fmt is what brings a
 whole document into ob's layout.
 
 Values are kept exactly: every number and string keeps its spelling, so
@@ -1077,7 +1078,7 @@ with a hint that --dry-run shows each change, and exits 1 if any would.
 --dry-run writes nothing and prints each change as a unified diff.
 Together, --check --dry-run prints the diffs and exits 1 if any file would
 change, as black --check --diff does. Without --check, a summary on
-standard error says what happened to each document, as every edit does:
+standard error says what happened to each document, as every change does:
 formatted <document>, or no change (no change to <document> when several
 are given). Give - as <obi> to format standard input to standard output;
 at most one <obi> may be -.
