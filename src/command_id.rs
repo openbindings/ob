@@ -27,12 +27,8 @@ pub(crate) enum CommandId {
     SchemaRename,
     SchemaRemove,
     SchemaBundle,
-    SourceList,
-    SourceShow,
     SourceAdd,
     SourcePull,
-    SourceRename,
-    SourceRemove,
     Fetch,
     Invoke,
     ContextSet,
@@ -51,7 +47,7 @@ pub(crate) enum CommandId {
     Describe,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 48] = [
+const COMMANDS: [(&str, CommandId); 44] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
@@ -78,12 +74,8 @@ const COMMANDS: [(&str, CommandId); 48] = [
     ("ob schema rename", CommandId::SchemaRename),
     ("ob schema remove", CommandId::SchemaRemove),
     ("ob schema bundle", CommandId::SchemaBundle),
-    ("ob source list", CommandId::SourceList),
-    ("ob source show", CommandId::SourceShow),
     ("ob source add", CommandId::SourceAdd),
     ("ob source pull", CommandId::SourcePull),
-    ("ob source rename", CommandId::SourceRename),
-    ("ob source remove", CommandId::SourceRemove),
     ("ob fetch", CommandId::Fetch),
     ("ob invoke", CommandId::Invoke),
     ("ob context set", CommandId::ContextSet),

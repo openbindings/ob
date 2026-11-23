@@ -10,8 +10,8 @@ pub(crate) fn registry_for(job: &'static str) -> Result<kinds::Registry, Problem
 }
 /// The registry for a command that consults only the `wanted` kinds: a delegate whose
 /// answer cannot change which provider serves any of them is not asked, so
-/// one that cannot be reached costs nothing there (ob delegate jobs gives
-/// the rule). The registry answers for those kinds alone.
+/// one that cannot be reached costs nothing there (ob delegate --help
+/// gives the rule). The registry answers for those kinds alone.
 pub(crate) fn registry_for_kinds(
     job: Option<&'static str>,
     wanted: &[String],
@@ -45,7 +45,7 @@ fn installed(job: Option<&str>, wanted: Option<&[String]>) -> Result<kinds::Regi
     install::runtime()?.block_on(asked(job, wanted))
 }
 /// A delegate that cannot be asked is skipped with a warning naming it and
-/// why, whichever command asked (ob delegate jobs prints the rule).
+/// why, whichever command asked (ob delegate --help states the rule).
 async fn asked(job: Option<&str>, wanted: Option<&[String]>) -> Result<kinds::Registry, Problem> {
     let (registry, warnings) = install::resolve::installed(kinds::registry(), job, wanted).await?;
     let mut err = std::io::stderr().lock();

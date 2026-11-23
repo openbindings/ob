@@ -128,7 +128,7 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
         .ok_or_else(|| Error::usage("choose a listed number or name"))
 }
 /// Source data from answers to the kind's schema: its titled forms as a
-/// menu, then its members, never the raw schema (ob kind describe shows it).
+/// menu, then its members, never the raw schema (ob kind <kind> shows it).
 pub(super) fn data(schema: &JsonValue) -> Result<JsonValue> {
     fill(schema.view(), "Data", false, 0)
 }
@@ -210,7 +210,7 @@ pub(super) fn validate(kind: &str, schema: &JsonValue, value: &JsonValue) -> Res
                 ));
             }
             Err(Error::usage(message).hint(format!(
-                "ob kind describe {} shows the source-data schema",
+                "ob kind {} shows the source-data schema",
                 text::shell(kind)
             )))
         }

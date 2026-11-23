@@ -1790,22 +1790,6 @@ fn operation_remove_names_what_still_names_it() {
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }
 
-#[test]
-fn source_remove_refuses_in_the_shape_of_the_other_removes() {
-    let w = Work::new();
-    let out = w.run(&["source", "remove", "tasks.obi.json", "mcpServer"]);
-    status(&out, 3);
-    assert_eq!(
-        stderr(&out),
-        "error: source mcpServer is still named by 1 binding, so nothing was written\n  binding createTask.mcp (at /bindings/createTask.mcp/source)\nhint: ob source remove tasks.obi.json mcpServer --cascade removes them too\n"
-    );
-    let out = w.input(&["source", "remove", "-", "mcpServer", "--dry-run"], SAMPLE);
-    status(&out, 3);
-    assert!(stderr(&out).ends_with(
-        "hint: ob source remove <obi> mcpServer --cascade --dry-run removes them too\n"
-    ));
-    assert_eq!(w.read("tasks.obi.json"), SAMPLE);
-}
 
 // Round two (STYLE S4, J19): a missing document reads one way in every
 // command, the readers' lists included.
@@ -2054,23 +2038,6 @@ fn every_edit_refuses_a_url_in_one_sentence() {
     }
 }
 
-// Round two (STYLE S9): source show prints embedded data as every show view
-// prints a JSON value, not as one long line (e2e-newcomer, e2e-consumer).
-#[test]
-fn source_show_prints_long_data_under_its_column() {
-    let w = Work::new();
-    let data = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"Task Manager API","version":"1.4.0"},"paths":{"/tasks":{}}}}"#;
-    let doc = SAMPLE.replace(
-        r#""data": { "url": "https://api.example.com/mcp" }"#,
-        &format!(r#""data": {data}"#),
-    );
-    w.write("embedded.obi.json", &doc);
-    let out = w.run(&["source", "show", "embedded.obi.json", "mcpServer"]);
-    status(&out, 0);
-    assert!(stdout(&out).contains(
-        "Data       {\n             \"artifact\": {\n               \"openapi\": \"3.1.0\",\n               \"info\": { \"title\": \"Task Manager API\", \"version\": \"1.4.0\" },\n               \"paths\": { \"/tasks\": {} }\n             }\n           }\n"
-    ), "{}", stdout(&out));
-}
 
 // Round three (e2e2-ci, e2e2-consumer): every name that identifies nothing
 // answers alike. A close name gets a suggestion; one close to nothing lists
@@ -2129,10 +2096,6 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
                 "bsaic",
             ],
             "error: createTask has no example named \"bsaic\"\nhint: did you mean basic?\n",
-        ),
-        (
-            vec!["source", "show", "tasks.obi.json", "zzz"],
-            "error: no source named \"zzz\" in tasks.obi.json; it has 2 sources\n  httpApi\n  mcpServer\n",
         ),
         (
             vec!["schema", "show", "tasks.obi.json", "Zzzzz"],

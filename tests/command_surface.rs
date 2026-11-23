@@ -77,6 +77,36 @@ fn removed_commands_get_a_fixed_hint() {
     }
 }
 
+/// The sources, service and installation commands the command audit
+/// removed (choice 62), each with its fixed hint from the draft's table
+/// (README section 3), exit 2.
+#[test]
+fn removed_service_commands_get_the_drafted_hint() {
+    let show = "ob show <obi> shows the document; ob show <obi> <part> shows one part";
+    let edit = "edit the document in your editor, then run ob validate; ob help obi shows how";
+    for (args, hint) in [
+        (vec!["source", "list", "tasks.obi.json"], show),
+        (vec!["source", "show", "tasks.obi.json", "httpApi"], show),
+        (vec!["source", "rename", "tasks.obi.json", "a", "b"], edit),
+        (vec!["source", "remove", "tasks.obi.json", "a"], edit),
+    ] {
+        let output = ob().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        let path = args
+            .iter()
+            .take_while(|word| !word.contains('.'))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("error: ob has no {path} command\nhint: {hint}\n"),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn completion_scripts_are_real_and_do_not_offer_fixture_names() {
     for (shell, marker) in [
@@ -132,16 +162,7 @@ fn argument_errors_are_distinct_and_do_not_echo_supplied_secrets() {
 
 #[test]
 fn a_literal_dash_outside_an_input_source_does_not_consume_stdin() {
-    let args = [
-        "source",
-        "add",
-        "-",
-        "k",
-        "--kind",
-        "example@1",
-        "--description",
-        "-",
-    ];
+    let args = ["source", "add", "-", "k", "--kind", "-"];
     let result = ob().args(args).output().unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("expected a JSON value"));

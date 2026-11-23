@@ -1,7 +1,6 @@
 //! Source commands own document editing policy. Only add and pull execute under a kind.
 mod add;
 mod context;
-mod display;
 mod document;
 mod edit;
 mod prompt;
@@ -128,10 +127,9 @@ pub(crate) fn commit_edit(
     let forgotten = context::ended(old, next);
     let edit = context::Changes {
         forgotten: &forgotten,
-        moved: None,
         stored: &[],
     };
-    Ok(context::commit(path, old, next, edit, publish)?.removed)
+    Ok(context::commit(path, old, next, edit, publish)?)
 }
 
 /// What a command prints, kept in the order it was written, so a terminal
@@ -191,10 +189,7 @@ impl Output {
 }
 pub(crate) fn handles(id: CommandId) -> bool {
     use CommandId::*;
-    matches!(
-        id,
-        SourceList | SourceShow | SourceRename | SourceRemove | SourceAdd | SourcePull
-    )
+    matches!(id, SourceAdd | SourcePull)
 }
 
 /// What gives the installed kinds once the document is read: for the
@@ -246,34 +241,28 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
-    let display = matches!(id, SourceList | SourceShow);
     let lower = arg.get(..8).unwrap_or(arg).to_ascii_lowercase();
-    if !display && (lower.starts_with("http://") || lower.starts_with("https://")) {
+    if lower.starts_with("http://") || lower.starts_with("https://") {
         return Err(Error::usage("a URL cannot be edited; give a file or -").hint(syntax(id)));
     }
     let loaded = document::read(arg)?;
-    let diagnosis = diagnosis(&loaded);
-    if let Some(reason) = diagnosis {
+    if id == SourcePull
+        && let Some(reason) = diagnosis(&loaded)
+    {
         let hint = format!("ob validate {} lists the findings", hint_document(arg));
-        if id == SourcePull {
-            let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
-                "ERR_DOCUMENT_UNDETERMINED"
-            } else {
-                "ERR_DOCUMENT_NON_CONFORMANT"
-            };
-            return Err(Error::refuse(format!(
-                "{reason}, so its sources cannot be pulled ({code})"
-            ))
-            .hint(hint));
-        }
-        if display {
-            readable(&loaded, arg)?;
-            writeln!(io.err(), "warning: {reason}; {hint}")?;
-        }
+        let code = if loaded.validation.report().conclusion == Conformance::Undetermined {
+            "ERR_DOCUMENT_UNDETERMINED"
+        } else {
+            "ERR_DOCUMENT_NON_CONFORMANT"
+        };
+        return Err(Error::refuse(format!(
+            "{reason}, so its sources cannot be pulled ({code})"
+        ))
+        .hint(hint));
     }
     let doc = readable(&loaded, arg)?;
     // source add consults the kind it names, or offers every kind at a
-    // terminal; list and pull consult the kinds the document's sources name.
+    // terminal; pull consults the kinds the document's sources name.
     let kinds = match id {
         SourceAdd => self::arg(m, "kind").map(|kind| vec![kind.to_owned()]),
         _ => Some(crate::installed_kinds::source_kinds(doc.value().view())),
@@ -286,9 +275,6 @@ fn dispatch(
         })
     };
     match id {
-        SourceList => display::list(doc, m, &registry()?, io),
-        SourceShow => display::show(doc, m, io),
-        SourceRename | SourceRemove => edit::simple(id, &loaded, doc, m, io),
         SourceAdd => add::run(&loaded, doc, m, &registry()?, io),
         SourcePull => pull::run(&loaded, doc, m, &registry()?, io),
         _ => Err(Error::usage("unknown source command")),
@@ -309,10 +295,6 @@ fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
 /// The usage hint every source command's command-line errors end with.
 fn syntax(id: CommandId) -> String {
     let name = match id {
-        CommandId::SourceList => "list",
-        CommandId::SourceShow => "show",
-        CommandId::SourceRename => "rename",
-        CommandId::SourceRemove => "remove",
         CommandId::SourceAdd => "add",
         _ => "pull",
     };
@@ -388,7 +370,7 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
             let keys: Vec<_> = entries(doc.value().view(), "sources")
                 .map(|(k, _)| k)
                 .collect();
-            let list = format!("ob source list {}", hint_document(one(m, "obi")));
+            let list = format!("ob show {}", hint_document(one(m, "obi")));
             let there = crate::names::There {
                 holder: "it",
                 noun: ("source", "sources"),
@@ -440,7 +422,7 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
             text::visible(id),
             crate::install::bridge::call_failed(op, call)
         ))
-        .hint(format!("ob delegate show {}", text::shell(id)));
+        .hint(crate::install::bridge::registration_hint(id));
     }
     let reason = error.to_string();
     let mut message = if reason.trim().is_empty() {
@@ -452,7 +434,7 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
         message.push_str(&format!(" ({})", text::visible(code)));
     }
     Error::usage(message).hint(format!(
-        "ob kind describe {} shows what the kind reads",
+        "ob kind {} shows what the kind reads",
         text::shell(provider.kind())
     ))
 }

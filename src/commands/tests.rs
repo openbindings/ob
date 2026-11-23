@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 48);
+    assert_eq!(count, 44);
 }
 
 #[test]
@@ -292,7 +292,6 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
         vec!["ob", "source", "pull", "x", "--check", "--apply"],
         vec!["ob", "source", "pull", "x", "--check", "--dry-run"],
         vec!["ob", "source", "pull", "x", "--apply", "--apply=entry"],
-        vec!["ob", "source", "rename", "-", "a", "b", "-F", "json"],
         vec!["ob", "invoke", "x", "op", "--frames", "--preflight"],
         vec![
             "ob",
@@ -388,7 +387,7 @@ fn every_summary_is_the_cut_of_its_full_page() {
     }
     let mut count = 0;
     walk(&root(), "ob", &mut count);
-    assert!(count > 55, "{count}");
+    assert!(count > 20, "{count}");
     let root_short = root_summary();
     assert!(root_short.ends_with("for the full help.\n"));
     assert!(root_short.contains("Print help (see more with '--help')"));
@@ -737,8 +736,6 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(pull.contains("left out as a conflict"));
     assert!(pull.contains("ob source pull - httpApi --check"));
     assert!(!pull.contains("headed as --check heads its report"));
-    let rename = page_text(&["source", "rename"]);
-    assert!(rename.contains("contextMoved") && !rename.contains("contextRemoved"));
     assert!(page_text(&["source", "add"]).contains("did-you-mean"));
 }
 

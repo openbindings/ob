@@ -1554,70 +1554,6 @@
       "flags": [],
       "children": [
         {
-          "path": "ob source list",
-          "id": "source-list",
-          "usage": "ob source list [options] <obi>",
-          "summary": "List sources, with their kinds and what this ob supports",
-          "description": "List each source in document order: its key, its kind, its description,\nthe number of bindings that name it, and which of check, pull and invoke\nthis ob supports for its kind, built in or through a delegate, as ob kind\nlist reports it. A source whose kind this ob supports for nothing is still\nlisted; a document may use any kind.\n\nWith -F json, the report's sources array lists the same facts in\ndocument order: key, kind, description when stated, bindingCount, and\nsupports, the operations this ob supports for the kind, by their keys,\neach with its provider (built-in, or a delegate's registration ID).\n\nIn a document that does not conform, ob warns once and lists a source\nwhose shape is wrong as unreadable, with its location (see\n'ob help documents'). In JSON, such an entry is\n\n  {\"key\": \"<key>\", \"unreadable\": true, \"location\": {...}}\n\nand when the document's sources member is not an object, the report's\nsources member, instead of an array, is\n\n  {\"unreadable\": true, \"location\": {...}}",
-          "examples": "  ob source list tasks.obi.json\n  ob source list tasks.obi.json -F json\n  ob source list https://api.example.com",
-          "exitStatus": "  0    listed\n  1    no OBI is published at the origin given\n  2    the arguments are wrong, or <obi> cannot be read or fetched (a URL\n       that is not found included)\n  3    refused: the document declares a version outside the 0.2 line\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "obi",
-              "required": true,
-              "repeated": false,
-              "help": "The document: a path, - for standard input, or a URL"
-            }
-          ],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob source show",
-          "id": "source-show",
-          "usage": "ob source show [options] <obi> <key>",
-          "summary": "Show one source",
-          "description": "Show one source: its kind, its description, its data exactly as stored,\nand the bindings that name it. ob does not read the data under the kind\nhere, so show works for any kind. -F json prints the stored source\nexactly.",
-          "examples": "  ob source show tasks.obi.json httpApi\n  ob source show tasks.obi.json httpApi -F json",
-          "exitStatus": "  0    shown\n  1    no OBI is published at the origin given\n  2    the arguments are wrong, <obi> cannot be read or fetched (a URL\n       that is not found included), or no source has the key <key>\n  3    refused: the document declares a version outside the 0.2 line\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "obi",
-              "required": true,
-              "repeated": false,
-              "help": "The document: a path, - for standard input, or a URL"
-            },
-            {
-              "name": "key",
-              "required": true,
-              "repeated": false,
-              "help": "The source's key"
-            }
-          ],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
           "path": "ob source add",
           "id": "source-add",
           "usage": "ob source add [options] <obi> <key>",
@@ -1651,15 +1587,6 @@
             },
             {
               "name": "data",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "description",
               "short": null,
               "takesValue": true,
               "optionalValue": false,
@@ -1818,109 +1745,6 @@
               "repeatable": true,
               "required": false,
               "default": null
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob source rename",
-          "id": "source-rename",
-          "usage": "ob source rename [options] <obi> <key> <new-key>",
-          "summary": "Rename a source and update the bindings that name it",
-          "description": "Change the key of the source <key> to <new-key>, and update every binding\nthat names it to name the new key. Bindings are the only parts of a\ndocument that name a source. Context stored for the source (ob context\nset) does not move: it was stored for the exact entry under the old key,\nso ob removes it, and the summary says so, as ob source remove does. The\nrenamed source starts with no stored context, and its kind asks again\nwhen it next needs some. A dry run removes nothing.\n\nIt refuses a <new-key> that another source already has, or one that does\nnot match the name grammar (OBI-04).\n\nLike every edit, it changes <obi> in place, or filters - to standard\noutput, keeps the bytes it does not change, refuses a result that breaks\na rule the document met, and warns about an example it makes fail (see\n'ob help documents'). --dry-run prints the change instead of writing\nit. With -F json, the report adds two arrays: renamed (the old key and\nthe new) and updated (the locations of the bindings it updated);\ncontextRemoved is true when stored context was removed.",
-          "examples": "  ob source rename tasks.obi.json httpApi restApi\n  ob source rename tasks.obi.json mcpServer mcp --dry-run",
-          "exitStatus": "  0    renamed, or no change (<new-key> is already its key)\n  2    the arguments are wrong, such as -F json without --dry-run when\n       <obi> is -; <obi> is a URL or cannot be read; or no source has\n       the key <key>\n  3    refused: <new-key> is taken or breaks the name grammar, the result\n       would break another rule, or the document declares a version\n       outside the 0.2 line; nothing was written\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "obi",
-              "required": true,
-              "repeated": false,
-              "help": "The document to change: a path, or - for standard input"
-            },
-            {
-              "name": "key",
-              "required": true,
-              "repeated": false,
-              "help": "The source's key"
-            },
-            {
-              "name": "new-key",
-              "required": true,
-              "repeated": false,
-              "help": "Its new key"
-            }
-          ],
-          "flags": [
-            {
-              "name": "dry-run",
-              "short": null,
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob source remove",
-          "id": "source-remove",
-          "usage": "ob source remove [options] <obi> <key>",
-          "summary": "Remove a source",
-          "description": "Remove the source <key>. It refuses while bindings name the source, and\nlists them; --cascade removes those bindings too. Operations stay: one\nwhose last binding is removed is no longer realized in this document.\nContext stored for the source (ob context set) is removed with it, and\nthe summary says so; a dry run removes nothing.\n\nLike every edit, it changes <obi> in place, or filters - to standard\noutput, keeps the bytes it does not change, refuses a result that breaks\na rule the document met, and warns about an example it makes fail (see\n'ob help documents'). --dry-run prints the change instead of writing\nit. With -F json, the report adds the array removed (the source's key)\nand, with --cascade, the array cascaded (the locations of the bindings\nremoved with it); contextRemoved is true when stored context went with\nthe source.",
-          "examples": "  # Refused: the binding createTask.mcp names mcpServer\n  ob source remove tasks.obi.json mcpServer\n  ob source remove tasks.obi.json mcpServer --cascade --dry-run",
-          "exitStatus": "  0    removed\n  2    the arguments are wrong, such as -F json without --dry-run when\n       <obi> is -; <obi> is a URL or cannot be read; or no source has\n       the key <key>\n  3    refused: bindings name the source and --cascade was not given, the\n       result would break another rule, or the document declares a\n       version outside the 0.2 line; nothing was written\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "obi",
-              "required": true,
-              "repeated": false,
-              "help": "The document to change: a path, or - for standard input"
-            },
-            {
-              "name": "key",
-              "required": true,
-              "repeated": false,
-              "help": "The source's key"
-            }
-          ],
-          "flags": [
-            {
-              "name": "cascade",
-              "short": null,
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "dry-run",
-              "short": null,
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
             }
           ],
           "children": null

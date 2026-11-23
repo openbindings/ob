@@ -47,8 +47,6 @@ fn edits_document(id: CommandId) -> bool {
             | SchemaBundle
             | SourceAdd
             | SourcePull
-            | SourceRename
-            | SourceRemove
     )
 }
 

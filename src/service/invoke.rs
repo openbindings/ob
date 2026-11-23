@@ -447,7 +447,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
                     .collect();
                 if own.is_empty() {
                     err.hints
-                        .push("ob kind list shows the kinds this ob supports, and for what".into());
+                        .push("ob kind shows the kinds this ob supports, and for what".into());
                 }
                 err.hints.extend(own);
             }
@@ -503,7 +503,7 @@ fn selection_error(registry: &Registry, op: &Operation, opts: &Options<'_>, code
         let mut err = Error::new(NO_BINDING, code, message);
         if !all.is_empty() {
             err.hints
-                .push("ob kind list shows the kinds this ob supports, and for what".into());
+                .push("ob kind shows the kinds this ob supports, and for what".into());
         }
         return err;
     }

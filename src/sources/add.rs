@@ -1,9 +1,11 @@
 use super::*;
 use edit::{Finish, Plan};
 use openbindings_context::Context;
+use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
-    CheckFailure, CheckSourceRequest, CheckedSource, SourceCheckerExt,
+    CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, SourceCheckerExt,
 };
+use openbindings_source_pull::PULL_SOURCE;
 
 pub(super) fn run(
     loaded: &Loaded,
@@ -18,21 +20,14 @@ pub(super) fn run(
     let provider = select(m, registry, &rt)?;
     let desc = describe(provider, &rt)?;
     let Some(check) = desc.check() else {
-        return Err(no_check(
-            provider.kind(),
-            desc.source_data().is_some(),
-            doc,
-            m,
-            registry,
-            &rt,
-        ));
+        return Err(no_check(provider.kind(), registry, &rt));
     };
     let data = proposed_data(provider.kind(), desc.source_data(), arg(m, "data"))?;
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
     // the key is replaced by nothing: an identical one is no change, and any
-    // other is refused. The same kind, data and description as given is
-    // identical without asking the kind. Otherwise the kind's check says
+    // other is refused. The same kind and data as given is identical without
+    // asking the kind. Otherwise the kind's check says
     // what entry the data stands for (data that fetches a document is
     // stored as the document), and only a check that runs nothing is asked:
     // for one that executes, the refusal comes first, so nothing runs for
@@ -41,12 +36,8 @@ pub(super) fn run(
     if let Some(old) = old
         && quiet
     {
-        let description = arg(m, "description").map(string).transpose()?;
         if old.get("kind").and_then(JsonRef::as_str) == Some(provider.kind())
             && context::same(old.get("data"), data.as_ref().map(JsonValue::view))
-            && description
-                .as_ref()
-                .is_none_or(|d| context::same(old.get("description"), Some(d.view())))
         {
             let result = Finish::new(
                 vec![
@@ -100,12 +91,11 @@ struct Checked {
     description: Option<String>,
 }
 /// The description of the replaced entry, when the author wrote it: one the
-/// kind did not derive from that entry's data. Without --description, a
-/// replace keeps it; a description the kind derived gives way to the one
-/// it derives now. ob asks the kind for the old data's description, quietly
-/// and only for a check that runs nothing, under the same kind; when that
-/// cannot be told, the kind's new description stands, as --description's
-/// help says.
+/// kind did not derive from that entry's data. A replace keeps it; a
+/// description the kind derived gives way to the one it derives now. ob
+/// asks the kind for the old data's description, quietly and only for a
+/// check that runs nothing, under the same kind; when that cannot be told,
+/// the kind's new description stands.
 fn custom_description(
     old: JsonRef<'_>,
     checked: &CheckedSource,
@@ -113,9 +103,6 @@ fn custom_description(
     rt: &tokio::runtime::Runtime,
     m: &ArgMatches,
 ) -> Option<String> {
-    if arg(m, "description").is_some() {
-        return None;
-    }
     let written = old.get("description")?.as_str()?;
     let new = checked.value().value().view();
     let derived_now = new.get("description").and_then(JsonRef::as_str);
@@ -168,24 +155,51 @@ fn derived(
             .map(str::to_owned),
     )
 }
+/// What this ob supports a kind for, each operation from the provider ob
+/// would use for it: check and pull from the one it pulls the kind with (or,
+/// where nothing pulls it, invokes it with), invoke from the one it invokes
+/// it with, as ob kind attributes them.
+fn support(
+    registry: &Registry,
+    kind: &str,
+    rt: &tokio::runtime::Runtime,
+) -> Result<Vec<String>> {
+    let main = registry.get(kind);
+    let invoker = registry.for_invoke(kind);
+    let main_listing = main.map(|p| listed(p, rt)).transpose()?;
+    // One listing per provider: the same provider is asked once.
+    let invoke_listing = match invoker {
+        Some(p) if main.is_some_and(|m| std::ptr::eq(m, p)) => None,
+        Some(p) => Some(listed(p, rt)?),
+        None => None,
+    };
+    let mut words = Vec::new();
+    for (op, word, provider, listing) in [
+        (CHECK_SOURCE, "check", main, main_listing.as_ref()),
+        (PULL_SOURCE, "pull", main, main_listing.as_ref()),
+        (
+            INVOKE_BINDING,
+            "invoke",
+            invoker,
+            invoke_listing.as_ref().or(main_listing.as_ref()),
+        ),
+    ] {
+        if provider.is_some()
+            && let Some(listing) = listing
+            && listing.supports().any(|s| s.eq_str(op))
+        {
+            words.push(word.to_owned());
+        }
+    }
+    Ok(words)
+}
+
 /// The refusal for a kind this ob supports, but whose check it cannot run:
 /// adding a source needs the check (draft J13), so the hint gives the way
-/// that needs none, the editor or a ready ob patch, as ob help obi does.
-fn no_check(
-    kind: &str,
-    takes_data: bool,
-    doc: &Document,
-    m: &ArgMatches,
-    registry: &Registry,
-    rt: &tokio::runtime::Runtime,
-) -> Error {
-    let supported: Vec<String> = display::support(registry, kind, rt)
-        .map(|(_, words)| words)
-        .unwrap_or_default()
-        .split(", ")
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned)
-        .collect();
+/// that needs none: the entry written in the editor, unchecked, and then
+/// ob validate --kinds, which checks its data where it can.
+fn no_check(kind: &str, registry: &Registry, rt: &tokio::runtime::Runtime) -> Error {
+    let supported = support(registry, kind, rt).unwrap_or_default();
     let what = if supported.is_empty() {
         format!(
             "adding a source needs the kind's check, which this ob cannot run for {}",
@@ -198,36 +212,8 @@ fn no_check(
             edit::series(&supported)
         )
     };
-    let key = one(m, "key");
-    let mut entry = format!("{{\"kind\":{}", json::quoted(kind));
-    if takes_data {
-        let data = arg(m, "data")
-            .and_then(|d| context::read_value(d, "--data").ok())
-            .map_or_else(|| "<data>".to_owned(), |v| text::compact(v.text()));
-        entry.push_str(&format!(",\"data\":{data}"));
-    }
-    if let Some(description) = arg(m, "description") {
-        entry.push_str(&format!(",\"description\":{}", json::quoted(description)));
-    }
-    entry.push('}');
-    let (path, value) = if doc.value().get("sources").is_some() {
-        (label("sources", key), entry)
-    } else {
-        (
-            "/sources".to_owned(),
-            format!("{{{}:{entry}}}", json::quoted(key)),
-        )
-    };
-    let patch = format!(
-        "[{{\"op\":\"add\",\"path\":{},\"value\":{value}}}]",
-        json::quoted(&path)
-    );
     Error::refuse(format!("{what}; nothing was written"))
-    .hint(format!(
-        "write the source in your editor and run ob validate, or add it with ob patch:\n    ob patch {} {}",
-        hint_document(one(m, "obi")),
-        text::shell(&patch)
-    ))
+        .hint("write it in your editor, unchecked; ob validate --kinds checks its data")
 }
 /// The command that makes this attempt again, as given (STYLE S6): the
 /// data inline or as @FILE, as typed, and `<data>` for data read from
@@ -247,9 +233,6 @@ fn attempt(m: &ArgMatches, kind: &str) -> String {
             text::shell(data)
         };
         command.push_str(&format!(" --data {data}"));
-    }
-    if let Some(description) = arg(m, "description") {
-        command.push_str(&format!(" --description {}", text::shell(description)));
     }
     for option in ["replace", "yes", "dry-run"] {
         if flag(m, option) {
@@ -327,7 +310,7 @@ fn write_checked(
         .get("sources")
         .and_then(|sources| sources.get(key));
     let mut source = Document::from_json(checked.source.value().value().clone());
-    if let Some(desc) = arg(m, "description").or(checked.description.as_deref()) {
+    if let Some(desc) = checked.description.as_deref() {
         source = source
             .set("/description", &string(desc)?)
             .map_err(|e| Error::usage(e.to_string()))?;
@@ -432,7 +415,7 @@ fn select<'a>(
             ));
             match similar_kind(kind, &kinds) {
                 Some(similar) => e.hint(format!("did you mean {}?", text::visible(similar))),
-                None => e.hint("ob kind list shows the kinds it supports, and for what"),
+                None => e.hint("ob kind shows the kinds it supports, and for what"),
             }
         });
     }
@@ -451,7 +434,7 @@ fn select<'a>(
     }
     if providers.is_empty() {
         return Err(Error::refuse("this ob supports no kinds for check")
-            .hint("ob kind list shows the kinds it supports, and for what"));
+            .hint("ob kind shows the kinds it supports, and for what"));
     }
     let names = providers.iter().map(|p| p.kind()).collect::<Vec<_>>();
     Ok(providers[prompt::choose(&names, "Choose a kind:")?])

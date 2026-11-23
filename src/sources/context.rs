@@ -123,7 +123,7 @@ pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Resul
             && load(path, key, source)?.is_some()
         {
             warnings.push(format!(
-                "warning: the context stored for source {} would be removed; ob context show {} {} shows it",
+                "warning: the context stored for source {} would be removed; ob context list {} {} shows it",
                 text::visible(key),
                 hint_document(path),
                 text::shell(key)
@@ -133,30 +133,22 @@ pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Resul
     Ok(warnings)
 }
 /// What an edit does to stored context: the sources whose context goes with
-/// their old entry, a renamed source whose context moves to its new key,
-/// and context acquired at a terminal to store against the entry written.
+/// their old entry, and context acquired at a terminal to store against the
+/// entry written.
 pub(super) struct Changes<'a> {
     pub forgotten: &'a [String],
-    pub moved: Option<&'a (String, String)>,
     pub stored: &'a [(String, Context)],
 }
-/// What the store did: whether context was removed, and whether it moved.
-pub(super) struct Committed {
-    pub removed: bool,
-    pub moved: bool,
-}
+/// Publish an edit with its context changes; whether stored context was
+/// removed.
 pub(super) fn commit(
     path: &str,
     old: &Document,
     next: &Document,
     edit: Changes<'_>,
     publish: impl FnOnce() -> crate::error::Result<()>,
-) -> Result<Committed> {
+) -> Result<bool> {
     let mut changes = Vec::new();
-    let mut committed = Committed {
-        removed: false,
-        moved: false,
-    };
     fn entry<'a>(doc: &'a Document, id: &str) -> Option<JsonRef<'a>> {
         doc.value().get("sources").and_then(|s| s.get(id))
     }
@@ -165,14 +157,6 @@ pub(super) fn commit(
             changes.push((key(path, id, source)?, None));
         }
     }
-    if let Some((from, to)) = edit.moved
-        && let (Some(before), Some(after)) = (entry(old, from), entry(next, to))
-        && let Some(ctx) = load(path, from, before)?
-    {
-        changes.push((key(path, from, before)?, None));
-        changes.push((key(path, to, after)?, Some(ctx)));
-        committed.moved = true;
-    }
     for (id, ctx) in edit.stored {
         if let Some(source) = entry(next, id) {
             changes.push((key(path, id, source)?, Some(ctx.clone())));
@@ -180,7 +164,7 @@ pub(super) fn commit(
     }
     if changes.is_empty() {
         publish()?;
-        return Ok(committed);
+        return Ok(false);
     }
     // The document's own write failure, such as a read-only file, keeps its
     // status, as it does above and in every edit; a store failure refuses.
@@ -196,8 +180,6 @@ pub(super) fn commit(
                 Error::refuse(e.message)
             }
         })?;
-    // The store reports a removal; a move removes the old key too, and is
-    // reported as the move it is.
-    committed.removed = removed && !edit.forgotten.is_empty();
-    Ok(committed)
+    // The store reports a removal; only a forgotten entry is one.
+    Ok(removed && !edit.forgotten.is_empty())
 }

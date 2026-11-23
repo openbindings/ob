@@ -131,7 +131,7 @@ fn built_in(builtins: &Registry, job: &str, kind: &str) -> bool {
     })
 }
 /// Whether the delegate's answer could decide which provider serves one of
-/// `kinds`, by the job's rule (ob delegate jobs): for some job it is
+/// `kinds`, by the job's rule (ob delegate --help): for some job it is
 /// registered for, built-in support does not cover one of the kinds, or
 /// the delegate's preference ranks it above built-in support's fixed 0.
 /// Otherwise built-in support outranks it for every one of them, winning

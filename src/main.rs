@@ -110,6 +110,22 @@ const REMOVED: &[(&str, &str)] = &[
         "edit the document in your editor, then run ob validate; scripts use ob patch",
     ),
     (
+        "source list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "source show",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    (
+        "source rename",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "source remove",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
         "synthesize",
         "ob source add adds a source; ob source pull pulls its operations in",
     ),
