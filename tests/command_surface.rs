@@ -404,6 +404,10 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob init takes no --nam option\nhint: did you mean --name?\n",
         ),
         (
+            vec!["init", "--nam=a", "--", "x", "--nam"],
+            "error: ob init takes no --nam option\nhint: did you mean --name?\n",
+        ),
+        (
             vec!["show", "x", "y", "json"],
             "error: ob show takes no further argument \"json\"\nhint: did you mean -F json?\n",
         ),

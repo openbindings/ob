@@ -673,39 +673,24 @@ fn after_options<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], refused
     let extra = places
         .get(slots)
         .is_some_and(|&at| at > end && words[at].as_ref() == refused);
-    let refused_before =
-        !takes(leaf, refused) && words[..end].iter().any(|w| spells(w.as_ref(), refused));
-    extra && !refused_before
+    // The parser reports a long option without the value given after `=`.
+    let typed_before = words[..end].iter().map(AsRef::as_ref).any(|w| {
+        w == refused
+            || refused.starts_with("--")
+                && w.strip_prefix(refused).is_some_and(|v| v.starts_with('='))
+    });
+    extra && !(typed_before && !takes(leaf, refused))
 }
 
-/// Whether `word` gives the option the parser reports as `option`: a long
-/// option as written or with a value after `=`, or a short one alone or in
-/// a cluster.
-fn spells(word: &str, option: &str) -> bool {
-    if let Some(long) = option.strip_prefix("--") {
-        return word
-            .strip_prefix("--")
-            .is_some_and(|w| w.split('=').next() == Some(long));
-    }
-    match (option.strip_prefix('-'), word.strip_prefix('-')) {
-        (Some(short), Some(cluster)) if short.chars().count() == 1 => {
-            !cluster.starts_with('-') && cluster.contains(short)
-        }
-        _ => false,
-    }
-}
-
-/// Whether the command takes the option the parser reports as `option`.
+/// Whether the command takes the option the parser reports as `option`,
+/// such as `--name` or `-F`.
 fn takes(command: &Command, option: &str) -> bool {
-    let long = option.strip_prefix("--");
-    let short = option
-        .strip_prefix('-')
-        .filter(|s| long.is_none() && s.chars().count() == 1)
-        .and_then(|s| s.chars().next());
-    command.get_arguments().any(|arg| {
-        long.is_some_and(|l| arg.get_long() == Some(l))
-            || short.is_some() && arg.get_short() == short
-    })
+    command
+        .get_arguments()
+        .any(|arg| match option.strip_prefix("--") {
+            Some(long) => arg.get_long() == Some(long),
+            None => arg.get_short().is_some_and(|c| option == format!("-{c}")),
+        })
 }
 
 /// `ob --version` with anything else, which the parser would ignore: the
