@@ -209,7 +209,12 @@ fn j17_copy_and_claim_preview_preserve_bytes() {
         stdout(&out),
         include_str!("fixtures/compare/j17-checked.txt")
     );
-    assert!(out.stderr.is_empty());
+    // The copy has no binding yet: the row notes it, and one hint names
+    // the step (choice 73).
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding for acme.tasks.deleteTask in your editor; ob help obi shows the smallest binding\n"
+    );
     assert_eq!(stderr(&f.run(&cmd, 0)), "no change\n");
 }
 #[test]
@@ -625,6 +630,48 @@ fn a_row_names_each_published_name_the_operation_does_not_carry() {
         json!(["getNote", "readNote", "loadNote"])
     );
     assert!(r["operations"][1].get("namesNotCarried").is_none());
+}
+
+/// In a document with bindings, an operation with none is one it does not
+/// serve: the row says so with the operation as its subject, and one hint
+/// names the step, whatever the number of rows. Verdict and exit status
+/// stay; JSON keeps unbound.
+#[test]
+fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
+    let f = Files::notes();
+    let cmd = ["compat", "svc.obi.json", "old.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert!(
+        stdout(&out).contains(
+            "revoke           revoke      key             realized, consumed   compatible\n  \
+             revoke has no binding in svc.obi.json\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("getNote has no binding"));
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+    assert_eq!(r["operations"][1]["unbound"], true);
+    assert!(f.run(&[&cmd[..], &["-q"]].concat(), 0).stderr.is_empty());
+    // Two unbound rows, one hint.
+    let mut a = doc(json!({"x":{},"y":{},"z":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"x.s":{"operation":"x","source":"s"}});
+    f.two(a, doc(json!({"x":{},"y":{},"z":{}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    assert_eq!(stdout(&out).matches(" has no binding in a\n").count(), 2);
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n"
+    );
+    // A document with no bindings serves nothing yet: no note, no hint.
+    let out = f.run(&["compat", "new.obi.json", "old.obi.json"], 0);
+    assert!(!stdout(&out).contains("has no binding"));
+    assert!(out.stderr.is_empty());
 }
 
 #[test]

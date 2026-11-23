@@ -83,6 +83,10 @@ struct Entry {
     serving: Option<Answer>,
     /// The identified operation has no binding and no dependency names it.
     unbound: bool,
+    /// Unbound in a document with bindings, which describes software that
+    /// serves operations: one it does not serve, which the row notes
+    /// (choice 73). With --dependency, the bindings are listed instead.
+    unserved: bool,
 }
 impl Entry {
     fn new(
@@ -97,12 +101,21 @@ impl Entry {
             .as_deref()
             .and_then(|key| doc.doc.operation(key))
             .is_some_and(|op| roles.defaulted(&op));
+        let serves = doc
+            .doc
+            .document()
+            .value()
+            .view()
+            .get("bindings")
+            .and_then(|b| b.members())
+            .is_some_and(|mut m| m.next().is_some());
         let mut result = Self {
             row,
             remedies: None,
             bindings: vec![],
             serving: None,
             unbound,
+            unserved: unbound && serves && dep.is_none(),
         };
         if let Some(d) = dep {
             if let Some(op) = result
@@ -376,7 +389,27 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     for hint in undecided_hints(args, (&provided, &required), &entries, dep.is_some()) {
         writeln!(err, "hint: {hint}")?;
     }
+    if let Some(hint) = binding_hint(&entries) {
+        writeln!(err, "hint: {hint}")?;
+    }
     Ok(status)
+}
+
+/// The next step for the operations a document with bindings does not
+/// serve: one hint, however many rows note one (STYLE S6), since writing a
+/// binding is the same step for each.
+fn binding_hint(entries: &[Entry]) -> Option<String> {
+    let unserved: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.unserved)
+        .filter_map(|e| e.row.provided.as_deref())
+        .collect();
+    let step = match unserved.as_slice() {
+        [] => return None,
+        [one] => format!("write a binding for {} in your editor", text::visible(one)),
+        _ => "write a binding in your editor for each operation that has none".into(),
+    };
+    Some(format!("{step}; ob help obi shows the smallest binding"))
 }
 
 /// The two ways to serve the missing operations, as their remedies give
@@ -642,16 +675,6 @@ fn show_operations(
     required: &Side,
     entries: &[Entry],
 ) -> io::Result<()> {
-    // A document with bindings describes software that serves operations;
-    // one of its operations without a binding is one it does not serve.
-    let serves = provided
-        .doc
-        .document()
-        .value()
-        .view()
-        .get("bindings")
-        .and_then(|b| b.members())
-        .is_some_and(|mut m| m.next().is_some());
     let header = [
         "PUBLISHED NAME",
         "OPERATION",
@@ -682,10 +705,11 @@ fn show_operations(
                 text::visible(&required.name)
             )?;
         }
-        if entry.unbound && serves && entry.serving.is_none() {
+        if let (true, Some(key)) = (entry.unserved, &entry.row.provided) {
             writeln!(
                 out,
-                "  {} has no binding that carries its calls",
+                "  {} has no binding in {}",
+                text::visible(key),
                 text::visible(&provided.name)
             )?;
         }
