@@ -8,30 +8,46 @@ pub(super) use sdk::{
 };
 use std::{cell::OnceCell, collections::HashMap};
 
-pub(super) struct Side {
-    pub doc: ConformantDocument,
-    pub context: ComparisonContext,
-    pub name: String,
-    pub argument: String,
+/// One of the two documents a comparison reads, named as its report names
+/// it.
+pub(crate) struct Side {
+    pub(super) doc: ConformantDocument,
+    pub(super) context: ComparisonContext,
+    pub(super) name: String,
+    pub(super) argument: String,
     /// The argument's placeholder in a copyable command (STYLE S6).
-    pub placeholder: &'static str,
+    pub(super) placeholder: &'static str,
     /// Each `$ref` site the SDK locates statically in this document, and its
     /// target, read once when a cause is looked for.
-    pub references: OnceCell<HashMap<String, String>>,
+    references: OnceCell<HashMap<String, String>>,
 }
 impl Side {
-    pub fn load(reader: &mut obi::Reader, arg: &str, edit: bool, operand: Operand) -> Result<Self> {
+    /// `name` is what the words of a comparison call the document;
+    /// `argument` and `placeholder`, how a copyable command names it.
+    pub(crate) fn new(
+        doc: ConformantDocument,
+        name: String,
+        argument: String,
+        placeholder: &'static str,
+    ) -> Self {
+        Self {
+            context: ComparisonContext::new(doc.document().value().clone()),
+            doc,
+            name,
+            argument,
+            placeholder,
+            references: OnceCell::new(),
+        }
+    }
+    pub(super) fn load(
+        reader: &mut obi::Reader,
+        arg: &str,
+        edit: bool,
+        operand: Operand,
+    ) -> Result<Self> {
         let loaded = read(reader, arg)?;
         let doc = proof(&loaded, arg, edit, operand)?;
-        let context = ComparisonContext::new(doc.document().value().clone());
-        Ok(Self {
-            doc,
-            context,
-            name: loaded.name,
-            argument: arg.into(),
-            placeholder: operand.placeholder,
-            references: OnceCell::new(),
-        })
+        Ok(Self::new(doc, loaded.name, arg.into(), operand.placeholder))
     }
     /// The pointer a `$ref` at `site` reaches in this document, when the
     /// SDK locates it statically (no dynamic scope, no other resource).

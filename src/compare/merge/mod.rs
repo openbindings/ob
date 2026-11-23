@@ -232,14 +232,12 @@ impl Merge<'_> {
     }
     /// The merge's result as a comparison side, named as <obi> is.
     fn result_side(&self, checked: &ConformantDocument) -> Side {
-        Side {
-            context: profile::ComparisonContext::new(checked.document().value().clone()),
-            doc: checked.clone(),
-            name: self.ours.name.clone(),
-            argument: self.ours.argument.clone(),
-            placeholder: self.ours.placeholder,
-            references: Default::default(),
-        }
+        Side::new(
+            checked.clone(),
+            self.ours.name.clone(),
+            self.ours.argument.clone(),
+            self.ours.placeholder,
+        )
     }
     /// A binding <obi> keeps declares a realization of its operation as
     /// that operation was (spec §5.3). Where --theirs changed what the
