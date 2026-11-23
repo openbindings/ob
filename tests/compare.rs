@@ -1668,7 +1668,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at\n"
+            "\n  this breaks callers of shared served by mine (checked as realized):\n    input: mine forbids additional properties, which shared allows, at /properties/meta\n    output: mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared allows only strings, at /properties/at\n"
         ),
         "{}",
         stdout(&out)
@@ -1683,7 +1683,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
             {"issue":"output_incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
-             "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared returns only strings, at /properties/at",
+             "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared allows only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
     );
@@ -1749,7 +1749,7 @@ fn compat_names_the_cause_of_a_difference_at_a_property() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 revoke           revoke      key             realized     incompatible
   this breaks callers of new served by old (checked as realized):
-    output: old does not declare the property \"issuer\", so the profile reads it as allowing every type there; new returns only strings, at /properties/issuer
+    output: old does not declare the property \"issuer\", so the profile reads it as allowing every type there; new allows only strings, at /properties/issuer
   this may break callers of new served by old (checked as realized):
     input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
 
@@ -1816,7 +1816,7 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a accepts only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b returns only objects\n"
+            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a allows only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects\n"
         ),
         "{}",
         stdout(&out)
@@ -1830,7 +1830,7 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "a states no type of its own there, so the profile reads it as allowing every type; b returns only strings or null, at /properties/x"
+        "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x"
     );
 }
 /// A oneOf stops the profile at a position where the schemas differ (rule

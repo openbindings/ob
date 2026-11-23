@@ -870,9 +870,10 @@ fn every_type(rest: &str, slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<
         (last, []) => (*last).to_owned(),
         (last, rest) => format!("{} or {last}", rest.join(", ")),
     };
-    let verb = if flow.input { "accepts" } else { "returns" };
+    // The receiving side allows what its schema admits, in either flow, as
+    // the sending side's clause says: a contract returns nothing (R12).
     Some(format!(
-        "{sent}; {} {verb} only {}",
+        "{sent}; {} allows only {}",
         text::visible(&receiver.0.name),
         text::visible(&allowed)
     ))
