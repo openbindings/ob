@@ -2370,6 +2370,20 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
         "",
         "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n",
     );
+    // consumer C8: --preflight prints the error: line the call would print,
+    // with the same next tries, each kept a preflight.
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1", "--preflight",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 --preflight checks it through source local\n",
+    );
 }
 /// ob context set replaces the stored object, so a hint that sends a call
 /// with stored context there names the members to keep (consumer F3, C8).

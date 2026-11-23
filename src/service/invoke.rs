@@ -359,10 +359,11 @@ async fn execute(
     // only for --preflight, or at a terminal before reading streamed input,
     // so what it predicts is acquired before the stream is consumed.
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
-    if (opts.preflight || streamed && prompt::interactive())
-        && let Some(status) = call.preflight(&invoker, control, &mut context).await?
-    {
-        return Ok(status);
+    if opts.preflight || streamed && prompt::interactive() {
+        let predicted = call.preflight(&invoker, control, &mut context).await;
+        if let Some(status) = predicted.map_err(|e| call.other_bindings(e, &op, registry))? {
+            return Ok(status);
+        }
     }
     loop {
         let request = call.request(context.clone());
@@ -386,27 +387,8 @@ async fn execute(
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
                 None => {
-                    let mut err = terminal(&error, false, &call.binding, call.provider);
-                    if unreachable(&call.binding, error.code()) {
-                        // Nothing was sent, so the operation's other bindings
-                        // are a safe next try.
-                        err.hints.extend(
-                            ordered_bindings(&op)
-                                .iter()
-                                .filter(|b| {
-                                    b.key() != call.binding.key()
-                                        && registry.can_invoke(b.source().kind())
-                                })
-                                .map(|b| {
-                                    format!(
-                                        "{} calls it through source {}",
-                                        opts.retry(b.key()),
-                                        text::visible(b.source_key())
-                                    )
-                                }),
-                        );
-                    }
-                    return Err(err);
+                    let err = terminal(&error, false, &call.binding, call.provider);
+                    return Err(call.other_bindings(err, &op, registry));
                 }
             },
         }
@@ -609,6 +591,34 @@ struct Call<'a> {
     other_entry: Cell<bool>,
 }
 impl Call<'_> {
+    /// A binding that could not reach its service sent nothing, so the same
+    /// command through each of the operation's other bindings ob can invoke
+    /// is a safe next try, for a call and --preflight alike (the invoke
+    /// page's Errors).
+    fn other_bindings(&self, mut err: Error, op: &Operation, registry: &Registry) -> Error {
+        if !unreachable(&self.binding, &err.code) {
+            return err;
+        }
+        let (flag, verb) = match self.opts.preflight {
+            true => (" --preflight", "checks"),
+            false => ("", "calls"),
+        };
+        err.hints.extend(
+            ordered_bindings(op)
+                .iter()
+                .filter(|b| {
+                    b.key() != self.binding.key() && registry.can_invoke(b.source().kind())
+                })
+                .map(|b| {
+                    format!(
+                        "{}{flag} {verb} it through source {}",
+                        self.opts.retry(b.key()),
+                        text::visible(b.source_key())
+                    )
+                }),
+        );
+        err
+    }
     fn request(&self, context: Option<Context>) -> OperationRequest {
         let mut request =
             OperationRequest::binding(self.binding.document().clone(), self.binding.key());
