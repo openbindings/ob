@@ -527,7 +527,8 @@ mod tests {
             "]".repeat(10_001)
         );
         let after = loaded(&deep);
-        let Err(Error::Command(status, message)) = Guard::named("pull").judge(&before, &after) else {
+        let Err(Error::Command(status, message)) = Guard::named("pull").judge(&before, &after)
+        else {
             panic!("an undecided rule the document met was written");
         };
         assert_eq!(status, Status::Refused);
@@ -601,7 +602,12 @@ mod tests {
             ]
         );
         let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();
-        assert!(Guard::named("pull").check(&before, &unchanged).unwrap().is_empty());
+        assert!(
+            Guard::named("pull")
+                .check(&before, &unchanged)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

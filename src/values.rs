@@ -818,10 +818,26 @@ mod tests {
     #[test]
     fn a_false_schema_is_labelled_by_the_keyword_that_holds_it() {
         for (schema, value, label) in [
-            (r#"{"additionalProperties":false}"#, r#"{"a":1}"#, "additionalProperties"),
-            (r#"{"unevaluatedProperties":false}"#, r#"{"a":1}"#, "unevaluatedProperties"),
-            (r#"{"properties":{"items":false}}"#, r#"{"items":1}"#, "properties"),
-            (r#"{"patternProperties":{"^x":false}}"#, r#"{"xy":1}"#, "patternProperties"),
+            (
+                r#"{"additionalProperties":false}"#,
+                r#"{"a":1}"#,
+                "additionalProperties",
+            ),
+            (
+                r#"{"unevaluatedProperties":false}"#,
+                r#"{"a":1}"#,
+                "unevaluatedProperties",
+            ),
+            (
+                r#"{"properties":{"items":false}}"#,
+                r#"{"items":1}"#,
+                "properties",
+            ),
+            (
+                r#"{"patternProperties":{"^x":false}}"#,
+                r#"{"xy":1}"#,
+                "patternProperties",
+            ),
             (r#"{"items":false}"#, "[1]", "items"),
             (r#"{"prefixItems":[false]}"#, "[1]", "prefixItems"),
             (

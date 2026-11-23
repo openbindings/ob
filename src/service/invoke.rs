@@ -606,9 +606,7 @@ impl Call<'_> {
         err.hints.extend(
             ordered_bindings(op)
                 .iter()
-                .filter(|b| {
-                    b.key() != self.binding.key() && registry.can_invoke(b.source().kind())
-                })
+                .filter(|b| b.key() != self.binding.key() && registry.can_invoke(b.source().kind()))
                 .map(|b| {
                     format!(
                         "{}{flag} {verb} it through source {}",
@@ -1088,7 +1086,8 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     let (n, value) = match failure.direction() {
                         Direction::Input => {
                             let count = sent.count();
-                            let n = count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
+                            let n =
+                                count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
                             (n, sent.value(n))
                         }
                         Direction::Output => (outputs + 1, None),
