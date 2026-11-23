@@ -478,7 +478,7 @@ fn external(
     let cause = format!(
         "{} references the external schema {} at {}, and ob does not fetch it",
         text::visible(&side.name),
-        text::visible(&uri),
+        text::visible(uri),
         text::at(&origin.pointer)
     );
     // A document read from a URL is bundled through standard input into a

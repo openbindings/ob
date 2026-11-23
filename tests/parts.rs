@@ -2152,7 +2152,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
     status(&out, 2);
     assert_eq!(
         stderr(&out),
-        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations\nhint: ob operation list many.obi.json lists them\n"
+        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations\nhint: ob show many.obi.json lists them\n"
     );
 }
 
