@@ -203,19 +203,19 @@ fn review_an_unreferenced_schema_shows_none() {
     assert_eq!(out, "A\n\nReferenced at   none\n\ntrue\n");
 }
 
-/// The four versioned report schemas are checked by the same 2020-12 evaluator
+/// The bundle report and its shared definitions are checked by the 2020-12 evaluator
 /// that an OpenBindings application can use, with no remote resource loading.
 #[test]
 fn structured_reports_satisfy_their_published_schema() {
-    const BASE: &str = "https://reports.test/v1/";
+    const BASE: &str = "https://reports.test/1/";
     let schemas = [
         (
-            "schema-common.json",
-            include_str!("../schemas/reports/v1/schema-common.json"),
+            "common.json",
+            include_str!("../schemas/reports/1/common.json"),
         ),
         (
-            "schema-bundle.json",
-            include_str!("../schemas/reports/v1/schema-bundle.json"),
+            "bundle.json",
+            include_str!("../schemas/reports/1/bundle.json"),
         ),
     ];
     let set = ExternalSchemas::new(schemas.map(|(file, src)| ExternalSchema {
@@ -226,10 +226,7 @@ fn structured_reports_satisfy_their_published_schema() {
     let report =
         JsonValue::parse(run(&["bundle", "-", "--dry-run", "-F", "json"], TASKS, 0).0).unwrap();
     let validator = set
-        .prepare(
-            &format!("{BASE}schema-bundle.json"),
-            &DefaultEvaluator::new(),
-        )
+        .prepare(&format!("{BASE}bundle.json"), &DefaultEvaluator::new())
         .unwrap();
     assert!(
         matches!(validator.evaluate(&report), ValueOutcome::Satisfies),

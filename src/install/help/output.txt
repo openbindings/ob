@@ -45,10 +45,9 @@ The reports of the commands that change a document hold the RFC 6902
 patch the change would apply (with --dry-run) or applied, and the
 summary members its help names.
 
-JSON Schemas for many of these reports, format version 1, are in ob's
-source repository (https://github.com/openbindings/ob), under
-schemas/reports/1 and schemas/reports/v1. A report without one is
-described by its command's help.
+JSON Schemas for these reports, format version 1, one file per report,
+are in ob's source repository (https://github.com/openbindings/ob),
+under schemas/reports/1.
 
 Presence: a member copied from the document keeps the document's
 presence; a list ob computes is always present, possibly empty; a member

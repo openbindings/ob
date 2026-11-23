@@ -950,13 +950,13 @@ fn report_schemas_accept_real_reports() {
                 "--operation",
                 DELETE,
             ],
-            include_str!("../schemas/reports/v1/compat.schema.json"),
+            include_str!("../schemas/reports/1/compat.json"),
             4,
         ),
         (
             "compat",
             vec!["tasks.obi.json", "acme-tasks.obi.json"],
-            include_str!("../schemas/reports/v1/compat.schema.json"),
+            include_str!("../schemas/reports/1/compat.json"),
             1,
         ),
         (
@@ -968,7 +968,7 @@ fn report_schemas_accept_real_reports() {
                 DELETE,
                 "--dry-run",
             ],
-            include_str!("../schemas/reports/v1/merge.schema.json"),
+            include_str!("../schemas/reports/1/merge.json"),
             0,
         ),
     ] {
@@ -1023,7 +1023,7 @@ fn report_schemas_accept_real_reports() {
     r["operations"][0]["issues"][0]["issue"] = json!("undecided");
     f.json("result", r);
     let mut schema: Value =
-        serde_json::from_str(include_str!("../schemas/reports/v1/compat.schema.json")).unwrap();
+        serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
     schema["$id"] = json!("urn:openbindings:test:report");
     f.json("schema", doc(json!({"check":{"input":schema}})));
     f.run(
@@ -1042,7 +1042,7 @@ fn report_schemas_accept_real_reports() {
 #[test]
 fn compat_schema_enumerates_issue_values() {
     let schema: Value =
-        serde_json::from_str(include_str!("../schemas/reports/v1/compat.schema.json")).unwrap();
+        serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
     let values = &schema["properties"]["operations"]["items"]["properties"]["issues"]["items"]["properties"]
         ["issue"]["enum"];
     assert_eq!(

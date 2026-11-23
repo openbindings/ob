@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob context list, format version 1",
+  "title": "ob context list report, format version 1",
   "type": "object",
   "required": ["formatVersion", "contexts"],
   "properties": {

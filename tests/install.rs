@@ -1126,16 +1126,16 @@ fn published_schemas_accept_the_actual_delegate_reports() {
     let cases = [
         (
             "delegate",
-            include_str!("../schemas/reports/1/delegate.schema.json"),
+            include_str!("../schemas/reports/1/delegate.json"),
             added.stdout,
         ),
         (
             "delegate-list",
-            include_str!("../schemas/reports/1/delegate-list.schema.json"),
+            include_str!("../schemas/reports/1/delegate-list.json"),
             listed.stdout,
         ),
     ];
-    let uri = |name: &str| format!("https://example.test/reports/1/{name}.schema.json");
+    let uri = |name: &str| format!("https://example.test/reports/1/{name}.json");
     let resources = ExternalSchemas::new(cases.iter().map(|(name, data, _)| ExternalSchema {
         uri: uri(name),
         document: JsonValue::parse(*data).unwrap(),
@@ -2051,16 +2051,37 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     let s = Install::new();
     let page = text(&s.call(&["help", "output"], 0).stdout).to_owned();
     assert!(!page.contains("published with ob's source"), "{page}");
-    for dir in ["schemas/reports/1", "schemas/reports/v1"] {
-        assert!(page.contains(dir), "{dir}: {page}");
-        let schemas = fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap();
-        assert!(
-            schemas
-                .map(|entry| entry.unwrap().file_name())
-                .any(|name| name.to_string_lossy().ends_with(".json")),
-            "{dir}"
-        );
-    }
+    // One folder for the one format version, one file per report, named
+    // for its command, beside the definitions several reports share
+    // (section 5).
+    assert!(page.contains("under schemas/reports/1.\n"), "{page}");
+    let reports = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/reports");
+    let folders: Vec<_> = fs::read_dir(&reports)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(folders, ["1"]);
+    let mut files: Vec<_> = fs::read_dir(reports.join("1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "bundle.json",
+            "common.json",
+            "compat.json",
+            "context-list.json",
+            "delegate-list.json",
+            "delegate.json",
+            "kind.json",
+            "merge.json",
+            "source-add.json",
+            "source-edit.json",
+            "source-pull.json",
+        ]
+    );
 }
 
 #[test]

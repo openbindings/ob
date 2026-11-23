@@ -1075,9 +1075,9 @@ fn version_one_schemas_validate_each_report() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
     let s = Session::new();
     s.put("doc", EMPTY);
-    let names = ["schema-common", "source-edit", "source-add", "source-pull"];
-    let uri = |name: &str| format!("https://example.invalid/reports/v1/{name}.json");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/v1");
+    let names = ["common", "source-edit", "source-add", "source-pull"];
+    let uri = |name: &str| format!("https://example.invalid/reports/1/{name}.json");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
     let resources = ExternalSchemas::new(names.iter().map(|name| ExternalSchema {
         uri: uri(name),
         document: JsonValue::parse(fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap(),

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob delegate-list report, format version 1",
+  "title": "ob delegate list report, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -9,7 +9,7 @@
     "delegates": {
       "type": "array",
       "items": {
-        "$ref": "delegate.schema.json#/$defs/registration"
+        "$ref": "delegate.json#/$defs/registration"
       }
     }
   },

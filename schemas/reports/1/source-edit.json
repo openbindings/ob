@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The members ob source add and ob source pull reports share, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {

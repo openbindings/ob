@@ -872,7 +872,7 @@ fn versioned_reports_and_both_published_data_schemas_validate_real_values() {
     let descriptor = JsonValue::parse(out(&["kind", KIND, "-F", "json"])).unwrap();
     let none = ob(&["kind", "example.grpc@1", "-F", "json"]);
     let none = JsonValue::parse(none.stdout).unwrap();
-    let schema = include_str!("../schemas/reports/v1/kind.json");
+    let schema = include_str!("../schemas/reports/1/kind.json");
     for report in [&listing, &descriptor, &none] {
         assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
     }
