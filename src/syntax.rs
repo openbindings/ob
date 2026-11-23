@@ -569,6 +569,17 @@ pub(crate) fn parser_error<S: AsRef<str>>(
             let word = string(ContextKind::InvalidSubcommand).unwrap_or_default();
             unknown_command(&path, leaf, words, &word)
         }
+        // After `--` every word is an argument, so the word is one too many
+        // and no option is suggested for it.
+        ErrorKind::UnknownArgument if !in_help && after_options(&path, leaf, words, &arg) => {
+            Usage::syntax(
+                format!(
+                    "{path} takes no further argument {}",
+                    crate::json::quoted(&arg)
+                ),
+                &path,
+            )
+        }
         ErrorKind::UnknownArgument if in_help && !arg.starts_with('-') => {
             unknown_command(&path, leaf, words, &arg)
         }
@@ -643,6 +654,58 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         ErrorKind::InvalidUtf8 => Usage::syntax("an argument is not valid UTF-8", &path),
         _ => Usage::syntax(fallback(error), &path),
     }
+}
+
+/// Whether the argument the parser refused is a word typed after the `--`
+/// that ends the options, where no word is an option (`ob help
+/// documents`): the word in the place past the command's last positional
+/// argument, as [`positional_words`] counts them, and not an option the
+/// command does not take typed before the `--`, which the parser would have
+/// refused first. The first `--` ends the options, as in [`misread_dash`].
+fn after_options<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], refused: &str) -> bool {
+    let Some(end) = words.iter().position(|w| w.as_ref() == "--") else {
+        return false;
+    };
+    let slots = leaf.get_positionals().fold(0usize, |n, arg| {
+        n.saturating_add(arg.get_num_args().map_or(1, |r| r.max_values()))
+    });
+    let places = positional_words(leaf, words, path.split(' ').count() - 1);
+    let extra = places
+        .get(slots)
+        .is_some_and(|&at| at > end && words[at].as_ref() == refused);
+    let refused_before =
+        !takes(leaf, refused) && words[..end].iter().any(|w| spells(w.as_ref(), refused));
+    extra && !refused_before
+}
+
+/// Whether `word` gives the option the parser reports as `option`: a long
+/// option as written or with a value after `=`, or a short one alone or in
+/// a cluster.
+fn spells(word: &str, option: &str) -> bool {
+    if let Some(long) = option.strip_prefix("--") {
+        return word
+            .strip_prefix("--")
+            .is_some_and(|w| w.split('=').next() == Some(long));
+    }
+    match (option.strip_prefix('-'), word.strip_prefix('-')) {
+        (Some(short), Some(cluster)) if short.chars().count() == 1 => {
+            !cluster.starts_with('-') && cluster.contains(short)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the command takes the option the parser reports as `option`.
+fn takes(command: &Command, option: &str) -> bool {
+    let long = option.strip_prefix("--");
+    let short = option
+        .strip_prefix('-')
+        .filter(|s| long.is_none() && s.chars().count() == 1)
+        .and_then(|s| s.chars().next());
+    command.get_arguments().any(|arg| {
+        long.is_some_and(|l| arg.get_long() == Some(l))
+            || short.is_some() && arg.get_short() == short
+    })
 }
 
 /// `ob --version` with anything else, which the parser would ignore: the

@@ -370,6 +370,43 @@ fn usage_errors_are_obs_own_lines() {
             vec!["init", "x", "--name", "-x"],
             "error: --name needs a value\nhint: write a value that starts with - as --name=<value>\n",
         ),
+        // e2e7 ci F3, C4: after -- every word is an argument, so a word
+        // that looks like an option is one too many, never an option, and
+        // no option is suggested for it.
+        (
+            vec!["init", "--", "-h.obi.json", "--name", "Dash"],
+            "error: ob init takes no further argument \"--name\"\nhint: ob init --help shows the syntax\n",
+        ),
+        (
+            vec!["compat", "--", "a.obi.json", "b.obi.json", "--quiet"],
+            "error: ob compat takes no further argument \"--quiet\"\nhint: ob compat --help shows the syntax\n",
+        ),
+        (
+            vec!["delegate", "remove", "--", "d_9", "--force"],
+            "error: ob delegate remove takes no further argument \"--force\"\nhint: ob delegate remove --help shows the syntax\n",
+        ),
+        (
+            vec!["show", "--", "a", "--formt", "json"],
+            "error: ob show takes no further argument \"json\"\nhint: ob show --help shows the syntax\n",
+        ),
+        (
+            vec!["init", "x", "--force", "--", "--force"],
+            "error: ob init takes no further argument \"--force\"\nhint: ob init --help shows the syntax\n",
+        ),
+        (
+            vec!["show", "x", "-F", "json", "--", "y", "-F"],
+            "error: ob show takes no further argument \"-F\"\nhint: ob show --help shows the syntax\n",
+        ),
+        // An option the command does not take, typed before the --, is
+        // still the one refused.
+        (
+            vec!["init", "--nam", "--", "x", "--nam"],
+            "error: ob init takes no --nam option\nhint: did you mean --name?\n",
+        ),
+        (
+            vec!["show", "x", "y", "json"],
+            "error: ob show takes no further argument \"json\"\nhint: did you mean -F json?\n",
+        ),
     ] {
         let (code, stdout, stderr) = stderr_of(&args);
         assert_eq!(code, Some(2), "{args:?}: {stderr}");
