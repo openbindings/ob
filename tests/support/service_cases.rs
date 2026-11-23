@@ -1885,7 +1885,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "@values"], "").exact(
         2,
         "",
-        "error: --input file values is not JSON: expected a JSON value at byte 5; nothing was sent\n",
+        "error: --input file values is not JSON: expected a JSON value at byte 5\n",
     );
     d.echo(
         "invalid-output",
@@ -1977,7 +1977,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "1", "--input", "@bad.json"], "").exact(
         2,
         "",
-        "error: --input file bad.json is not JSON: expected a JSON value at byte 7; nothing was sent\n",
+        "error: --input file bad.json is not JSON: expected a JSON value at byte 7\n",
     );
     echo(&["--input", "@two.json", "--input", "3"], "").exact(0, "1\n2\n3\n", "using binding b\n");
     // With no input schema, every value is read for its syntax alone.
@@ -1986,7 +1986,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
     echo(&["--input", "@glued.json"], "").exact(
         2,
         "",
-        "error: --input file glued.json needs whitespace between its values, at byte 3; nothing was sent\n",
+        "error: --input file glued.json needs whitespace between its values, at byte 3\n",
     );
 }
 /// ob reads a regular file given as @FILE before the call opens, so a value

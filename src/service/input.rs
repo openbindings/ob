@@ -125,8 +125,10 @@ async fn scan(
         for (i, value) in complete.iter().enumerate() {
             each(earlier + i + 1, value)?;
         }
+        // Worded as ob validate words the same file (STYLE S4): nothing
+        // has been sent, as for an inline value that is not JSON.
         if let Some(problem) = problem {
-            return Err(Error::usage(format!("{problem}; nothing was sent")));
+            return Err(Error::usage(problem));
         }
         if bytes.is_empty() {
             return Ok(values.count);
