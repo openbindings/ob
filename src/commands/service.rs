@@ -301,7 +301,6 @@ pub(super) fn cmd_context() -> Command {
     )
     .subcommand(cmd_context_set())
     .subcommand(cmd_context_list())
-    .subcommand(cmd_context_show())
     .subcommand(cmd_context_remove())
 }
 const PAGE_CONTEXT: &str = r####"Store what calls need beyond their input
@@ -336,10 +335,12 @@ whose key, kind or data changes starts with no stored context, and its
 kind asks again for what it needs. A document read from standard input
 has no key and so no stored context. A binding gets only the context
 stored for its own source's entry, whole; a kind reading a source for ob
-source add or ob source pull gets the same. ob source rename moves what
-was stored for the source with it, ob source remove removes it, each
-saying so, and ob source add --replace keeps it only when the kind and
-data are unchanged.
+source add or ob source pull gets the same. A source renamed, changed or
+removed in your editor leaves its record unused, never handed to another
+entry: ob context list marks it stale, with the ob context remove command
+that removes it. ob source add --replace keeps a source's record only
+when the kind and data are unchanged.
+
 --context on ob invoke, ob source add and ob source pull gives one run
 its context in place of what is stored; the two never merge.
 
@@ -360,7 +361,6 @@ context.
 Commands:
   set       Store the context for a source
   list      List the sources that have stored context
-  show      Show the context stored for a source
   remove    Remove the context stored for a source
 
 Options:
@@ -456,21 +456,29 @@ pub(super) fn cmd_context_list() -> Command {
         "list",
         "List the sources that have stored context",
         PAGE_CONTEXT_LIST,
-        "ob context list [options]",
+        "ob context list [options] [<obi> [<source>]]",
     )
+    .arg(positional(
+        "obi",
+        "Only this document: a path or a URL",
+        false,
+        false,
+    ))
+    .arg(positional("source", "Only this source's record", false, false).requires("obi"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_CONTEXT_LIST: &str = r####"List the sources that have stored context
 
-Usage: ob context list [options]
+Usage: ob context list [options] [<obi> [<source>]]
 
 List each document and source that has stored context, and the members
-of each object, with every value masked. A document under the current
-directory is shown by its path from there, as you would type it, and
-any other by its absolute path or URL. -F json prints contexts, each
+of each object, with every value masked; given a document, only its
+sources, and given a source too, that one record. A document under the
+current directory is shown by its path from there, as you would type it,
+and any other by its absolute path or URL. -F json prints contexts, each
 with document (always the absolute path, or the URL), source and
-context, the object with each value shown as {"masked":true}. ob context
-show shows one.
+context, the object with each value shown as {"masked":true}. ob never
+prints a stored value: the kind that asked for it is its only reader.
 
 STALE says whether a call would still use each record: yes when its
 document is gone or no longer has the source, or the source now has
@@ -480,6 +488,10 @@ read. A hint gives the ob context remove command that removes a stale
 record, and -F json gives each record stale, true or false (absent when
 not checked). A record with no members shows - for them.
 
+Arguments:
+  <obi>       Only this document: a path or a URL
+  <source>    Only this source's record
+
 Options:
   -F, --format <format>    Output format: text or json [default: text]
   -h, --help               Print help (see a summary with '-h')
@@ -488,77 +500,15 @@ Examples:
   # Every stored context, its values masked
   ob context list
 
+  # Which members are stored for one source
+  ob context list tasks.obi.json httpApi
+
   # Each document and source with stored context, for a script
   ob context list -F json | jq -r '.contexts[] | "\(.document) \(.source)"'
 
 Exit status:
   0    listed, including when nothing is stored
   2    bad arguments
-  See 'ob help exit-codes'."####;
-
-pub(super) fn cmd_context_show() -> Command {
-    leaf(
-        "show",
-        "Show the context stored for a source",
-        PAGE_CONTEXT_SHOW,
-        "ob context show [options] <obi> <source>",
-    )
-    .arg(positional(
-        "obi",
-        "The document: a path or a URL, as ob context list shows it",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "source",
-        "The source's key in the document",
-        true,
-        false,
-    ))
-    .arg(boolean(
-        "reveal",
-        "Print the values instead of masking them",
-    ))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_CONTEXT_SHOW: &str = r####"Show the context stored for a source
-
-Usage: ob context show [options] <obi> <source>
-
-Show the context object stored for one source of a document. Every value
-is masked, since any member can hold a secret; --reveal prints them, and
-what it prints may contain secrets. -F json prints document, source and
-context, the object with each hidden value shown as {"masked":true};
-with --reveal, extract .context to reuse it with ob context set.
-
-ob context show shows any record ob context list lists. A stale one, which
-no call uses since its document is gone or no longer has the source, or
-the source now has another kind or data, is shown with a warning saying
-why and a hint to store an object for the source as it is now, or to
-remove the record; -F json adds stale, as ob context list gives it. When
-nothing is stored, names are handled as ob context remove handles them.
-
-Arguments:
-  <obi>       The document: a path or a URL, as ob context list shows it
-  <source>    The source's key in the document
-
-Options:
-      --reveal             Print the values instead of masking them
-  -F, --format <format>    Output format: text or json [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # One stored context, its values masked
-  ob context show tasks.obi.json httpApi
-
-  # Copy it to another document's source
-  ob context show tasks.obi.json httpApi --reveal -F json \
-      | jq .context > context.json
-  ob context set staging.obi.json httpApi @context.json
-
-Exit status:
-  0    shown, a stale record included
-  2    bad arguments, or nothing is stored for that document and source
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_remove() -> Command {

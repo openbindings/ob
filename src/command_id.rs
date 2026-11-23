@@ -33,7 +33,6 @@ pub(crate) enum CommandId {
     Invoke,
     ContextSet,
     ContextList,
-    ContextShow,
     ContextRemove,
     KindList,
     KindDescribe,
@@ -47,7 +46,7 @@ pub(crate) enum CommandId {
     Describe,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 44] = [
+const COMMANDS: [(&str, CommandId); 43] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
@@ -80,7 +79,6 @@ const COMMANDS: [(&str, CommandId); 44] = [
     ("ob invoke", CommandId::Invoke),
     ("ob context set", CommandId::ContextSet),
     ("ob context list", CommandId::ContextList),
-    ("ob context show", CommandId::ContextShow),
     ("ob context remove", CommandId::ContextRemove),
     ("ob kind list", CommandId::KindList),
     ("ob kind describe", CommandId::KindDescribe),

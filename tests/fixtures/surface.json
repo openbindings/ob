@@ -1919,52 +1919,21 @@
           "description": "List each document and source that has stored context, and the members\nof each object, with every value masked. -F json prints contexts, each\nwith document, source and context, the object with each value shown as\n{\"masked\":true}. ob context show shows one.",
           "examples": "  ob context list\n  ob context list -F json | jq -r '.contexts[] | \"\\(.document) \\(.source)\"'",
           "exitStatus": "  0    listed, including when nothing is stored\n  2    bad arguments\n  See 'ob help exit-codes'.",
-          "arguments": [],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob context show",
-          "id": "context-show",
-          "usage": "ob context show [options] <obi> <source>",
-          "summary": "Show the context stored for a source",
-          "description": "Show the context object stored for one source of a document. Every value\nis masked, since any member can hold a secret; --reveal prints them, and\nwhat it prints may contain secrets. -F json prints document, source and\ncontext, the object with each hidden value shown as {\"masked\":true};\nwith --reveal, extract .context to reuse it with ob context set.",
-          "examples": "  ob context show tasks.obi.json httpApi\n  ob context show tasks.obi.json httpApi --reveal -F json \\\n      | jq .context > context.json\n  ob context set staging.obi.json httpApi @context.json",
-          "exitStatus": "  0    shown\n  2    bad arguments, or nothing is stored for that document and source\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "obi",
-              "required": true,
+              "required": false,
               "repeated": false,
-              "help": "The document: a path or a URL, as ob context list shows it"
+              "help": "Only this document: a path or a URL"
             },
             {
               "name": "source",
-              "required": true,
+              "required": false,
               "repeated": false,
-              "help": "The source's key in the document"
+              "help": "Only this source's record"
             }
           ],
           "flags": [
-            {
-              "name": "reveal",
-              "short": null,
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
             {
               "name": "format",
               "short": "F",

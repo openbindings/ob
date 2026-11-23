@@ -126,6 +126,10 @@ const REMOVED: &[(&str, &str)] = &[
         "edit the document in your editor, then run ob validate; ob help obi shows how",
     ),
     (
+        "context show",
+        "ob context list <obi> <source> shows one record, masked",
+    ),
+    (
         "synthesize",
         "ob source add adds a source; ob source pull pulls its operations in",
     ),

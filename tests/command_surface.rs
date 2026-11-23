@@ -89,6 +89,10 @@ fn removed_service_commands_get_the_drafted_hint() {
         (vec!["source", "show", "tasks.obi.json", "httpApi"], show),
         (vec!["source", "rename", "tasks.obi.json", "a", "b"], edit),
         (vec!["source", "remove", "tasks.obi.json", "a"], edit),
+        (
+            vec!["context", "show", "tasks.obi.json", "httpApi"],
+            "ob context list <obi> <source> shows one record, masked",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");

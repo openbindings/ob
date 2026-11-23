@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 44);
+    assert_eq!(count, 43);
 }
 
 #[test]
@@ -689,9 +689,6 @@ fn pages_describe_the_round_four_service_behaviour() {
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE says whether a call would still use each record"));
     assert!(list.contains("not checked for a URL"));
-    let show = words(&["context", "show"]);
-    assert!(show.contains("ob context show shows any record ob context list lists"));
-    assert!(show.contains("0 shown, a stale record included"));
     let fetch = words(&["fetch"]);
     assert!(!fetch.contains("the summary ends with the sources"));
     assert!(fetch.contains("serves the document as another media type, or names none"));

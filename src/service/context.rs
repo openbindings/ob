@@ -116,7 +116,7 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
         holder: "it",
         noun: ("source", "sources"),
         names: &names,
-        list: Some(format!("ob source list {}", copyable(doc))),
+        list: Some(format!("ob show {}", copyable(doc))),
     }
     .fallback();
     err.message.push_str(&fallback.clause);
@@ -214,13 +214,20 @@ pub(super) fn merged(base: Option<&Context>, acquired: &Context) -> Result<Conte
 }
 pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
     let store = Store::configured()?;
-    if id == CommandId::ContextList {
-        return list(&store, arg(m, "format") == "json");
-    }
     let doc = arg(m, "obi");
     let source = arg(m, "source");
-    let missing = || nothing_stored(doc, source);
     match id {
+        CommandId::ContextList => {
+            // Given a document, its records; given a source too, that one
+            // record (choice 71). The document is the store's key for it,
+            // read from nothing: a record outlives its document.
+            let only = if doc.is_empty() {
+                None
+            } else {
+                Some((document_name(doc)?, (!source.is_empty()).then_some(source)))
+            };
+            return list(&store, only, arg(m, "format") == "json");
+        }
         CommandId::ContextSet => {
             let key = key(doc, source)?;
             let value = runtime()?.block_on(async {
@@ -231,86 +238,9 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             })?;
             stored_message(&store.set(&key, &value)?, doc, source)?;
         }
-        CommandId::ContextShow => {
-            // The record for the document and source, whichever entry it was
-            // stored for, as ob context list lists it.
-            let Some((record, value)) = store.record(&document_name(doc)?, source)? else {
-                return Err(missing());
-            };
-            let freshness = freshness(&record, &mut HashMap::new());
-            let reveal = m.get_flag("reveal");
-            let mut out = io::stdout().lock();
-            if arg(m, "format") == "json" {
-                let mut fields = vec![
-                    ("formatVersion", Json::Number(1)),
-                    ("document", Json::string(record.document.as_str())),
-                    ("source", Json::string(source)),
-                    (
-                        "context",
-                        if reveal {
-                            Json::Laid(value.value().value().clone())
-                        } else {
-                            masked(&value)
-                        },
-                    ),
-                ];
-                fields.extend(freshness.stale().map(|s| ("stale", Json::Bool(s))));
-                let report = Json::Object(fields);
-                crate::json::write(&mut out, &report).map_err(Error::output)?;
-            } else {
-                writeln!(out, "{} {}", text::visible(doc), text::visible(source))
-                    .map_err(Error::output)?;
-                // Values start in one column (STYLE S9).
-                let rows: Vec<_> = members(&value)
-                    .into_iter()
-                    .map(|(name, val)| {
-                        [
-                            text::visible(&name).into_owned(),
-                            if reveal {
-                                text::visible(&text::compact(val.text())).into_owned()
-                            } else {
-                                "(masked)".into()
-                            },
-                        ]
-                    })
-                    .collect();
-                let widths = full_widths(&rows);
-                for row in rows {
-                    writeln!(out, "  {}", crate::output::row(&row, &widths))
-                        .map_err(Error::output)?;
-                }
-            }
-            drop(out);
-            if let Freshness::Stale { why, kept } = freshness {
-                let mut err = io::stderr().lock();
-                crate::output::diagnostic(
-                    &mut err,
-                    "warning",
-                    format_args!(
-                        "the context stored for {} {} no longer applies, since {why}, so no call uses it",
-                        text::visible(doc),
-                        text::visible(source)
-                    ),
-                )?;
-                let next = if kept {
-                    format!(
-                        "ob context set {} {} - stores an object for the source as it is now",
-                        copyable(doc),
-                        text::shell(source)
-                    )
-                } else {
-                    format!(
-                        "ob context remove {} {} removes it",
-                        copyable(doc),
-                        text::shell(source)
-                    )
-                };
-                crate::output::diagnostic(&mut err, "hint", next)?;
-            }
-        }
         CommandId::ContextRemove => {
             if !store.remove(doc, source)? {
-                return Err(missing());
+                return Err(nothing_stored(doc, source));
             }
             writeln!(
                 io::stderr(),
@@ -322,6 +252,15 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
         _ => unreachable!("context dispatch"),
     }
     Ok(0)
+}
+/// The object stored for a document and source, every token as stored,
+/// for a test that checks what was stored: ob itself never prints a stored
+/// value, since the kind that asked for it is its only reader (choice 71).
+#[cfg(test)]
+pub(crate) fn stored_text(doc: &str, source: &str) -> Option<String> {
+    let store = Store::configured().ok()?;
+    let (_, value) = store.record(&document_name(doc).ok()?, source).ok()??;
+    Some(value.value().value().text().to_owned())
 }
 pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'_>)> {
     let mut fields: Vec<_> = context
@@ -377,12 +316,8 @@ fn full_widths<const N: usize>(rows: &[[String; N]]) -> Vec<usize> {
 enum Freshness {
     Current,
     /// No call uses it: the document is gone, or no longer has the source,
-    /// or the source has another kind or data. `kept` says whether the
-    /// document still has the source.
-    Stale {
-        why: String,
-        kept: bool,
-    },
+    /// or the source has another kind or data.
+    Stale,
     /// ob cannot tell: it fetches no URL to tell, and a document it cannot
     /// read tells nothing.
     Unknown,
@@ -391,7 +326,7 @@ impl Freshness {
     fn stale(&self) -> Option<bool> {
         match self {
             Self::Current => Some(false),
-            Self::Stale { .. } => Some(true),
+            Self::Stale => Some(true),
             Self::Unknown => None,
         }
     }
@@ -400,16 +335,12 @@ fn freshness(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> F
     if obi::is_url(&record.document) {
         return Freshness::Unknown;
     }
-    let source = text::visible(&record.source);
     let loaded = documents
         .entry(record.document.clone())
         .or_insert_with(|| obi::Reader::default().read(&record.document).ok());
     let Some(loaded) = loaded else {
         return match std::fs::symlink_metadata(&record.document) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Freshness::Stale {
-                why: "its document no longer exists".into(),
-                kept: false,
-            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Freshness::Stale,
             _ => Freshness::Unknown,
         };
     };
@@ -424,17 +355,11 @@ fn freshness(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> F
         .get("sources")
         .and_then(|s| s.get(&record.source));
     let Some((entry, kind)) = entry.and_then(|e| Some((e, e.get("kind")?.as_str()?))) else {
-        return Freshness::Stale {
-            why: format!("the document no longer has source {source}"),
-            kept: false,
-        };
+        return Freshness::Stale;
     };
     match Key::new(&record.document, &record.source, kind, entry.get("data")) {
         Ok(current) if current.same_entry(record) => Freshness::Current,
-        Ok(_) => Freshness::Stale {
-            why: format!("it was acquired when {source} had a different kind or data"),
-            kept: true,
-        },
+        Ok(_) => Freshness::Stale,
         Err(_) => Freshness::Unknown,
     }
 }
@@ -452,12 +377,27 @@ fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     });
     relative.map_or(document.into(), Into::into)
 }
-fn list(store: &Store, json: bool) -> Result<u8> {
+/// The stored records, every value masked: all of them, or one document's,
+/// or one record, `only` giving the document's store key and the source.
+fn list(store: &Store, only: Option<(String, Option<&str>)>, json: bool) -> Result<u8> {
     let mut documents = HashMap::new();
-    let mut rows = store.list(|record, c| {
+    let row = |record: Key, c: &Context| {
         let names: Vec<_> = members(c).into_iter().map(|(name, _)| name).collect();
         (record, names, masked(c))
-    })?;
+    };
+    let mut rows = match &only {
+        Some((document, Some(source))) => store
+            .record(document, source)?
+            .map(|(record, c)| row(record, &c))
+            .into_iter()
+            .collect(),
+        Some((document, None)) => {
+            let mut rows = store.list(row)?;
+            rows.retain(|(record, ..)| &record.document == document);
+            rows
+        }
+        None => store.list(row)?,
+    };
     rows.sort_by(|a, b| (&a.0.document, &a.0.source).cmp(&(&b.0.document, &b.0.source)));
     let rows: Vec<_> = rows
         .into_iter()

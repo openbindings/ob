@@ -64,7 +64,7 @@ pub(crate) fn run_using(
     let result = match id {
         Fetch => fetch::run(m),
         Invoke => invoke::run(m, async |_| Ok(registry())),
-        ContextSet | ContextList | ContextShow | ContextRemove => context::run(id, m),
+        ContextSet | ContextList | ContextRemove => context::run(id, m),
         _ => return None,
     };
     Some(finish(id, m, result))

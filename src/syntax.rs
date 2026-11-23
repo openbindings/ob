@@ -75,7 +75,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                         | "delegate-obi"
                         | "value"
                 ) && id != Init
-                    && !matches!(id, ContextSet | ContextShow | ContextRemove if name == "obi")
+                    && !matches!(id, ContextSet | ContextList | ContextRemove if name == "obi")
             } else {
                 matches!(name, "obi" | "input" | "output" | "data" | "context")
                     || (id == OperationAdd && name == "examples")
