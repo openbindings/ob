@@ -614,7 +614,7 @@ describes can serve every operation of the pull job, and the Kind
 Descriptor and preflightBinding operations of the invoke job, but not
 invokeBinding, which exchanges a stream of frames: ob delegate add
 refuses an invoke registration whose invokeBinding is bound only
-through kinds that carry one value per call, and warn when ob could
+through kinds that carry one value per call, and warns when ob could
 never ask a delegate which kinds it supports. A command asks only the
 delegates it needs: ob invoke asks the ones registered for
 invoke, ob source pull the ones registered for pull, and commands that

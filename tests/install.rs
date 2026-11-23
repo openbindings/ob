@@ -2086,6 +2086,22 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     );
 }
 
+/// The delegate page's sentence has one subject, ob delegate add, so both
+/// its verbs agree with it (e2e6-newcomer C15).
+#[test]
+fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
+    let s = Install::new();
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
+    assert!(
+        page.contains(
+            "ob delegate add refuses an invoke registration whose invokeBinding is bound only \
+             through kinds that carry one value per call, and warns when ob could never ask a \
+             delegate which kinds it supports."
+        ),
+        "{page}"
+    );
+}
+
 /// The documents topic gives --dry-run and -F json to the commands that
 /// change a document apart from ob init, which takes neither (R5, choice
 /// 69; e2e6-ci C9).
