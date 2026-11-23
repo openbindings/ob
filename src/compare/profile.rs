@@ -194,6 +194,10 @@ pub(super) struct Row {
     pub published: String,
     pub provided: Option<String>,
     pub identified_by_key: bool,
+    /// The shared contract operation's published names, key first, that
+    /// `provided` carries neither as its key nor as an alias: one carried
+    /// name is the claim (spec 5.1), so these are a note, never an issue.
+    pub not_carried: Vec<String>,
     pub roles: Vec<Role>,
     pub verdict: Verdict,
     pub issues: Vec<Issue>,
@@ -208,6 +212,7 @@ impl Row {
             published: required.into(),
             provided: provided.map(str::to_owned),
             identified_by_key: false,
+            not_carried: vec![],
             roles: vec![],
             verdict: Verdict::Compatible,
             issues: vec![],
@@ -398,16 +403,23 @@ pub(super) fn interface(
         let names: Vec<&str> = std::iter::once(pair.target.key())
             .chain(pair.target.aliases().into_iter().flatten())
             .collect();
+        let carried: BTreeSet<&str> = std::iter::once(key)
+            .chain(pair.candidate.aliases().into_iter().flatten())
+            .collect();
         row.identified_by_key = names.contains(&key);
         let matched = if row.identified_by_key {
             Some(key)
         } else {
-            let aliases: BTreeSet<&str> = pair.candidate.aliases().into_iter().flatten().collect();
-            names.into_iter().find(|name| aliases.contains(name))
+            names.iter().copied().find(|name| carried.contains(name))
         };
         if let Some(name) = matched {
             row.published = name.to_owned();
         }
+        row.not_carried = names
+            .iter()
+            .filter(|name| !carried.contains(*name))
+            .map(|name| (*name).to_owned())
+            .collect();
         row.roles.push(role);
         // Input before output, as an operation states them, for every role.
         for (slot, res) in [("input", checked.input()), ("output", checked.output())] {

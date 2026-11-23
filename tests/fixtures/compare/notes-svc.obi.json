@@ -1,0 +1,20 @@
+{
+  "openbindings": "0.2.0",
+  "name": "Svc",
+  "operations": {
+    "getNote": {
+      "input": {"type": "string"},
+      "output": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}
+    },
+    "revoke": {
+      "input": {"type": "string"},
+      "output": {"type": "null"}
+    }
+  },
+  "sources": {
+    "api": {"kind": "example.echo@1"}
+  },
+  "bindings": {
+    "getNote.api": {"operation": "getNote", "source": "api"}
+  }
+}

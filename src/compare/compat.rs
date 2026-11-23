@@ -202,6 +202,10 @@ impl Entry {
                     report::strings(r.roles.iter().copied().map(role_name)),
                 ),
                 ("unbound", Json::Bool(self.unbound)),
+                (
+                    "namesNotCarried",
+                    report::strings(r.not_carried.iter().map(String::as_str)),
+                ),
             ]);
         }
         object.extend([
@@ -663,6 +667,21 @@ fn show_operations(
     writeln!(out, "\n{}", crate::output::row(&rows[0], &widths))?;
     for (entry, cells) in entries.iter().zip(&rows[1..]) {
         writeln!(out, "{}", crate::output::row(cells, &widths))?;
+        if let (Some(key), [_, ..]) = (&entry.row.provided, entry.row.not_carried.as_slice()) {
+            let names: Vec<_> = entry
+                .row
+                .not_carried
+                .iter()
+                .map(|n| text::visible(n))
+                .collect();
+            writeln!(
+                out,
+                "  {} does not carry {}, which {} publishes for it",
+                text::visible(key),
+                text::series(&names, "or"),
+                text::visible(&required.name)
+            )?;
+        }
         if entry.unbound && serves && entry.serving.is_none() {
             writeln!(
                 out,

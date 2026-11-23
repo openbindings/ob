@@ -66,13 +66,8 @@ pub(super) fn carriage(document: &ConformantDocument, job: &str) -> Result<()> {
         and(&kinds)
     )))
 }
-/// Names joined as prose: `a`, `a and b`, `a, b and c`.
 fn and(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
+    crate::text::series(names, "and")
 }
 
 pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<String>> {

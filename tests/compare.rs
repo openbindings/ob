@@ -569,6 +569,64 @@ fn dependency_uses_any_correspondence_and_any_matching_kind() {
     assert!(report(&out)["operations"][0].get("remedies").is_none());
 }
 
+// What compat did not compare, in the report only (choice 73): the panel's
+// probe documents, Notes 1.0.0 and the 2.0.0 that drops getNote's alias
+// fetchNote, states no output for revoke and adds listNotes.
+const NOTES_OLD: &str = include_str!("fixtures/compare/notes-old.obi.json");
+const NOTES_NEW: &str = include_str!("fixtures/compare/notes-new.obi.json");
+const NOTES_SVC: &str = include_str!("fixtures/compare/notes-svc.obi.json");
+impl Files {
+    fn notes() -> Self {
+        let f = Self::new();
+        f.write("old.obi.json", NOTES_OLD);
+        f.write("new.obi.json", NOTES_NEW);
+        f.write("svc.obi.json", NOTES_SVC);
+        f
+    }
+}
+
+/// A published name the operation does not carry is a note, never an
+/// issue: one carried name is the claim (spec 5.1), so the verdict stays.
+#[test]
+fn a_row_names_each_published_name_the_operation_does_not_carry() {
+    let f = Files::notes();
+    let out = f.run(&["compat", "new.obi.json", "old.obi.json"], 0);
+    assert!(
+        stdout(&out).contains(
+            "getNote          getNote     key             realized, consumed   compatible\n  \
+             getNote does not carry fetchNote, which old.obi.json publishes for it\nrevoke"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&["compat", "new.obi.json", "old.obi.json", "-F", "json"], 0));
+    assert_eq!(r["verdict"], "compatible");
+    assert_eq!(r["operations"][0]["namesNotCarried"], json!(["fetchNote"]));
+    assert_eq!(r["operations"][0]["issues"], json!([]));
+    assert_eq!(r["operations"][1]["namesNotCarried"], json!([]));
+    // Identified by an alias, the key and the other aliases are not
+    // carried, in the shared contract's order; a missing operation's entry
+    // has no such member.
+    f.two(
+        doc(json!({"fetch":{"aliases":["fetchNote"]}})),
+        doc(json!({"getNote":{"aliases":["readNote","fetchNote","loadNote"]},"gone":{}})),
+    );
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert!(
+        stdout(&out).contains(
+            "  fetch does not carry getNote, readNote or loadNote, which b publishes for it\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    assert_eq!(
+        r["operations"][0]["namesNotCarried"],
+        json!(["getNote", "readNote", "loadNote"])
+    );
+    assert!(r["operations"][1].get("namesNotCarried").is_none());
+}
+
 #[test]
 fn merge_transitive_schema_closure_ignores_opaque_data_and_unused_maps() {
     let f = Files::new();
@@ -1922,9 +1980,11 @@ fn compat_shows_the_published_name_that_matched() {
 
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 adoptPet         adoptPet    key             realized     compatible
+  adoptPet does not carry adopt, which b publishes for it
 gone             -           -               -            missing
   no operation of a carries it, so this breaks callers of b served by a
 aa               x           alias           realized     compatible
+  x does not carry zz, which b publishes for it
 
 verdict: incompatible (2 compatible, 1 missing)
 "

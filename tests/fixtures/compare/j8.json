@@ -12,6 +12,7 @@
       "identifiedBy": "alias",
       "checkedAs": ["realized"],
       "unbound": false,
+      "namesNotCarried": [],
       "verdict": "compatible",
       "issues": []
     },
@@ -21,6 +22,7 @@
       "identifiedBy": "alias",
       "checkedAs": ["realized"],
       "unbound": false,
+      "namesNotCarried": [],
       "verdict": "incompatible",
       "issues": [
         {

@@ -54,6 +54,12 @@
           "unbound": {
             "type": "boolean"
           },
+          "namesNotCarried": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "verdict": {
             "enum": [
               "compatible",
@@ -223,7 +229,8 @@
           "operation": [
             "identifiedBy",
             "checkedAs",
-            "unbound"
+            "unbound",
+            "namesNotCarried"
           ],
           "serving": [
             "bindings",
