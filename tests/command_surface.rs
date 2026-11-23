@@ -13,7 +13,7 @@ fn help_and_version_work_without_a_document() {
         (vec![], true),
         (vec!["--help"], true),
         (vec!["help"], true),
-        (vec!["operation"], true),
+        (vec!["source"], true),
         (vec!["help", "source", "pull"], true),
         (vec!["source", "pull", "--help"], true),
         (vec!["invoke", "-h"], true),
@@ -42,12 +42,18 @@ fn help_and_version_work_without_a_document() {
     assert!(short.len() < long.len());
     assert!(short.contains("Exit status:") && long.contains("Exit status:"));
     assert!(long.contains("  - Proposals: a binding") && !short.contains("  - Proposals:"));
+    // The version line names the specification release and revision this
+    // ob applies, which CI records (choice 3).
     let output = ob().arg("--version").output().unwrap();
     assert!(output.status.success());
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains(env!("CARGO_PKG_VERSION"))
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "ob {} (OpenBindings {}, revision {})\n",
+            env!("CARGO_PKG_VERSION"),
+            openbindings::APPLIED_SPEC_RELEASE,
+            &openbindings::APPLIED_SPEC_REVISION[..7]
+        )
     );
     let output = ob().args(["help", "primer"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -66,10 +72,43 @@ fn removed_commands_get_a_fixed_hint() {
             vec!["kind", "check", "example.openapi@1"],
             "ob kind list --supports",
         ),
-        (vec!["version"], "ob --version prints the version"),
         (
             vec!["diff", "a.obi.json", "b.obi.json"],
             "git diff shows what changed; ob compat shows whether it matters to callers",
+        ),
+        (
+            vec!["version"],
+            "ob --version prints ob's version and the OpenBindings release it applies",
+        ),
+        // The part groups and patch went with choice 62; the part views are
+        // ob show's, and schema bundle is ob bundle (choices 63, 64).
+        (
+            vec!["operation", "list", "tasks.obi.json"],
+            "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+        ),
+        (
+            vec!["schema", "show", "tasks.obi.json", "Task"],
+            "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+        ),
+        (
+            vec!["operation", "add", "tasks.obi.json", "x"],
+            "edit the document in your editor, then run ob validate; ob help obi shows how",
+        ),
+        (
+            vec!["binding", "add", "tasks.obi.json", "b"],
+            "edit the document in your editor, then run ob validate; ob help obi shows how",
+        ),
+        (
+            vec!["schema", "bundle", "tasks.obi.json"],
+            "ob bundle embeds the external schemas a document references",
+        ),
+        (
+            vec!["patch", "tasks.obi.json", "[]"],
+            "edit the document, or change it with jq, then run ob fmt and ob validate",
+        ),
+        (
+            vec!["set", "tasks.obi.json"],
+            "edit the document in your editor, then run ob validate; ob help obi shows how",
         ),
     ] {
         let output = ob().args(&args).output().unwrap();
@@ -108,7 +147,7 @@ fn argument_errors_are_distinct_and_do_not_echo_supplied_secrets() {
     for args in [
         vec!["show"],
         vec!["show", "x", "-F", "yaml"],
-        vec!["binding", "add", "x", "b"],
+        vec!["bundle"],
         vec!["validate", "-", "--operation", "op", "--input", "-"],
         vec![
             "context",
@@ -179,12 +218,12 @@ fn usage_errors_are_obs_own_lines() {
         ),
         (vec!["nope"], "error: ob has no nope command\n"),
         (
-            vec!["operaton", "list"],
-            "error: ob has no operaton command\nhint: did you mean operation?\n",
+            vec!["bundel", "x"],
+            "error: ob has no bundel command\nhint: did you mean bundle?\n",
         ),
         (
-            vec!["operation", "lst"],
-            "error: ob has no operation lst command\nhint: did you mean operation list?\n",
+            vec!["source", "pul"],
+            "error: ob has no source pul command\nhint: did you mean source pull?\n",
         ),
         (
             vec!["shwo", "x"],
@@ -193,21 +232,21 @@ fn usage_errors_are_obs_own_lines() {
         // The start of exactly one name is close to it (e2e2-newcomer);
         // the start of several names suggests none of them.
         (
-            vec!["operation", "ad", "tasks.obi.json", "newOp"],
-            "error: ob has no operation ad command\nhint: did you mean operation add?\n",
+            vec!["source", "ad", "tasks.obi.json", "newOp"],
+            "error: ob has no source ad command\nhint: did you mean source add?\n",
         ),
         (
             vec!["kind", "des", "example.openapi@1"],
             "error: ob has no kind des command\nhint: did you mean kind describe?\n",
         ),
-        (vec!["schema", "re"], "error: ob has no schema re command\n"),
+        (vec!["co"], "error: ob has no co command\n"),
         (
             vec!["validate", "tasks.obi.json", "--exam"],
             "error: ob validate takes no --exam option\nhint: did you mean --examples?\n",
         ),
         (
-            vec!["help", "operation", "ad"],
-            "error: ob help has no topic or command named \"operation ad\"\nhint: did you mean help operation add?\n",
+            vec!["help", "source", "ad"],
+            "error: ob help has no topic or command named \"source ad\"\nhint: did you mean help source add?\n",
         ),
         (
             vec!["help", "outptu"],
@@ -222,31 +261,8 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob help has no topic or command named \"nope\"\nhint: ob help lists them\n",
         ),
         (
-            vec!["schema", "add", "tasks.obi.json", "Q", "--yes"],
-            "error: <schema> is required without a terminal\nhint: ob schema add --help shows the syntax\n",
-        ),
-        (
-            vec!["dependency", "add", "tasks.obi.json", "q", "--yes"],
-            "error: --operation is required without a terminal\nhint: ob dependency add --help shows the syntax\n",
-        ),
-        (
-            vec!["operation", "add", "tasks.obi.json", "--yes"],
-            "error: <key> is required without a terminal\nhint: ob operation add --help shows the syntax\n",
-        ),
-        (
-            vec![
-                "operation",
-                "example",
-                "add",
-                "tasks.obi.json",
-                "k",
-                "--yes",
-            ],
-            "error: --operation is required without a terminal\nhint: ob operation example add --help shows the syntax\n",
-        ),
-        (
             vec!["operation", "example", "list"],
-            "error: ob has no operation example list command\nhint: edit the document in your editor, then run ob validate; scripts use ob patch\n",
+            "error: ob has no operation example list command\nhint: ob show <obi> shows the document; ob show <obi> <part> shows one part\n",
         ),
         (
             vec!["fmt", "--canonical", "-F", "json", "tasks.obi.json"],
@@ -269,38 +285,16 @@ fn usage_errors_are_obs_own_lines() {
             "error: --input needs a value\nhint: ob validate --help shows the syntax\n",
         ),
         (
-            vec!["show", "a", "b"],
-            "error: ob show takes no further argument \"b\"\nhint: ob show --help shows the syntax\n",
+            vec!["show", "a", "b", "c"],
+            "error: ob show takes no further argument \"c\"\nhint: ob show --help shows the syntax\n",
         ),
         (
             vec!["show", "x", "-F", "json", "-F", "text"],
             "error: -F can be given only once\nhint: ob show --help shows the syntax\n",
         ),
         (
-            vec!["binding", "add", "x", "b", "--operation", "op"],
-            "error: ob binding add needs --source <key>\nhint: ob binding add --help shows the syntax\n",
-        ),
-        (
-            vec!["operation", "rename", "x", "a", "b", "--dryrun"],
-            "error: ob operation rename takes no --dryrun option\nhint: did you mean --dry-run?\n",
-        ),
-        // A binding's preference is an integer the specification bounds
-        // to JSON's exact range (e2e2-newcomer: integer here, any number
-        // for a delegate, which the Delegate Manager defines).
-        (
-            vec![
-                "binding",
-                "add",
-                "x",
-                "b",
-                "--operation",
-                "o",
-                "--source",
-                "s",
-                "--preference",
-                "9007199254740992",
-            ],
-            "error: --preference takes an integer from -9007199254740991 to 9007199254740991\nhint: ob binding add --help shows the syntax\n",
+            vec!["bundle", "x", "--dryrun"],
+            "error: ob bundle takes no --dryrun option\nhint: did you mean --dry-run?\n",
         ),
         (
             vec!["show", "--json", "x"],
@@ -344,15 +338,11 @@ fn a_file_named_like_an_option_is_an_error_never_help() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Print help (see more with '--help')"));
     let (code, _, stderr) = stderr_of(&[
-        "binding",
-        "add",
+        "validate",
         "absent.json",
-        "b",
         "--operation",
         "o",
-        "--source",
-        "s",
-        "--preference",
+        "--input",
         "-7",
     ]);
     assert_eq!(code, Some(2));
@@ -404,7 +394,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     for said in [
         "A command that stops with an error: line prints no result, in text or\nin JSON",
         "with -F json one for each document it\ncould not check, carrying the error",
-        "Otherwise, with -F json, standard output is exactly one JSON value.",
+        "Otherwise,\nwith -F json, standard output is exactly one JSON value.",
         "the root of a document or value as /, where JSON\ngives the pointer \"\"",
         "Text numbers the values of a run from 1 (input 1,\ninput 2); JSON gives their index from 0.",
     ] {
@@ -465,7 +455,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
 
     let (_, codes, _) = run_in(path, &["help", "exit-codes"]);
     assert!(!codes.contains("Scripts written for diff or grep"));
-    assert!(codes.contains("ob diff,\nlike git diff, exits 0 when the documents differ; --exit-code makes it\nexit 1 then."));
+    assert!(codes.contains("Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble."));
 
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));
@@ -494,17 +484,10 @@ fn swapped_document_and_name_get_the_corrected_command() {
     let document = r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#;
     std::fs::write(path.join("m.obi.json"), document).unwrap();
     for (args, hint) in [
+        (vec!["show", "a", "m.obi.json"], "ob show m.obi.json a"),
         (
-            vec!["operation", "add", "newOp", "m.obi.json"],
-            "ob operation add m.obi.json newOp",
-        ),
-        (
-            vec!["operation", "show", "-F", "json", "a", "m.obi.json"],
-            "ob operation show -F json m.obi.json a",
-        ),
-        (
-            vec!["schema", "add", "Id", "m.obi.json", r#"{"type":"string"}"#],
-            r#"ob schema add m.obi.json Id '{"type":"string"}'"#,
+            vec!["show", "-F", "json", "a", "m.obi.json"],
+            "ob show -F json m.obi.json a",
         ),
         (
             vec!["invoke", "a", "m.obi.json", "--input", "{}"],
@@ -514,8 +497,10 @@ fn swapped_document_and_name_get_the_corrected_command() {
         let (code, stdout, stderr) = run_in(path, &args);
         assert_eq!(code, Some(2), "{args:?}");
         assert!(stdout.is_empty(), "{args:?}");
-        let name = args[if args[0] == "invoke" { 1 } else { 2 }];
-        let name = if name == "-F" { args[4] } else { name };
+        let name = match args[1] {
+            "-F" => args[3],
+            name => name,
+        };
         assert_eq!(
             stderr,
             format!("error: {name} does not exist\nhint: the document comes first: {hint}\n"),
@@ -527,8 +512,8 @@ fn swapped_document_and_name_get_the_corrected_command() {
         document
     );
     for args in [
-        vec!["operation", "add", "newOp", "absent.json"],
-        vec!["operation", "add", "absent.json", "newOp"],
+        vec!["show", "newOp", "absent.json"],
+        vec!["show", "absent.json", "newOp"],
         vec!["compat", "absent.json", "m.obi.json"],
     ] {
         let (code, _, stderr) = run_in(path, &args);

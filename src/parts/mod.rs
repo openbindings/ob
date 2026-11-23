@@ -1,45 +1,36 @@
-//! Operation, binding and dependency commands. Readers retain the SDK's
-//! document revision throughout selection, rendering and edit planning.
-mod add;
-mod binding;
-mod dependency_add;
+//! `ob show <obi> <part>`: one part of a document in full (choice 63).
+//! Readers retain the SDK's document revision throughout selection and
+//! rendering.
 mod document;
-mod edit;
-mod list;
-mod operation;
-mod operation_add;
-mod schema_add;
 mod show;
 
-use crate::{
-    command_id::CommandId,
-    findings::Place,
-    json::{self, Json},
-    obi, text,
-};
-use clap::ArgMatches;
+use crate::{exit::Status, findings::Place, obi, text};
 use document::Parts;
 use openbindings::JsonRef;
 use std::io::{self, Write};
 
-pub(super) fn handles(id: CommandId) -> bool {
-    use CommandId::*;
-    matches!(
-        id,
-        DependencyAdd
-            | SchemaAdd
-            | OperationAdd
-            | OperationExampleAdd
-            | OperationList
-            | OperationShow
-            | OperationRename
-            | OperationRemove
-            | BindingList
-            | BindingShow
-            | BindingAdd
-            | DependencyList
-            | DependencyShow
-    )
+/// Print the part `part` of the document `loaded`, read from `argument`:
+/// its text view, or with `json` the part as stored (spine, R4, R6).
+pub(crate) fn show(
+    loaded: &obi::Loaded,
+    argument: &str,
+    part: &str,
+    json: bool,
+) -> crate::error::Result<()> {
+    let shown = Parts::new(loaded, argument).and_then(|parts| show::run(&parts, part, json));
+    match shown {
+        Ok(()) => Ok(()),
+        // A closed standard output stops the view and is no error.
+        Err(error) if error.code == 0 => Ok(()),
+        Err(error) => {
+            let status = if error.code == 3 {
+                Status::Refused
+            } else {
+                Status::Trouble
+            };
+            Err(crate::error::Error::Command(status, error.message))
+        }
+    }
 }
 
 struct Error {
@@ -101,55 +92,6 @@ impl From<io::Error> for Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
-fn arg<'a>(m: &'a ArgMatches, id: &str) -> &'a str {
-    m.get_one::<String>(id)
-        .map(String::as_str)
-        .unwrap_or_default()
-}
-
-pub(super) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
-    match execute(id, m) {
-        Ok(()) => Ok(0),
-        Err(error) => {
-            if error.code != 0 {
-                crate::output::diagnostic(&mut io::stderr(), "error", error.message)?;
-            }
-            Ok(error.code)
-        }
-    }
-}
-
-fn execute(id: CommandId, m: &ArgMatches) -> Result<()> {
-    use CommandId::*;
-    let editing = matches!(
-        id,
-        DependencyAdd
-            | SchemaAdd
-            | OperationAdd
-            | OperationExampleAdd
-            | OperationRename
-            | OperationRemove
-            | BindingAdd
-    );
-    let argument = arg(m, "obi");
-    let loaded = document::load(id, argument, editing)?;
-    let parts = Parts::new(id, &loaded, argument, editing)?;
-    if editing {
-        crate::documents::require_version(&loaded, argument, "nothing was written")?;
-    }
-    match id {
-        OperationList | BindingList | DependencyList => list::run(&parts, id, m),
-        OperationShow | BindingShow | DependencyShow => show::run(&parts, id, m),
-        SchemaAdd => edit::finish(&parts, m, schema_add::plan(&parts, m)?),
-        DependencyAdd => edit::finish(&parts, m, dependency_add::plan(&parts, m)?),
-        OperationAdd => edit::finish(&parts, m, operation_add::operation(&parts, m)?),
-        OperationExampleAdd => edit::finish(&parts, m, operation_add::example(&parts, m)?),
-        OperationRename => edit::finish(&parts, m, operation::rename(&parts, m)?),
-        OperationRemove => edit::finish(&parts, m, operation::remove(&parts, m)?),
-        BindingAdd => edit::finish(&parts, m, binding::add(&parts, m)?),
-        _ => unreachable!("dispatch restricted to parts"),
-    }
-}
 
 fn field<'a>(v: JsonRef<'a>, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
@@ -167,9 +109,6 @@ fn strings<'a>(v: JsonRef<'a>, key: &str) -> impl Iterator<Item = &'a str> {
         .flatten()
         .filter_map(|x| x.as_str())
 }
-fn array<'a>(items: impl IntoIterator<Item = &'a str>) -> Json {
-    Json::Array(items.into_iter().map(Json::string).collect())
-}
 /// The document operand of a command a hint gives: `-` is `<obi>`, since the
 /// document on standard input is not there to read again (spine, R7).
 fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
@@ -177,9 +116,6 @@ fn hint_document(argument: &str) -> std::borrow::Cow<'_, str> {
 }
 fn path(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
-fn location(bytes: &[u8], v: JsonRef<'_>) -> Json {
-    crate::validate::location(&Place::new(bytes, &v.location()))
 }
 use crate::output::{measure, row as table_line};
 
@@ -240,41 +176,4 @@ fn words<'a>(items: impl IntoIterator<Item = &'a str>, empty: &str) -> String {
 /// A compact spelling for a value in a text table.
 fn compact(value: JsonRef<'_>) -> String {
     text::compact(value.text())
-}
-
-/// A value on one line in ob's layout: `{ "a": 1 }`, `[1, 2]`, tokens exact.
-// The SDK admits deeply nested values. Walk their tokens once, without
-// recursing or rebuilding every enclosing string on the way back out.
-fn inline(v: JsonRef<'_>) -> String {
-    let mut output = String::new();
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut previous = None;
-    for c in v.text().chars() {
-        if quoted {
-            output.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                quoted = false;
-                previous = Some('"');
-            }
-            continue;
-        }
-        if c.is_ascii_whitespace() {
-            continue;
-        }
-        if (previous == Some('{') && c != '}')
-            || (c == '}' && previous != Some('{'))
-            || matches!(previous, Some(':' | ','))
-        {
-            output.push(' ');
-        }
-        output.push(c);
-        quoted = c == '"';
-        previous = Some(c);
-    }
-    output
 }

@@ -33,22 +33,7 @@ fn edits_document(id: CommandId) -> bool {
     use CommandId::*;
     matches!(
         id,
-        Merge
-            | Patch
-            | OperationAdd
-            | OperationExampleAdd
-            | OperationRename
-            | OperationRemove
-            | BindingAdd
-            | DependencyAdd
-            | SchemaAdd
-            | SchemaRename
-            | SchemaRemove
-            | SchemaBundle
-            | SourceAdd
-            | SourcePull
-            | SourceRename
-            | SourceRemove
+        Merge | Bundle | SourceAdd | SourcePull | SourceRename | SourceRemove
     )
 }
 
@@ -67,18 +52,11 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             let source = if arg.get_index().is_some() {
                 matches!(
                     name,
-                    "obi"
-                        | "shared-contract"
-                        | "from"
-                        | "patch"
-                        | "schema"
-                        | "delegate-obi"
-                        | "value"
+                    "obi" | "shared-contract" | "from" | "delegate-obi" | "value"
                 ) && id != Init
                     && !matches!(id, ContextSet | ContextShow | ContextRemove if name == "obi")
             } else {
                 matches!(name, "obi" | "input" | "output" | "data" | "context")
-                    || (id == OperationAdd && name == "examples")
             };
             if source && value == "-" {
                 stdin += 1;
@@ -87,9 +65,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
     }
     if stdin > 1 {
         return usage("only one argument can read standard input (-)");
-    }
-    if let Some(missing) = unprompted(id, m, stdin != 0) {
-        return Err(format!("{missing} is required without a terminal"));
     }
     if edits_document(id)
         && values(m, "obi").first() == Some(&"-")
@@ -229,30 +204,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         _ => {}
     }
     Ok(())
-}
-
-/// The value an add command would ask for, when it cannot ask: `--yes`
-/// turns prompts off, and so does standard input read for a value (the
-/// add pages). Schema and dependency add also cannot ask when the
-/// document itself is read from `-`.
-fn unprompted(id: CommandId, m: &ArgMatches, reads_stdin: bool) -> Option<&'static str> {
-    use CommandId::*;
-    let yes = on(m, "yes");
-    let document_stdin = values(m, "obi").first() == Some(&"-");
-    match id {
-        OperationAdd | OperationExampleAdd if yes || reads_stdin => {
-            if !present(m, "key") {
-                Some("<key>")
-            } else if id == OperationExampleAdd && !present(m, "operation") {
-                Some("--operation")
-            } else {
-                None
-            }
-        }
-        SchemaAdd if (yes || document_stdin) && !present(m, "schema") => Some("<schema>"),
-        DependencyAdd if (yes || document_stdin) && !present(m, "operation") => Some("--operation"),
-        _ => None,
-    }
 }
 
 /// Recognize Go-style duration syntax retained by the designed --timeout flag.
@@ -707,8 +658,7 @@ pub(crate) fn parser_error<S: AsRef<str>>(
 }
 
 /// `ob --version` with anything else, which the parser would ignore: the
-/// version line has no other form, so a word beside it is refused (S4),
-/// and -F gets the command that describes this ob in JSON.
+/// version line has no other form, so a word beside it is refused (S4).
 pub(crate) fn version_with<S: AsRef<str>>(words: &[S]) -> Option<Usage> {
     let extra = words
         .iter()
@@ -716,17 +666,12 @@ pub(crate) fn version_with<S: AsRef<str>>(words: &[S]) -> Option<Usage> {
         .find(|w| !matches!(*w, "--version" | "-V"))?;
     let (message, hint) = if extra.starts_with('-') {
         let option = extra.split('=').next().unwrap_or(extra);
-        let hint = if option == "--format" || option.starts_with("-F") {
-            "ob describe -F json reports the version in JSON".to_owned()
-        } else {
-            syntax_hint("ob")
-        };
         (
             format!(
                 "ob --version takes no {} option",
                 crate::text::visible(option)
             ),
-            hint,
+            syntax_hint("ob"),
         )
     } else {
         (

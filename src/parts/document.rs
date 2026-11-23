@@ -1,29 +1,12 @@
 use super::*;
 use crate::{findings, json::quoted, names, obi::Loaded};
-use openbindings::{Conformance, Document, Evidence, JsonKind, ValidationLimits, ValidationReport};
+use openbindings::{Document, Evidence, JsonKind, ValidationLimits, ValidationReport};
 use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
 };
 
-pub(super) fn load(
-    command: crate::command_id::CommandId,
-    argument: &str,
-    editing: bool,
-) -> Result<Loaded> {
-    if editing && obi::is_url(argument) {
-        // One sentence for one situation, as patch and the schema edits say it.
-        return Err(Error::usage(format!(
-            "the document to change must be a path or -\nhint: {} --help shows the syntax",
-            command.path()
-        )));
-    }
-    Ok(obi::Reader::default().read(argument)?)
-}
-
 pub(super) struct Parts<'a> {
-    /// The command reading the document, for a hint that names it.
-    pub command: crate::command_id::CommandId,
     pub loaded: &'a Loaded,
     pub argument: &'a str,
     pub doc: &'a Document,
@@ -35,12 +18,9 @@ pub(super) struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
-    pub fn new(
-        command: crate::command_id::CommandId,
-        loaded: &'a Loaded,
-        argument: &'a str,
-        editing: bool,
-    ) -> Result<Self> {
+    /// The parts of a document ob can read: a JSON object meeting OBI-01
+    /// (spine, R3). The caller has warned about one that does not conform.
+    pub fn new(loaded: &'a Loaded, argument: &'a str) -> Result<Self> {
         let report = loaded.validation.report();
         let doc = loaded
             .validation
@@ -52,26 +32,6 @@ impl<'a> Parts<'a> {
             .ok_or_else(|| {
                 Error::usage(findings::unreadable(loaded, &text::hint_document(argument)))
             })?;
-        if !editing && report.conclusion != Conformance::Conformant {
-            let rules = report
-                .evidence
-                .iter()
-                .filter(|(_, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive))
-                .map(|(&k, _)| k)
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(
-                io::stderr(),
-                "warning: {} {} ({rules}); ob validate {} lists the findings",
-                text::visible(&loaded.name),
-                if report.conclusion == Conformance::NonConformant {
-                    "is non-conformant"
-                } else {
-                    "is undetermined"
-                },
-                text::hint_document(argument)
-            )?;
-        }
         // A relation names an operation by its key, or, in a draft that breaks
         // OBI-06 or OBI-08, by an alias: a name identifies the operation when it
         // equals either (§5.1). A key wins over another operation's alias.
@@ -103,7 +63,6 @@ impl<'a> Parts<'a> {
             index
         };
         Ok(Self {
-            command,
             loaded,
             argument,
             doc,
@@ -201,7 +160,10 @@ impl<'a> Parts<'a> {
             "kind",
         )
     }
-    pub fn entry(&self, map: &str, key: &str, noun: &str) -> Result<JsonRef<'a>> {
+    /// The entry `key` of `map`. A key that names none gets a did-you-mean
+    /// in the form the part was typed in, `form` and the key, such as
+    /// `bindings/createTask.http`, or what there is.
+    pub fn entry(&self, map: &str, key: &str, noun: &str, form: &str) -> Result<JsonRef<'a>> {
         self.root()
             .get(map)
             .and_then(|m| m.get(key))
@@ -212,13 +174,29 @@ impl<'a> Parts<'a> {
                     quoted(key),
                     text::visible(&self.loaded.name)
                 );
-                Error::usage(names::unknown(
-                    &message,
-                    key,
-                    keys.iter().copied(),
-                    &self.there(map, &keys),
-                ))
+                self.unknown(message, key, keys.iter().copied(), map, &keys, form)
             })
+    }
+
+    /// The refusal of `name`, which identifies nothing in `map`: `message`,
+    /// then a did-you-mean naming the closest of `candidates` after `form`,
+    /// or what there is.
+    fn unknown<'k>(
+        &self,
+        message: String,
+        name: &str,
+        candidates: impl IntoIterator<Item = &'k str>,
+        map: &str,
+        keys: &[&str],
+        form: &str,
+    ) -> Error {
+        if let Some(close) = names::closest(name, candidates) {
+            return Error::usage(format!(
+                "{message}\nhint: did you mean {}?",
+                text::visible(&format!("{form}{close}"))
+            ));
+        }
+        Error::usage(names::unknown(&message, name, [], &self.there(map, keys)))
     }
 
     /// What the document has under `map`, for a name close to none of it.
@@ -227,11 +205,7 @@ impl<'a> Parts<'a> {
             holder: "it",
             noun: (singular(map), map),
             names: keys,
-            list: Some(format!(
-                "ob {} list {}",
-                singular(map),
-                hint_document(self.argument)
-            )),
+            list: Some(format!("ob show {}", hint_document(self.argument))),
         }
     }
 
@@ -240,16 +214,33 @@ impl<'a> Parts<'a> {
             (k == name || strings(v, "aliases").any(|a| a == name)).then_some(k)
         })
     }
-    pub fn operation(&self, name: &str) -> Result<String> {
+    /// The key of the operation `name` identifies, by its key or an alias
+    /// (§5.1), typed after `form`: nothing, or `operations/`.
+    pub fn operation(&self, name: &str, form: &str) -> Result<String> {
+        let keys: Vec<_> = self.entries("operations").map(|(k, _)| k).collect();
         if let Some(proof) = self.loaded.validation.conformant() {
             return crate::validate::operation(&proof, name, self.argument)
                 .map(|operation| operation.key().to_owned())
-                // No close name: what there is, as every unknown name says.
-                .map_err(|problem| {
-                    crate::validate::listed(problem, &proof, self.argument, "<obi>").into()
+                .map_err(|mut problem| {
+                    // The did-you-mean in the form the name was typed in.
+                    for hint in &mut problem.hints {
+                        if let Some(rest) = hint.strip_prefix("did you mean ") {
+                            *hint = format!("did you mean {form}{rest}");
+                        }
+                    }
+                    // No close name: what there is, as every unknown name says.
+                    if problem.hints.is_empty() {
+                        let there = self.there("operations", &keys).fallback();
+                        problem.message.push_str(&there.clause);
+                        for line in there.details {
+                            problem.message.push_str("\n  ");
+                            problem.message.push_str(&line);
+                        }
+                        problem.hints.extend(there.hint);
+                    }
+                    problem.into()
                 });
         }
-        let keys: Vec<_> = self.entries("operations").map(|(k, _)| k).collect();
         let mut matches = self.identifying(name);
         match (matches.next(), matches.next()) {
             (Some(key), None) => Ok(key.into()),
@@ -259,8 +250,8 @@ impl<'a> Parts<'a> {
                 text::visible(a),
                 text::visible(b)
             ))),
-            _ => Err(Error::usage(names::unknown(
-                &format!(
+            _ => Err(self.unknown(
+                format!(
                     "no operation named {} in {}",
                     quoted(name),
                     text::visible(&self.loaded.name)
@@ -268,8 +259,10 @@ impl<'a> Parts<'a> {
                 name,
                 self.entries("operations")
                     .flat_map(|(k, v)| std::iter::once(k).chain(strings(v, "aliases"))),
-                &self.there("operations", &keys),
-            ))),
+                "operations",
+                &keys,
+                form,
+            )),
         }
     }
 }

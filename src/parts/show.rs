@@ -2,55 +2,43 @@ use super::*;
 use crate::json::quoted;
 use std::fmt::Write as _;
 
-pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()> {
-    let (map, key, noun) = match id {
-        CommandId::OperationShow => ("operations", parts.operation(arg(m, "name"))?, "operation"),
-        CommandId::BindingShow => ("bindings", arg(m, "key").to_owned(), "binding"),
-        _ => ("dependencies", arg(m, "key").to_owned(), "dependency"),
+/// The maps a part is named in, with the noun for one of their parts
+/// (spine, R4).
+const MAPS: [(&str, &str); 5] = [
+    ("operations", "operation"),
+    ("bindings", "binding"),
+    ("sources", "source"),
+    ("dependencies", "dependency"),
+    ("schemas", "schema"),
+];
+
+pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool) -> Result<()> {
+    // A key cannot contain `/` (OBI-04): a bare name is an operation's key or
+    // alias, and `<map>/<key>` names a part of any map (choice 63).
+    let (map, name) = part.split_once('/').unwrap_or(("operations", part));
+    let Some(&(map, noun)) = MAPS.iter().find(|(m, _)| *m == map) else {
+        return Err(Error::usage(unknown_map(parts, part, map)));
     };
-    let v = parts.entry(map, &key, noun)?;
-    let example = m
-        .try_get_one::<String>("example")
-        .ok()
-        .flatten()
-        .map(|name| {
-            v.get("examples")
-                .and_then(|e| e.get(name))
-                .map(|value| (name, value))
-                .ok_or_else(|| {
-                    let keys: Vec<_> = members(v.get("examples")).map(|(k, _)| k).collect();
-                    let there = crate::names::There {
-                        holder: "it",
-                        noun: ("example", "examples"),
-                        names: &keys,
-                        list: Some(format!(
-                            "ob operation show {} {}",
-                            hint_document(parts.argument),
-                            text::shell(&key)
-                        )),
-                    };
-                    Error::usage(crate::names::unknown(
-                        &format!(
-                            "{} has no example named {}",
-                            text::visible(&key),
-                            quoted(name)
-                        ),
-                        name,
-                        keys.iter().copied(),
-                        &there,
-                    ))
-                })
-        })
-        .transpose()?;
-    if arg(m, "format") == "json" {
-        return stored(parts, example.map_or(v, |(_, v)| v));
+    // A suggestion takes the form the part was typed in.
+    let form = &part[..part.len() - name.len()];
+    let key = if map == "operations" {
+        parts.operation(name, form)?
+    } else {
+        name.to_owned()
+    };
+    if map == "schemas" {
+        return Ok(crate::schema::show(parts.loaded, &key, json)?);
+    }
+    let v = parts.entry(map, &key, noun, form)?;
+    if json {
+        return stored(parts, v);
     }
     if parts.unreadable(map, &key, v) {
         writeln!(
             io::stdout(),
             "{}   {}",
             text::visible(&key),
-            list::unreadable_text(parts, v)
+            unreadable_text(parts, v)
         )?;
         return Ok(());
     }
@@ -60,33 +48,16 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         key: &key,
         v,
     };
-    if let Some((name, value)) = example {
-        let mut out = format!("{}, example {}", text::visible(&key), text::visible(name));
-        if example_unreadable(parts, &key, name, value) {
-            writeln!(out, "   {}", list::unreadable_text(parts, value)).expect("String");
-        } else {
-            out.push('\n');
-            let unreadable = example_description(parts, &key, name, value);
-            description(&mut out, value, unreadable);
-            out.push_str(&table(&example_rows(value, false, 0)));
-        }
-        write!(io::stdout(), "{out}")?;
-        return Ok(());
-    }
     let mut out = text::visible(&key).into_owned();
-    if id == CommandId::OperationShow && arg(m, "name") != key {
-        write!(
-            out,
-            " (identified by its alias {})",
-            text::visible(arg(m, "name"))
-        )
-        .expect("String");
+    if map == "operations" && name != key {
+        write!(out, " (identified by its alias {})", text::visible(name)).expect("String");
     }
     out.push('\n');
     description(&mut out, v, entry.unreadable("description"));
-    match id {
-        CommandId::OperationShow => return operation(&entry, &mut out),
-        CommandId::BindingShow => binding(&entry, &mut out),
+    match map {
+        "operations" => return operation(&entry, &mut out),
+        "bindings" => binding(&entry, &mut out),
+        "sources" => source(&entry, &mut out),
         _ => {
             out.push_str(&table(&[
                 vec![
@@ -103,7 +74,7 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         }
     }
     write!(io::stdout(), "{out}")?;
-    if id == CommandId::DependencyShow {
+    if map == "dependencies" {
         writeln!(
             io::stderr(),
             "hint: ob compat <candidate> {} --dependency {}",
@@ -112,6 +83,38 @@ pub(super) fn run(parts: &Parts<'_>, id: CommandId, m: &ArgMatches) -> Result<()
         )?;
     }
     Ok(())
+}
+
+/// The refusal of a part named in a map no document has, with the map meant
+/// when one is close, such as `schemas/Task` for `schema/Task`.
+fn unknown_map(parts: &Parts<'_>, part: &str, map: &str) -> String {
+    let mut message = format!(
+        "no part named {} in {}; a part is <map>/<key>, the map one of operations, bindings, sources, dependencies and schemas",
+        quoted(part),
+        text::visible(&parts.loaded.name)
+    );
+    if let Some(close) = crate::names::closest(map, MAPS.map(|(m, _)| m)) {
+        let rest = &part[map.len()..];
+        write!(
+            message,
+            "\nhint: did you mean {}?",
+            text::visible(&format!("{close}{rest}"))
+        )
+        .expect("String");
+    }
+    message
+}
+
+fn unreadable_text(parts: &Parts<'_>, value: JsonRef<'_>) -> String {
+    let at = parts.place(value);
+    // The draft's form (J5), as every view prints an unreadable part.
+    format!(
+        "unreadable: {}:{}:{} (at {})",
+        text::visible(&parts.loaded.name),
+        at.line,
+        at.column,
+        at.pointer.as_ref().map(text::at).unwrap_or_default()
+    )
 }
 
 fn stored(parts: &Parts<'_>, v: JsonRef<'_>) -> Result<()> {
@@ -147,7 +150,7 @@ impl Entry<'_, '_> {
         let value = self.v.get(name)?;
         self.parts
             .malformed(self.map, self.key, &[name])
-            .then(|| list::unreadable_text(self.parts, value))
+            .then(|| unreadable_text(self.parts, value))
     }
     /// The field as `shown` prints it, or where it is unreadable.
     fn or(&self, name: &str, shown: impl FnOnce() -> String) -> String {
@@ -214,11 +217,37 @@ fn binding(entry: &Entry<'_, '_>, out: &mut String) {
     }
     out.push_str(&table(&rows));
 }
+/// A source's view: its kind, its data and the bindings that name it.
+fn source(entry: &Entry<'_, '_>, out: &mut String) {
+    let v = entry.v;
+    let bindings: Vec<_> = entry
+        .parts
+        .entries("bindings")
+        .filter(|(_, b)| field(*b, "source") == Some(entry.key))
+        .map(|(k, _)| k)
+        .collect();
+    let mut rows = vec![vec![
+        "Kind".into(),
+        entry.or("kind", || {
+            text::visible(field(v, "kind").unwrap_or("-")).into_owned()
+        }),
+    ]];
+    // The value column, where a value of several lines stacks (STYLE S9).
+    let column = "Bindings".len() + 3;
+    if let Some(data) = v.get("data") {
+        rows.push(vec![
+            "Data".into(),
+            entry.or("data", || shown(data, column, column)),
+        ]);
+    }
+    rows.push(vec!["Bindings".into(), words(bindings, "none")]);
+    out.push_str(&table(&rows));
+}
 /// An example's values as rows of a table starting at column `at`.
-fn example_rows(v: JsonRef<'_>, lower: bool, at: usize) -> Vec<Vec<String>> {
-    let sides: Vec<_> = [("Input", "input"), ("Output", "output")]
+fn example_rows(v: JsonRef<'_>, at: usize) -> Vec<Vec<String>> {
+    let sides: Vec<_> = ["input", "output"]
         .into_iter()
-        .filter_map(|(label, k)| Some((if lower { k } else { label }, v.get(k)?)))
+        .filter_map(|k| Some((k, v.get(k)?)))
         .collect();
     let column = sides
         .iter()
@@ -252,7 +281,7 @@ fn example_description(
             operation,
             &["examples", example, "description"],
         )
-        .then(|| list::unreadable_text(parts, value))
+        .then(|| unreadable_text(parts, value))
 }
 /// The value column of operation show's rows.
 const LABEL: usize = 18;
@@ -292,7 +321,7 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
             examples.push(format!(
                 "{}   {}",
                 text::visible(k),
-                list::unreadable_text(parts, e)
+                unreadable_text(parts, e)
             ));
             continue;
         }
@@ -304,7 +333,7 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
             examples.push(format!("  {line}"));
         }
         examples.extend(
-            table(&example_rows(e, true, LABEL + 2))
+            table(&example_rows(e, LABEL + 2))
                 .lines()
                 .map(|s| format!("  {s}")),
         );
@@ -337,7 +366,7 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
             continue;
         };
         let kinds = if parts.bad("dependencies", k, d) {
-            list::unreadable_text(parts, d)
+            unreadable_text(parts, d)
         } else {
             words(strings(d, "kinds"), "any")
         };
@@ -358,7 +387,7 @@ fn binding_row(parts: &Parts<'_>, k: &str, measuring: bool) -> Option<Vec<String
         let at = if measuring {
             String::new()
         } else {
-            list::unreadable_text(parts, b)
+            unreadable_text(parts, b)
         };
         return Some(vec![text::visible(k).into_owned(), at]);
     }

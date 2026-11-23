@@ -167,7 +167,7 @@ fn every_discovery_read_warns_about_the_media_type_once() {
         &["fetch", &origin][..],
         &["show", &origin],
         &["validate", &origin],
-        &["operation", "list", &origin],
+        &["show", &origin, "createTask"],
     ] {
         assert_eq!(run(args), (Some(0), warning.clone()), "{args:?}");
     }

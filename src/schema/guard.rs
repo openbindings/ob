@@ -2,14 +2,10 @@
 use super::{Result, edit::Change, schema_path};
 use crate::{findings, obi::Loaded, text};
 
-/// The shared guard (R3), told what a schema edit renamed and where the
-/// schemas it fetched came from.
+/// The shared guard (R3), told where the schemas an edit fetched came from.
 pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
     let locate = |shown: &findings::Shown<'_>| fetched(shown, change);
-    let mut guard = crate::documents::Guard::edit().locate(&locate);
-    if let Some((old, new)) = &change.renamed {
-        guard = guard.renamed(schema_path(old), schema_path(new));
-    }
+    let guard = crate::documents::Guard::edit().locate(&locate);
     Ok(guard.check(before, &change.doc)?)
 }
 

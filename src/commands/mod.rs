@@ -1,15 +1,11 @@
 // The command surface: one clap Command per page of the surface draft. The
 // family modules are generated from the draft's help pages; this module holds
 // the helpers they call and assembles the root.
-mod add_parts;
 mod documents;
 mod help;
-mod operation_add;
-mod parts;
 mod service;
 mod sources;
 
-pub(crate) use add_parts::schema_value_argument;
 pub(crate) use help::{ROOT_HELP, root_summary};
 
 /// The summary `-h` prints for a command: the cut of its full page.
@@ -53,7 +49,6 @@ fn help_branch(command: &Command) -> Command {
 pub(crate) fn root() -> Command {
     let mut commands: Vec<_> = documents::commands()
         .into_iter()
-        .chain(parts::commands())
         .chain(sources::commands())
         .chain(service::commands())
         .collect();
@@ -79,11 +74,23 @@ pub(crate) fn root() -> Command {
     value_hints(
         Command::new("ob")
             .disable_help_subcommand(true)
-            .version(env!("CARGO_PKG_VERSION"))
+            .version(version())
             .about("Work with OpenBindings interface documents")
             .override_usage("ob <command> [options]")
             .override_help(ROOT_HELP)
             .subcommands(commands),
+    )
+}
+
+/// The version line `ob --version` prints after `ob`: this ob's version, and
+/// the OpenBindings release and revision it applies, so a CI log records
+/// which text the run was judged by (spine, section 3; choice 3).
+fn version() -> String {
+    format!(
+        "{} (OpenBindings {}, revision {})",
+        env!("CARGO_PKG_VERSION"),
+        openbindings::APPLIED_SPEC_RELEASE,
+        &openbindings::APPLIED_SPEC_REVISION[..7]
     )
 }
 
@@ -99,7 +106,7 @@ fn value_hints(command: Command) -> Command {
             }
             let hint = match arg.get_id().as_str() {
                 "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
-                | "patch" | "out" => ValueHint::FilePath,
+                | "out" => ValueHint::FilePath,
                 "url" => ValueHint::Url,
                 _ => ValueHint::Other,
             };
@@ -170,15 +177,6 @@ fn boolean(name: &'static str, help: &'static str) -> Arg {
         .hide_default_value(true)
         .hide_possible_values(true)
         .value_parser(clap::value_parser!(bool))
-}
-
-/// An integer in the range the specification gives a binding's preference
-/// and JSON can carry exactly: -(2^53 - 1) through 2^53 - 1.
-fn integer(name: &'static str, help: &'static str) -> Arg {
-    const SAFE: i64 = 9_007_199_254_740_991;
-    text(name, help)
-        .allow_negative_numbers(true)
-        .value_parser(clap::value_parser!(i64).range(-SAFE..=SAFE))
 }
 
 fn duration(name: &'static str, help: &'static str) -> Arg {

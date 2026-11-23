@@ -63,7 +63,7 @@ pub(super) fn plan(
                 "bundling stops at {MAX_FETCHES} external schemas, the most one run fetches, so nothing was written"
             ))
             .hint(format!(
-                "name some of them to bundle fewer at a time: ob schema bundle {} <uri>...",
+                "name some of them to bundle fewer at a time: ob bundle {} <uri>...",
                 text::document_argument(obi)
             )));
         }
@@ -157,7 +157,7 @@ fn naming_the_rest<'a>(error: Error, obi: &str, rest: impl Iterator<Item = &'a S
             .join(" ")
     };
     error.hint(format!(
-        "ob schema bundle {} {uris} bundles the others without it",
+        "ob bundle {} {uris} bundles the others without it",
         text::document_argument(obi)
     ))
 }

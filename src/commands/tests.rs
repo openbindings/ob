@@ -105,37 +105,32 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 47);
+    assert_eq!(count, 29);
 }
 
 #[test]
 fn explicit_false_repetition_and_opaque_values_are_preserved() {
     let (id, matches, command) = parsed(&[
         "ob",
-        "binding",
-        "add",
+        "bundle",
         "any.filename",
-        "odd.key",
-        "--operation",
-        "op",
-        "--source",
-        "src",
-        "--idempotent=false",
-        "--preference",
-        "-7",
-        "--data",
-        "{\"n\":9007199254740993}",
+        "https://schemas.test/a.json#",
+        "urn:x",
+        "--dry-run=false",
     ]);
-    assert_eq!(id, CommandId::BindingAdd);
-    assert_eq!(matches.get_one::<bool>("idempotent"), Some(&false));
+    assert_eq!(id, CommandId::Bundle);
+    assert_eq!(matches.get_one::<bool>("dry-run"), Some(&false));
     assert_eq!(
-        matches.value_source("idempotent"),
+        matches.value_source("dry-run"),
         Some(clap::parser::ValueSource::CommandLine)
     );
-    assert_eq!(matches.get_one::<i64>("preference"), Some(&-7));
     assert_eq!(
-        matches.get_one::<String>("data").unwrap(),
-        "{\"n\":9007199254740993}"
+        matches
+            .get_many::<String>("uri")
+            .unwrap()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["https://schemas.test/a.json#", "urn:x"]
     );
     syntax::validate(id, &matches, &command).unwrap();
     let (_, m, _) = parsed(&[
@@ -197,42 +192,18 @@ fn explicit_false_repetition_and_opaque_values_are_preserved() {
 #[test]
 fn missing_required_flags_invalid_types_and_repeated_singletons_refuse() {
     for args in [
-        vec!["ob", "binding", "add", "x", "b", "--operation", "op"],
         vec!["ob", "delegate", "add", "x"],
         vec!["ob", "delegate", "resolve", "--job", "invoke"],
         vec!["ob", "show", "x", "-F", "yaml"],
         vec!["ob", "show", "x", "-F", "json", "-F", "text"],
         vec!["ob", "kind", "list", "--supports", "synthesize"],
         vec!["ob", "delegate", "add", "x", "--job", "inspect"],
-        vec![
-            "ob",
-            "binding",
-            "add",
-            "x",
-            "b",
-            "--operation",
-            "op",
-            "--source",
-            "s",
-            "--preference",
-            "1.5",
-        ],
-        vec![
-            "ob",
-            "binding",
-            "add",
-            "x",
-            "b",
-            "--operation",
-            "op",
-            "--source",
-            "s",
-            "--idempotent=maybe",
-        ],
+        vec!["ob", "show", "x", "createTask", "extra"],
+        vec!["ob", "bundle"],
+        vec!["ob", "bundle", "x", "--dry-run=maybe"],
         vec!["ob", "invoke", "x", "op", "--timeout", "tomorrow"],
         vec!["ob", "context", "set", "x", "s"],
         vec!["ob", "help", "primer"],
-        vec!["ob", "operation", "wat", "--help"],
     ] {
         assert!(root().try_get_matches_from(&args).is_err(), "{args:?}");
     }
@@ -386,7 +357,7 @@ fn every_summary_is_the_cut_of_its_full_page() {
     }
     let mut count = 0;
     walk(&root(), "ob", &mut count);
-    assert!(count > 55, "{count}");
+    assert!(count >= 20, "{count}");
     let root_short = root_summary();
     assert!(root_short.ends_with("for the full help.\n"));
     assert!(root_short.contains("Print help (see more with '--help')"));
@@ -536,7 +507,7 @@ fn start_here_commands_parse() {
         assert!(!command.contains("mcp"), "{command}");
         count += 1;
     }
-    assert!(count >= 8, "{count}");
+    assert_eq!(count, 6, "the six Start here commands");
 }
 
 /// invoke parses without an operation, so its handler can list the
@@ -696,10 +667,8 @@ fn pages_describe_the_round_four_service_behaviour() {
 
 /// The pages describe what the round-three safety, kinds and sources
 /// seats changed: edits and fmt refuse a file that declares no version,
-/// ob patch keeps the document's indent unit and tallies its summary,
-/// adds give one next-step hint, the built-in kind is marked a preview
-/// and binding add warns about input types, and source pull reports in
-/// one shape, fails --check on a conflict and moves context on rename.
+/// the built-in kind is marked a preview, and source pull reports in one
+/// shape, fails --check on a conflict and moves context on rename.
 #[test]
 fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     let documents = TOPICS
@@ -707,28 +676,12 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
         .find(|(name, _)| *name == "documents")
         .unwrap()
         .1;
-    assert!(documents.contains("refuse a file that\ndeclares no OpenBindings version"));
-    assert!(documents.contains("<doc> after the edit"));
+    let documents = documents.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(documents.contains("refuse a file that declares no OpenBindings version"));
+    assert!(documents.contains("<doc> after the change"));
     assert!(page_text(&["fmt"]).contains("ob formats OBIs only"));
-    let patch = page_text(&["patch"]);
-    assert!(patch.contains("document's own indent unit"));
-    assert!(patch.contains("applied 3 changes: 2 add, 1 replace (1 test held)"));
-    for path in [
-        &["operation", "add"][..],
-        &["schema", "add"],
-        &["dependency", "add"],
-    ] {
-        let page = page_text(path);
-        assert!(page.contains("a hint gives"), "{path:?}");
-        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            words.contains("declares no OpenBindings version"),
-            "{path:?}"
-        );
-    }
     assert!(page_text(&["kind", "list"]).contains("listed as built in\n(preview)"));
     assert!(page_text(&["kind", "describe"]).contains("(executes nothing on this machine)"));
-    assert!(page_text(&["binding", "add"]).contains("share no JSON type"));
     let pull = page_text(&["source", "pull"]);
     assert!(pull.contains("left out as a conflict"));
     assert!(pull.contains("ob source pull - httpApi --check"));
@@ -738,24 +691,9 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(page_text(&["source", "add"]).contains("did-you-mean"));
 }
 
-/// The pages describe what the round-five edits seat changed: ob patch
-/// says which forms <patch> takes without claiming every value argument
-/// takes a path (e2e4-newcomer C-f), explains when an add warns, and sets
-/// the version label with a replace, which never warns (e2e4-newcomer F6).
+/// ob help documents says what a name that identifies nothing gets.
 #[test]
 fn pages_describe_the_round_five_edits_behaviour() {
-    let words = |path: &[&str]| {
-        page_text(path)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let patch = words(&["patch"]);
-    assert!(!patch.contains("every value argument"));
-    assert!(patch.contains("A value option such as --data takes a file only as @FILE"));
-    assert!(patch.contains("a replace expects a value there and never warns"));
-    assert!(patch.contains(r#"'[{"op":"replace","path":"/version","value":"1.5.0"}]'"#));
-    assert!(!patch.contains(r#""op":"add","path":"/version""#));
     // A name that identifies nothing (e2e4-dogfood F8, e2e4-newcomer C-c).
     let documents = TOPICS
         .iter()
@@ -772,8 +710,7 @@ fn pages_describe_the_round_five_edits_behaviour() {
 /// The pages describe what the round-five follow-up edits seat changed:
 /// ob fmt says what it writes without claiming the edits write it, and
 /// agrees with ob help documents that an edit keeps the document's own
-/// indent unit (e2e5-dogfood F1, F3); ob patch says it removes the context
-/// stored for a source entry it changes (e2e5-newcomer F5).
+/// indent unit (e2e5-dogfood F1, F3).
 #[test]
 fn pages_describe_the_round_five_follow_up_edits_behaviour() {
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -787,8 +724,4 @@ fn pages_describe_the_round_five_follow_up_edits_behaviour() {
         .unwrap()
         .1;
     assert!(words(documents).contains("as ob fmt does, in the document's own indent unit"));
-    let patch = words(&page_text(&["patch"]));
-    assert!(patch.contains("starts with no stored context"));
-    assert!(patch.contains("contextRemoved is true when stored context went with a source entry"));
-    assert!(!patch.contains("adds no summary members"));
 }

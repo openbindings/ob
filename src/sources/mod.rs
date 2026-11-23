@@ -93,47 +93,6 @@ impl From<Error> for crate::error::Error {
     }
 }
 
-/// A dry run's warnings about the context stored for the source entries an
-/// edit that is not a source command, such as ob patch, would end: those it
-/// changes the kind or data of, renames or removes (choice 49), in the words
-/// the source edits use. A document on standard input has no stored context.
-pub(crate) fn context_warnings(
-    path: &str,
-    old: &Document,
-    next: &Document,
-) -> crate::error::Result<Vec<String>> {
-    if path == "-" {
-        return Ok(vec![]);
-    }
-    Ok(context::would_remove(
-        path,
-        old,
-        &context::ended(old, next),
-    )?)
-}
-
-/// Write such an edit through `publish`, removing the context stored for
-/// each source entry it ends in the same store publication, as the source
-/// edits do (context::commit); whether stored context was removed.
-pub(crate) fn commit_edit(
-    path: &str,
-    old: &Document,
-    next: &Document,
-    publish: impl FnOnce() -> crate::error::Result<()>,
-) -> crate::error::Result<bool> {
-    if path == "-" {
-        publish()?;
-        return Ok(false);
-    }
-    let forgotten = context::ended(old, next);
-    let edit = context::Changes {
-        forgotten: &forgotten,
-        moved: None,
-        stored: &[],
-    };
-    Ok(context::commit(path, old, next, edit, publish)?.removed)
-}
-
 /// What a command prints, kept in the order it was written, so a terminal
 /// shows standard output and standard error interleaved as if each line had
 /// been written directly. Standard output is withheld when the command fails.

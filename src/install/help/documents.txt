@@ -11,7 +11,10 @@ Commands that read a document take it as <obi>:
                 /.well-known/openbindings (HTTP Discovery)
 
 Commands that change a document take a path, or - to read standard input
-and write the result to standard output.
+and write the result to standard output. To keep a copy of a published
+document, save its bytes to a new file: ob show <url> -F json > <file>
+(the shell empties the file before ob runs, so a failed fetch would
+empty a copy you kept).
 
 A path that starts with -, such as -h.obi.json, is written
 ./-h.obi.json, or given after --, so that ob does not read it as an
@@ -49,41 +52,45 @@ as plain files.
 
 Versions: this ob reads OpenBindings 0.2. A document declaring another line,
 or a prerelease such as 0.2.0-rc.1, is never checked against 0.2's rules:
-ob show -F json prints its bytes, ob fetch saves them, and every other
-command refuses it (exit 3).
+ob show -F json prints its bytes, unchanged, and every other command
+refuses it (exit 3).
 
-Changing a document: commands that change one write it in place (or
-filter - to standard output), keep every byte they do not change, lay out
-what they insert as ob fmt does, in the document's own indent unit (with
-each object's members, or each array's elements, on lines of their own
-where the document lays out every one that way), and refuse to break a
-rule the document met (exit 3); a further violation of a rule it already
+Changing a document: ob init, ob merge, ob bundle, ob fmt, ob source add
+and ob source pull change one. They write it in place (or filter - to
+standard output), keep every byte they do not change, lay out what they
+insert as ob fmt does, in the document's own indent unit (with each
+object's members, or each array's elements, on lines of their own where
+the document lays out every one that way), and refuse to break a rule
+the document met (exit 3); a further violation of a rule it already
 breaks is written, with a warning. A refusal's finding at a value the
-edit left as it was gives the file's line and column; one inside what
-the edit wrote reads <doc> after the edit (after the patch,
-for ob patch), with its pointer. They, and ob fmt, refuse a file that
-declares no OpenBindings version, such as a package.json (exit 3): ob
-changes OBIs only, and ob init writes a new one. A draft that declares a
-version may break any other rule and still be edited. They warn, without
-refusing, when they make an example fail that passed before, or add one
-that fails. They never replace a read-only file in place (exit 2);
---force on ob init and ob fetch does. --dry-run prints the change
-instead of writing it: a unified diff, or with -F json a report holding
-the RFC 6902 patch. An applied edit prints nothing on standard output
-in text; with -F json it prints that report after writing, holding the
-patch it applied, and refuses -F json when it reads - (exit 2), since
-standard output then carries the document. ob fmt's report holds no
-patch, since formatting changes no value. Each edit also prints a
-one-line summary of what changed on standard error, or no change.
+change left as it was gives the file's line and column; one inside what
+the change wrote reads <doc> after the change, with its pointer. They
+refuse a file that declares no OpenBindings version, such as a
+package.json (exit 3): ob changes OBIs only, and ob init writes a new
+one. A draft that declares a version may break any other rule and still
+be changed. They warn, without refusing, when they make an example fail
+that passed before, or add one that fails. They never replace a
+read-only file in place (exit 2); --force on ob init does. --dry-run
+prints the change instead of writing it: a unified diff, or with -F json
+a report holding the RFC 6902 patch. An applied change prints nothing on
+standard output in text; with -F json it prints that report after
+writing, holding the patch it applied, and refuses -F json when it reads
+- (exit 2), since standard output then carries the document. ob fmt's
+report holds no patch, since formatting changes no value. Each also
+prints a one-line summary of what changed on standard error, or no
+change.
+
+Everything else in a document is written in your editor, and ob validate
+checks it (ob help obi).
 
 Names: a name that identifies no part of the document gets a did-you-mean
 when one is close: a typo, or the last dotted segments of one key alone,
 such as get for openbindings.document-store.get. Otherwise the error says
 how many of that part the document has and lists their keys, up to 20,
-or gives the list command.
+or points to ob show.
 
 Conformance: commands that display a document answer from any document they
 can read and warn when it does not conform. Commands that rely on what a
 document means (checking values or examples, compat, merge, source pull,
-invoke, delegate add and set --obi) need a conformant document. Commands
-that change a document never break a rule the document met.
+invoke, delegate add) need a conformant document. Commands that change a
+document never break a rule the document met.

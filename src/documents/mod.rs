@@ -1,23 +1,20 @@
 //! Document command entry points and common diagnostics.
 mod canonical;
-mod edit;
 mod fmt;
 mod guard;
-pub(crate) use guard::{Guard, schema_reference};
+pub(crate) use guard::Guard;
 
 mod layout;
 #[cfg(test)]
 pub(crate) use layout::format;
-pub(crate) use layout::{next_operation_field, next_root_field};
-mod patch;
-pub(crate) use patch::stale_binding_keys;
+mod renames;
+pub(crate) use renames::stale_binding_keys;
 mod show;
 mod write;
 use crate::{
     error::{Error, Result},
     storage,
 };
-pub(crate) use layout::Expanded;
 pub(crate) use write::{Splices, Style, write};
 
 use crate::{
@@ -46,7 +43,6 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
         CommandId::Init => init(m),
         CommandId::Fmt => fmt::run(m),
         CommandId::Show => show::run(m),
-        CommandId::Patch => patch::run(m),
         _ => unreachable!("document command dispatch"),
     })
     .map(Status::code)
@@ -123,17 +119,6 @@ pub(crate) fn report_value(
             crate::json::Json::Indented,
         )
 }
-/// The refusal of a new key that breaks the name grammar (OBI-04), with the
-/// grammar, as every command that writes a key words it (STYLE S4).
-pub(crate) fn bad_name(key: &str) -> Option<String> {
-    (!openbindings::is_valid_name(key)).then(|| {
-        format!(
-            "{} breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens",
-            crate::json::quoted(key)
-        )
-    })
-}
-
 /// `n` of `noun`, in agreement: `1 binding`, `2 dependencies`.
 pub(crate) fn count(n: usize, noun: &str) -> String {
     let plural = match (n, noun) {

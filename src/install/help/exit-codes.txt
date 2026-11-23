@@ -1,6 +1,6 @@
 Exit status
 
-  0    done, or yes; an edit that is already true is "no change"
+  0    done, or yes; a change that is already true is "no change"
   1    a definite no: non-conformant, a value fails, incompatible, drift
        found, the operation failed, no OBI is published there
   2    ob could not do what was asked as given: bad arguments, a name or
@@ -12,9 +12,8 @@ Exit status
   4    no verdict: a check could not decide
   130  cancelled
 
-Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble. ob diff,
-like git diff, exits 0 when the documents differ; --exit-code makes it
-exit 1 then. Statuses 3 and 4 separate a refusal and a check with no
-verdict from both. Where a check gives some answers and some no
-verdict, a definite no wins; ob compat's comparison profile ranks its
-outcomes the same way. Each command's help lists the statuses it uses.
+Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble. Statuses 3
+and 4 separate a refusal and a check with no verdict from both. Where a
+check gives some answers and some no verdict, a definite no wins;
+ob compat's comparison profile ranks its outcomes the same way. Each
+command's help lists the statuses it uses.

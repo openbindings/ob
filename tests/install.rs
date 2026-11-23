@@ -276,13 +276,18 @@ fn j29_build_identity_is_stable_and_version_has_one_line() {
     assert_eq!(s.call(&["describe"], 0).stdout, before.stdout);
     for version in ["--version", "-V"] {
         assert_eq!(
-            s.call(&[version], 0).stdout,
-            concat!("ob ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+            text(&s.call(&[version], 0).stdout),
+            format!(
+                "ob {} (OpenBindings {}, revision {})\n",
+                env!("CARGO_PKG_VERSION"),
+                openbindings::APPLIED_SPEC_RELEASE,
+                &openbindings::APPLIED_SPEC_REVISION[..7]
+            )
         );
     }
     let missing = s.call(&["version"], 2);
     assert!(missing.stdout.is_empty());
-    assert_eq!(missing.stderr,b"error: ob has no version command\nhint: ob --version prints the version; ob describe describes this ob\n");
+    assert_eq!(missing.stderr,b"error: ob has no version command\nhint: ob --version prints ob's version and the OpenBindings release it applies\n");
 }
 
 #[test]
@@ -628,8 +633,7 @@ fn the_version_line_takes_nothing_beside_it() {
     let s = Install::new();
     assert_eq!(
         text(&s.call(&["--version", "-F", "json"], 2).stderr),
-        "error: ob --version takes no -F option\n\
-         hint: ob describe -F json reports the version in JSON\n"
+        "error: ob --version takes no -F option\nhint: ob --help shows the syntax\n"
     );
     assert_eq!(
         text(&s.call(&["-V", "extra"], 2).stderr),
@@ -638,7 +642,12 @@ fn the_version_line_takes_nothing_beside_it() {
     let alone = s.call(&["--version"], 0);
     assert_eq!(
         text(&alone.stdout),
-        concat!("ob ", env!("CARGO_PKG_VERSION"), "\n")
+        format!(
+            "ob {} (OpenBindings {}, revision {})\n",
+            env!("CARGO_PKG_VERSION"),
+            openbindings::APPLIED_SPEC_RELEASE,
+            &openbindings::APPLIED_SPEC_REVISION[..7]
+        )
     );
 }
 
@@ -2260,13 +2269,12 @@ fn completion_offers_only_what_each_word_can_be() {
             ("ob invoke x.json op --context @c", "@ctx.json"),
             ("ob invoke x.json op --input @c", "@ctx.json"),
             ("ob invoke x.json op --input ''", ""),
-            ("ob schema add x.json k @c", "@ctx.json"),
             ("ob fetch ''", "http:// https://"),
             ("ob fetch ht", "http:// https://"),
             ("ob completion ''", "bash fish powershell zsh"),
             // A positional's fixed values only at its place (e2e4-ci step 1).
             ("ob completion zsh ''", ""),
-            ("ob operation ''", "add example list remove rename show"),
+            ("ob source ''", "add list pull remove rename show"),
             ("ob show -", "--format --help -F -h"),
         ] {
             calls.push_str(&format!(
@@ -2336,7 +2344,7 @@ fn completion_offers_only_what_each_word_can_be() {
             "ob validate x.json -",
             "ob validate x.json --input @x",
             "ob invoke x.json op --context x",
-            "ob schema add x.json k @x",
+            "ob invoke x.json op --input @x",
             "ob invoke x.json op --context ",
         ];
         let run = Command::new("python3")
@@ -2385,7 +2393,7 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     let s = Install::new();
     let page = text(&s.call(&["help", "output"], 0).stdout).to_owned();
     assert!(!page.contains("published with ob's source"), "{page}");
-    for dir in ["schemas/reports/1", "schemas/reports/v1", "docs/reports/v1"] {
+    for dir in ["schemas/reports/1", "schemas/reports/v1"] {
         assert!(page.contains(dir), "{dir}: {page}");
         let schemas = fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap();
         assert!(
@@ -2453,7 +2461,7 @@ fn the_root_summary_is_a_cut_of_the_root_page() {
     ] {
         assert!(short.contains(kept), "{kept}: {short}");
     }
-    for cut in ["Start here:", "Edit a document in any editor"] {
+    for cut in ["Start here:", "Write and change a document in any editor"] {
         assert!(full.contains(cut) && !short.contains(cut), "{cut}");
     }
     let mut rest = full.lines();
@@ -2473,12 +2481,18 @@ fn the_obi_topic_gives_the_route_to_publish_a_document() {
     let fetch = text(&s.call(&["fetch", "--help"], 0).stdout).to_owned();
     let fetch = fetch.split_whitespace().collect::<Vec<_>>().join(" ");
     // In the fetch page's words (e2e4-provider F4).
-    for words in [
-        "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
-        "find it from the origin alone",
+    for (words, topic) in [
+        (
+            "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
+            "serve it at /.well-known/openbindings on the service's origin, with the media type application/vnd.openbindings+json",
+        ),
+        (
+            "find it from the origin alone",
+            "finds it from the origin alone",
+        ),
     ] {
         assert!(fetch.contains(words), "fetch: {words}");
-        assert!(page.contains(words), "obi: {words}");
+        assert!(page.contains(topic), "obi: {topic}");
     }
     assert!(page.contains("publish one serve it at"), "{page}");
 }

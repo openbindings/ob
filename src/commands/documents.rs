@@ -8,7 +8,7 @@ pub(super) fn commands() -> Vec<Command> {
         cmd_validate(),
         cmd_compat(),
         cmd_merge(),
-        cmd_patch(),
+        cmd_bundle(),
         cmd_fmt(),
     ]
 }
@@ -94,7 +94,7 @@ pub(super) fn cmd_show() -> Command {
         "show",
         "Show what a document describes",
         PAGE_SHOW,
-        "ob show [options] <obi>",
+        "ob show [options] <obi> [<part>]",
     )
     .arg(positional(
         "obi",
@@ -102,19 +102,70 @@ pub(super) fn cmd_show() -> Command {
         true,
         false,
     ))
+    .arg(positional(
+        "part",
+        "An operation's key or alias, or <map>/<key>",
+        false,
+        false,
+    ))
     .arg(format(&["text", "json"]))
 }
 const PAGE_SHOW: &str = r####"Show what a document describes
 
-Usage: ob show [options] <obi>
+Usage: ob show [options] <obi> [<part>]
 
-Print an overview of a document: its name, interface-version label,
-declared OpenBindings version and description; its operations, each with
-its identifiers (key and aliases), its bindings and the dependencies that
+Print an overview of a document, or, given a part, that part in full.
+-F json prints the document, or the part, exactly as stored.
+
+The overview gives the document's name, interface-version label, declared
+OpenBindings version and description; its operations, each with its
+identifiers (key and aliases), its bindings and the dependencies that
 consume it; then its sources, bindings, dependencies and named schemas.
-To see one part in full, use the show command of its part: ob operation
-show, ob binding show, ob dependency show, ob source show or ob schema
-show.
+
+<part> names one part of the document:
+
+  createTask                      an operation, by its key or any alias
+  operations/createTask           the same, by key or alias, in the form
+                                  the other maps use
+  bindings/createTask.http        a binding
+  sources/httpApi                 a source
+  dependencies/assigneeNotifier   a dependency
+  schemas/Task                    a named schema
+
+A key cannot contain / (OBI-04), so the two forms never collide, and the
+second is the label ob source pull --apply takes. A part the document
+does not have is a usage error (exit 2), with a suggestion when a name is
+close; a name that identifies two operations is refused (exit 3), naming
+both.
+
+A part's text shows:
+
+  operation    its key, description and tags, and whether it is
+               deprecated; its aliases, the other names that identify it,
+               such as the published names it carries (ob compat checks
+               such claims); its input and output schemas, references as
+               written, or that none is stated; its examples, each with
+               the values it gives (ob validate --examples checks them);
+               its bindings, each with its source and kind; and the
+               dependencies that consume it, each with its kinds
+  binding      the operation it binds, its source and that source's kind,
+               its data, its idempotent claim, its preference, whether it
+               is deprecated, and its description
+  source       its kind, its description, its data, and the bindings that
+               name it
+  dependency   the operation it consumes, its kinds constraint and its
+               description, then a hint with the command that checks a
+               candidate for it, such as the OBI of a service that might
+               serve it
+  schema       the schema, its $id when it declares one, and every
+               reference to it, each with its location
+
+Data is shown as stored, and references as written: what a source's or a
+binding's data means is read under its kind, which ob show does not
+consult ('ob kind <kind>' describes a kind). For the dependency
+assigneeNotifier in tasks.obi.json, the hint is:
+
+  hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier
 
 <obi> is a path, - for standard input, or a URL. A bare origin such as
 https://api.example.com is looked up at /.well-known/openbindings (HTTP
@@ -122,8 +173,8 @@ Discovery).
 
 ob reads the declared version first. A text that declares a version
 outside the 0.2 line is governed by that line, so ob never judges it by
-0.2's rules: -F json prints its bytes, unchanged, and the overview
-refuses it (exit 3), as other commands do (ob fetch still saves it).
+0.2's rules: -F json with no part prints its bytes, unchanged, and
+anything else refuses it (exit 3), as other commands do.
 
 Any other text is read under 0.2's rules, and ob show reads drafts: a
 document that does not conform is still shown, with one warning naming
@@ -134,24 +185,39 @@ no byte-order mark, repeated member name or unpaired-surrogate escape)
 cannot be shown: ob prints its first findings and a hint to run
 ob validate (exit 2). See 'ob help documents'.
 
--F json prints the document exactly as stored, rather than a report.
+-F json prints a value rather than a report: the document's bytes exactly
+as stored, or the part as stored, every value spelled exactly, with only
+the indentation it had inside the document removed. An operation's
+bindings and dependencies are stored elsewhere in the document, so they
+are not part of it. Saving the bytes keeps a copy of a published
+document, whatever line it declares. The shell empties the file it
+writes before ob runs, so a fetch that fails would leave a copy you kept
+empty: write a new file, and move it into place when ob succeeds.
+
+  ob show https://api.example.com -F json > tasks.new.json \
+    && mv tasks.new.json tasks.obi.json
 
 Arguments:
-  <obi>    The document: a path, - for standard input, or a URL
+  <obi>     The document: a path, - for standard input, or a URL
+  <part>    An operation's key or alias, or <map>/<key>
 
 Options:
-  -F, --format <format>    Output format: text or json [default: text]
+  -F, --format <format>    Output format: text, or json for the document
+                           or the part as stored [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
   # An overview of a local document
   ob show tasks.obi.json
 
-  # The document a service publishes at /.well-known/openbindings
-  ob show https://api.example.com
+  # One operation in full, named by its key or an alias
+  ob show tasks.obi.json createTask
 
-  # The stored document, for jq and other JSON tools
-  ob show tasks.obi.json -F json | jq '.operations | keys'
+  # A named schema as stored, for jq and other JSON tools
+  ob show tasks.obi.json schemas/Task -F json
+
+  # Keep a copy of the document a service publishes
+  ob show https://api.example.com -F json > published.obi.json
 
   # An earlier revision, read from standard input
   git show HEAD~1:tasks.obi.json | ob show -
@@ -159,10 +225,11 @@ Examples:
 Exit status:
   0    shown
   1    no OBI is published at the origin given
-  2    bad arguments, a file or URL that does not exist, input ob cannot
-       read, or a network failure
+  2    bad arguments, a part the document does not have, a file or URL
+       that does not exist, input ob cannot read, or a network failure
   3    refused: the document declares a version outside the 0.2 line
-       (without -F json)
+       (unless -F json is given with no part), or a name identifies two
+       operations
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_validate() -> Command {
@@ -767,12 +834,12 @@ Exit status:
        declares a version outside the 0.2 line; nothing was written
   See 'ob help exit-codes'."####;
 
-pub(super) fn cmd_patch() -> Command {
+pub(super) fn cmd_bundle() -> Command {
     leaf(
-        "patch",
-        "Apply a JSON Patch",
-        PAGE_PATCH,
-        "ob patch [options] <obi> <patch>",
+        "bundle",
+        "Embed the external schemas the document references",
+        PAGE_BUNDLE,
+        "ob bundle [options] <obi> [<uri>...]",
     )
     .arg(positional(
         "obi",
@@ -781,113 +848,105 @@ pub(super) fn cmd_patch() -> Command {
         false,
     ))
     .arg(positional(
-        "patch",
-        "The RFC 6902 patch: a path, @FILE, - for standard input, or inline JSON",
-        true,
+        "uri",
+        "Only these external schemas, by URI [default: every one]",
         false,
+        true,
     ))
     .arg(boolean("dry-run", "Write nothing; print the change"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_PATCH: &str = r####"Apply a JSON Patch
+const PAGE_BUNDLE: &str = r####"Embed the external schemas the document references
 
-Usage: ob patch [options] <obi> <patch>
+Usage: ob bundle [options] <obi> [<uri>...]
 
-Apply an RFC 6902 JSON Patch to a document. The patch is read from the
-file <patch>, given as a path or as @FILE, or from standard input when
-<patch> is -; an argument that starts with [ is the patch itself, inline.
-A value option such as --data takes a file only as @FILE, since a bare
-name could be JSON too; a patch is always an array, so <patch> can take
-a path. Its paths are JSON Pointers into the document (RFC 6901), such
-as /bindings/createTask.http/preference; a / inside a key is written ~1.
+Fetch each external schema the document references (resolved against any
+enclosing $id), by its URI without the fragment, and embed it under
+schemas with that URI as its $id. References do not change: references to
+the URI now resolve to the embedded copy, as JSON Schema's bundling
+defines, so the document no longer needs that schema from outside.
+External schemas that a copy references in turn are bundled too. Given
+<uri> arguments, it bundles only those, and what they reference in turn.
 
-The patch applies whole or not at all. If any of its operations fails,
-nothing is written. A test operation that does not hold is a definite no
-(exit 1), so a patch can carry its own precondition; the error shows
-what the document has and what the patch expects, at the pointer where
-the two first differ. Any other operation that cannot apply, such as one
-whose path does not exist, exits 2.
+This is the one command that fetches external schemas, and it embeds
+what it fetches. Checks never fetch one, so bundling is what lets them
+decide, and lets ob invoke call an operation whose input or output
+schema references one. ob validate names each external schema a
+conformant document references.
 
-ob patch applies the guard every edit applies (see 'ob help documents'):
-it refuses a result that breaks a rule the document met, naming the
-rule and where, with the findings in ob validate's format. A document
-that already breaks rules can be repaired one patch at a time: a further
-break of a rule it already breaks is written, with a warning for each
-new finding. When it refuses a binding or dependency that names its
-operation by an alias, the hint gives the key that alias identifies:
-"hint: acme.tasks.listTasks is an alias of listTasks; bindings name
-operations by key". A patch path names an operation by its key too, so
-a path through an alias, which does not exist, gets the same hint with
-the path through the key. Like every edit, it also warns about an
-example it makes fail, and writes the change anyway. RFC 6902 lets an
-add, copy or move write over a member without testing it, so one that
-replaces a different value warns, naming the value, unless a test before
-it, or an earlier operation of the patch, gave the value there; a
-replace expects a value there and never warns.
+A document read from a URL is bundled through standard input, which
+writes the result to standard output:
 
-ob patch is for scripts, and for changes no other command makes: setting
-the interface-version label in a release pipeline, deprecating a
-binding, adding an extension field. By hand, edit the document in your
-editor, then run ob validate to check the result.
+  ob show https://api.example.com -F json | ob bundle - > tasks.obi.json
 
-Like every edit, ob patch changes <obi> in place, keeping every byte the
-patch does not touch, or filters - to standard output (with <patch> then
-a file or inline); --dry-run prints the change instead of writing it. A
-value it adds or replaces is laid out as ob fmt lays it out, in the
-document's own indent unit, with each object's members or each array's
-elements on lines of their own where the document lays out every one
-that way; a value copied or moved to the same depth
-keeps its text, and a member moved to a new key in the same object is
-renamed where it stands. A finding inside what the patch wrote reads
-<doc> after the patch, with its pointer. The summary tallies what
-applied: applied 3 changes: 2 add, 1 replace (1 test held). A patch whose
-result is already true is "no change".
+ob fetches https and http URIs, sending no credentials of its own. It
+follows redirects, never from https to http, and gives up on a retrieval
+that has not finished within 30 seconds. At a terminal it prints
+fetching <uri> on standard error for each schema it fetches. One run
+fetches at most 100 schemas: a larger closure is refused (exit 3), so
+bundle it a few URIs at a time.
 
-A source entry whose kind or data the patch changes, or that it renames
-or removes, starts with no stored context (ob context --help), as after
-ob source remove: ob patch removes what was stored for it, and the
-summary says so; --dry-run removes nothing, and warns about the context
-the patch would remove. With -F json, the report holds the patch that
-would apply or was applied; contextRemoved is true when stored context
-went with a source entry, or, with --dry-run, would go.
+It refuses a fetched schema that declares an $id other than its URI, or a
+$schema other than 2020-12 (OBI-09), and names the URI and the reason.
+Nothing is written, so every schema stays external; name the other URIs
+to bundle them without it. A URI that cannot be fetched stops the bundle
+in the same way.
+
+Each copy's key comes from its URI, such as date-time for
+https://schemas.example.com/date-time.json, made unique among the
+document's schemas. Renaming the key in your editor changes nothing
+else: references keep resolving through the $id.
+
+A schema served from another URI than the one referenced, after a
+redirect, is embedded under the URI that served it, and the referenced
+URI gets an alias entry, {"$id": <referenced>, "$ref": <served>}, so a
+reference to either resolves to the copy; the summary names both. This
+holds when the fetched schema declares no absolute $id of its own. A
+reference with a fragment, such as <referenced>#/properties/n, cannot
+resolve through an alias, so ob refuses (exit 3) and names each one:
+point them at the served URI first.
+
+Like every command that changes a document, it changes <obi> in place,
+or filters - to standard output, keeps the bytes it does not change,
+refuses a result that breaks a rule the document met, and warns about an
+example it makes fail (see 'ob help documents'). --dry-run still
+fetches, and prints the change instead of writing it. With -F json, the
+report adds the array added (the keys of the schemas embedded).
 
 Arguments:
-  <obi>      The document to change: a path, or - for standard input
-  <patch>    The RFC 6902 patch: a path, @FILE, - for standard input, or
-             inline JSON; write ./ before a file whose name starts with @ or [
+  <obi>         The document to change: a path, or - for standard input
+  <uri>...      Only these external schemas, by URI [default: every one]
 
 Options:
       --dry-run            Write nothing; print the change
-  -F, --format <format>    Output format: text, or json for a report
-                           holding the patch that would apply (with
-                           --dry-run) or that was applied [default: text]
+  -F, --format <format>    Output format: text (with --dry-run, a unified
+                           diff) or json (a report holding the RFC 6902
+                           patch that would apply, or that was applied)
+                           [default: text]
   -h, --help               Print help (see a summary with '-h')
 
 Examples:
-  # Apply a patch file
-  ob patch tasks.obi.json changes.json
+  # Embed every external schema the document references
+  ob bundle tasks.obi.json
 
-  # Change an operation's description, from a script
-  echo '[{"op":"replace","path":"/operations/createTask/description",
-         "value":"Create a task with a title."}]' |
-    ob patch tasks.obi.json -
+  # See what it would embed, without writing
+  ob bundle tasks.obi.json --dry-run
 
-  # Set the interface-version label in a release pipeline
-  echo '[{"op":"replace","path":"/version","value":"1.5.0"}]' |
-    ob patch tasks.obi.json -
-
-  # See what a patch would change, without writing it
-  ob patch tasks.obi.json deprecate-binding.json --dry-run
+  # Only one of them, and what it references in turn
+  ob bundle tasks.obi.json https://schemas.example.com/date-time.json
 
 Exit status:
-  0    applied, or "no change"
-  1    a test operation in the patch does not hold; nothing was written
-  2    bad arguments, such as a URL as <obi>, or -F json without
-       --dry-run when <obi> is -; a file that does not exist; a patch or
-       document ob cannot read; an operation that cannot apply
-  3    refused: the result would break a rule the document met, or the
+  0    bundled, or no change (no external schema is left to embed)
+  2    the arguments are wrong, such as -F json without --dry-run when
+       <obi> is -; <obi> is a URL or cannot be read; a <uri> is not a
+       schema the document references; or a schema cannot be fetched or
+       read
+  3    refused: a fetched schema declares another $id or $schema, more
+       than 100 schemas to fetch, a reference with a fragment to a URI
+       that redirected, the result would break another rule, or the
        document declares no OpenBindings version, or one outside the 0.2
        line; nothing was written
+  130  cancelled; nothing was written
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_fmt() -> Command {

@@ -1,39 +1,18 @@
-//! Named schema commands. Resolution belongs to the SDK; the CLI owns acquisition,
+//! Named schemas: `ob bundle`, and the view `ob show <obi> schemas/<key>`
+//! prints. Resolution belongs to the SDK; the CLI owns acquisition,
 //! presentation, and the transaction that publishes an edited snapshot.
 mod bundle;
 mod display;
 mod edit;
 mod guard;
 mod inventory;
-mod rename;
 pub(crate) mod resource;
 
-use crate::{command_id::CommandId, exit::Status, findings, json::quoted, network, obi, text};
+use crate::{exit::Status, findings, json::quoted, network, obi, text};
 use clap::ArgMatches;
 use obi::Loaded;
-use openbindings::{Conformance, Document, Evidence, JsonMember};
+use openbindings::{Document, Evidence, JsonMember};
 use std::io::{self, IsTerminal, Write};
-
-pub(crate) enum Command {
-    List,
-    Show,
-    Rename,
-    Remove,
-    Bundle,
-}
-
-impl Command {
-    pub(crate) fn from_id(id: CommandId) -> Option<Self> {
-        Some(match id {
-            CommandId::SchemaList => Self::List,
-            CommandId::SchemaShow => Self::Show,
-            CommandId::SchemaRename => Self::Rename,
-            CommandId::SchemaRemove => Self::Remove,
-            CommandId::SchemaBundle => Self::Bundle,
-            _ => return None,
-        })
-    }
-}
 
 #[derive(Debug)]
 struct Error {
@@ -146,8 +125,9 @@ pub(crate) fn reference_limit(
     })
 }
 
-pub(crate) fn run(command: Command, args: &ArgMatches) -> io::Result<u8> {
-    match execute(command, args) {
+/// `ob bundle` (choice 64).
+pub(crate) fn bundle(args: &ArgMatches) -> io::Result<u8> {
+    match embed(args) {
         Ok(()) => Ok(0),
         Err(error) => {
             let mut stderr = io::stderr().lock();
@@ -162,6 +142,27 @@ pub(crate) fn run(command: Command, args: &ArgMatches) -> io::Result<u8> {
     }
 }
 
+/// The view of the named schema `key` that `ob show <obi> schemas/<key>`
+/// prints, or with `json` the schema as stored.
+pub(crate) fn show(loaded: &Loaded, key: &str, json: bool) -> crate::error::Result<()> {
+    let doc = loaded
+        .validation
+        .document()
+        .expect("ob show reads only a readable document");
+    display::show(loaded, doc, key, json, io::stdout().lock()).or_else(|error| {
+        if error.message.is_empty() {
+            // A closed standard output stops the view and is no error.
+            return Ok(());
+        }
+        let mut message = error.message;
+        for line in error.lines {
+            message.push('\n');
+            message.push_str(&line);
+        }
+        Err(crate::error::Error::Command(error.status, message))
+    })
+}
+
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         if error.kind() == io::ErrorKind::BrokenPipe {
@@ -171,7 +172,7 @@ impl From<io::Error> for Error {
     }
 }
 
-fn execute(command: Command, args: &ArgMatches) -> Result<()> {
+fn embed(args: &ArgMatches) -> Result<()> {
     let arg = |name| {
         args.try_get_one::<String>(name)
             .ok()
@@ -180,56 +181,35 @@ fn execute(command: Command, args: &ArgMatches) -> Result<()> {
             .unwrap_or("")
     };
     let path = arg("obi");
-    let json = arg("format") == "json";
-    let display = matches!(command, Command::Show | Command::List);
-    if obi::is_url(path) && !display {
-        let verb = match command {
-            Command::Rename => "rename",
-            Command::Remove => "remove",
-            _ => "bundle",
-        };
+    if obi::is_url(path) {
         return Err(Error::trouble("the document to change must be a path or -")
-            .hint(format!("ob schema {verb} --help shows the syntax")));
+            .hint("ob bundle --help shows the syntax"));
     }
     let loaded = obi::Reader::default().read(path)?;
     let doc = readable(&loaded, path)?;
-    if !display {
-        crate::documents::require_version(&loaded, path, "nothing was written")?;
-    }
-    if display {
-        warn_draft(&loaded, path)?;
-    }
-    let key = &schema_key(arg("key"));
-    let change = match command {
-        Command::List => return display::list(&loaded, doc, json),
-        Command::Show => return display::show(&loaded, doc, key, json, io::stdout().lock()),
-        Command::Rename => rename::plan(&loaded, doc, key, arg("new-key"))?,
-        Command::Remove => edit::remove(&loaded, doc, key)?,
-        Command::Bundle => {
-            let uris = args
-                .get_many::<String>("uri")
-                .into_iter()
-                .flatten()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            let mut network = network::Session::default();
-            let progress = io::stderr().is_terminal();
-            bundle::plan(doc, path, &uris, |uri| {
-                if progress {
-                    writeln!(io::stderr(), "fetching {}", text::public_url(uri))?;
-                }
-                network
-                    .get(uri, network::Purpose::Schema)
-                    .map_err(|f| crate::error::Error::from(f).into())
-            })?
+    crate::documents::require_version(&loaded, path, "nothing was written")?;
+    let uris = args
+        .get_many::<String>("uri")
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let mut network = network::Session::default();
+    let progress = io::stderr().is_terminal();
+    let change = bundle::plan(doc, path, &uris, |uri| {
+        if progress {
+            writeln!(io::stderr(), "fetching {}", text::public_url(uri))?;
         }
-    };
+        network
+            .get(uri, network::Purpose::Schema)
+            .map_err(|f| crate::error::Error::from(f).into())
+    })?;
     edit::finish(
         &loaded,
         change,
         path,
         args.get_one::<bool>("dry-run") == Some(&true),
-        json,
+        arg("format") == "json",
         io::stdout().lock(),
         io::stderr().lock(),
     )
@@ -247,35 +227,6 @@ fn readable<'a>(loaded: &'a Loaded, path: &str) -> Result<&'a Document> {
         loaded,
         &text::hint_document(path),
     )))
-}
-
-fn validate_hint(path: &str) -> String {
-    format!(
-        "ob validate {} lists the findings",
-        text::hint_document(path)
-    )
-}
-
-fn warn_draft(loaded: &Loaded, path: &str) -> Result<()> {
-    let report = loaded.validation.report();
-    let (word, status) = match report.conclusion {
-        Conformance::Conformant => return Ok(()),
-        Conformance::NonConformant => ("non-conformant", Evidence::Violated),
-        Conformance::Undetermined => ("undetermined", Evidence::Inconclusive),
-    };
-    let rules = report
-        .evidence
-        .iter()
-        .filter_map(|(r, e)| (*e == status).then_some(*r))
-        .collect::<Vec<_>>()
-        .join(", ");
-    writeln!(
-        io::stderr().lock(),
-        "warning: {} is {word} ({rules}); {}",
-        text::visible(&loaded.name),
-        validate_hint(path)
-    )?;
-    Ok(())
 }
 
 fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<JsonMember<'a>> {
@@ -315,37 +266,25 @@ fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<Js
         holder: "it",
         noun: ("schema", "schemas"),
         names: &keys,
-        list: Some(format!("ob schema list {}", text::hint_document(argument))),
+        list: Some(format!("ob show {}", text::hint_document(argument))),
     };
+    let message = format!(
+        "no schema named {} in {}",
+        quoted(key),
+        text::visible(&loaded.name)
+    );
+    // The did-you-mean in the form ob show takes a schema in.
+    if let Some(close) = crate::names::closest(key, keys.iter().copied()) {
+        return Err(
+            Error::trouble(message).hint(format!("did you mean schemas/{}?", text::visible(close)))
+        );
+    }
     Err(Error::trouble(crate::names::unknown(
-        &format!(
-            "no schema named {} in {}",
-            quoted(key),
-            text::visible(&loaded.name)
-        ),
+        &message,
         key,
-        keys.iter().copied(),
+        [],
         &there,
     )))
-}
-
-/// The key a schema argument names: a key as given, or the key that a
-/// same-document reference to the schema names, as ob prints references,
-/// such as #/schemas/TokenInfo (§7.3, e2e3-dogfood F7). A key never starts
-/// with #, so the two spellings never collide (OBI-04).
-fn schema_key(argument: &str) -> std::borrow::Cow<'_, str> {
-    let token = argument
-        .strip_prefix("#/schemas/")
-        .and_then(|encoded| {
-            percent_encoding::percent_decode_str(encoded)
-                .decode_utf8()
-                .ok()
-        })
-        .filter(|token| !token.is_empty() && !token.contains('/'));
-    match token {
-        Some(token) => token.replace("~1", "/").replace("~0", "~").into(),
-        None => argument.into(),
-    }
 }
 
 fn schema_path(key: &str) -> String {
