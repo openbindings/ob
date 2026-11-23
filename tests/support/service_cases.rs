@@ -1851,7 +1851,20 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
         1,
         "0\n1\n",
-        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+    );
+    // newcomer C8: ob wrote the streamed value, so the problem is worded
+    // from it, as for the same value given inline, which is refused first;
+    // later in a stream too, past the values the SDK had already checked.
+    echo(&["--input", "-"], "1 2 3 4 5 6 \"x\" 8").exact(
+        1,
+        "1\n2\n3\n4\n5\n6\n",
+        "using binding b\nerror: input 7 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+    );
+    echo(&["--input", "\"x\""], "").exact(
+        3,
+        "",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);

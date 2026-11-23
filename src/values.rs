@@ -316,17 +316,7 @@ impl Side {
         match &self.0 {
             None => Outcome::NoSchema,
             Some(Err(failure)) => unprepared(failure),
-            Some(Ok(prepared)) => match prepared.explain(value) {
-                ValueOutcome::Satisfies => Outcome::Satisfies,
-                ValueOutcome::Fails { problems, .. } => Outcome::Fails(
-                    problems
-                        .iter()
-                        .map(|p| problem(p, value, document))
-                        .collect(),
-                ),
-                ValueOutcome::Undefined { detail } => undefined(detail),
-                ValueOutcome::NoVerdict { detail } => no_verdict(&detail, document),
-            },
+            Some(Ok(prepared)) => judged(&prepared.explain(value), Some(value), document),
         }
     }
 
@@ -337,22 +327,31 @@ impl Side {
     }
 }
 
-/// The SDK's verdict on a value it checked during a call. The value itself
-/// is not at hand, so a problem names it only as "the value".
-pub(crate) fn judged(outcome: &ValueOutcome, document: &ConformantDocument) -> Outcome {
+/// The SDK's verdict on a value, in one wording for one situation (STYLE
+/// S4): each problem worded from `value`, the value checked, when ob holds
+/// it; otherwise, as for an output value the SDK withheld during a call,
+/// a problem names it only as "the value".
+pub(crate) fn judged(
+    outcome: &ValueOutcome,
+    value: Option<&JsonValue>,
+    document: &ConformantDocument,
+) -> Outcome {
     match outcome {
         ValueOutcome::Satisfies => Outcome::Satisfies,
         ValueOutcome::Fails { problems, .. } => Outcome::Fails(
             problems
                 .iter()
-                .map(|p| Problem {
-                    pointer: p.instance.clone(),
-                    place: None,
-                    code: p.code.clone(),
-                    message: described(p, "the value".to_owned(), schemas(p, document))
-                        .unwrap_or_else(|| p.message.clone()),
-                    // The value is not at hand to tell an object.
-                    scalar: None,
+                .map(|p| match value {
+                    Some(value) => problem(p, value, document),
+                    None => Problem {
+                        pointer: p.instance.clone(),
+                        place: None,
+                        code: p.code.clone(),
+                        message: described(p, "the value".to_owned(), schemas(p, document))
+                            .unwrap_or_else(|| p.message.clone()),
+                        // The value is not at hand to tell an object.
+                        scalar: None,
+                    },
                 })
                 .collect(),
         ),
@@ -676,7 +675,7 @@ mod tests {
         };
         (
             words(side.check(&value, &document)),
-            words(judged(&prepared.explain(&value), &document)),
+            words(judged(&prepared.explain(&value), None, &document)),
         )
     }
 

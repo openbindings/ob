@@ -221,7 +221,9 @@ impl Answers {
         .ok()?;
         let prepared = schemas.prepare(ANSWER, &DefaultEvaluator::new()).ok()?;
         let value = JsonValue::parse(value).ok()?;
-        match crate::values::judged(&prepared.explain(&value), document) {
+        // An answer may be a secret, typed without echo, so a problem never
+        // words it from the value, which would repeat a number back.
+        match crate::values::judged(&prepared.explain(&value), None, document) {
             crate::values::Outcome::Fails(problems) => Some(
                 problems
                     .iter()

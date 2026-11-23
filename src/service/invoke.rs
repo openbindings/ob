@@ -3,7 +3,7 @@ use crate::{
     kinds::{Provider, Registry},
     validate,
 };
-use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, Operation};
+use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
     CancellationToken, DefaultOperationInvoker, Invocation, InvocationError, InvocationSupport,
@@ -1033,7 +1033,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    let sent = Cell::new(0);
+    let sent = input::Sent::new();
     let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
     let mut done = false;
     let mut outputs = 0;
@@ -1082,15 +1082,18 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             Some(OutputEvent::Error(e)) => {
                 if let Some(failure) = control.validation_failure() {
                     // The SDK withholds a failing value: an input was accepted
-                    // but never delivered, an output never printed.
-                    let n = match failure.direction() {
+                    // but never delivered, an output never printed. ob wrote
+                    // the input, so it words the failure from it; an output
+                    // it never received.
+                    let (n, value) = match failure.direction() {
                         Direction::Input => {
-                            sent.get() - control.undelivered_inputs().unwrap_or(0).min(sent.get())
-                                + 1
+                            let count = sent.count();
+                            let n = count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
+                            (n, sent.value(n))
                         }
-                        Direction::Output => outputs + 1,
+                        Direction::Output => (outputs + 1, None),
                     };
-                    return Err(invalid_value(&e, &failure, n, op));
+                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op));
                 }
                 return Ok(Some(e));
             }
@@ -1105,11 +1108,12 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         out.flush().map_err(Error::output)?;
     }
 }
-/// A value the SDK checked during the call, after the call opened.
+/// A value the SDK checked during the call, after the call opened: the `n`th
+/// on its side, and the value itself when ob holds it.
 fn invalid_value(
     e: &InvocationError,
     failure: &ValidationFailure,
-    n: usize,
+    (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
 ) -> Error {
     let side = failure.direction().as_str();
@@ -1132,7 +1136,9 @@ fn invalid_value(
         ),
     );
     error.details = input::details(match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) => crate::values::judged(outcome, op.document()),
+        ValidationEvidence::Evaluation(outcome) => {
+            crate::values::judged(outcome, value, op.document())
+        }
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
     error
