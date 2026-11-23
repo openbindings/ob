@@ -277,19 +277,19 @@ unless something failed; a source named by <key> is pulled or refused.
 
 What pull writes, and what it leaves to you:
 
-  - Additions: new operations, schemas and bindings, under keys new to
-    the document, so nothing is overwritten. An offered operation under
-    a key the document has is bound to the existing one when their
-    input and output schemas are equal (reused); otherwise it is left
-    out as a conflict: its row names the entry it meets, and a hint the
-    remedy (applying the proposal that writes that entry, after which
-    the run pulls again and adds it; a binding written in your editor;
-    or another key).
-    --add applies only the addition it names, by its added binding
-    (bindings/<key>) or its key, with the operation and schemas it
-    needs, and lists the rest as what a pull would add; it takes one
-    <key>. A schema the source offers only for a proposal comes with
-    that proposal.
+  - Additions: new operations, schemas and bindings, under keys new to the
+    document, so nothing is overwritten. An offered operation whose key or
+    an alias identifies an operation the document has, by its key or an
+    alias, is bound to that operation when their input and output schemas
+    are equal (reused); otherwise it is left out as a conflict: its row
+    names the entry it meets, and a hint the remedy (applying the proposal
+    that writes that entry, after which the run pulls again and adds it; a
+    binding written in your editor; or another key).
+    --add applies only the addition it names, by its added binding's key,
+    with or without bindings/ (createTask.http or
+    bindings/createTask.http), with the operation and schemas it needs,
+    and lists the rest as what a pull would add; it takes one <key>. A
+    schema the source offers only for a proposal comes with that proposal.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data,
