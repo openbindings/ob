@@ -287,12 +287,15 @@ impl ExternalSchema {
     }
 }
 
-/// A reference to a schema the document does not contain: one that,
+/// A reference to a schema neither the document nor ob holds: one that,
 /// resolved against any enclosing `$id`, names a resource no schema of the
 /// document declares, which the SDK leaves unresolved for want of that
-/// resource and ob never fetches (choice 33). This is ob's one reading of an
-/// external reference: ob validate warns of each (choice 66), and ob invoke
-/// refuses an operation whose schemas reach one (ERR_EXTERNAL_SCHEMA).
+/// resource and ob never fetches for a check (choice 33). A JSON Schema
+/// meta-schema the evaluator carries resolves, so a reference to one is not
+/// external. This is ob's one reading of an external reference: ob validate
+/// warns of each (choice 66), ob bundle embeds each and no other (choice 72),
+/// and ob invoke refuses an operation whose schemas reach one
+/// (ERR_EXTERNAL_SCHEMA).
 pub(crate) struct External<'a> {
     /// The resource, which ob bundle embeds under its `$id`.
     pub(crate) resource: &'a str,

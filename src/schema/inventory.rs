@@ -22,14 +22,21 @@ pub(super) struct Site {
 }
 
 impl Site {
-    /// A packaged meta-schema can already have a located target outside the OBI.
+    /// The external schema the reference names, in ob validate's reading
+    /// (choices 66, 72): one neither the document nor ob holds. A JSON Schema
+    /// meta-schema ob holds is not one, so bundle never fetches it.
     fn external_uri(&self) -> Option<&str> {
+        crate::validate::external(&self.reference).map(|external| external.resource)
+    }
+
+    /// The reference's target in the document. A target in a meta-schema ob
+    /// holds has a pointer into that meta-schema, not into the document.
+    fn target_in_document(&self) -> Option<&Pointer> {
         match &self.reference.resolution {
-            ReferenceResolution::Located { target, .. } => target.retrieval_uri.as_deref(),
-            ReferenceResolution::Unresolved { detail } => detail
-                .resource_uri
-                .as_deref()
-                .or_else(|| self.resource.as_ref()?.retrieval_uri.as_deref()),
+            ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
+                Some(&target.pointer)
+            }
+            _ => None,
         }
     }
 }
@@ -78,8 +85,10 @@ impl Inventory {
                         Vec::new()
                     })
                     .push(i);
-            } else if let ReferenceResolution::Located { target, .. } = &site.reference.resolution
-                && let Some(key) = target.pointer.as_str().and_then(named_key)
+            } else if let Some(key) = site
+                .target_in_document()
+                .and_then(|pointer| pointer.as_str())
+                .and_then(named_key)
             {
                 index.named.entry(key).or_default().push(i);
             }
@@ -214,9 +223,9 @@ impl Inventory {
                 let site = &self.sites[i];
                 if let Some(uri) = site.external_uri() {
                     missing.insert(uri);
-                } else if let ReferenceResolution::Located { target, .. } =
-                    &site.reference.resolution
-                    && let Some(value) = doc.value().at_pointer(&target.pointer)
+                } else if let Some(value) = site
+                    .target_in_document()
+                    .and_then(|pointer| doc.value().at_pointer(pointer))
                 {
                     roots.push(value);
                 }
