@@ -284,7 +284,6 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
             "o",
         ],
         vec!["ob", "merge", "x", "y", "--ours", "--theirs"],
-        vec!["ob", "merge", "x", "y", "--onto", "o"],
         vec!["ob", "merge", "-", "y", "-F", "json"],
         vec!["ob", "fmt", "x", "y", "--canonical"],
         vec!["ob", "fmt", "x", "--canonical", "--check"],

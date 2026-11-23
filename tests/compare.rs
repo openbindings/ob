@@ -133,186 +133,6 @@ fn j9_new_release_checks_only_the_old_operations() {
     assert!(out.stderr.is_empty());
 }
 #[test]
-fn j10_diff_groups_pointer_changes_and_patch_replays() {
-    let f = Files::sample();
-    f.next();
-    let cmd = ["diff", "tasks.obi.json", "tasks-next.obi.json"];
-    let out = f.run(&cmd, 0);
-    assert_eq!(stdout(&out), include_str!("fixtures/compare/j10.txt"));
-    // An operation changed, so diff points to the check for callers (the
-    // compare user test); the J10 transcript gains this line. compat takes
-    // the new document first, the reverse of diff's order, so the hint says
-    // which serves whom (e2e-ci read the order as a mistake).
-    let hint = "hint: ob compat tasks-next.obi.json tasks.obi.json checks whether tasks-next.obi.json still serves the callers of tasks.obi.json\n";
-    assert_eq!(stderr(&out), hint);
-    assert_eq!(
-        stderr(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0)),
-        hint
-    );
-    let out = f.stdin(&["diff", "-", "tasks-next.obi.json"], TASKS, 0);
-    assert_eq!(
-        stderr(&out),
-        "hint: ob compat tasks-next.obi.json <before> checks whether tasks-next.obi.json still serves the callers of <stdin>\n"
-    );
-    let mut relabelled: Value = serde_json::from_str(TASKS).unwrap();
-    relabelled["version"] = json!("1.4.1");
-    relabelled["operations"]["listTasks"]["tags"] = json!(["read"]);
-    f.json("relabelled.obi.json", relabelled);
-    let out = f.run(&["diff", "tasks.obi.json", "relabelled.obi.json"], 0);
-    assert!(out.stderr.is_empty(), "{}", stderr(&out));
-    let out = f.run(&[&cmd[..], &["--patch", "--exit-code"]].concat(), 1);
-    let ops = report(&out);
-    let mut replay: Value = serde_json::from_str(TASKS).unwrap();
-    let rows: Vec<_> = ops
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| (v["op"].as_str().unwrap(), v["path"].as_str().unwrap()))
-        .collect();
-    // Draft issue D3: each replace first tests the value it replaces, so the
-    // J10 transcript's jq listing gains the two test rows.
-    assert_eq!(
-        rows,
-        vec![
-            ("test", "/version"),
-            ("replace", "/version"),
-            ("add", "/operations/completeTask/input/properties/doneBy"),
-            ("test", "/operations/completeTask/input/required"),
-            ("replace", "/operations/completeTask/input/required"),
-            ("add", "/operations/archiveTask"),
-            ("add", "/bindings/archiveTask.http")
-        ]
-    );
-    for op in ops.as_array().unwrap() {
-        let path = op["path"].as_str().unwrap();
-        if op["op"] == "test" {
-            assert_eq!(replay.pointer(path), Some(&op["value"]));
-            continue;
-        }
-        let (parent, key) = path.rsplit_once('/').unwrap();
-        replay.pointer_mut(parent).unwrap()[key] = op["value"].clone();
-    }
-    assert_eq!(
-        replay,
-        serde_json::from_str::<Value>(&f.read("tasks-next.obi.json")).unwrap()
-    );
-}
-/// For a change to an operation no binding or dependency names, diff's
-/// compat hint carries --check-as realized, as compat's page says a new
-/// version of an unbound contract is checked (e2e2-contracts found it only
-/// there); bound operations are checked as their use says (J10 above).
-/// diff's hint gives compat's default, which checks an unbound operation
-/// both ways, so it hides no break: --check-as realized would miss a
-/// narrowed output, which breaks only the callers of the new version served
-/// by an implementation of the old (e2e3-dogfood F2).
-#[test]
-fn diff_hint_points_at_the_check_that_hides_no_break() {
-    let f = Files::sample();
-    f.acme_next();
-    let out = f.run(
-        &["diff", "acme-tasks.obi.json", "acme-tasks-next.obi.json"],
-        0,
-    );
-    assert_eq!(
-        stderr(&out),
-        "hint: ob compat acme-tasks-next.obi.json acme-tasks.obi.json checks whether acme-tasks-next.obi.json still serves the callers of acme-tasks.obi.json, and an implementation of acme-tasks.obi.json the callers of acme-tasks-next.obi.json\n"
-    );
-    f.run(
-        &["compat", "acme-tasks-next.obi.json", "acme-tasks.obi.json"],
-        4,
-    );
-    // A narrowed output: compatible as realized, a break as consumed, and
-    // the hint's command reports it.
-    let v1 = doc(json!({"get":{"output":{"type":"object","properties":{"a":{"type":"string"}}}}}));
-    let mut v2 = v1.clone();
-    v2["operations"]["get"]["output"]["required"] = json!(["a"]);
-    f.two(v1, v2);
-    let hint = stderr(&f.run(&["diff", "a", "b"], 0)).to_owned();
-    assert!(!hint.contains("--check-as"), "{hint}");
-    f.run(&["compat", "b", "a", "--check-as", "realized"], 0);
-    let out = f.run(&["compat", "b", "a"], 1);
-    assert!(
-        stdout(&out).contains(
-            "\n  this breaks callers of b served by a (checked as consumed):\n    output: "
-        ),
-        "{}",
-        stdout(&out)
-    );
-    // A named schema may serve any operation: one unbound operation is enough.
-    let mut v1 = doc(json!({"get":{"output":{"$ref":"#/schemas/T"}},"put":{}}));
-    v1["schemas"] = json!({"T":{"type":"string"}});
-    v1["sources"] = json!({"s":{"kind":"k"}});
-    v1["bindings"] = json!({"get.s":{"operation":"get","source":"s"}});
-    let mut v2 = v1.clone();
-    v2["schemas"]["T"] = json!({"type":"number"});
-    f.two(v1.clone(), v2);
-    assert!(
-        stderr(&f.run(&["diff", "a", "b"], 0))
-            .contains(" b a checks whether b still serves the callers of a, and an implementation of a the callers of b\n")
-    );
-    // Every operation bound: the hint is as before.
-    v1["bindings"]["put.s"] = json!({"operation":"put","source":"s"});
-    let mut v2 = v1.clone();
-    v2["schemas"]["T"] = json!({"type":"number"});
-    f.two(v1, v2);
-    assert_eq!(
-        stderr(&f.run(&["diff", "a", "b"], 0)),
-        "hint: ob compat b a checks whether b still serves the callers of a\n"
-    );
-}
-
-/// A carried patch applies to a copy that matches <before> where it
-/// replaces or removes, and fails, writing nothing, on one that diverged.
-#[test]
-fn diff_patch_tests_what_it_replaces_or_removes() {
-    let f = Files::sample();
-    f.next();
-    let out = f.run(
-        &["diff", "tasks.obi.json", "tasks-next.obi.json", "--patch"],
-        0,
-    );
-    f.write("changes.json", stdout(&out));
-    f.write("copy.obi.json", TASKS);
-    let out = f.run(&["patch", "copy.obi.json", "changes.json"], 0);
-    assert_eq!(
-        stderr(&out),
-        "applied 5 changes: 3 add, 2 replace (2 tests held)\n"
-    );
-    let mut diverged: Value = serde_json::from_str(TASKS).unwrap();
-    diverged["version"] = json!("1.4.1");
-    f.json("eu.obi.json", diverged);
-    let before = f.read("eu.obi.json");
-    let out = f.run(&["patch", "eu.obi.json", "changes.json"], 1);
-    assert!(
-        stderr(&out).contains("test failed at /version: the document has \"1.4.1\", the patch expects \"1.4.0\"; nothing was written"),
-        "{}",
-        stderr(&out)
-    );
-    assert_eq!(f.read("eu.obi.json"), before);
-    // The report of an edit records the change as applied, without tests.
-    let r = report(&f.run(
-        &[
-            "merge",
-            "tasks.obi.json",
-            "acme-tasks.obi.json",
-            "--operation",
-            DELETE,
-            "--no-bindings",
-            "--dry-run",
-            "-F",
-            "json",
-        ],
-        0,
-    ));
-    assert!(
-        r["patch"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|op| op["op"] != "test")
-    );
-}
-#[test]
 fn j31_pattern_boundary_is_no_verdict() {
     let f = Files::sample();
     f.acme_next();
@@ -338,8 +158,9 @@ fn j31_pattern_boundary_is_no_verdict() {
 }
 /// As in J8, the fixtures hold the SDK's verdicts where the draft's J17
 /// transcript is stale (D1): after the copy, compat finds 2 compatible and
-/// 1 incompatible, and the --onto completeTask warning's cause is unresolved
-/// union coverage, not maxProperties, which only the receiving side has.
+/// 1 incompatible. A claim is an alias the author writes (choice 62), and
+/// compat judges it: completeTask's claim on deleteTask gives no verdict,
+/// and its hint names the two operations to judge by hand.
 #[test]
 fn j17_copy_and_claim_preview_preserve_bytes() {
     let f = Files::sample();
@@ -356,19 +177,30 @@ fn j17_copy_and_claim_preview_preserve_bytes() {
         include_str!("fixtures/compare/j17-copy.diff")
     );
     assert!(copy.stderr.is_empty());
-    let claim = f.run(
-        &[&cmd[..], &["--onto", "completeTask", "--dry-run"]].concat(),
-        0,
-    );
-    assert_eq!(
-        stdout(&claim),
-        include_str!("fixtures/compare/j17-onto.diff")
-    );
-    assert_eq!(
-        stderr(&claim),
-        include_str!("fixtures/compare/j17-onto.stderr")
-    );
     assert_eq!(f.read("tasks.obi.json"), TASKS);
+    // In the editor, the author adds the name to completeTask's aliases.
+    let mut claimed: Value = serde_json::from_str(TASKS).unwrap();
+    claimed["operations"]["completeTask"]["aliases"] = json!([DELETE]);
+    f.json("claimed.obi.json", claimed);
+    let out = f.run(
+        &[
+            "compat",
+            "claimed.obi.json",
+            "acme-tasks.obi.json",
+            "--operation",
+            DELETE,
+        ],
+        4,
+    );
+    assert!(
+        stdout(&out).contains("acme.tasks.deleteTask   completeTask   alias"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the two operations:\n    ob show claimed.obi.json completeTask\n    ob show acme-tasks.obi.json acme.tasks.deleteTask\n"
+    );
     let out = f.run(&[&cmd[..], &["--no-bindings"]].concat(), 0);
     assert!(out.stdout.is_empty());
     assert_eq!(stderr(&out), "added operation acme.tasks.deleteTask\n");
@@ -388,22 +220,19 @@ fn j17_claim_then_resolve_an_alias_conflict() {
     ours["operations"]["deleteTask"] =
         serde_json::from_str::<Value>(ACME).unwrap()["operations"][DELETE].clone();
     ours["bindings"]["deleteTask.httpApi"] = json!({"operation":"deleteTask","source":"httpApi"});
+    // The claim is the author's own, written in the editor (choice 62);
+    // compat finds it compatible.
+    ours["operations"]["deleteTask"]["aliases"] = json!([DELETE]);
     f.json("tasks.obi.json", ours);
-    let out = f.run(
+    f.run(
         &[
-            "merge",
+            "compat",
             "tasks.obi.json",
             "acme-tasks.obi.json",
             "--operation",
             DELETE,
-            "--onto",
-            "deleteTask",
         ],
         0,
-    );
-    assert_eq!(
-        stderr(&out),
-        "added alias acme.tasks.deleteTask to deleteTask; compatible (checked as realized)\n"
     );
     let before = f.read("tasks.obi.json");
     let cmd = [
@@ -470,123 +299,11 @@ fn j26_candidate_serves_through_one_binding() {
     assert_eq!(report(&out)["dependency"]["answer"], "serves");
 }
 
-/// A map added or removed whole is one patch operation, but the listing
-/// names each entry by part and key, in text and JSON, as for any change.
-#[test]
-fn diff_names_entries_of_a_whole_map() {
-    let f = Files::new();
-    let before = json!({"openbindings":"0.2.0","name":"A","version":"1.0.0",
-        "operations":{"a":{"input":{"$ref":"#/schemas/Thing"}}},
-        "dependencies":{"d/x":{"operation":"a"}},
-        "schemas":{"Thing":{"type":"string"}}});
-    let mut after = before.clone();
-    after["sources"] = json!({"api":{"kind":"example.openapi@1"}});
-    after["bindings"] = json!({"a.api":{"operation":"a","source":"api"}});
-    after.as_object_mut().unwrap().remove("dependencies");
-    f.two(before, after);
-    let out = f.run(&["diff", "a", "b"], 0);
-    assert_eq!(
-        stdout(&out),
-        "source api\n  added     /sources/api\nbinding a.api\n  added     /bindings/a.api\ndependency d/x\n  removed   /dependencies/d~1x\n"
-    );
-    let r = report(&f.run(&["diff", "a", "b", "-F", "json"], 0));
-    assert_eq!(
-        r["changes"],
-        json!([
-            {"pointer":"/sources/api","change":"added","part":"source","key":"api",
-                "newValue":{"kind":"example.openapi@1"}},
-            {"pointer":"/bindings/a.api","change":"added","part":"binding","key":"a.api",
-                "newValue":{"operation":"a","source":"api"}},
-            {"pointer":"/dependencies/d~1x","change":"removed","part":"dependency","key":"d/x",
-                "oldValue":{"operation":"a"}}
-        ])
-    );
-    let ops = report(&f.run(&["diff", "a", "b", "--patch"], 0));
-    let ops: Vec<_> = ops
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| (o["op"].as_str().unwrap(), o["path"].as_str().unwrap()))
-        .collect();
-    assert_eq!(
-        ops,
-        [
-            ("add", "/sources"),
-            ("add", "/bindings"),
-            ("test", "/dependencies"),
-            ("remove", "/dependencies")
-        ]
-    );
-    f.json("empty", doc(json!({})));
-    f.json(
-        "with",
-        json!({"openbindings":"0.2.0","operations":{},"sources":{}}),
-    );
-    let out = f.run(&["diff", "empty", "with"], 0);
-    assert_eq!(stdout(&out), "source\n  added     /sources\n");
-}
-#[test]
-fn diff_keeps_exact_tokens_null_and_json_pointer_escapes() {
-    let f = Files::new();
-    let left = r#"{"openbindings":"0.2.0","operations":{},"x/a~b":{"a":1e100000,"b":null,"c":"\u0031","d":1e999998}}"#;
-    let right = r#"{"operations":{},"openbindings":"0.2.0","x/a~b":{"a":10e99999,"c":"1","d":1000000000000000128,"new":null}}"#;
-    f.write("l", left);
-    f.write("r", right);
-    let out = f.run(&["diff", "l", "r", "--exit-code", "-F", "json"], 1);
-    let raw = stdout(&out);
-    assert!(raw.contains(r#""oldValue": 1e999998"#));
-    assert!(raw.contains(r#""newValue": 1000000000000000128"#));
-    assert!(raw.contains(r#""pointer": "/x~1a~0b/b""#));
-    assert!(raw.contains(r#""oldValue": null"#));
-    assert!(raw.contains(r#""newValue": null"#));
-    assert!(!raw.contains("/a\"") && !raw.contains("/c\""));
-    let out = f.stdin(&["diff", "-", "l", "--exit-code", "--patch"], left, 0);
-    assert_eq!(stdout(&out), "[]\n");
-}
-#[test]
-fn diff_only_ignores_order_for_specified_metadata_arrays() {
-    let f = Files::new();
-    let mut a = doc(
-        json!({"x":{"tags":["a","b"],"aliases":["v","w"],"input":{"type":"array","x-ext":{"aliases":["a","b"]}}}}),
-    );
-    a["dependencies"] = json!({"d":{"operation":"x","kinds":["q","r"]}});
-    let mut b = a.clone();
-    b["operations"]["x"]["tags"] = json!(["b", "b", "a"]);
-    b["operations"]["x"]["aliases"] = json!(["w", "v"]);
-    b["dependencies"]["d"]["kinds"] = json!(["r", "q"]);
-    f.two(a.clone(), b.clone());
-    let out = f.run(&["diff", "a", "b", "--exit-code", "-F", "json"], 0);
-    let changes = report(&out)["changes"].as_array().unwrap().clone();
-    assert_eq!(changes.len(), 3);
-    assert!(changes.iter().all(|c| c["change"] == "reordered"));
-    let ops = report(&f.run(&["diff", "a", "b", "--patch", "--exit-code"], 0));
-    let ops: Vec<_> = ops.as_array().unwrap().iter().map(|o| &o["op"]).collect();
-    assert_eq!(
-        ops,
-        ["test", "replace", "test", "replace", "test", "replace"]
-    );
-    b["operations"]["x"]["input"]["x-ext"]["aliases"] = json!(["b", "a"]);
-    f.json("b", b);
-    let out = f.run(&["diff", "a", "b", "--exit-code", "-F", "json"], 1);
-    assert!(
-        report(&out)["changes"].as_array().unwrap().iter().any(
-            |c| c["change"] == "changed" && c["pointer"] == "/operations/x/input/x-ext/aliases"
-        )
-    );
-}
 #[test]
 fn conformance_gates_drafts_and_read_errors() {
     let f = Files::new();
     f.two(doc(json!({})), doc(json!({})));
-    for bad in ["{", "[]", r#"{"a":1,"a":2}"#, r#"{"name":"\udc00"}"#] {
-        let out = f.stdin(&["diff", "-", "a"], bad, 2);
-        assert!(stderr(&out).contains("ob validate <before> lists the findings"));
-        assert!(out.stdout.is_empty());
-    }
     f.write("b", "{}");
-    let out = f.run(&["diff", "b", "b", "-F", "json"], 0);
-    assert_eq!(stderr(&out).matches("warning:").count(), 2);
-    assert_eq!(report(&out)["changes"], json!([]));
     for cmd in ["compat", "merge"] {
         let out = f.run(&[cmd, "a", "b"], 3);
         assert!(
@@ -594,13 +311,13 @@ fn conformance_gates_drafts_and_read_errors() {
         );
     }
     f.write("b", r#"{"openbindings":"0.3.0"}"#);
-    for cmd in ["diff", "compat", "merge"] {
+    for cmd in ["compat", "merge"] {
         assert!(stderr(&f.run(&[cmd, "a", "b"], 3)).contains("ERR_UNSUPPORTED_VERSION"));
         f.run(&[cmd, "absent", "a"], 2);
         f.run(&[cmd, "-", "-"], 2);
     }
     let deep = "[".repeat(10001) + &"]".repeat(10001);
-    for (cmd, status) in [("diff", 2), ("compat", 4), ("merge", 3)] {
+    for (cmd, status) in [("compat", 4), ("merge", 3)] {
         f.stdin(&[cmd, "a", "-"], &deep, status);
     }
 }
@@ -611,7 +328,7 @@ fn syntax_selection_help_and_remedy_quoting() {
         doc(json!({})),
         doc(json!({"operation":{"aliases":["alias"]},"other":{}})),
     );
-    for cmd in ["diff", "compat", "merge"] {
+    for cmd in ["compat", "merge"] {
         for option in ["-h", "--help"] {
             let out = f.run(&[cmd, option], 0);
             assert!(!stdout(&out).contains("not implemented"));
@@ -644,21 +361,16 @@ fn syntax_selection_help_and_remedy_quoting() {
         assert!(stderr(&out).contains("did you mean operation"));
     }
     f.run(&["merge", "a", "b", "--ours", "--theirs"], 2);
-    f.run(&["merge", "a", "b", "--onto", "x"], 2);
-    f.run(
-        &[
-            "merge",
-            "a",
-            "b",
-            "--onto",
-            "x",
-            "--operation",
-            "alias",
-            "--operation",
-            "other",
-        ],
-        2,
-    );
+    // merge takes neither --onto nor --check-as (choices 5, 6): a claim is
+    // an alias written in the editor, and merge checks as compat's default.
+    for option in [&["--onto", "x"][..], &["--check-as", "both"]] {
+        let out = f.run(&[&["merge", "a", "b"][..], option].concat(), 2);
+        assert!(
+            stderr(&out).starts_with(&format!("error: ob merge takes no {} option\n", option[0])),
+            "{}",
+            stderr(&out)
+        );
+    }
     f.run(&["merge", "https://foo.invalid", "b"], 2);
     f.run(&["merge", "-", "b", "-F", "json"], 2);
     let local = "my docs' copy";
@@ -727,7 +439,6 @@ fn summary_cut(page: &str) -> String {
 fn help_prints_the_drafted_pages() {
     let f = Files::new();
     for (cmd, page) in [
-        ("diff", include_str!("fixtures/compare/diff-page.txt")),
         ("compat", include_str!("fixtures/compare/compat-page.txt")),
         ("merge", include_str!("fixtures/compare/merge-page.txt")),
     ] {
@@ -809,7 +520,7 @@ fn external_schema_error_names_the_resource() {
         "{}",
         stdout(&out)
     );
-    assert_eq!(stderr(&out), "hint: ob schema bundle c.json embeds it\n");
+    assert_eq!(stderr(&out), "hint: ob bundle c.json embeds it\n");
     let r = report(&f.run(&["compat", "i.json", "c.json", "-F", "json"], 4));
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "comparison-error");
     assert_eq!(r["operations"][0]["issues"][0]["detail"], cause);
@@ -819,7 +530,7 @@ fn external_schema_error_names_the_resource() {
     );
     let out = f.run(&["merge", "i.json", "c.json"], 3);
     assert!(stderr(&out).contains(&format!("\n    input: {cause}\n")));
-    assert!(stderr(&out).contains("\nhint: ob schema bundle c.json embeds it\n"));
+    assert!(stderr(&out).contains("\nhint: ob bundle c.json embeds it\n"));
 }
 #[test]
 fn dependency_uses_any_correspondence_and_any_matching_kind() {
@@ -928,7 +639,7 @@ fn merge_protects_copied_references_and_transitive_local_users() {
     ] {
         let out = f.run(&[&cmd[..], args].concat(), 3);
         assert!(stderr(&out).contains(required));
-        assert!(stderr(&out).contains("ob schema rename"));
+        assert!(stderr(&out).contains("in your editor, with the references to it"));
         assert_eq!(f.read("a"), before);
     }
     a["operations"] = json!({});
@@ -1015,17 +726,27 @@ fn merge_alias_union_retargets_bindings_and_keeps_dependency_keys() {
 #[test]
 fn merge_checks_both_directions_before_bringing_bindings() {
     let f = Files::new();
-    let a = doc(json!({"local":{"input":{"type":"number"},"aliases":["public"]}}));
+    // local is realized, so it is skipped as compatible checked as realized;
+    // only the check both ways decides whether b's binding comes with it.
+    let mut a = doc(json!({"local":{"input":{"type":"number"},"aliases":["public"]}}));
+    a["sources"] = json!({"t":{"kind":"k"}});
+    a["bindings"] = json!({"l":{"operation":"local","source":"t"}});
     let mut b = doc(json!({"public":{"input":{"type":"integer"}}}));
     b["sources"] = json!({"s":{"kind":"k"}});
     b["bindings"] = json!({"b":{"operation":"public","source":"s"}});
     f.two(a.clone(), b.clone());
-    let cmd = ["merge", "a", "b", "--check-as", "realized", "-F", "json"];
+    let cmd = ["merge", "a", "b", "-F", "json"];
     let out = f.run(&cmd, 0);
     let r = report(&out);
     assert_eq!(r["skipped"], json!(["local"]));
     assert_eq!(r["bindingsSkipped"][0]["pointer"], "/bindings/b");
-    assert!(stderr(&out).contains("ob binding add"));
+    assert!(
+        stderr(&out).contains(
+            "hint: take the incoming schemas with --theirs, or write the binding in your editor\n"
+        ),
+        "{}",
+        stderr(&out)
+    );
     assert_eq!(r["patch"], json!([]));
     let r = report(&f.run(&[&cmd[..], &["--theirs"]].concat(), 0));
     assert!(r["bindingsSkipped"].as_array().unwrap().is_empty());
@@ -1078,117 +799,17 @@ hint: keep what a has with --ours, or take what b has with --theirs
         let original = f.read("a");
         for extra in [&[][..], &["--ours"], &["--theirs"]] {
             let refused = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
-            assert!(stderr(&refused).contains("ob source rename"));
+            assert!(
+                stderr(&refused).contains(
+                    "hint: rename one of the two sources in your editor, with the bindings that name it, to make room\n"
+                ),
+                "{}",
+                stderr(&refused)
+            );
             assert_eq!(f.read("a"), original);
         }
         f.run(&["merge", "a", "b", "--no-bindings"], 0);
     }
-}
-#[test]
-fn merge_onto_rejects_incompatible_and_ambiguous_names() {
-    let f = Files::new();
-    f.two(
-        doc(json!({"x":{"input":{"type":"string"}},"taken":{}})),
-        doc(json!({"public":{"input":{"type":"integer"},"aliases":["taken"]}})),
-    );
-    let before = f.read("a");
-    let out = f.run(
-        &[
-            "merge",
-            "a",
-            "b",
-            "--operation",
-            "public",
-            "--onto",
-            "x",
-            "--theirs",
-        ],
-        3,
-    );
-    assert!(stderr(&out).contains(
-        "ob patch a '[{\"op\":\"add\",\"path\":\"/operations/x/aliases\",\"value\":[\"public\"]}]'"
-    ));
-    assert_eq!(f.read("a"), before);
-    f.run(
-        &["merge", "a", "b", "--operation", "taken", "--onto", "x"],
-        3,
-    );
-    f.two(
-        doc(json!({"x":{"aliases":["public"]},"taken":{}})),
-        doc(json!({"public":{"aliases":["taken"]}})),
-    );
-    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
-    assert!(stderr(&out).contains("taken, x"));
-}
-/// --onto with a name <obi> already gives another operation says what the
-/// name is there, its key or an alias, never "x already identifies x"
-/// (e2e3-newcomer #34).
-#[test]
-fn merge_onto_says_what_a_taken_name_already_is() {
-    let f = Files::new();
-    f.two(
-        doc(json!({"x":{},"taken":{},"other":{"aliases":["nick"]}})),
-        doc(json!({"taken":{},"nick":{}})),
-    );
-    let out = f.run(
-        &["merge", "a", "b", "--operation", "taken", "--onto", "x"],
-        3,
-    );
-    assert_eq!(
-        stderr(&out),
-        "error: taken is already the key of another operation in a; nothing was written\nhint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n"
-    );
-    let out = f.run(
-        &["merge", "a", "b", "--operation", "nick", "--onto", "x"],
-        3,
-    );
-    assert_eq!(
-        stderr(&out),
-        "error: nick is already an alias of other in a; nothing was written\nhint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n"
-    );
-}
-/// The refusal gives the ways on as commands (e2e4-contracts F1): an
-/// unbound copy of the contract's operation is removed, or bound where the
-/// claim would have gone; an operation a binding names is renamed, so its
-/// binding stays. Each command does what the hint says.
-#[test]
-fn merge_onto_gives_the_ways_past_a_taken_name() {
-    let f = Files::new();
-    f.json(
-        "a",
-        json!({"openbindings":"0.2.0",
-            "operations":{"x":{},"taken":{},"bound":{},"other":{"aliases":["nick"]}},
-            "sources":{"api":{"kind":"example.test@1"}},
-            "bindings":{"x.api":{"operation":"x","source":"api"},
-                "bound.api":{"operation":"bound","source":"api"}}}),
-    );
-    f.json("b", doc(json!({"taken":{},"bound":{},"nick":{}})));
-    let claim = |name| ["merge", "a", "b", "--operation", name, "--onto", "x"];
-    assert_eq!(
-        stderr(&f.run(&claim("taken"), 3)),
-        "error: taken is already the key of another operation in a; nothing was written\n\
-         hint: to claim it for x, remove that operation, then run this merge again: ob operation remove a taken\n\
-         hint: or bind taken instead: ob binding add a <binding-key> --operation taken --source api --data <data>\n"
-    );
-    assert_eq!(
-        stderr(&f.run(&claim("bound"), 3)),
-        "error: bound is already the key of another operation in a; nothing was written\n\
-         hint: to claim it for x, give that operation another key, then run this merge again: ob operation rename a bound <new-key>\n"
-    );
-    assert_eq!(
-        stderr(&f.run(&claim("nick"), 3)),
-        "error: nick is already an alias of other in a; nothing was written\n\
-         hint: to claim it for x, remove it from other's aliases in your editor or with ob patch, then run this merge again\n\
-         hint: or bind other instead: ob binding add a <binding-key> --operation other --source api --data <data>\n"
-    );
-    f.run(&["operation", "remove", "a", "taken"], 0);
-    f.run(&claim("taken"), 0);
-    f.run(&["operation", "rename", "a", "bound", "served"], 0);
-    let out = f.run(&claim("bound"), 0);
-    assert!(stderr(&out).starts_with("added alias bound to x"));
-    let a: Value = serde_json::from_str(&f.read("a")).unwrap();
-    assert_eq!(a["operations"]["x"]["aliases"], json!(["taken", "bound"]));
-    assert_eq!(a["bindings"]["bound.api"]["operation"], json!("served"));
 }
 /// --theirs settles a conflict that lies only in a schema an operation
 /// reaches: the summary names the schema it replaced, and says nothing of
@@ -1246,10 +867,7 @@ fn merge_theirs_warns_that_kept_bindings_may_no_longer_match() {
     b["sources"] = sources;
     b["bindings"] = json!({"x.mcp":{"operation":"pub","source":"mcp"}});
     f.two(a, b);
-    let out = f.run(
-        &["merge", "a", "b", "--theirs", "--check-as", "realized"],
-        0,
-    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
     let lines: Vec<_> = stderr(&out).lines().collect();
     assert!(
         lines[0].starts_with("replaced x with pub from b"),
@@ -1273,8 +891,14 @@ fn merge_preserves_retained_bytes_and_permissions() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(f.path("a"), fs::Permissions::from_mode(0o640)).unwrap();
     }
-    f.run(&["merge", "a", "b", "--operation", "new", "--onto", "x"], 0);
-    assert_eq!(f.read("a"), old.replace("[ \"x\" ]", "[ \"x\", \"new\" ]"));
+    f.run(&["merge", "a", "b", "--operation", "new"], 0);
+    assert_eq!(
+        f.read("a"),
+        old.replace(
+            "[ \"x\" ] }\n   }",
+            "[ \"x\" ] },\n       \"new\": {}\n   }"
+        )
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1328,12 +952,6 @@ fn report_schemas_accept_real_reports() {
             ],
             include_str!("../schemas/reports/v1/compat.schema.json"),
             4,
-        ),
-        (
-            "diff",
-            vec!["tasks.obi.json", "acme-tasks.obi.json"],
-            include_str!("../schemas/reports/v1/diff.schema.json"),
-            0,
         ),
         (
             "compat",
@@ -1462,18 +1080,7 @@ fn merge_guard_rejects_duplicate_resource_identity_and_stale_claims() {
         doc(json!({"existing":{"aliases":["incoming"],"input":{"type":"string"}}})),
         doc(json!({"incoming":{"input":{"type":"number"}}})),
     );
-    f.run(
-        &[
-            "merge",
-            "a",
-            "b",
-            "--operation",
-            "incoming",
-            "--onto",
-            "existing",
-        ],
-        3,
-    );
+    f.run(&["merge", "a", "b", "--operation", "incoming"], 3);
 }
 
 #[test]
@@ -1499,24 +1106,22 @@ fn merge_detects_competing_replacements_and_handles_exact_snapshots() {
 #[test]
 fn deep_extension_patch_keeps_exact_json_without_a_serde_recursion_limit() {
     let f = Files::new();
-    let before = r#"{"openbindings":"0.2.0","operations":{},"x-data":null}"#;
     let literal = "[".repeat(1800) + "1.00e999" + &"]".repeat(1800);
-    f.write("a", before);
-    f.write("b", &before.replace("null", &literal));
-    let out = f.run(&["diff", "a", "b", "--patch", "--exit-code"], 1);
+    f.write("a", r#"{"openbindings":"0.2.0","operations":{}}"#);
+    f.write(
+        "b",
+        &format!(r#"{{"openbindings":"0.2.0","operations":{{"x":{{"x-data":{literal}}}}}}}"#),
+    );
+    let out = f.run(&["merge", "a", "b", "--dry-run", "-F", "json"], 0);
     // Laid out as every patch value is, every token as spelled.
     let tokens: String = stdout(&out).split_whitespace().collect();
     assert!(tokens.contains(&literal));
-    f.write("patch", stdout(&out));
-    f.run(&["patch", "a", "patch"], 0);
-    f.run(&["diff", "a", "b", "--exit-code"], 0);
 }
-/// A patch has one layout, its values laid out as ob patch -F json lays
+/// A patch has one layout, its values laid out as every edit report lays
 /// them out, whatever indentation the documents use (e2e4-dogfood F14,
-/// e2e4-contracts F9), and diff's JSON report and merge's report patch the
-/// same.
+/// e2e4-contracts F9).
 #[test]
-fn diff_patch_lays_out_values_as_the_patch_does() {
+fn merge_patch_lays_out_values_as_every_patch_does() {
     let f = Files::new();
     f.write(
         "a",
@@ -1525,39 +1130,6 @@ fn diff_patch_lays_out_values_as_the_patch_does() {
     f.write(
         "b",
         "{\n    \"openbindings\": \"0.2.0\",\n    \"version\": \"2\",\n    \"operations\": {\n        \"x\": {\n            \"description\": \"An operation whose description is long enough to need a line of its own.\",\n            \"tags\": [\n                \"t\"\n            ]\n        }\n    }\n}\n",
-    );
-    let out = f.run(&["diff", "a", "b", "--patch"], 0);
-    assert_eq!(
-        stdout(&out),
-        r#"[
-  {
-    "op": "test",
-    "path": "/version",
-    "value": "1"
-  },
-  {
-    "op": "replace",
-    "path": "/version",
-    "value": "2"
-  },
-  {
-    "op": "add",
-    "path": "/operations/x",
-    "value": {
-      "description": "An operation whose description is long enough to need a line of its own.",
-      "tags": ["t"]
-    }
-  }
-]
-"#
-    );
-    let out = f.run(&["diff", "a", "b", "-F", "json"], 0);
-    assert!(
-        stdout(&out).contains(
-            "      \"newValue\": {\n        \"description\": \"An operation whose description is long enough to need a line of its own.\",\n        \"tags\": [\"t\"]\n      }\n"
-        ),
-        "{}",
-        stdout(&out)
     );
     let out = f.run(&["merge", "a", "b", "--dry-run", "-F", "json"], 0);
     assert!(
@@ -1572,7 +1144,7 @@ fn diff_patch_lays_out_values_as_the_patch_does() {
 fn credential_bearing_urls_are_refused_before_io() {
     let f = Files::new();
     f.json("doc", doc(json!({})));
-    for cmd in ["compat", "diff", "merge"] {
+    for cmd in ["compat", "merge"] {
         let out = f.run(
             &[cmd, "doc", "https://example:synthetic@example.invalid/doc"],
             2,
@@ -1601,7 +1173,7 @@ fn a_stalled_server_times_out() {
         .into_iter()
         .map(|url| {
             let child = f
-                .cmd(&["diff", &url, "tasks.obi.json"])
+                .cmd(&["compat", &url, "tasks.obi.json"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -1668,30 +1240,12 @@ fn http_origin_discovery_and_direct_document_urls() {
     ] {
         let (url, server_thread) = server(path, code, ACME.into());
         let arg = if path == "/revision" { url + path } else { url };
-        let out = f.run(
-            &["diff", "acme-tasks.obi.json", &arg, "--exit-code"],
-            expected,
-        );
+        let out = f.run(&["compat", "acme-tasks.obi.json", &arg, "-q"], expected);
         if code == 403 {
             assert!(stderr(&out).contains("asks for sign-in (403)"));
         }
         server_thread.join().unwrap();
     }
-}
-
-#[test]
-fn changed_ill_shaped_parts_keep_exact_values_and_locations() {
-    let f = Files::new();
-    f.two(doc(json!({"op":5})), doc(json!({"op":{}})));
-    let out = f.run(&["diff", "a", "b", "-F", "json"], 0);
-    let r = report(&out);
-    assert_eq!(r["changes"][0]["oldValue"], 5);
-    assert_eq!(r["unreadable"][0]["side"], "before");
-    assert_eq!(r["unreadable"][0]["location"]["pointer"], "/operations/op");
-    assert_eq!(r["unreadable"][0]["unreadable"], true);
-    assert_eq!(stderr(&out).matches("warning:").count(), 1);
-    let out = f.run(&["diff", "a", "b"], 0);
-    assert!(stdout(&out).contains("unreadable in a:1:"));
 }
 
 #[test]
@@ -1803,8 +1357,6 @@ fn refusals_name_the_consequence_and_quiet_keeps_errors() {
             stderr(&out)
         );
     }
-    let out = f.stdin(&["diff", "-", "good"], &text, 0);
-    assert!(stderr(&out).contains("; ob validate <before> lists the findings\n"));
     let out = f.run(&["compat", "draft", "good", "-q"], 3);
     assert!(stderr(&out).starts_with("error: draft is non-conformant"));
     assert!(out.stdout.is_empty());
@@ -1919,7 +1471,9 @@ fn compat_side_headers_follow_their_lines_class() {
     let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
     let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 1);
     assert!(stdout(&out).contains(lines), "{}", stdout(&out));
-    let out = f.run(&["merge", "a", "b", "--check-as", "realized"], 3);
+    // merge checks x, which neither document binds, both ways, compat's
+    // default (choice 5): the realized lines are compat's.
+    let out = f.run(&["merge", "a", "b"], 3);
     assert!(stderr(&out).contains(lines), "{}", stderr(&out));
 }
 /// The output says the profile's reasons in plain words: documents in place
@@ -2373,43 +1927,6 @@ fn dependency_answer_says_why_an_operation_cannot_serve() {
     ));
 }
 
-/// diff's JSON lays a copied value out at its depth in the report, keeping
-/// every token (STYLE S12, INVENTORY S12-1).
-#[test]
-fn diff_json_indents_copied_values_with_the_report() {
-    let f = Files::sample();
-    let mut after: Value = serde_json::from_str(TASKS).unwrap();
-    after["operations"]
-        .as_object_mut()
-        .unwrap()
-        .remove("listTasks");
-    f.json("after", after);
-    let out = f.run(&["diff", "tasks.obi.json", "after", "-F", "json"], 0);
-    let value = "      \"oldValue\": {
-        \"description\": \"List all tasks.\",
-        \"aliases\": [\"acme.tasks.listTasks\"],
-        \"input\": { \"type\": \"object\", \"maxProperties\": 0 },
-        \"output\": {
-          \"anyOf\": [
-            { \"type\": \"array\", \"items\": { \"$ref\": \"#/schemas/Task\" } },
-            { \"$ref\": \"#/schemas/Problem\" }
-          ]
-        }
-      }
-";
-    assert!(stdout(&out).contains(value), "{}", stdout(&out));
-    let out = f.run(&["diff", "after", "tasks.obi.json", "--patch"], 0);
-    assert!(
-        stdout(&out).contains(
-            &value
-                .replace("      \"oldValue\"", "    \"value\"")
-                .replace("\n  ", "\n")
-        ),
-        "{}",
-        stdout(&out)
-    );
-}
-
 /// What merge copies takes the document's layout through the writer every
 /// edit shares, so a formatted document stays formatted (the CI user test
 /// found fmt --check failing right after a merge).
@@ -2548,37 +2065,15 @@ fn hints_for_standard_input_name_the_placeholder() {
     let out = f.stdin(&["compat", "obj", "-"], &external.to_string(), 4);
     assert_eq!(
         stderr(&out),
-        "hint: ob schema bundle <shared-contract> embeds it\n"
+        "hint: ob bundle <shared-contract> embeds it\n"
     );
+    // A conflict with a document read from standard input names it <stdin>.
     f.json("pi", doc(json!({"p":{"input":{"type":"integer"}}})));
-    let ours = doc(json!({"x":{"input":{"type":"string"}}})).to_string();
-    let out = f.stdin(
-        &["merge", "-", "pi", "--operation", "p", "--onto", "x"],
-        &ours,
-        3,
-    );
-    // Round four: the patch is given inline, so the command runs as copied.
+    let ours = doc(json!({"x":{"input":{"type":"string"},"aliases":["p"]}})).to_string();
+    let out = f.stdin(&["merge", "-", "pi", "--operation", "p"], &ours, 3);
     assert!(
-        stderr(&out).ends_with(
-            "\nhint: to add the alias as your own claim: ob patch <obi> '[{\"op\":\"add\",\"path\":\"/operations/x/aliases\",\"value\":[\"p\"]}]'\n"
-        ),
-        "{}",
-        stderr(&out)
-    );
-    assert!(stderr(&out).contains(
-        "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows\n"
-    ));
-    f.json(
-        "ours",
-        doc(json!({"x":{"input":{"type":"string"},"aliases":["y"]}})),
-    );
-    let out = f.run(
-        &["merge", "ours", "pi", "--operation", "p", "--onto", "x"],
-        3,
-    );
-    assert!(
-        stderr(&out).ends_with(
-            "\nhint: to add the alias as your own claim: ob patch ours '[{\"op\":\"add\",\"path\":\"/operations/x/aliases/-\",\"value\":\"p\"}]'\n"
+        stderr(&out).contains(
+            "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows\n"
         ),
         "{}",
         stderr(&out)

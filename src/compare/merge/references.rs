@@ -64,6 +64,11 @@ impl Inventory {
         schemas
     }
 }
+/// The way past a named schema the two documents hold differently: a rename
+/// in the editor (choice 62), as the draft's merge page gives it.
+const RENAME: &str =
+    "rename one of the two schemas in your editor, with the references to it, to make room";
+
 fn part(pointer: &str) -> Option<(&str, String)> {
     let mut segments = pointer.strip_prefix('/')?.split('/');
     Some((
@@ -105,11 +110,7 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                             text::visible(&key),
                             text::visible(&merge.from.name)
                         ))
-                        .hint(format!(
-                            "ob schema rename {} {} <new-key>",
-                            validate::operand(&merge.ours.argument, "<obi>"),
-                            text::shell(&key)
-                        )),
+                        .hint(RENAME.into()),
                     );
                     continue;
                 }
@@ -122,10 +123,7 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                             text::visible(&merge.from.name),
                             text::visible(&spelling)
                         ))
-                        .hint(
-                            "rename one schema first with ob schema rename, or choose --theirs"
-                                .into(),
-                        ),
+                        .hint(format!("{RENAME}, or choose --theirs")),
                     );
                     continue;
                 }
@@ -172,7 +170,7 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Res
                 text::visible(&ops.join(", "))
             ))
             .hint(format!(
-                "rename one schema first with ob schema rename{also}"
+                "rename one side's schema first in your editor, with the references to it{also}"
             )),
         );
     }
@@ -202,7 +200,7 @@ pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()>
         for (site, reference) in from.below(&src) {
             let new_site = format!("{dst}{}", &site[src.len()..]);
             let found = result.0.get(&new_site);
-            let failure = || differing(merge, e, reference);
+            let failure = || differing(e, reference);
             match (&reference.resolution, found.map(|r| &r.resolution)) {
                 (
                     ReferenceResolution::Located {
@@ -241,7 +239,7 @@ pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()>
     }
     Ok(())
 }
-fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference) -> Error {
+fn differing(e: &Edits, r: &Reference) -> Error {
     let spelling = r.spelling.as_deref().unwrap_or("(reference)");
     let target = match &r.resolution {
         ReferenceResolution::Located { target, .. } => target.pointer.as_str(),
@@ -251,11 +249,7 @@ fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference) -> Error {
         Some(("operations", op)) if !e.copied.contains_key(&op) && !e.selected.contains(&op) => {
             format!("name its operation with --operation {}", text::shell(&op))
         }
-        Some(("schemas", key)) => format!(
-            "rename one schema first with ob schema rename {} {} <new-key>",
-            text::shell(&merge.ours.argument),
-            text::shell(&key)
-        ),
+        Some(("schemas", _)) => RENAME.into(),
         _ => "keep an identical schema at the reference's target in the merged document".into(),
     };
     refused(format!(

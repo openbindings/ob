@@ -142,9 +142,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if on(m, "ours") && on(m, "theirs") {
                 return usage("choose --ours or --theirs, not both");
             }
-            if present(m, "onto") && values(m, "operation").len() != 1 {
-                return usage("--onto takes exactly one --operation");
-            }
         }
         Init => {
             if values(m, "obi").first() == Some(&"-")

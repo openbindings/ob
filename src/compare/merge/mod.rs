@@ -32,8 +32,6 @@ struct Edits {
     // Incoming operation key to its installed key, only where its schemas
     // were taken. Kept/skipped operations do not introduce references.
     copied: BTreeMap<String, String>,
-    // Operations changed in place by --onto already have destination layout.
-    in_place: BTreeSet<String>,
     retained_with_bindings: Vec<(Operation, String)>,
     selected: BTreeSet<String>,
     /// The bindings the result holds as <from> has them for an incoming
@@ -178,7 +176,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     let merge = Merge {
         from: &from,
         ours: &ours,
-        roles: Roles::new(&ours.doc, arg(args, "check-as")),
+        // An operation <obi> neither realizes nor consumes is checked both
+        // ways, compat's default (choice 5).
+        roles: Roles::new(&ours.doc, "both"),
         choice: if args.get_flag("ours") {
             Choice::Ours
         } else if args.get_flag("theirs") {
@@ -211,14 +211,7 @@ impl Merge<'_> {
         let mut affected = BTreeSet::new();
         loop {
             let mut edits = Edits::default();
-            if let Some(onto) = args.get_one::<String>("onto") {
-                self.onto(
-                    &mut edits,
-                    arg(args, "operation"),
-                    onto,
-                    &self.ours.argument,
-                )?;
-            } else if !same {
+            if !same {
                 self.plan(&mut edits, &keys, &affected)?;
             }
             edits.finish_conflicts(self.ours, self.from)?;
@@ -322,146 +315,6 @@ impl Merge<'_> {
                 (check.verdict != Verdict::Compatible).then(|| incoming.key().to_owned())
             })
             .collect()
-    }
-    fn onto(&self, e: &mut Edits, published: &str, onto: &str, path: &str) -> Result<()> {
-        let target = operation(&self.from.doc, published, &self.from.name)?;
-        let kept = operation(&self.ours.doc, onto, path)?;
-        let existing = self.ours.doc.resolve_operation(published);
-        if let Some(existing) = &existing
-            && existing.key() != kept.key()
-        {
-            return Err(refused(self.taken(published, existing, &kept, path)));
-        }
-        let key = kept.key();
-        let role = self.roles.get(&kept);
-        let row = profile::explicit(self.from, target, self.ours, kept.clone(), role);
-        let check = format!("checked as {}", profile::role_name(role));
-        let op = text::visible(key);
-        let alias = text::visible(published);
-        let reasons = details(&row, self.from, self.ours);
-        if row.verdict == Verdict::Incompatible {
-            let aliases = kept.aliases().is_some();
-            let pointer = format!(
-                "{}/aliases{}",
-                entry("operations", key),
-                if aliases { "/-" } else { "" }
-            );
-            let value = if aliases {
-                serde_json::json!(published)
-            } else {
-                serde_json::json!([published])
-            };
-            let patch = serde_json::json!([{"op":"add","path":pointer,"value":value}]).to_string();
-            if existing.is_some() {
-                return Err(refused(format!(
-                    "{op} already carries {alias}, but the comparison is incompatible ({check}); nothing was written{reasons}"
-                )));
-            }
-            // The patch inline, as ob patch takes one, so the command runs
-            // as copied; <obi> for a document read from standard input.
-            let invocation = format!(
-                "ob patch {} {}",
-                text::hint_document(path),
-                text::shell(&patch)
-            );
-            return Err(refused(format!(
-                "{op} is incompatible with {alias} ({check}); nothing was written{reasons}\nhint: to add the alias as your own claim: {invocation}"
-            )));
-        }
-        if row.verdict == Verdict::Indeterminate {
-            e.warnings.push(format!("whether {op} can claim {alias} is {} under {} ({check}); an indeterminate comparison does not stop the claim{reasons}",
-                if row.label()=="error" {"undetermined after a comparison error"} else {"indeterminate"},profile::PROFILE));
-        }
-        if existing.is_some() {
-            return Ok(());
-        }
-        let existing = kept.value().get("aliases");
-        let n = existing.and_then(|v| v.len()).unwrap_or(0);
-        let aliases = edit::append_names(existing, &[published.into()]);
-        let updated = edit::with_field(kept.value(), "aliases", aliases)?;
-        // Adding an alias has its own summary; it does not replace the operation.
-        e.maps
-            .entry("operations")
-            .or_default()
-            .insert(key.into(), updated);
-        e.in_place.insert(key.into());
-        e.aliases
-            .push(format!("{}/aliases/{n}", entry("operations", key)));
-        e.messages.push(format!(
-            "added alias {alias} to {op}; {} ({check})",
-            row.label()
-        ));
-        Ok(())
-    }
-    /// The refusal of a --onto claim whose name already identifies another
-    /// operation of <obi>, since no name may identify two (OBI-05): what the
-    /// name is there, its key or an alias, then the ways on as commands
-    /// (e2e4-contracts F1). Freeing the name for the claim removes an
-    /// operation nothing names, and renames one that a binding or
-    /// dependency names, so those stay; an operation with no binding can
-    /// instead be bound, where the claim would have gone.
-    fn taken(&self, published: &str, existing: &Operation, kept: &Operation, path: &str) -> String {
-        let document = validate::operand(path, "<obi>");
-        let (name, other) = (text::visible(published), text::visible(existing.key()));
-        let onto = text::visible(kept.key());
-        let again = "then run this merge again";
-        let (what, free) = if existing.key() == published {
-            let free = if self.roles.defaulted(existing) {
-                format!(
-                    "to claim it for {onto}, remove that operation, {again}: ob operation remove {document} {}",
-                    text::visible(&text::shell(published))
-                )
-            } else {
-                format!(
-                    "to claim it for {onto}, give that operation another key, {again}: ob operation rename {document} {} <new-key>",
-                    text::visible(&text::shell(published))
-                )
-            };
-            ("the key of another operation".to_owned(), free)
-        } else {
-            (
-                format!("an alias of {other}"),
-                format!(
-                    "to claim it for {onto}, remove it from {other}'s aliases in your editor or with ob patch, {again}"
-                ),
-            )
-        };
-        let mut message = format!(
-            "{name} is already {what} in {}; nothing was written\nhint: {free}",
-            text::visible(&self.ours.name)
-        );
-        // A document with sources can realize the other operation instead.
-        let sources: Vec<String> = self
-            .ours
-            .doc
-            .sources()
-            .into_iter()
-            .flatten()
-            .map(|s| s.key().to_owned())
-            .collect();
-        if existing.bindings().is_empty() && !sources.is_empty() {
-            // The source the claim's operation is bound through, or the
-            // document's one source, is where the other would be bound.
-            let through: BTreeSet<String> = kept
-                .bindings()
-                .iter()
-                .map(|b| b.source().key().to_owned())
-                .collect();
-            let source = match (through.len(), sources.as_slice()) {
-                (1, _) => through.first(),
-                (0, [only]) => Some(only),
-                _ => None,
-            }
-            .map_or_else(
-                || "<source-key>".to_owned(),
-                |key| text::visible(&text::shell(key)).into_owned(),
-            );
-            message.push_str(&format!(
-                "\nhint: or bind {other} instead: ob binding add {document} <binding-key> --operation {} --source {source} --data <data>",
-                text::visible(&text::shell(existing.key()))
-            ));
-        }
-        message
     }
     fn plan(
         &self,
@@ -596,7 +449,7 @@ impl Merge<'_> {
                         .map(|b| entry("bindings", b.key())),
                 );
                 e.hints.insert(
-                    "take the incoming schemas with --theirs, or add a binding with ob binding add"
+                    "take the incoming schemas with --theirs, or write the binding in your editor"
                         .into(),
                 );
                 return Ok(true);
@@ -812,11 +665,10 @@ impl Merge<'_> {
                         text::visible(&self.from.name),
                         text::visible(&self.ours.name)
                     ))
-                    .hint(format!(
-                        "ob source rename {} {} <new-key>",
-                        validate::operand(&self.from.argument, "<from>"),
-                        text::shell(key)
-                    )),
+                    .hint(
+                        "rename one of the two sources in your editor, with the bindings that name it, to make room"
+                            .into(),
+                    ),
                 );
                 return;
             }
@@ -845,18 +697,6 @@ impl Merge<'_> {
         );
     }
 }
-/// A comparison's detail lines, as compat shows them, then its hints.
-fn details(row: &Row, from: &Side, ours: &Side) -> String {
-    let lines = row
-        .lines(from, ours)
-        .into_iter()
-        .map(|line| format!("\n  {line}"));
-    let hints = row.hints.iter().collect::<BTreeSet<_>>();
-    lines
-        .chain(hints.into_iter().map(|h| format!("\nhint: {h}")))
-        .collect()
-}
-
 fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
     let validation = doc
         .validate()

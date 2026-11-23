@@ -177,9 +177,6 @@ fn readable<'a>(
     }
     Ok(doc)
 }
-fn operation(doc: &ConformantDocument, name: &str, file: &str) -> Result<Operation> {
-    Ok(validate::operation(doc, name, file)?)
-}
 fn selected(args: &ArgMatches, side: &profile::Side) -> Result<BTreeSet<String>> {
     let (doc, file) = (&side.doc, side.argument.as_str());
     operations(args)

@@ -1,9 +1,0 @@
-document
-  changed   /version                                           "1.4.0" -> "1.5.0"
-operation completeTask
-  added     /operations/completeTask/input/properties/doneBy
-  changed   /operations/completeTask/input/required            ["id"] -> ["id","doneBy"]
-operation archiveTask
-  added     /operations/archiveTask
-binding archiveTask.http
-  added     /bindings/archiveTask.http
