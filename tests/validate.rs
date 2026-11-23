@@ -1369,6 +1369,23 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
         format!("/bindings/{}/data", bad["key"].as_str().unwrap())
     );
     assert!(loc["line"].as_u64().unwrap() > 1);
+    // The result counts the failures of the sources and bindings checked,
+    // never "1 of 1 source" (STYLE S7).
+    let run = dir.run(&["validate", "builtin", "--kinds"]);
+    let result = run.stdout.lines().last().unwrap();
+    assert_eq!(
+        result,
+        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's schema (OpenBindings 0.2.0, revision c1419c9)"
+    );
+    for binding in contract["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["data"] = serde_json::json!({});
+    }
+    dir.write("builtin", serde_json::to_string_pretty(&contract).unwrap());
+    let run = dir.run(&["validate", "builtin", "--kinds"]);
+    assert_eq!(
+        run.stdout.lines().last().unwrap(),
+        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)"
+    );
 }
 
 // ---- Reading documents and values

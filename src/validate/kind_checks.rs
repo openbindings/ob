@@ -263,10 +263,12 @@ impl Checks {
             if sources == 1 { "" } else { "s" },
             if bindings == 1 { "" } else { "s" }
         );
+        // The count leads its own clause, so "N of" never reads as N of the
+        // sources alone (STYLE S7).
         let failures = match self.failed {
             0 => None,
-            1 => Some(format!("1 of {subjects} fails its kind's schema")),
-            n => Some(format!("{n} of {subjects} fail their kinds' schemas")),
+            1 => Some(format!("of {subjects}, 1 fails its kind's schema")),
+            n => Some(format!("of {subjects}, {n} fail their kinds' schemas")),
         };
         match (failures, self.unchecked) {
             (Some(failed), 0) => failed,
