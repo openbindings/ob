@@ -322,12 +322,13 @@ while something still names it, is a finding at each reference left behind
 reference). Warnings may follow a conformant document's result line,
 changing neither it nor the exit status: one when any example value fails
 its schema (examples are author claims; --examples lists each), and one
-for each external schema the document references, naming it and its
-references, with a hint giving the ob bundle command that embeds them. A
-reference is external when, resolved against any enclosing $id, it names
-no schema in the document, as it does once the schema that declared that
-$id is removed. ob never fetches one for a check, so a value resting on it
-gets no verdict, and ob invoke refuses the operation until it is embedded.
+for each external schema the document references, with the ob bundle
+command that embeds them. A reference is external when, resolved against
+any enclosing $id, it names a schema that is neither in the document nor
+one of the JSON Schema meta-schemas ob holds, as once the schema that
+declared that $id is removed. ob never fetches one for a check, so a value
+resting on it gets no verdict, and ob invoke refuses the operation until
+it is embedded.
 
 Checking kind data. --kinds adds a check of each source's data and each
 binding's data against the schema its kind gives for it (what
@@ -391,15 +392,15 @@ any number of documents, at most one of them -, and checks each in turn;
 an error that stops a check still prints its error: line. -F json prints
 one report whose documents array holds one entry per document, in the
 order given, even for one, each with a conclusion, so a script reads the
-same shape however many documents a glob matches (see 'ob help output').
-A conformant document's entry lists the external schemas it references
-in externalSchemas, and adds kinds with --kinds, one result per source
-and binding, and examples with --examples, one result per example value.
-A no-verdict result carries reason, the SDK's category
-(unsupported-capability, conservative-preparation, resource-unavailable,
-limit-exceeded, cancelled or evaluator-failure, a set that may grow, so
-a script treats one it does not know as no verdict), and code, the SDK's
-detail code, such as pattern-search-work-limit or evaluation-work-limit.
+same shape however many documents a glob matches (see 'ob help output'). A
+conformant document's entry lists the external schemas it references in
+externalSchemas and, without --examples, the number of example values that
+fail in failingExampleValues (0 when none); it adds kinds with --kinds,
+one result per source and binding, and examples with --examples, one
+result per example value. A no-verdict result carries reason, the SDK's
+category, an open set (such as resource-unavailable or limit-exceeded; a
+script treats one it does not know as no verdict), and code, the SDK's
+detail code, such as pattern-search-work-limit.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with
@@ -860,13 +861,15 @@ const PAGE_BUNDLE: &str = r####"Embed the external schemas the document referenc
 
 Usage: ob bundle [options] <obi> [<uri>...]
 
-Fetch each external schema the document references (resolved against any
-enclosing $id), by its URI without the fragment, and embed it under
-schemas with that URI as its $id. References do not change: references to
-the URI now resolve to the embedded copy, as JSON Schema's bundling
-defines, so the document no longer needs that schema from outside.
-External schemas that a copy references in turn are bundled too. Given
-<uri> arguments, it bundles only those, and what they reference in turn.
+Fetch each external schema the document references (one that, resolved
+against any enclosing $id, neither the document nor ob holds; ob holds the
+JSON Schema meta-schemas), by its URI without the fragment, and embed it
+under schemas with that URI as its $id. References do not change:
+references to the URI now resolve to the embedded copy, as JSON Schema's
+bundling defines, so the document no longer needs that schema from
+outside. External schemas that a copy references in turn are bundled too.
+Given <uri> arguments, it bundles only those, and what they reference in
+turn.
 
 This is the one command that fetches external schemas, and it embeds
 what it fetches. Checks never fetch one, so bundling is what lets them
