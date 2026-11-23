@@ -6,7 +6,8 @@
 //! - one deadline, [`DEADLINE`], for a whole retrieval: connecting, every
 //!   redirect and reading the body share it, as the SDK's discovery deadline
 //!   bounds a whole attempt; a server that stalls or trickles fails the read
-//!   with `<url> timed out` (exit 2) instead of holding the command;
+//!   with `cannot read <url>: it did not answer within 30 seconds` (exit 2)
+//!   instead of holding the command;
 //! - no credentials of ob's own, `User-Agent: ob/<version>`, the `Accept` of
 //!   what is read, and identity encoding: a coded body is refused;
 //! - ob follows redirects itself, at most the SDK's ten, each `Location`
@@ -156,9 +157,21 @@ impl Failure {
     fn other(purpose: Purpose, message: String) -> Self {
         Self::new(purpose, Reason::Other, message)
     }
-    fn timed_out(purpose: Purpose, place: &str) -> Self {
-        Self::new(purpose, Reason::TimedOut, format!("{place} timed out"))
+    fn timed_out(purpose: Purpose, place: &str, limit: Duration) -> Self {
+        Self::new(purpose, Reason::TimedOut, unanswered(place, limit))
     }
+}
+
+/// A read that did not finish within its deadline, `limit` (STYLE S4):
+/// `cannot read <place>: it did not answer within 30 seconds`.
+pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
+    let (n, unit) = if limit.subsec_nanos() == 0 {
+        (limit.as_secs(), "second")
+    } else {
+        (limit.as_millis() as u64, "millisecond")
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
@@ -304,7 +317,7 @@ where
 {
     let purpose = Purpose::Document;
     if limit.is_zero() {
-        return Err(Failure::timed_out(purpose, &text::public_url(url)));
+        return Err(Failure::timed_out(purpose, &text::public_url(url), limit));
     }
     if is_origin(url) {
         checked_url(url)?;
@@ -372,15 +385,16 @@ where
     F: Future<Output = Result<HttpResponse<B>, RequestError>>,
 {
     let hops = RefCell::new(Hops::new(uri));
-    match tokio::time::timeout(limit, direct(uri, purpose, &hops, get)).await {
+    match tokio::time::timeout(limit, direct(uri, purpose, limit, &hops, get)).await {
         Ok(result) => result,
-        Err(_) => Err(Failure::timed_out(purpose, &hops.borrow().place())),
+        Err(_) => Err(Failure::timed_out(purpose, &hops.borrow().place(), limit)),
     }
 }
 
 async fn direct<B, F>(
     uri: &str,
     purpose: Purpose,
+    limit: Duration,
     hops: &RefCell<Hops>,
     mut get: impl FnMut(String, &'static str) -> F,
 ) -> Result<Fetched, Failure>
@@ -395,7 +409,7 @@ where
         let target = wire(&current, purpose)?;
         let mut response = get(target, purpose.accept())
             .await
-            .map_err(|e| unreadable(&hops.borrow().place(), purpose, &e))?;
+            .map_err(|e| unreadable(&hops.borrow().place(), purpose, limit, &e))?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let next = follow(&hops.borrow(), purpose, &current, &response.headers)?;
             drop(response);
@@ -407,7 +421,7 @@ where
         }
         check_status(&hops.borrow(), purpose, response.status)?;
         let place = hops.borrow().place();
-        let bytes = body(&place, purpose, &mut response.body).await?;
+        let bytes = body(&place, purpose, limit, &mut response.body).await?;
         return Ok(Fetched {
             uri: current,
             bytes,
@@ -499,6 +513,7 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
 async fn body(
     place: &str,
     purpose: Purpose,
+    deadline: Duration,
     body: &mut impl ResponseBody,
 ) -> Result<Vec<u8>, Failure> {
     let limit = JsonLimits::default().max_bytes;
@@ -508,7 +523,7 @@ async fn body(
         let n = body
             .read(&mut buffer)
             .await
-            .map_err(|e| unreadable(place, purpose, &e))?;
+            .map_err(|e| unreadable(place, purpose, deadline, &e))?;
         if n == 0 {
             return Ok(bytes);
         }
@@ -538,9 +553,11 @@ fn too_large(place: &str, purpose: Purpose) -> Failure {
     )
 }
 
-fn unreadable(place: &str, purpose: Purpose, error: &RequestError) -> Failure {
+/// A failed request or body read. ob's client has no deadline of its own,
+/// so a timeout is the retrieval's, `limit`.
+fn unreadable(place: &str, purpose: Purpose, limit: Duration, error: &RequestError) -> Failure {
     if error.kind == ErrorKind::Timeout {
-        return Failure::timed_out(purpose, place);
+        return Failure::timed_out(purpose, place, limit);
     }
     Failure::other(purpose, format!("cannot read {place}: {}", error.message))
 }
@@ -623,7 +640,7 @@ where
         // The SDK's discovery publishes no part of a body past the limit,
         // which it was given as `max_document_bytes`.
         DiscoveryOutcome::BodyLimit { .. } => return Err(too_large(&place, purpose)),
-        DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place)),
+        DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place, limit)),
         DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
             // The SDK refused a redirect: say why, as a direct read does.
             if error.kind == ErrorKind::RedirectPolicy
@@ -634,7 +651,7 @@ where
                 return Err(refusal);
             }
             return Err(if error.kind == ErrorKind::Timeout {
-                Failure::timed_out(purpose, &place)
+                Failure::timed_out(purpose, &place, limit)
             } else {
                 fail(format!("cannot read {place}: {}", error.message))
             });
@@ -970,9 +987,27 @@ mod tests {
         );
         let error = runtime().block_on(retrieval).unwrap_err();
         assert!(matches!(error.reason, Reason::TimedOut));
+        // e2e7 ci F12: a read failure in STYLE S4's words, naming the
+        // deadline the read was given.
         assert_eq!(
             error.message,
-            "http://test/slow.json (after a redirect to http://test/slower.json) timed out"
+            "cannot read http://test/slow.json (after a redirect to http://test/slower.json): it did not answer within 20 milliseconds"
+        );
+    }
+
+    #[test]
+    fn a_deadline_reads_in_whole_seconds_or_milliseconds() {
+        assert_eq!(
+            unanswered("https://test/x", DEADLINE),
+            "cannot read https://test/x: it did not answer within 30 seconds"
+        );
+        assert_eq!(
+            unanswered("https://test/x", Duration::from_secs(1)),
+            "cannot read https://test/x: it did not answer within 1 second"
+        );
+        assert_eq!(
+            unanswered("https://test/x", Duration::from_millis(1500)),
+            "cannot read https://test/x: it did not answer within 1500 milliseconds"
         );
     }
 
