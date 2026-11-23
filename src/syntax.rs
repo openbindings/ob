@@ -68,8 +68,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 matches!(
                     name,
                     "obi"
-                        | "before"
-                        | "after"
                         | "shared-contract"
                         | "from"
                         | "patch"
@@ -127,8 +125,10 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if present(m, "operation") && values(m, "obi").len() > 1 {
                 return usage("--operation takes one document");
             }
-            if on(m, "kinds") && (present(m, "operation") || examples) {
-                return usage("--kinds does not combine with --operation or --examples");
+            // --kinds and --examples add to the document check; values
+            // replace it (choice 67).
+            if on(m, "kinds") && (input || output) {
+                return usage("--kinds does not combine with --input or --output");
             }
         }
         Compat => {
@@ -139,18 +139,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
         Merge => {
             if on(m, "ours") && on(m, "theirs") {
                 return usage("choose --ours or --theirs, not both");
-            }
-            if present(m, "onto") && values(m, "operation").len() != 1 {
-                return usage("--onto takes exactly one --operation");
-            }
-        }
-        Init => {
-            if values(m, "obi").first() == Some(&"-")
-                && values(m, "format").first() == Some(&"json")
-            {
-                return usage(
-                    "-F json needs a file as <obi>: with -, standard output carries the new document",
-                );
             }
         }
         Fmt => {
@@ -456,15 +444,7 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
 }
 
 /// The arguments that name a document, which a name is never typed for.
-const DOCUMENT_ARGUMENTS: [&str; 7] = [
-    "obi",
-    "before",
-    "after",
-    "shared-contract",
-    "from",
-    "patch",
-    "delegate-obi",
-];
+const DOCUMENT_ARGUMENTS: [&str; 5] = ["obi", "shared-contract", "from", "patch", "delegate-obi"];
 
 /// The positional words of the command the words name, each with its
 /// place in `words`: what is left after the command's own words, the

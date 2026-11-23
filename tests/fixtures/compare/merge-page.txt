@@ -5,8 +5,9 @@ Usage: ob merge [options] <obi> <from>
 Copy operations from <from> into <obi>, with the named schemas, bindings
 and sources they need. Each keeps its key and aliases, so an operation
 copied from a shared contract claims correspondence with it. --ours or
---theirs settles a conflict, and --onto instead adds a shared contract's
-name to an operation you already have.
+--theirs settles a conflict. To claim a shared contract's name for an
+operation you already have instead, add the name to its aliases in your
+editor; ob compat checks the claim.
 
 A copied operation brings every named schema its input and output
 schemas reach through references, transitively; its bindings; and the
@@ -29,22 +30,23 @@ then follows the conflict rules below.
 Named schemas follow the same rule where <obi> already holds a key with
 different content. --ours keeps <obi>'s schema, so a copied operation
 that reaches it would reach a different contract than it does in
-<from>: ob refuses (exit 3), names the reference, and hints ob schema
-rename to make room. --theirs takes <from>'s schema, so it refuses
-(exit 3) when operations outside the merge use the schema, and names
-them: --operation limits the merge, and their contracts must not change
-behind it. Its hint gives two ways on: ob schema rename one side's
-schema first, or name those operations with --operation too, when
-<from> has them. Identity decides, not compatibility: a compatible
-schema is still a different contract.
+<from>: ob refuses (exit 3), names the reference, and hints renaming
+one of the two schemas, with the references to it, to make room.
+--theirs takes <from>'s schema, so it refuses (exit 3) when operations
+outside the merge use the schema, and names them: --operation limits the
+merge, and their contracts must not change behind it. Its hint gives two
+ways on: rename one side's schema first, or name those operations with
+--operation too, when <from> has them. Identity decides, not
+compatibility: a compatible schema is still a different contract.
 
 Where <obi> already has an entry (the same key; for an operation, one
 that the incoming operation's key or one of its aliases identifies):
 
   - an identical entry is left as it is;
   - an operation whose input and output schemas are already compatible
-    with the incoming one's, checked as ob compat checks them (see
-    --check-as below), is skipped as already compatible;
+    with the incoming one's, checked as ob compat checks them (one with
+    neither bindings nor dependencies both ways), is skipped as already
+    compatible;
   - anything else, an indeterminate comparison included, is a conflict.
     ob lists every conflict and writes nothing, unless you choose a side:
     --ours keeps what <obi> has, --theirs takes what <from> has.
@@ -53,8 +55,9 @@ A source key both documents hold, with different data, is refused either
 way (exit 3): --ours would re-point <from>'s bindings at <obi>'s source,
 and --theirs would swap the source under <obi>'s bindings, and either
 changes what a binding's data is read against. ob names the key and
-hints ob source rename in <from> to make room, as for a named schema. An
-identical source is left as it is.
+hints renaming one of the two sources, with the bindings that name it,
+to make room, as for a named schema. An identical source is left as it
+is.
 
 When an incoming operation's identifiers identify more than one
 operation of <obi>, ob refuses (exit 3) and names them.
@@ -80,37 +83,19 @@ operation; attached to <obi>'s, it must take <obi>'s inputs and stay
 inside <obi>'s outputs, which only the second comparison establishes.
 When that comparison is not compatible, merge brings no binding for the
 operation, says so, and hints --theirs, which takes <from>'s schemas, or
-ob binding add. Binding and source keys that collide follow the conflict
-rules above. Every binding merge brings in for an operation matched by
-alias, copied with it under --theirs or brought in this way, is written
-to name <obi>'s key, as ob operation rename rewrites references. What a
+writing the binding in your editor. Binding and source keys that collide
+follow the conflict rules above. Every binding merge brings in for an
+operation matched by alias, copied with it under --theirs or brought in
+this way, is written to name <obi>'s key. What a
 binding's data refers to is read under its source's kind: merge copies
 the data as it is and follows nothing inside it.
 
---onto claims correspondence for an operation you already have, instead
-of copying. It takes exactly one --operation, and adds the name given
-there as an alias of the <obi> operation that --onto names, copying
-nothing else. ob first compares the two operations' input and output
-schemas as ob compat does. It refuses when the comparison establishes
-that they are incompatible, and prints a hint with the ob patch command,
-the patch given inline, that adds the alias directly, as your own claim,
-which ob does not check; there is no --force, so --onto always makes a
-checked claim. It goes ahead with a warning when the comparison is
-indeterminate: carrying a name is the author's claim, and only an
-established incompatibility rules it out. It also refuses a name that
-already identifies another operation of <obi>, since no name may identify
-two operations (OBI-05); its hints free the name (remove or rename that
-operation) or, if it has no binding, bind it instead.
-
---check-as has ob compat's meaning (see 'ob help compat'), and applies
-to the skip check above, to the both-ways check for bindings, and to
---onto.
-
 Both documents must conform, because merging relies on what they mean:
-see 'ob help documents'. Like every edit, merge never writes a result
-that violates a rule, warns about an example it makes fail, and changes
-<obi> in place, or filters - to standard output (only one of <obi> and
-<from> may be -); --dry-run prints the change instead of writing it.
+see 'ob help documents'. Like every command that changes a document,
+merge never writes a result that violates a rule, warns about an example
+it makes fail, and changes <obi> in place, or filters - to standard
+output (only one of <obi> and <from> may be -); --dry-run prints the
+change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
 already compatible, which bindings were not brought, which entries were
@@ -121,8 +106,8 @@ skipped (the keys of the operations skipped as already compatible),
 bindingsSkipped (the locations in <from> of the bindings not brought,
 because their operation is compatible one way only), replaced (the
 locations of the entries replaced) and aliasesAdded (the locations of
-the aliases added to operations <obi> already had, by --onto or
---theirs). When there is nothing to bring in, the result is "no
+the aliases added to operations <obi> already had, by --theirs).
+When there is nothing to bring in, the result is "no
 change".
 
 Arguments:
@@ -132,11 +117,6 @@ Arguments:
 Options:
       --operation <name>   Merge only this operation of <from>, named by
                            key or alias (repeatable)
-      --onto <operation>   Add the --operation name as an alias of this
-                           operation of <obi>, instead of copying
-      --check-as <how>     Check an operation of <obi> with neither
-                           bindings nor dependencies as realized,
-                           consumed, or both [default: both]
       --no-bindings        Bring in no bindings or sources
       --ours               Where the documents conflict, keep what <obi>
                            has
@@ -153,10 +133,6 @@ Examples:
   ob merge tasks.obi.json acme-tasks.obi.json \
     --operation acme.tasks.deleteTask --no-bindings
 
-  # Or claim it for an operation you already have
-  ob merge tasks.obi.json acme-tasks.obi.json \
-    --operation acme.tasks.deleteTask --onto removeTask
-
   # Preview: add what is missing, keep your own where they conflict
   ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run
 
@@ -166,14 +142,13 @@ Examples:
 Exit status:
   0    merged, or "no change"
   1    no OBI is published at the origin given as <from>
-  2    bad arguments, such as a URL as <obi>, --ours with --theirs, or
-       --onto without exactly one --operation; a name, file or URL that
-       does not exist; input ob cannot read; a network failure
+  2    bad arguments, such as a URL as <obi>, or --ours with --theirs; a
+       name, file or URL that does not exist; input ob cannot read; a
+       network failure
   3    refused: a conflict without --ours or --theirs; a source key
        both documents hold differently; a name that identifies two
        operations of <obi>; a copied reference the result would rebind;
-       --theirs replacing a schema that other operations use; --onto with
-       incompatible schemas or a name that is taken; a result that would
-       break a rule; or a document that does not conform or declares a
-       version outside the 0.2 line; nothing was written
+       --theirs replacing a schema that other operations use; a result
+       that would break a rule; or a document that does not conform or
+       declares a version outside the 0.2 line; nothing was written
   See 'ob help exit-codes'.

@@ -193,11 +193,13 @@ fn session_j5_checks_documents_with_locations() {
         dir.console(&["validate", "draft.obi.json", "-F", "json"]),
         (DRAFT_JSON.to_owned(), 1)
     );
+    // --examples adds to the document check (choice 67): a draft gets its
+    // findings and result, which says what was not checked, and exits 1.
     assert_eq!(
         dir.console(&["validate", "draft.obi.json", "--examples"]),
         (
-            "error: draft.obi.json is non-conformant (OBI-02, OBI-06, OBI-12), so its examples cannot be checked (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate draft.obi.json lists the findings\n".to_owned(),
-            3
+            DRAFT_TEXT.replace("4 findings (", "4 findings; examples not checked ("),
+            1
         )
     );
     let several = ["acme-tasks.obi.json", "draft.obi.json", "tasks.obi.json"];
@@ -276,10 +278,74 @@ fn session_j7_checks_examples() {
     assert_eq!(
         dir.console(&["validate", "tasks.obi.json", "--examples"]),
         (
-            "createTask\n  example basic, input    satisfies\n  example basic, output   satisfies\n"
-                .to_owned(),
+            "createTask
+  example basic, input    satisfies
+  example basic, output   satisfies
+tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
+"
+            .to_owned(),
             0
         )
+    );
+}
+
+/// Choice 67: the release gate of J14, the rules, the kind data and the
+/// examples in one run, which was refused (exit 2). Each result is said on
+/// the one result line, and the exit status is the most serious.
+#[test]
+fn kinds_and_examples_combine_in_one_run() {
+    let dir = Dir::new();
+    let (text, code) = dir.console(&["validate", "tasks.obi.json", "--kinds", "--examples"]);
+    assert!(
+        text.ends_with(
+            "createTask
+  example basic, input    satisfies
+  example basic, output   satisfies
+tasks.obi.json: conformant; 2 kind checks without a verdict; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
+"
+        ),
+        "{text}"
+    );
+    // example.mcp@1 is described by no provider here: no verdict.
+    assert_eq!(code, 4);
+    let run = dir.run(&[
+        "validate",
+        "tasks.obi.json",
+        "--kinds",
+        "--examples",
+        "-F",
+        "json",
+    ]);
+    let entry = &run.json()["documents"][0];
+    let tasks: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    let parts = ["sources", "bindings"].map(|map| tasks[map].as_object().unwrap().len());
+    assert_eq!(
+        entry["kinds"].as_array().unwrap().len(),
+        parts[0] + parts[1]
+    );
+    assert_eq!(entry["examples"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        dir.console(&["validate", "draft.obi.json", "--kinds", "--examples"]),
+        (
+            DRAFT_TEXT.replace(
+                "4 findings (",
+                "4 findings; kind data and examples not checked ("
+            ),
+            1
+        )
+    );
+    // --examples --operation still limits the examples to one operation.
+    let (text, _) = dir.console(&[
+        "validate",
+        "tasks.obi.json",
+        "--kinds",
+        "--examples",
+        "--operation",
+        "listTasks",
+    ]);
+    assert!(
+        text.ends_with("listTasks\n  no examples\ntasks.obi.json: conformant; 2 kind checks without a verdict; no examples (OpenBindings 0.2.0, revision c1419c9)\n"),
+        "{text}"
     );
 }
 
@@ -347,6 +413,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
   example basic, input    satisfies
   example basic, output   fails
                           tasks.obi.json:21:21: anyOf: the value satisfies none of the alternatives (at /)
+tasks.obi.json: conformant; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
 "
             .to_owned(),
             1
@@ -364,7 +431,7 @@ tasks.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
     let line = text[..at].lines().count();
     let column = text[..at].rsplit('\n').next().unwrap().chars().count() + 1;
     let run = dir.run(&["validate", "tasks.obi.json", "--examples", "-F", "json"]);
-    let problem = &run.json()["documents"][0]["results"][1]["problems"][0];
+    let problem = &run.json()["documents"][0]["examples"][1]["problems"][0];
     assert_eq!(
         problem["location"],
         serde_json::json!({"pointer": "", "line": line, "column": column, "offset": at})
@@ -400,12 +467,21 @@ fn session_j18_names_an_external_schema_it_never_fetches() {
         r#"[{"id":"t_1","title":"Plan","dueDate":"2026-11-02"}]"#,
     ];
     dir.write("tasks.obi.json", edited_in_j18(false));
+    let warned = "tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)
+warning: tasks.obi.json references a schema it does not contain
+  https://schemas.example.com/common/date.json (at /schemas/Task/properties/dueDate/$ref)
+hint: ob bundle tasks.obi.json embeds it
+";
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json"]),
+        (warned.to_owned(), 0)
+    );
     assert_eq!(
         dir.console(&check),
         (
             "listTasks
   output 1   no-verdict (resource-unavailable): the answer rests on https://schemas.example.com/common/date.json, which the document does not contain
-hint: ob schema bundle tasks.obi.json embeds it
+hint: ob bundle tasks.obi.json embeds it
 "
             .to_owned(),
             4
@@ -413,8 +489,117 @@ hint: ob schema bundle tasks.obi.json embeds it
     );
     dir.write("tasks.obi.json", edited_in_j18(true));
     assert_eq!(
+        dir.console(&["validate", "tasks.obi.json"]),
+        (
+            "tasks.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n".to_owned(),
+            0
+        )
+    );
+    assert_eq!(
         dir.console(&check),
         ("listTasks\n  output 1   satisfies\n".to_owned(), 0)
+    );
+    // Someone tidying the schemas removes date by hand. Task still names it
+    // by its $id, so the reference is an external one again (choice 66).
+    let mut tidied: serde_json::Value = serde_json::from_str(&edited_in_j18(true)).unwrap();
+    tidied["schemas"].as_object_mut().unwrap().remove("date");
+    dir.write("tasks.obi.json", tidied.to_string());
+    assert_eq!(
+        dir.console(&["validate", "tasks.obi.json"]),
+        (warned.to_owned(), 0)
+    );
+}
+
+/// Choice 66: one warning for each external schema, naming it and each of
+/// its references, resolved against any enclosing $id; one hint after them
+/// all; nothing under -q; externalSchemas in a conformant document's JSON
+/// entry, always present there, and absent from one that does not conform.
+#[test]
+fn each_external_schema_is_named_with_its_references() {
+    let dir = Dir::new();
+    dir.write(
+        "shared.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {
+      "input": { "$ref": "https://schemas.example.com/common.json#/$defs/date" },
+      "output": { "$ref": "https://schemas.example.com/problem.json" }
+    },
+    "b": { "input": { "$ref": "https://schemas.example.com/common.json" } }
+  },
+  "schemas": {
+    "Nested": {
+      "$id": "https://schemas.example.com/nested/root.json",
+      "properties": { "when": { "$ref": "when.json" } }
+    }
+  }
+}"##,
+    );
+    let run = dir.run(&["validate", "shared.obi.json"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(
+        run.stdout,
+        "shared.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n"
+    );
+    assert_eq!(
+        run.stderr,
+        "warning: shared.obi.json references a schema it does not contain
+  https://schemas.example.com/common.json#/$defs/date (at /operations/a/input/$ref)
+  https://schemas.example.com/common.json (at /operations/b/input/$ref)
+warning: shared.obi.json references a schema it does not contain
+  https://schemas.example.com/problem.json (at /operations/a/output/$ref)
+warning: shared.obi.json references a schema it does not contain
+  https://schemas.example.com/nested/when.json (at /schemas/Nested/properties/when/$ref)
+hint: ob bundle shared.obi.json embeds them
+"
+    );
+    assert_eq!(dir.run(&["validate", "shared.obi.json", "-q"]).stderr, "");
+    let run = dir.run(&["validate", "shared.obi.json", "-F", "json"]);
+    assert!(run.stderr.starts_with("warning: "), "{run:?}");
+    let schemas = &run.json()["documents"][0]["externalSchemas"];
+    assert_eq!(schemas.as_array().unwrap().len(), 3);
+    assert_eq!(schemas[0]["uri"], "https://schemas.example.com/common.json");
+    // The location of the reference's value, as a finding's is.
+    let text = fs::read_to_string(dir.0.join("shared.obi.json")).unwrap();
+    let offset = text
+        .find(r#""https://schemas.example.com/common.json" }"#)
+        .unwrap();
+    assert_eq!(
+        schemas[0]["references"][1],
+        serde_json::json!({"pointer": "/operations/b/input/$ref", "line": 8, "column": 31, "offset": offset})
+    );
+    assert_eq!(
+        schemas[2]["uri"],
+        "https://schemas.example.com/nested/when.json"
+    );
+    // A document with none lists none; one that does not conform has no
+    // external schemas to speak of, since its references mean nothing (§10).
+    let json = dir
+        .run(&[
+            "validate",
+            "acme-tasks.obi.json",
+            "draft.obi.json",
+            "-F",
+            "json",
+        ])
+        .json();
+    assert_eq!(
+        json["documents"][0]["externalSchemas"],
+        serde_json::json!([])
+    );
+    assert!(json["documents"][1].get("externalSchemas").is_none());
+    // Standard input is named by its placeholder in the hint (STYLE S6).
+    let shared = fs::read(dir.0.join("shared.obi.json")).unwrap();
+    let run = dir.run_with(&["validate", "-"], &shared);
+    assert!(
+        run.stderr
+            .starts_with("warning: <stdin> references a schema it does not contain\n"),
+        "{run:?}"
+    );
+    assert!(
+        run.stderr.ends_with("hint: ob bundle <obi> embeds them\n"),
+        "{run:?}"
     );
 }
 
@@ -536,6 +721,7 @@ fn examples_report_every_word_and_no_schema_leaves_the_status() {
   example one, output    no-schema
 a
   example only, input    no-schema
+examples.obi.json: conformant; 1 of 4 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
 "
     );
     assert_eq!(code, 1);
@@ -548,7 +734,11 @@ a
             "--operation",
             "a"
         ]),
-        ("a\n  example only, input    no-schema\n".to_owned(), 0)
+        (
+            "a\n  example only, input    no-schema\nexamples.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision c1419c9)\n"
+                .to_owned(),
+            0
+        )
     );
     assert_eq!(
         dir.console(&[
@@ -558,7 +748,11 @@ a
             "--operation",
             "acme.tasks.listTasks"
         ]),
-        ("listTasks\n  no examples\n".to_owned(), 0)
+        (
+            "listTasks\n  no examples\ntasks.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)\n"
+                .to_owned(),
+            0
+        )
     );
     // Several documents: each operation is named with its document.
     let (text, code) = dir.console(&[
@@ -572,12 +766,13 @@ a
         "tasks.obi.json: createTask
   example basic, input    satisfies
   example basic, output   satisfies
-acme-tasks.obi.json: no examples
+tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
+acme-tasks.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
 "
     );
     assert_eq!(code, 0);
     let run = dir.run(&["validate", "examples.obi.json", "--examples", "-F", "json"]);
-    let results = &run.json()["documents"][0]["results"];
+    let results = &run.json()["documents"][0]["examples"];
     assert_eq!(results.as_array().unwrap().len(), 4);
     assert_eq!(
         results[3],
@@ -585,9 +780,9 @@ acme-tasks.obi.json: no examples
     );
 }
 
-/// e2e3-newcomer C3 and e2e3-dogfood C9: the document's name starts its
-/// lines exactly when several documents are checked, its "no examples"
-/// line included, and the result words share one column across the run.
+/// e2e3-newcomer C3: the document's name starts its operations' lines
+/// exactly when several documents are checked. Each document's values,
+/// listed before its result line, share one column (e2e3-dogfood C9).
 /// e2e3-ci C8: a document whose examples were not checked is marked
 /// not-checked in JSON, as in the document check.
 #[test]
@@ -603,7 +798,11 @@ fn examples_label_and_align_one_way_across_documents() {
     );
     assert_eq!(
         dir.console(&["validate", "none.obi.json", "--examples"]),
-        ("none.obi.json: no examples\n".to_owned(), 0)
+        (
+            "none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)\n"
+                .to_owned(),
+            0
+        )
     );
     let (text, code) = dir.console(&[
         "validate",
@@ -615,11 +814,13 @@ fn examples_label_and_align_one_way_across_documents() {
     assert_eq!(
         text,
         "tasks.obi.json: createTask
-  example basic, input                satisfies
-  example basic, output               satisfies
+  example basic, input    satisfies
+  example basic, output   satisfies
+tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
 long.obi.json: a
   example a-much-longer-key, input    no-schema
-none.obi.json: no examples
+long.obi.json: conformant; 1 example value has no schema (OpenBindings 0.2.0, revision c1419c9)
+none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
 "
     );
     assert_eq!(code, 0);
@@ -765,15 +966,6 @@ wide.obi.json: conformance undetermined, 1 finding (OpenBindings 0.2.0, revision
     // Findings that differ in more than their rule stay apart (J5).
     let run = dir.run(&["validate", "draft.obi.json"]);
     assert_eq!(run.stdout.lines().count(), 5, "{}", run.stdout);
-    // So do the findings diff gives for a document it cannot read.
-    let run = dir.run(&["diff", "deep.obi.json", "tasks.obi.json"]);
-    assert_eq!(
-        run.stderr,
-        "error: cannot read deep.obi.json as an OpenBindings document
-  deep.obi.json:1:10049: OBI-01 to OBI-14: the document nests deeper than the admission limit of 10,000 levels
-hint: ob validate deep.obi.json lists the findings
-"
-    );
 }
 
 /// e2e4-ci F10: one finding for each rule at each place. The derived
@@ -893,11 +1085,19 @@ fn values_and_examples_need_a_conformant_document() {
     );
     assert_eq!(values("v03.obi.json").code, 3);
     assert_eq!(values("missing.obi.json").code, 2);
+    // Examples belong to the document check (choice 67): an undetermined
+    // document gets its result, no verdict, and its examples go unchecked.
     let run = dir.run(&["validate", "deep.obi.json", "--examples", "-F", "json"]);
     assert_eq!(run.code, 4);
-    assert_eq!(
-        run.json()["documents"][0]["error"]["code"],
-        "ERR_DOCUMENT_UNDETERMINED"
+    let entry = &run.json()["documents"][0];
+    assert_eq!(entry["conclusion"], "undetermined");
+    assert!(entry.get("examples").is_none() && entry.get("error").is_none());
+    let run = dir.run(&["validate", "deep.obi.json", "--examples"]);
+    assert!(
+        run.stdout.ends_with(
+            "deep.obi.json: conformance undetermined, 1 finding; examples not checked (OpenBindings 0.2.0, revision c1419c9)\n"
+        ),
+        "{run:?}"
     );
 }
 
@@ -975,7 +1175,15 @@ fn bad_values_and_names_are_bad_arguments() {
             "--examples",
         ],
         &["validate", "tasks.obi.json", "--examples", "--input", "{}"],
-        &["validate", "tasks.obi.json", "--kinds", "--examples"],
+        &[
+            "validate",
+            "tasks.obi.json",
+            "--kinds",
+            "--operation",
+            "createTask",
+            "--input",
+            "{}",
+        ],
         &["validate", "-", "--operation", "createTask", "--input", "-"],
     ] {
         let run = dir.run(args);
@@ -1144,7 +1352,17 @@ fn standard_input_is_named_stdin() {
     assert_eq!(run.code, 0);
     // Standard input cannot be read twice: a copyable command names the
     // argument's placeholder (STYLE S6).
-    let run = dir.run_with(&["validate", "-", "--examples"], DRAFT.as_bytes());
+    let run = dir.run_with(
+        &[
+            "validate",
+            "-",
+            "--operation",
+            "createTask",
+            "--input",
+            "{}",
+        ],
+        DRAFT.as_bytes(),
+    );
     assert_eq!(run.code, 3);
     assert!(
         run.stderr
@@ -1361,6 +1579,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
         [
             "conclusion",
             "document",
+            "externalSchemas",
             "findings",
             "findingsTruncated",
             "rules",
@@ -1753,7 +1972,7 @@ fn unavailable_dynamic_reference_names_its_resource() {
         run.stdout
             .contains("the answer rests on https://schemas.example.invalid/types#value")
     );
-    assert_eq!(run.stderr, "hint: ob schema bundle dynamic embeds it\n");
+    assert_eq!(run.stderr, "hint: ob bundle dynamic embeds it\n");
 }
 
 #[test]
@@ -1857,10 +2076,15 @@ fn description_only_examples_are_present_without_values() {
             .collect::<Vec<_>>();
         let run = dir.run(&args);
         assert_eq!(run.code, 0);
-        assert!(run.stdout.ends_with("no example values\n"));
+        assert!(
+            run.stdout.ends_with(
+                "described: conformant; no example values (OpenBindings 0.2.0, revision c1419c9)\n"
+            ),
+            "{run:?}"
+        );
         let args = args.into_iter().chain(["-F", "json"]).collect::<Vec<_>>();
         assert_eq!(
-            dir.run(&args).json()["documents"][0]["results"],
+            dir.run(&args).json()["documents"][0]["examples"],
             serde_json::json!([])
         );
     }
@@ -1870,23 +2094,24 @@ fn description_only_examples_are_present_without_values() {
 fn ambiguous_operation_refusal_names_the_matching_keys() {
     let dir = Dir::new();
     dir.write("ambiguous", r#"{"openbindings":"0.2.0","operations":{"alpha":{"aliases":["beta"]},"beta":{},"gamma":{}}}"#);
-    for args in [
-        vec![
-            "validate",
-            "ambiguous",
-            "--operation",
-            "beta",
-            "--input",
-            "null",
-        ],
-        vec!["validate", "ambiguous", "--examples", "--operation", "beta"],
-    ] {
-        let run = dir.run(&args);
-        assert_eq!(run.code, 3, "{run:?}");
-        assert!(run.stderr.contains(r#""beta" identifies "alpha", "beta""#));
-        assert!(run.stderr.contains("ERR_DOCUMENT_NON_CONFORMANT"));
-        assert!(!run.stderr.contains("gamma"));
-    }
+    let run = dir.run(&[
+        "validate",
+        "ambiguous",
+        "--operation",
+        "beta",
+        "--input",
+        "null",
+    ]);
+    assert_eq!(run.code, 3, "{run:?}");
+    assert!(run.stderr.contains(r#""beta" identifies "alpha", "beta""#));
+    assert!(run.stderr.contains("ERR_DOCUMENT_NON_CONFORMANT"));
+    assert!(!run.stderr.contains("gamma"));
+    // --examples adds to the document check, so the name goes unresolved:
+    // the document gets its OBI-05 finding, and examples are not checked.
+    let run = dir.run(&["validate", "ambiguous", "--examples", "--operation", "beta"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.stdout.contains(": OBI-05: "), "{run:?}");
+    assert!(run.stdout.contains("; examples not checked ("), "{run:?}");
 }
 
 /// An example's problem is located where an editor or a CI annotation finds
@@ -1906,7 +2131,7 @@ fn example_problem_positions_are_the_documents_with_a_pointer_into_the_value() {
     let run = dir.run(&["validate", "samples", "--examples", "-F", "json"]);
     assert_eq!(run.code, 1, "{run:?}");
     let report = run.json();
-    let results = report["documents"][0]["results"].as_array().unwrap();
+    let results = report["documents"][0]["examples"].as_array().unwrap();
     for (result, digit) in results.iter().zip(['5', '6']) {
         let location = &result["problems"][0]["location"];
         let offset = doc.find(digit).unwrap();

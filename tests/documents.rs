@@ -188,115 +188,66 @@ fn show_requires_a_readable_object_but_preserves_foreign_versions_even_with_dupl
 #[test]
 fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     let d = Dir::new();
-    let billing = "{\n  \"openbindings\": \"0.2.0\",\n  \"name\": \"Billing\",\n  \"version\": \"0.1.0\",\n  \"operations\": {}\n}\n";
-    d.run(
-        &[
-            "init",
-            "billing.obi.json",
-            "--name",
-            "Billing",
-            "--interface-version",
-            "0.1.0",
-        ],
-        "",
-    )
-    .expect(0, "", "wrote billing.obi.json\n");
+    let billing =
+        "{\n  \"openbindings\": \"0.2.0\",\n  \"name\": \"Billing\",\n  \"operations\": {}\n}\n";
+    d.run(&["init", "billing.obi.json", "--name", "Billing"], "")
+        .expect(0, "", "wrote billing.obi.json\n");
     assert_eq!(d.get("billing.obi.json"), billing);
+    // In the editor, the author adds the interface-version label (J12).
+    d.put(
+        "billing.obi.json",
+        billing.replace("\"Billing\",", "\"Billing\",\n  \"version\": \"0.1.0\","),
+    );
     d.run(&["validate", "billing.obi.json"], "").expect(
         0,
         "billing.obi.json: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
         "",
     );
+    let edited = d.get("billing.obi.json");
     d.run(&["init", "billing.obi.json", "--name", "Billing"], "")
         .expect(
             3,
             "",
             "error: billing.obi.json already exists; give --force to replace it\n",
         );
-    assert_eq!(d.get("billing.obi.json"), billing);
+    assert_eq!(d.get("billing.obi.json"), edited);
     d.run(&["init", "billing.obi.json", "--force"], "")
         .expect(0, "", "wrote billing.obi.json\n");
     assert!(!d.get("billing.obi.json").contains("Billing"));
     d.run(
-        &[
-            "init",
-            "tasks-new.obi.json",
-            "--name",
-            "Task Manager",
-            "--interface-version",
-            "1.4.0",
-        ],
+        &["init", "tasks-new.obi.json", "--name", "Task Manager"],
         "",
     )
     .expect(0, "", "wrote tasks-new.obi.json\n");
     d.run(&["fmt", "--check", "tasks-new.obi.json"], "")
         .expect(0, "", "");
-    let r = d.run(
-        &[
-            "init",
-            "-",
-            "--description",
-            "-",
-            "--interface-version",
-            "release candidate 1",
-        ],
-        "",
-    );
+    let r = d.run(&["init", "-", "--name", "-"], "");
     r.code(0);
     assert_eq!(
         serde_json::from_slice::<Value>(&r.stdout).unwrap(),
-        json!({"openbindings":"0.2.0","description":"-","version":"release candidate 1","operations":{}})
+        json!({"openbindings":"0.2.0","name":"-","operations":{}})
     );
-    d.run(&["init", "empty", "--interface-version", ""], "")
-        .code(2);
-    assert!(!d.0.path().join("empty").exists());
     d.run(&["init", "absent/a"], "").code(2);
 }
 
-/// init takes -F json as every edit does (ut-docs friction 4): the report
-/// holds the patch that wrote the document. With -, the document is the output.
+/// init keeps --name and --force only (choice 69): the description and the
+/// interface-version label are written in the editor, and init prints no
+/// report, since with - its standard output is the document.
 #[test]
-fn init_reports_the_patch_that_wrote_the_document() {
+fn init_takes_only_a_name_and_force() {
     let d = Dir::new();
-    let r = d.run(&["init", "new.obi.json", "--name", "N", "-F", "json"], "");
-    r.code(0);
-    assert_eq!(r.err(), "wrote new.obi.json\n");
-    let report: Value = serde_json::from_slice(&r.stdout).unwrap();
-    assert_eq!(
-        report,
-        json!({"formatVersion": 1, "document": "new.obi.json", "change": "changed", "applied": true,
-            "patch": [{"op": "add", "path": "", "value": {"openbindings": "0.2.0", "name": "N", "operations": {}}}]})
-    );
-    // The patch is laid out as every edit report lays out its patch (S12-2).
-    assert!(r.out().contains(
-        "  \"patch\": [\n    {\n      \"op\": \"add\",\n      \"path\": \"\",\n      \"value\": {\n        \"openbindings\": \"0.2.0\",\n        \"name\": \"N\",\n        \"operations\": {}\n      }\n    }\n  ]\n"
-    ));
-    let mut schema: Value =
-        serde_json::from_str(include_str!("../docs/reports/v1/init.schema.json")).unwrap();
-    schema["$id"] = json!("https://test.example/init-report");
-    d.put(
-        "contract",
-        json!({"openbindings":"0.2.0","operations":{"report":{"input":schema}}}).to_string(),
-    );
-    d.put("report", &r.stdout);
-    d.run(
-        &[
-            "validate",
-            "contract",
-            "--operation",
-            "report",
-            "--input",
-            "@report",
-            "-q",
-        ],
-        "",
-    )
-    .code(0);
-    d.run(&["init", "-", "-F", "json"], "").expect(
-        2,
-        "",
-        "error: -F json needs a file as <obi>: with -, standard output carries the new document\nhint: ob init --help shows the syntax\n",
-    );
+    for option in ["--description", "--interface-version", "-F"] {
+        let r = d.run(&["init", "new.obi.json", option, "x"], "");
+        r.code(2);
+        assert!(
+            r.err()
+                .starts_with(&format!("error: ob init takes no {option} option\n")),
+            "{}",
+            r.err()
+        );
+        assert!(r.stdout.is_empty());
+    }
+    assert!(!d.0.path().join("new.obi.json").exists());
 }
 
 #[test]

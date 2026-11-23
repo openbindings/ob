@@ -144,7 +144,7 @@ impl Issue {
     pub fn definite(&self) -> bool {
         matches!(
             self.kind,
-            "missing" | "input-incompatible" | "output-incompatible"
+            "missing" | "input_incompatible" | "output_incompatible"
         )
     }
 }
@@ -214,7 +214,7 @@ impl Row {
             .collect::<Vec<_>>()
             .join(", ")
     }
-    /// The row's detail lines, as compat, merge and --onto print them: for
+    /// The row's detail lines, as compat and merge print them: for
     /// each side the pair was checked as, whose callers its issues break,
     /// then those issues, indented under it. Checked as realized, the
     /// operation of `provided` serves the callers of `required`'s; checked
@@ -403,7 +403,8 @@ pub(super) fn interface(
     Ok(rows)
 }
 
-/// --onto names a pair whose names need not yet correspond. Select the same
+/// One pair checked as `role` says, whatever its own role, as merge checks
+/// a kept operation both ways before it brings bindings. Select the same
 /// two SDK directions as check_interface, retaining each document's context.
 pub(super) fn explicit(
     required: &Side,
@@ -470,27 +471,26 @@ fn external(
     let ReferenceReport::Complete { references } = side.doc.document().references() else {
         return None;
     };
-    let uri = references
-        .into_iter()
-        .find(|r| r.location.retrieval_uri.is_none() && r.location.pointer == origin.pointer)
-        .and_then(|r| match r.resolution {
-            ReferenceResolution::Unresolved { detail } => detail.resource_uri,
-            _ => None,
-        })?;
+    let reference = references
+        .iter()
+        .find(|r| r.location.retrieval_uri.is_none() && r.location.pointer == origin.pointer)?;
+    let uri = validate::external(reference)?.resource;
     let cause = format!(
         "{} references the external schema {} at {}, and ob does not fetch it",
         text::visible(&side.name),
-        text::visible(&uri),
+        text::visible(uri),
         text::at(&origin.pointer)
     );
+    // A document read from a URL is bundled through standard input into a
+    // file of the user's own (choice 64).
     let hint = if obi::is_url(&side.argument) {
         format!(
-            "ob fetch {} -o <file>, then ob schema bundle <file> embeds it",
+            "ob show {} -F json | ob bundle - > <file> embeds it",
             text::shell(&side.argument)
         )
     } else {
         format!(
-            "ob schema bundle {} embeds it",
+            "ob bundle {} embeds it",
             validate::operand(&side.argument, side.placeholder)
         )
     };
@@ -538,9 +538,9 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     };
     let (kind, detail) = if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
-            "input-incompatible"
+            "input_incompatible"
         } else {
-            "output-incompatible"
+            "output_incompatible"
         };
         (kind, plain())
     } else {

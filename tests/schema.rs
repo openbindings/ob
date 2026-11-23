@@ -119,7 +119,7 @@ fn j18_lists_external_references_before_bundling_without_fetching() {
             "listTasks\n  output 1   no-verdict (resource-unavailable): the answer rests on {DATE}, which the document does not contain\n"
         )
     );
-    assert_eq!(hint, "hint: ob schema bundle tasks.obi.json embeds it\n");
+    assert_eq!(hint, "hint: ob bundle tasks.obi.json embeds it\n");
 }
 
 #[test]

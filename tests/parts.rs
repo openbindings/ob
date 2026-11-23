@@ -1818,7 +1818,6 @@ fn a_missing_document_does_not_exist_in_every_reader() {
         vec!["schema", "list", "nope.json"],
         vec!["show", "nope.json"],
         vec!["validate", "nope.json"],
-        vec!["diff", "tasks.obi.json", "nope.json"],
     ] {
         let out = w.run(&args);
         status(&out, 2);
@@ -2153,7 +2152,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
     status(&out, 2);
     assert_eq!(
         stderr(&out),
-        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations\nhint: ob operation list many.obi.json lists them\n"
+        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations\nhint: ob show many.obi.json lists them\n"
     );
 }
 

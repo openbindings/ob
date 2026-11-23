@@ -1,8 +1,8 @@
 //! Write a merge: the entries it copies or replaces go through the writer
 //! every edit shares (documents::write), so they take the document's
-//! layout and a formatted document stays formatted; an alias --onto adds
-//! is spliced into the operation in place. JSON node boundaries and token
-//! spellings come from the SDK. Existing layout stays in the gaps.
+//! layout and a formatted document stays formatted. JSON node boundaries
+//! and token spellings come from the SDK. Existing layout stays in the
+//! gaps.
 use super::*;
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::collections::BTreeMap;
@@ -225,45 +225,15 @@ pub(super) fn with_field(obj: JsonRef<'_>, field: &str, new: String) -> Result<J
     };
     value(&object(obj, vec![member], &OP_ORDER, 2, false)?)
 }
-pub(super) fn append_names(old: Option<JsonRef<'_>>, names: &[String]) -> String {
-    let extra = names
-        .iter()
-        .map(|s| crate::json::quoted(s))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let Some(array) = old else {
-        return format!("[{extra}]");
-    };
-    let raw = array.text();
-    let last = array.elements().into_iter().flatten().last();
-    let pos = last.map_or(1, |v| offset(raw, v.text()) + v.text().len());
-    let sep = if last.is_some() { ", " } else { "" };
-    format!("{}{sep}{extra}{}", &raw[..pos], &raw[pos..])
-}
 /// The merged document. Each entry copied or replaced is written by the
 /// writer every edit shares (documents::write), in <from>'s order: in the
 /// document's layout, a new map where ob's field order puts it, every other
-/// byte kept. An operation --onto gave an alias already has its own layout:
-/// only its aliases changed, so it is spliced in place.
+/// byte kept.
 pub(super) fn document(original: &Document, source: &Document, edits: &Edits) -> Result<Document> {
     if edits.maps.is_empty() {
         return Ok(original.clone());
     }
-    let mut doc = original.clone();
-    if let Some(operations) = edits.maps.get("operations")
-        && !edits.in_place.is_empty()
-    {
-        let mut splices = crate::documents::Splices::new(original);
-        for key in &edits.in_place {
-            let old = original
-                .value()
-                .get("operations")
-                .and_then(|map| map.get(key))
-                .ok_or_else(|| refused("cannot locate the operation the alias is added to"))?;
-            splices.replace(old, operations[key].text().to_owned());
-        }
-        doc = splices.apply()?;
-    }
+    let doc = original;
     let mut changes = Vec::new();
     for (map, entries) in &edits.maps {
         let order: BTreeMap<_, _> = source
@@ -275,13 +245,7 @@ pub(super) fn document(original: &Document, source: &Document, edits: &Edits) ->
             .enumerate()
             .filter_map(|(i, m)| Some((m.name.as_str()?, i)))
             .collect();
-        let mut members: Vec<_> = entries
-            .iter()
-            .filter(|(key, _)| !(*map == "operations" && edits.in_place.contains(*key)))
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
+        let mut members: Vec<_> = entries.iter().collect();
         members.sort_by_key(|(key, _)| order.get(key.as_str()).copied().unwrap_or(usize::MAX));
         if doc.value().get(map).is_some() {
             changes.extend(
@@ -298,5 +262,5 @@ pub(super) fn document(original: &Document, source: &Document, edits: &Edits) ->
             changes.push((format!("/{map}"), Some(value(&format!("{{{whole}}}"))?)));
         }
     }
-    Ok(crate::documents::write(&doc, &changes)?)
+    Ok(crate::documents::write(doc, &changes)?)
 }

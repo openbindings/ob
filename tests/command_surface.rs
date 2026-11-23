@@ -67,6 +67,10 @@ fn removed_commands_get_a_fixed_hint() {
             "ob kind list --supports",
         ),
         (vec!["version"], "ob --version prints the version"),
+        (
+            vec!["diff", "a.obi.json", "b.obi.json"],
+            "git diff shows what changed; ob compat shows whether it matters to callers",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -89,7 +93,7 @@ fn completion_scripts_are_real_and_do_not_offer_fixture_names() {
         assert!(output.status.success(), "{shell}: {output:?}");
         assert!(output.stderr.is_empty());
         let script = String::from_utf8(output.stdout).unwrap();
-        for token in [marker, "source", "invoke", "interface-version"] {
+        for token in [marker, "source", "invoke", "examples"] {
             assert!(script.contains(token), "{shell}: missing {token}");
         }
         assert!(
@@ -303,8 +307,8 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob show takes no --json option\nhint: did you mean -F json?\n",
         ),
         (
-            vec!["init", "x", "--description", "-x"],
-            "error: --description needs a value\nhint: write a value that starts with - as --description=<value>\n",
+            vec!["init", "x", "--name", "-x"],
+            "error: --name needs a value\nhint: write a value that starts with - as --name=<value>\n",
         ),
     ] {
         let (code, stdout, stderr) = stderr_of(&args);
@@ -462,14 +466,6 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, codes, _) = run_in(path, &["help", "exit-codes"]);
     assert!(!codes.contains("Scripts written for diff or grep"));
     assert!(codes.contains("ob diff,\nlike git diff, exits 0 when the documents differ; --exit-code makes it\nexit 1 then."));
-    assert_eq!(
-        run_in(path, &["diff", "a.obi.json", "b.obi.json"]).0,
-        Some(0)
-    );
-    assert_eq!(
-        run_in(path, &["diff", "a.obi.json", "b.obi.json", "--exit-code"]).0,
-        Some(1)
-    );
 
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));

@@ -4,7 +4,6 @@ pub(crate) enum CommandId {
     Init,
     Show,
     Validate,
-    Diff,
     Compat,
     Merge,
     Patch,
@@ -51,11 +50,10 @@ pub(crate) enum CommandId {
     Describe,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 48] = [
+const COMMANDS: [(&str, CommandId); 47] = [
     ("ob init", CommandId::Init),
     ("ob show", CommandId::Show),
     ("ob validate", CommandId::Validate),
-    ("ob diff", CommandId::Diff),
     ("ob compat", CommandId::Compat),
     ("ob merge", CommandId::Merge),
     ("ob patch", CommandId::Patch),

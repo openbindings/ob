@@ -26,35 +26,26 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
         quiet,
         report: (!quiet && json).then(json::Documents::default),
     };
-    let kinds = flag(matches, "kinds");
     let documents = strings(matches, "obi");
     let mut reader = Reader::default().quiet(quiet);
     let mut status = Status::Done;
-    match (
-        matches.get_one::<String>("operation"),
-        flag(matches, "examples"),
-    ) {
-        (Some(name), false) => {
+    let operation = matches.get_one::<String>("operation");
+    let values = ["input", "output"]
+        .iter()
+        .any(|side| !strings(matches, side).is_empty());
+    match operation {
+        Some(name) if values => {
             status = check_values(&mut reader, &documents[0], name, matches, &mut output)?;
         }
-        (name, true) => {
-            // Results print once every document is checked, so their
-            // words share one column across the run (e2e3-dogfood C9).
-            let mut listed = Vec::new();
+        _ => {
+            // --kinds and --examples add to the document check (choice 67).
+            let wanted = Wanted {
+                kinds: flag(matches, "kinds"),
+                examples: flag(matches, "examples").then_some(operation.map(String::as_str)),
+                several: documents.len() > 1,
+            };
             for document in &documents {
-                let (checked, list) = check_examples(&mut reader, document, name, &mut output)?;
-                status = status.and(checked);
-                listed.extend(list);
-            }
-            let several = documents.len() > 1;
-            let width = width(listed.iter().flat_map(|list| list.checked()));
-            for list in &listed {
-                list.print(&output, several, width)?;
-            }
-        }
-        (None, false) => {
-            for document in &documents {
-                status = status.and(check_document(&mut reader, document, kinds, &mut output)?);
+                status = status.and(check_document(&mut reader, document, &wanted, &mut output)?);
             }
         }
     }
@@ -130,47 +121,142 @@ impl Output {
 
 // ---- Documents
 
+/// What the document check adds once a document conforms (choice 67): its
+/// kind data, and its examples, of every operation or of the one named.
+struct Wanted<'a> {
+    kinds: bool,
+    examples: Option<Option<&'a str>>,
+    /// The run checks several documents, so example lines name theirs.
+    several: bool,
+}
+
+impl Wanted<'_> {
+    /// What a document that does not conform leaves unchecked.
+    fn skipped(&self) -> Option<&'static str> {
+        match (self.kinds, self.examples.is_some()) {
+            (true, true) => Some("kind data and examples not checked"),
+            (true, false) => Some("kind data not checked"),
+            (false, true) => Some("examples not checked"),
+            (false, false) => None,
+        }
+    }
+}
+
 fn check_document(
     reader: &mut Reader,
     argument: &str,
-    kinds: bool,
+    wanted: &Wanted<'_>,
     output: &mut Output,
 ) -> io::Result<Status> {
+    let not_checked = || {
+        vec![
+            ("document", Json::string(argument)),
+            ("conclusion", Json::string("not-checked")),
+        ]
+    };
     let loaded = match reader.read(argument) {
         Ok(loaded) => loaded,
-        Err(problem) => {
-            let entry = vec![
-                ("document", Json::string(argument)),
-                ("conclusion", Json::string("not-checked")),
-            ];
-            return output.problem(entry, &problem);
-        }
+        Err(problem) => return output.problem(not_checked(), &problem),
     };
-    // Kind data is checked once the document conforms (choice 60); a
-    // document that does not still gets its findings, and the result line
-    // says its kind data was not checked.
-    if kinds && let Some(document) = loaded.validation.conformant() {
-        return check_kind_data(argument, &loaded, &document, output);
+    // Kind data and examples rest on what the document means, so they are
+    // checked once it conforms (§10); a document that does not conform gets
+    // its findings, and its result line says what was not checked.
+    let Some(document) = loaded.validation.conformant() else {
+        return check_rules(argument, &loaded, wanted, output);
+    };
+    let operations = match wanted.examples {
+        None => None,
+        Some(None) => Some(in_order(&document)),
+        Some(Some(name)) => match operation(&document, name, argument) {
+            Ok(operation) => Some(vec![operation]),
+            Err(problem) => return output.problem(not_checked(), &problem),
+        },
+    };
+    let mut status = Status::Done;
+    let mut summaries = Vec::new();
+    let mut rows = None;
+    if wanted.kinds {
+        let kinds = crate::installed_kinds::source_kinds(document.value());
+        let registry = match crate::installed_kinds::registry_for_kinds(None, &kinds) {
+            Ok(registry) => registry,
+            Err(problem) => return output.problem(not_checked(), &problem),
+        };
+        let checks = kind_checks::Checks::run(argument, &document, &loaded, output, &registry)?;
+        summaries.push(checks.summary(
+            document.sources().map_or(0, |s| s.len()),
+            document.bindings().map_or(0, |s| s.len()),
+        ));
+        status = status.and(checks.status());
+        rows = Some(checks.rows);
     }
+    let listed = operations.map(|operations| {
+        let named = wanted.examples.is_some_and(|name| name.is_some());
+        check_examples(&document, argument, &operations, named)
+    });
+    if let Some(listed) = &listed {
+        listed.print(output, wanted.several)?;
+        summaries.push(listed.summary());
+        status = status.and(listed.status());
+    }
+    let summary = (!summaries.is_empty()).then(|| summaries.join("; "));
+    output.line(&result(
+        &text::name(&loaded.name),
+        loaded.validation.report(),
+        0,
+        summary.as_deref(),
+    ))?;
+    // --examples lists every value, so only the plain check warns of one
+    // that fails.
+    let failing = match &listed {
+        None => warn_about_examples(argument, &document, output)?,
+        Some(_) => 0,
+    };
+    let external = external_schemas(&document, &loaded);
+    warn_about_external_schemas(argument, &loaded, &external, output)?;
+    output.entry(|| {
+        let mut entry = document_entry(argument, &loaded, &[], failing);
+        entry.push((
+            "externalSchemas",
+            Json::Array(external.iter().map(ExternalSchema::json).collect()),
+        ));
+        if let Some(rows) = rows {
+            entry.push(("kinds", Json::Array(rows)));
+        }
+        if let Some(listed) = &listed {
+            entry.push(("examples", results(listed.checked())));
+        }
+        Json::Object(entry)
+    })?;
+    Ok(status)
+}
+
+/// A document that does not conform: its findings and its result, which
+/// say what was not checked.
+fn check_rules(
+    argument: &str,
+    loaded: &Loaded,
+    wanted: &Wanted<'_>,
+    output: &mut Output,
+) -> io::Result<Status> {
     let report = loaded.validation.report();
-    let shown = findings::shown(&loaded);
+    let shown = findings::shown(loaded);
     for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
         output.line(&line)?;
         if let Some(hint) = hint {
             output.note("hint", &hint.message)?;
         }
     }
-    let skipped = kinds.then_some("kind data not checked");
     let count = findings::runs(&shown).count();
-    output.line(&result(&text::name(&loaded.name), report, count, skipped))?;
-    if let Some(route) = crate::documents::openapi_hint(&loaded, argument) {
+    output.line(&result(
+        &text::name(&loaded.name),
+        report,
+        count,
+        wanted.skipped(),
+    ))?;
+    if let Some(route) = crate::documents::openapi_hint(loaded, argument) {
         output.note("hint", &route)?;
     }
-    let failing = match loaded.validation.conformant() {
-        Some(document) => warn_about_examples(argument, &document, output)?,
-        None => 0,
-    };
-    output.entry(|| Json::Object(document_entry(argument, &loaded, &shown, failing)))?;
+    output.entry(|| Json::Object(document_entry(argument, loaded, &shown, 0)))?;
     Ok(match report.conclusion {
         Conformance::Conformant => Status::Done,
         Conformance::NonConformant => Status::No,
@@ -178,44 +264,120 @@ fn check_document(
     })
 }
 
-fn check_kind_data(
+/// A schema a conformant document references but does not contain, with
+/// each reference to it, in document order (choice 66).
+struct ExternalSchema {
+    resource: String,
+    /// Each reference: the URI it names, and where it is.
+    references: Vec<(String, Place)>,
+}
+
+impl ExternalSchema {
+    fn json(&self) -> Json {
+        Json::Object(vec![
+            ("uri", Json::string(&self.resource)),
+            (
+                "references",
+                Json::Array(self.references.iter().map(|(_, at)| location(at)).collect()),
+            ),
+        ])
+    }
+}
+
+/// A reference to a schema the document does not contain: one that,
+/// resolved against any enclosing `$id`, names a resource no schema of the
+/// document declares, which the SDK leaves unresolved for want of that
+/// resource and ob never fetches (choice 33). This is ob's one reading of an
+/// external reference: ob validate warns of each (choice 66), and ob invoke
+/// refuses an operation whose schemas reach one (ERR_EXTERNAL_SCHEMA).
+pub(crate) struct External<'a> {
+    /// The resource, which ob bundle embeds under its `$id`.
+    pub(crate) resource: &'a str,
+    /// What the reference names: the resource, with its fragment.
+    pub(crate) uri: String,
+}
+
+pub(crate) fn external(reference: &openbindings::Reference) -> Option<External<'_>> {
+    if reference.location.retrieval_uri.is_some() {
+        return None;
+    }
+    let openbindings::ReferenceResolution::Unresolved { detail } = &reference.resolution else {
+        return None;
+    };
+    let resource = detail.resource_uri.as_deref()?;
+    let fragment = reference
+        .spelling
+        .as_deref()
+        .and_then(|s| s.find('#').map(|i| &s[i..]))
+        .unwrap_or("");
+    Some(External {
+        resource,
+        uri: format!("{resource}{fragment}"),
+    })
+}
+
+/// The external schemas a conformant document references, each once, in
+/// the order of its first reference.
+fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<ExternalSchema> {
+    let openbindings::ReferenceReport::Complete { references } = document.document().references()
+    else {
+        return vec![];
+    };
+    let mut sites: Vec<_> = references
+        .iter()
+        .filter_map(|reference| {
+            let found = external(reference)?;
+            let at = document.locate(&reference.location)?;
+            Some((
+                found.resource.to_owned(),
+                found.uri,
+                Place::new(&loaded.text, &at),
+            ))
+        })
+        .collect();
+    sites.sort_by_key(|(_, _, at)| at.offset);
+    let mut schemas: Vec<ExternalSchema> = Vec::new();
+    for (resource, uri, at) in sites {
+        match schemas.iter_mut().find(|s| s.resource == resource) {
+            Some(schema) => schema.references.push((uri, at)),
+            None => schemas.push(ExternalSchema {
+                resource,
+                references: vec![(uri, at)],
+            }),
+        }
+    }
+    schemas
+}
+
+/// One warning for each external schema, naming it and its references,
+/// then the command that embeds them (R3, choice 66). Like the examples
+/// warning, it changes neither the result nor the exit status.
+fn warn_about_external_schemas(
     argument: &str,
     loaded: &Loaded,
-    document: &ConformantDocument,
-    output: &mut Output,
-) -> io::Result<Status> {
-    let kinds = crate::installed_kinds::source_kinds(document.value());
-    let registry = match crate::installed_kinds::registry_for_kinds(None, &kinds) {
-        Ok(registry) => registry,
-        Err(e) => {
-            return output.problem(
-                vec![
-                    ("document", Json::string(argument)),
-                    ("conclusion", Json::string("not-checked")),
-                ],
-                &e,
-            );
+    schemas: &[ExternalSchema],
+    output: &Output,
+) -> io::Result<()> {
+    for schema in schemas {
+        let mut warning = format!(
+            "{} references a schema it does not contain",
+            text::name(&loaded.name)
+        );
+        for (uri, at) in &schema.references {
+            let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+            warning.push_str(&format!("\n  {} (at {pointer})", text::visible(uri)));
         }
+        output.note("warning", &warning)?;
+    }
+    let pronoun = match schemas.len() {
+        0 => return Ok(()),
+        1 => "it",
+        _ => "them",
     };
-    let checks = kind_checks::Checks::run(argument, document, loaded, output, &registry)?;
-    let summary = checks.summary(
-        document.sources().map_or(0, |s| s.len()),
-        document.bindings().map_or(0, |s| s.len()),
-    );
-    let status = checks.status();
-    output.line(&result(
-        &text::name(&loaded.name),
-        loaded.validation.report(),
-        0,
-        Some(&summary),
-    ))?;
-    let failing = warn_about_examples(argument, document, output)?;
-    output.entry(|| {
-        let mut entry = document_entry(argument, loaded, &[], failing);
-        entry.push(("kinds", Json::Array(checks.rows)));
-        Json::Object(entry)
-    })?;
-    Ok(status)
+    output.note(
+        "hint",
+        &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
+    )
 }
 
 fn warn_about_examples(
@@ -244,7 +406,7 @@ fn warn_about_examples(
 /// shown, with --kinds what the kind check found, and the specification
 /// applied.
 fn result(name: &str, report: &ValidationReport, count: usize, kinds: Option<&str>) -> String {
-    // The revision is named as ob describe and the JSON report name it
+    // The revision is named as ob --version and the JSON report name it
     // (e2e3-newcomer step 1).
     let applied = format!(
         "OpenBindings {}, revision {}",
@@ -496,10 +658,7 @@ pub(crate) fn listed(
         holder: "it",
         noun: ("operation", "operations"),
         names: &keys,
-        list: Some(format!(
-            "ob operation list {}",
-            operand(argument, placeholder)
-        )),
+        list: Some(format!("ob show {}", operand(argument, placeholder))),
     };
     let fallback = there.fallback();
     problem.message.push_str(&fallback.clause);
@@ -686,22 +845,18 @@ impl Listed {
         self.groups.iter().flat_map(|(_, checked)| checked)
     }
 
-    /// The document's lines, each operation naming the document when the
-    /// run checks several, as fmt names each document then (e2e3-newcomer
-    /// C3), and its hint. A line about the whole document, that it has no
-    /// examples, names it as the document check's result line does, and a
-    /// failing value's problem is located in it as a finding is (e2e4-ci F9,
-    /// e2e4-contracts C5).
-    fn print(&self, output: &Output, several: bool, width: usize) -> io::Result<()> {
+    /// The document's lines, before its result line, each operation naming
+    /// the document when the run checks several, as fmt names each document
+    /// then (e2e3-newcomer C3). A failing value's problem is located in the
+    /// document as a finding is (e2e4-ci F9, e2e4-contracts C5).
+    fn print(&self, output: &Output, several: bool) -> io::Result<()> {
         let name = text::name(obi::name(&self.argument));
         let prefix = if several {
             format!("{name}: ")
         } else {
             String::new()
         };
-        if self.groups.is_empty() {
-            output.line(&format!("{name}: {}", self.empty))?;
-        }
+        let width = width(self.checked());
         for (key, checked) in &self.groups {
             output.line(&format!("{prefix}{}", text::visible(key)))?;
             if checked.is_empty() {
@@ -709,36 +864,89 @@ impl Listed {
             }
             print(output, checked, width, Some(&name))?;
         }
-        bundle_hint(output, self.checked(), &self.argument)
+        Ok(())
+    }
+
+    /// What the examples came to, for the document's result line (J7, J14),
+    /// in the words the --kinds summary uses.
+    fn summary(&self) -> String {
+        let (mut total, mut failed, mut undecided, mut unschematic) = (0, 0, 0, 0);
+        for checked in self.checked() {
+            total += 1;
+            match checked.outcome {
+                Outcome::Fails(_) => failed += 1,
+                Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => undecided += 1,
+                Outcome::NoSchema => unschematic += 1,
+                Outcome::Satisfies => {}
+            }
+        }
+        if total == 0 {
+            return self.empty.to_owned();
+        }
+        let values = |n: usize| {
+            if n == 1 {
+                "1 example value".to_owned()
+            } else {
+                format!("{n} example values")
+            }
+        };
+        let of = if total == 1 {
+            "1 example value".to_owned()
+        } else {
+            format!("{total} example values")
+        };
+        let failures = match failed {
+            0 => None,
+            1 => Some(format!("1 of {of} fails its schema")),
+            n => Some(format!("{n} of {of} fail their schemas")),
+        };
+        let satisfied = total - failed - undecided - unschematic;
+        match (failures, undecided) {
+            (Some(failed), 0) => failed,
+            (Some(failed), n) => format!("{failed}; {n} without a verdict"),
+            (None, n) if n > 0 => format!("{} without a verdict", values(n)),
+            _ => {
+                let mut parts = Vec::new();
+                if satisfied > 0 {
+                    parts.push(if satisfied == 1 {
+                        "1 example value satisfies its schema".to_owned()
+                    } else {
+                        format!("{satisfied} example values satisfy their schemas")
+                    });
+                }
+                if unschematic > 0 {
+                    let verb = if unschematic == 1 { "has" } else { "have" };
+                    parts.push(format!("{} {verb} no schema", values(unschematic)));
+                }
+                parts.join("; ")
+            }
+        }
+    }
+
+    /// An example makes no claim where its side has no schema (choice 29).
+    fn status(&self) -> Status {
+        self.checked()
+            .map(|c| match c.outcome {
+                Outcome::Fails(_) => Status::No,
+                Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
+                _ => Status::Done,
+            })
+            .fold(Status::Done, Status::and)
     }
 }
 
+/// The examples of `operations`, each value checked against its side's
+/// schema. `named` says --operation named the one operation, which is
+/// listed even when it has no example values.
 fn check_examples(
-    reader: &mut Reader,
+    document: &ConformantDocument,
     argument: &str,
-    name: Option<&String>,
-    output: &mut Output,
-) -> io::Result<(Status, Option<Listed>)> {
-    let entry = vec![("document", Json::string(argument))];
-    let document = match conformant(
-        reader,
-        argument,
-        "its examples cannot be checked",
-        name.map(String::as_str),
-    ) {
-        Ok(document) => document,
-        Err(problem) => return Ok((output.problem(entry, &problem)?, None)),
-    };
-    let operations = match name {
-        None => in_order(&document),
-        Some(name) => match operation(&document, name, argument) {
-            Ok(operation) => vec![operation],
-            Err(problem) => return Ok((output.problem(entry, &problem)?, None)),
-        },
-    };
+    operations: &[Operation],
+    named: bool,
+) -> Listed {
     let mut groups = Vec::new();
     let mut has_examples = false;
-    for operation in &operations {
+    for operation in operations {
         let (mut inputs, mut outputs) = (None, None);
         let mut checked = Vec::new();
         for example in examples_in_order(operation) {
@@ -767,15 +975,15 @@ fn check_examples(
                     width: format!("example {}, output", text::visible(key))
                         .chars()
                         .count(),
-                    outcome: schema.check(&value, &document),
+                    outcome: schema.check(&value, document),
                 });
             }
         }
-        if !checked.is_empty() || name.is_some() {
+        if !checked.is_empty() || named {
             groups.push((operation.key().to_owned(), checked));
         }
     }
-    let listed = Listed {
+    Listed {
         argument: argument.to_owned(),
         groups,
         empty: if has_examples {
@@ -783,24 +991,7 @@ fn check_examples(
         } else {
             "no examples"
         },
-    };
-    output.entry(|| {
-        Json::Object(vec![
-            ("document", Json::string(argument)),
-            conformant_entry(),
-            ("results", results(listed.checked())),
-        ])
-    })?;
-    // An example makes no claim where its side has no schema (choice 29).
-    let status = listed
-        .checked()
-        .map(|c| match c.outcome {
-            Outcome::Fails(_) => Status::No,
-            Outcome::Undefined { .. } | Outcome::NoVerdict { .. } => Status::NoVerdict,
-            _ => Status::Done,
-        })
-        .fold(Status::Done, Status::and);
-    Ok((status, Some(listed)))
+    }
 }
 
 /// The operations in document order, as ob show and ob operation list give
@@ -895,10 +1086,7 @@ fn bundle_hint<'a>(
     };
     output.note(
         "hint",
-        &format!(
-            "ob schema bundle {} embeds {pronoun}",
-            operand(argument, "<obi>")
-        ),
+        &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
     )
 }
 

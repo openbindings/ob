@@ -177,7 +177,7 @@ fn every_discovery_read_warns_about_the_media_type_once() {
     assert!(stderr.starts_with(&warning), "{stderr}");
     assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
     // Two reads of the origin, two warnings; -q answers through the status.
-    let (code, stderr) = run(&["diff", &origin, &origin]);
+    let (code, stderr) = run(&["compat", &origin, &origin]);
     assert_eq!((code, stderr), (Some(0), warning.repeat(2)));
     assert_eq!(run(&["validate", "-q", &origin]), (Some(0), String::new()));
     assert_eq!(

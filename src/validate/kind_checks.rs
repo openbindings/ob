@@ -171,7 +171,7 @@ impl Checks {
                             output.note(
                                 "warning",
                                 &text::visible(&format!(
-                                    "{}: {}; ob kind describe {} shows the input mapping",
+                                    "{}: {}; ob kind {} shows the input mapping",
                                     text::name(&loaded.name),
                                     mismatch.sentence(&format!("binding {key}'s target")),
                                     text::shell(&kind)

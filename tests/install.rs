@@ -2296,8 +2296,8 @@ fn completion_offers_only_what_each_word_can_be() {
     );
     assert!(zsh.contains(r#"{_wanted urls expl URL compadd -S "" -- http\:// https\://}"#));
     assert!(
-        zsh.contains("'--examples[Check examples")
-            && !zsh.contains("'--examples=[Check examples")
+        zsh.contains("'--examples[Also check the examples")
+            && !zsh.contains("'--examples=[Also check the examples")
             && !zsh.contains("::BOOL:(true false)")
     );
     assert!(zsh.contains("'*:obi -- The documents") && !zsh.contains("'*::obi"));
