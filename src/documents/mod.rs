@@ -263,25 +263,16 @@ fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
 fn unreadable_document(input: &Loaded, path: &str) -> Error {
     Error::usage(findings::unreadable(input, &text::hint_document(path)))
 }
+/// A new document: the version declaration, the name if given, and an
+/// empty operations map. Every other field is written in the editor
+/// (choice 69).
 fn init(m: &ArgMatches) -> Result<Status> {
     let path = arg(m, "obi");
     local(CommandId::Init, path)?;
     let mut edits = Vec::new();
-    for (flag, field) in [
-        ("name", "name"),
-        ("interface-version", "version"),
-        ("description", "description"),
-    ] {
-        if let Some(s) = m.get_one::<String>(flag) {
-            if field == "version" && s.is_empty() {
-                return Err(syntax(
-                    CommandId::Init,
-                    "--interface-version must not be empty",
-                ));
-            }
-            let value = JsonValue::string(s).map_err(|e| Error::usage(e.to_string()))?;
-            edits.push(Edit::set(&[field], value));
-        }
+    if let Some(name) = m.get_one::<String>("name") {
+        let value = JsonValue::string(name).map_err(|e| Error::usage(e.to_string()))?;
+        edits.push(Edit::set(&["name"], value));
     }
     let doc = Document::new()
         .edit(&edits)
@@ -302,24 +293,5 @@ fn init(m: &ArgMatches) -> Result<Status> {
             format_args!("wrote {}", text::name(path)),
         )?;
     }
-    if arg(m, "format") == "json" {
-        report(path, &doc)?;
-    }
     Ok(Status::Done)
-}
-
-/// R5's edit report. RFC 6902 writes a whole document as an add at the root;
-/// the patch is laid out as every edit report lays out its patch (S12-2).
-fn report(path: &str, written: &Document) -> Result<()> {
-    use crate::json::Json;
-    // The value starts after `      "value": `, inside the patch's one operation.
-    let value = report_value(written.value().view(), 15, true);
-    let patch = Json::Array(vec![Json::Object(vec![
-        ("op", Json::string("add")),
-        ("path", Json::string("")),
-        ("value", value),
-    ])]);
-    let report = crate::json::edit_report(path, true, true, patch, []);
-    crate::json::write(&mut io::stdout().lock(), &report)?;
-    Ok(())
 }

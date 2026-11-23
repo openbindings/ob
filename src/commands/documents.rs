@@ -28,10 +28,7 @@ pub(super) fn cmd_init() -> Command {
         false,
     ))
     .arg(text("name", "The document's name").value_name("name"))
-    .arg(text("description", "The document's description").value_name("text"))
-    .arg(text("interface-version", "The interface-version label").value_name("label"))
     .arg(boolean("force", "Replace an existing file"))
-    .arg(format(&["text", "json"]))
 }
 const PAGE_INIT: &str = r####"Create a new document
 
@@ -42,51 +39,40 @@ operations map, and write it to <obi>, laid out as ob fmt lays out a
 document. Given - as <obi>, it writes the document to standard output. It
 refuses to replace an existing file unless --force is given.
 
-The options fill in the document's own fields. --interface-version sets
-the interface-version label, the "version" field: the author's label for
-the interface, which neither the specification nor ob interprets. It is
-not the OpenBindings version the document declares, which is always
-0.2.0. A label that is present must not be empty, so an empty
---interface-version is refused.
-
-With -F json, ob init also prints the report every edit prints, holding
-the patch that wrote the document (see 'ob help output').
-
-With --name "Task Manager" and --interface-version 1.0.0, ob init writes:
+With --name "Task Manager", ob init writes:
 
   {
     "openbindings": "0.2.0",
     "name": "Task Manager",
-    "version": "1.0.0",
     "operations": {}
   }
 
-From there, add operations with ob operation add, check the result with
-ob validate, or copy a shared contract's operations in with ob merge.
-To start from an existing description such as an OpenAPI document, add
-it as a source with ob source add and bring its operations in with
-ob source pull. --force starts over, replacing an existing file.
+The document's other fields, its description and its interface-version
+label ("version", the author's label for the interface, which is not the
+OpenBindings version the document declares), are written in your editor,
+like everything else in it.
+
+From there, write operations in your editor and check the result with
+ob validate ('ob help obi' shows a minimal operation), or copy a shared
+contract's operations in with ob merge. To start from an existing
+description such as an OpenAPI document, add it as a source with
+ob source add and bring its operations in with ob source pull. --force
+starts over, replacing an existing file.
 
 Arguments:
   <obi>    The file to create, or - for standard output
 
 Options:
-      --name <name>                The document's name
-      --description <text>         The document's description
-      --interface-version <label>  The interface-version label
-      --force                      Replace an existing file
-  -F, --format <format>            Output format: text, or json for a report
-                                   holding the patch that wrote the
-                                   document [default: text]
-  -h, --help                       Print help (see a summary with '-h')
+      --name <name>    The document's name
+      --force          Replace an existing file
+  -h, --help           Print help (see a summary with '-h')
 
 Examples:
-  # A document with a name and an interface-version label
-  ob init tasks.obi.json --name "Task Manager" --interface-version 1.0.0
+  # A document with a name
+  ob init tasks.obi.json --name "Task Manager"
 
   # Print the new document instead of writing a file
-  ob init - --name "Task Manager" \
-    --description "Create, list and complete tasks."
+  ob init - --name "Task Manager"
 
   # Start from the operations of a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json
@@ -99,9 +85,7 @@ Examples:
 
 Exit status:
   0    the document was written
-  2    bad arguments, such as a URL as <obi>, an empty
-       --interface-version, or -F json when <obi> is -; or a file ob
-       cannot write
+  2    bad arguments, such as a URL as <obi>, or a file ob cannot write
   3    refused: the file exists and --force was not given; nothing was
        written
   See 'ob help exit-codes'."####;
