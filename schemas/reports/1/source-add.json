@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob source add report, format version 1",
   "allOf": [
     {
       "$ref": "source-edit.json"
@@ -22,7 +23,7 @@
         "locations": {
           "type": "array",
           "items": {
-            "$ref": "schema-common.json#/$defs/location"
+            "$ref": "common.json#/$defs/location"
           }
         }
       },

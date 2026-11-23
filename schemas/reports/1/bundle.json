@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob schema bundle edit report",
+  "title": "ob bundle report, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -19,7 +19,7 @@
       "type": "boolean"
     },
     "patch": {
-      "$ref": "schema-common.json#/$defs/patch"
+      "$ref": "common.json#/$defs/patch"
     },
     "added": {
       "type": "array",

@@ -203,19 +203,19 @@ fn review_an_unreferenced_schema_shows_none() {
     assert_eq!(out, "A\n\nReferenced at   none\n\ntrue\n");
 }
 
-/// The four versioned report schemas are checked by the same 2020-12 evaluator
+/// The bundle report and its shared definitions are checked by the 2020-12 evaluator
 /// that an OpenBindings application can use, with no remote resource loading.
 #[test]
 fn structured_reports_satisfy_their_published_schema() {
-    const BASE: &str = "https://reports.test/v1/";
+    const BASE: &str = "https://reports.test/1/";
     let schemas = [
         (
-            "schema-common.json",
-            include_str!("../schemas/reports/v1/schema-common.json"),
+            "common.json",
+            include_str!("../schemas/reports/1/common.json"),
         ),
         (
-            "schema-bundle.json",
-            include_str!("../schemas/reports/v1/schema-bundle.json"),
+            "bundle.json",
+            include_str!("../schemas/reports/1/bundle.json"),
         ),
     ];
     let set = ExternalSchemas::new(schemas.map(|(file, src)| ExternalSchema {
@@ -226,10 +226,7 @@ fn structured_reports_satisfy_their_published_schema() {
     let report =
         JsonValue::parse(run(&["bundle", "-", "--dry-run", "-F", "json"], TASKS, 0).0).unwrap();
     let validator = set
-        .prepare(
-            &format!("{BASE}schema-bundle.json"),
-            &DefaultEvaluator::new(),
-        )
+        .prepare(&format!("{BASE}bundle.json"), &DefaultEvaluator::new())
         .unwrap();
     assert!(
         matches!(validator.evaluate(&report), ValueOutcome::Satisfies),
@@ -240,6 +237,171 @@ fn structured_reports_satisfy_their_published_schema() {
         validator.evaluate(&JsonValue::parse("{}").unwrap()),
         ValueOutcome::Fails { .. }
     ));
+}
+
+/// validate and fmt have a report schema each, as every report does
+/// (section 5), which documents every member and value set they print: each
+/// conclusion, outcome and reason, kind and example results, value results
+/// and the entries of documents not checked (e2e6-ci F10).
+#[test]
+fn validate_and_fmt_reports_satisfy_their_published_schemas() {
+    const MIXED: &str = r#"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {
+      "aliases": ["acme.a"],
+      "input": {"$ref": "https://schemas.example.com/x.json"},
+      "output": {"type": "string", "pattern": "(?i)a"},
+      "examples": {"one": {"input": 1, "output": "A"}}
+    },
+    "b": {"input": {"type": "integer"}, "examples": {"two": {"input": "x", "output": 1}}}
+  },
+  "sources": {"api": {"kind": "example.openapi@1", "data": 5}},
+  "bindings": {"b.api": {"operation": "b", "source": "api", "data": {"target": 7}}}
+}
+"#;
+    let d = dir();
+    let write = |name: &str, text: &str| fs::write(d.path().join(name), text).unwrap();
+    write("tasks.obi.json", TASKS);
+    write("mixed.obi.json", MIXED);
+    write(
+        "bad.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"input":5}}}"#,
+    );
+    write("broken.obi.json", r#"{"openbindings":"0.2.0","#);
+    write(
+        "future.obi.json",
+        r#"{"openbindings":"9.0.0","operations":{}}"#,
+    );
+    write("package.json", r#"{"name":"x"}"#);
+    write(
+        "ugly.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{}}"#,
+    );
+    let validator = |file: &str, src: &str| {
+        let uri = format!("https://reports.test/1/{file}");
+        ExternalSchemas::new([ExternalSchema {
+            uri: uri.clone(),
+            document: JsonValue::parse(src).unwrap(),
+        }])
+        .unwrap()
+        .prepare(&uri, &DefaultEvaluator::new())
+        .unwrap()
+    };
+    let validate = validator(
+        "validate.json",
+        include_str!("../schemas/reports/1/validate.json"),
+    );
+    let fmt = validator("fmt.json", include_str!("../schemas/reports/1/fmt.json"));
+    let cases: [(&[&str], i32); 12] = [
+        (&["validate", "tasks.obi.json"], 0),
+        (&["validate", "tasks.obi.json", "--kinds", "--examples"], 4),
+        (&["validate", "mixed.obi.json"], 0),
+        (&["validate", "mixed.obi.json", "--kinds", "--examples"], 1),
+        (
+            &[
+                "validate",
+                "bad.obi.json",
+                "broken.obi.json",
+                "future.obi.json",
+                "nope.json",
+            ],
+            2,
+        ),
+        (
+            &[
+                "validate",
+                "mixed.obi.json",
+                "--operation",
+                "acme.a",
+                "--input",
+                "1",
+                "--output",
+                "\"A\"",
+            ],
+            4,
+        ),
+        (
+            &[
+                "validate",
+                "mixed.obi.json",
+                "--operation",
+                "b",
+                "--input",
+                "1",
+                "--input",
+                "\"x\"",
+                "--output",
+                "1",
+            ],
+            1,
+        ),
+        (
+            &[
+                "validate",
+                "mixed.obi.json",
+                "--operation",
+                "nope",
+                "--input",
+                "1",
+            ],
+            2,
+        ),
+        (
+            &[
+                "validate",
+                "bad.obi.json",
+                "--operation",
+                "a",
+                "--input",
+                "1",
+            ],
+            3,
+        ),
+        (
+            &[
+                "fmt",
+                "tasks.obi.json",
+                "ugly.obi.json",
+                "package.json",
+                "nope.json",
+                "--check",
+            ],
+            2,
+        ),
+        (&["fmt", "ugly.obi.json"], 0),
+        (&["fmt", "ugly.obi.json"], 0),
+    ];
+    for (args, status) in cases {
+        let args = [args, &["-F", "json"]].concat();
+        let (out, _) = output(ob(d.path(), &args, ""), status);
+        let report = JsonValue::parse(&out).unwrap();
+        let schema = if args[0] == "fmt" { &fmt } else { &validate };
+        assert!(
+            matches!(schema.evaluate(&report), ValueOutcome::Satisfies),
+            "{args:?}: {out}"
+        );
+    }
+    // A value outside a value set, or a member the schema does not
+    // document, fails.
+    for doctored in [
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m"}}]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"},"extra":1}]}"#,
+    ] {
+        assert!(matches!(
+            validate.evaluate(&JsonValue::parse(doctored).unwrap()),
+            ValueOutcome::Fails { .. }
+        ));
+    }
+    for doctored in [
+        r#"{"formatVersion":1,"documents":[{"document":"x","change":"modified","applied":false}]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","change":"changed"}]}"#,
+    ] {
+        assert!(matches!(
+            fmt.evaluate(&JsonValue::parse(doctored).unwrap()),
+            ValueOutcome::Fails { .. }
+        ));
+    }
 }
 
 mod http {

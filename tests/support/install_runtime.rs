@@ -1006,6 +1006,83 @@ fn registration_warns_when_no_descriptor_call_can_be_made() {
         });
 }
 
+/// A delegate whose checkSource, pullSource or describeKind answer is not
+/// what the operation returns is said so in plain words, as a malformed
+/// listKinds answer is, never as a bare ERR_FRAME_PROTOCOL (STYLE S4;
+/// e2e6-ci F1).
+#[test]
+fn a_malformed_answer_says_what_the_operation_returns() {
+    use openbindings_kind_description::{CheckFailure, DESCRIBE_KIND, KindError};
+    use openbindings_source_pull::{PullError, PullFailure};
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        install_fake::bridge_document("Bridge", "1", "test.remote@1", &[CHECK_SOURCE, PULL_SOURCE])
+            .as_bytes(),
+    )
+    .unwrap();
+    // An OBI that states no output schema, as a delegate's own may, so the
+    // answer reaches ob unchecked.
+    for op in [CHECK_SOURCE, PULL_SOURCE, DESCRIBE_KIND] {
+        doc["bindings"][op]["data"] = "garbage".into();
+        doc["operations"][op]
+            .as_object_mut()
+            .unwrap()
+            .remove("output");
+    }
+    let remote = bridge::Delegate::new(
+        "d_0001".into(),
+        openbindings::validate_document(doc.to_string().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap(),
+        Rc::new(install_fake::registry(Local::default())),
+    );
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let check = CheckSourceRequest::new("test.remote@1", None, None).unwrap();
+            let Err(KindError::Provider(CheckFailure::Operational(e))) =
+                remote.check_source(check, CancellationToken::new()).await
+            else {
+                panic!("expected a failed check");
+            };
+            assert_eq!(
+                bridge::call_failed(CHECK_SOURCE, &e),
+                format!("its {CHECK_SOURCE} answer is not a source entry")
+            );
+            let pull = PullRequest::new(target(), "remote");
+            let Err(PullError::Provider(PullFailure::Operational(e))) =
+                remote.pull_source(pull, CancellationToken::new()).await
+            else {
+                panic!("expected a failed pull");
+            };
+            assert_eq!(
+                bridge::call_failed(PULL_SOURCE, &e),
+                format!("its {PULL_SOURCE} answer is not the additions and report of a pull")
+            );
+            // ob asks a delegate through the provider it registers it as.
+            let provider =
+                crate::kinds::Provider::new("test.remote@1", "d_0001", Rc::new(remote.clone()));
+            let describe = DescribeKindRequest::new("test.remote@1").unwrap();
+            let Err(error) = provider
+                .descriptor()
+                .describe_kind(describe, CancellationToken::new())
+                .await
+            else {
+                panic!("expected a failed description");
+            };
+            assert_eq!(
+                bridge::undescribed("d_0001", "test.remote@1", &error),
+                (
+                    format!(
+                        "could not describe test.remote@1 through delegate d_0001: \
+                         its {DESCRIBE_KIND} answer is not a description of the kind"
+                    ),
+                    "ob delegate list shows registration d_0001".to_owned()
+                )
+            );
+        });
+}
+
 #[test]
 fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
     let unbound = store::Registration {

@@ -817,6 +817,22 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
                 calls.push_str(&format!("COMP_WORDS=({words}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); _ob ob {word} {previous}; [[ -z \"${{COMPREPLY[*]}}\" ]] || {{ echo '{previous} offers files'; exit 1; }}\n"));
             }
             calls.push_str("COMP_WORDS=(ob delegate add ob.ba); COMP_CWORD=3; _ob ob ob.ba add; [[ \"${COMPREPLY[*]}\" == ob.bash ]] || exit 1\n");
+            // A value attached with = is its option's, as zsh has it
+            // (e2e6-ci step 1). bash 4 and later split --format=json at the
+            // =, which is then the word being completed or the one before
+            // it; bash 3 keeps the word whole.
+            for (words, word, previous, expected) in [
+                ("ob validate --format = ''", "''", "=", "text json"),
+                ("ob validate --format = j", "j", "=", "json"),
+                ("ob validate --format =", "''", "--format", "text json"),
+                ("ob validate -F = ''", "''", "=", "text json"),
+                ("ob validate --format = ob.ba", "ob.ba", "=", ""),
+                ("ob show --format = json ob.ba", "ob.ba", "json", "ob.bash"),
+                ("ob source pull x.json k --apply = ''", "''", "=", ""),
+            ] {
+                calls.push_str(&format!("COMP_WORDS=({words}); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); _ob ob {word} {previous}; [[ \"${{COMPREPLY[*]}}\" == \"{expected}\" ]] || {{ echo '[{words}] offers '\"${{COMPREPLY[*]}}\"; exit 1; }}\n"));
+            }
+            calls.push_str("if ((BASH_VERSINFO[0] < 4)); then COMP_WORDS=(ob validate --format=j); COMP_CWORD=2; _ob ob j validate; [[ \"${COMPREPLY[*]}\" == json ]] || exit 1; fi\n");
             s.file("check.bash", calls);
             let run = Command::new("bash")
                 .current_dir(&s.0)
@@ -1126,16 +1142,16 @@ fn published_schemas_accept_the_actual_delegate_reports() {
     let cases = [
         (
             "delegate",
-            include_str!("../schemas/reports/1/delegate.schema.json"),
+            include_str!("../schemas/reports/1/delegate.json"),
             added.stdout,
         ),
         (
             "delegate-list",
-            include_str!("../schemas/reports/1/delegate-list.schema.json"),
+            include_str!("../schemas/reports/1/delegate-list.json"),
             listed.stdout,
         ),
     ];
-    let uri = |name: &str| format!("https://example.test/reports/1/{name}.schema.json");
+    let uri = |name: &str| format!("https://example.test/reports/1/{name}.json");
     let resources = ExternalSchemas::new(cases.iter().map(|(name, data, _)| ExternalSchema {
         uri: uri(name),
         document: JsonValue::parse(*data).unwrap(),
@@ -2051,14 +2067,82 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     let s = Install::new();
     let page = text(&s.call(&["help", "output"], 0).stdout).to_owned();
     assert!(!page.contains("published with ob's source"), "{page}");
-    for dir in ["schemas/reports/1", "schemas/reports/v1"] {
-        assert!(page.contains(dir), "{dir}: {page}");
-        let schemas = fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap();
+    // One folder for the one format version, one file per report, named
+    // for its command, beside the definitions several reports share
+    // (section 5).
+    assert!(page.contains("under schemas/reports/1.\n"), "{page}");
+    let reports = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/reports");
+    let folders: Vec<_> = fs::read_dir(&reports)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(folders, ["1"]);
+    let mut files: Vec<_> = fs::read_dir(reports.join("1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "bundle.json",
+            "common.json",
+            "compat.json",
+            "context-list.json",
+            "delegate-list.json",
+            "delegate.json",
+            "fmt.json",
+            "kind.json",
+            "merge.json",
+            "source-add.json",
+            "source-edit.json",
+            "source-pull.json",
+            "validate.json",
+        ]
+    );
+}
+
+/// The delegate page's sentence has one subject, ob delegate add, so both
+/// its verbs agree with it (e2e6-newcomer C15).
+#[test]
+fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
+    let s = Install::new();
+    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
+    assert!(
+        page.contains(
+            "ob delegate add refuses an invoke registration whose invokeBinding is bound only \
+             through kinds that carry one value per call, and warns when ob could never ask a \
+             delegate which kinds it supports."
+        ),
+        "{page}"
+    );
+}
+
+/// The documents topic gives --dry-run and -F json to the commands that
+/// change a document apart from ob init, which takes neither (R5, choice
+/// 69; e2e6-ci C9).
+#[test]
+fn the_documents_topic_gives_dry_run_and_json_to_all_but_init() {
+    let s = Install::new();
+    let page = text(&s.call(&["help", "documents"], 0).stdout).replace('\n', " ");
+    assert!(
+        page.contains(
+            "All but ob init take --dry-run and -F json: --dry-run prints the change instead of \
+             writing it, a unified diff, or with -F json a report holding the RFC 6902 patch."
+        ),
+        "{page}"
+    );
+    for option in ["--dry-run", "-F"] {
+        let mut args = vec!["init", "x.obi.json", option];
+        if option == "-F" {
+            args.push("json");
+        }
+        let refused = s.call(&args, 2);
         assert!(
-            schemas
-                .map(|entry| entry.unwrap().file_name())
-                .any(|name| name.to_string_lossy().ends_with(".json")),
-            "{dir}"
+            text(&refused.stderr)
+                .starts_with(&format!("error: ob init takes no {option} option\n")),
+            "{}",
+            text(&refused.stderr)
         );
     }
 }

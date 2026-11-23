@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob kind report, format version 1",
   "description": "The report of ob kind: with no kind, the kinds this ob supports; given a kind supported for something, its description with the provider ob would use for each job; given one nothing supports, the kind with nothing in its supports.",
   "oneOf": [
     {
