@@ -296,13 +296,14 @@ tasks.obi.json: conformant; 2 example values satisfy their schemas (OpenBindings
 fn kinds_and_examples_combine_in_one_run() {
     let dir = Dir::new();
     let (text, code) = dir.console(&["validate", "tasks.obi.json", "--kinds", "--examples"]);
+    // The kind check's warning follows the result line (S2).
     assert!(
-        text.ends_with(
+        text.contains(
             "createTask
   example basic, input    satisfies
   example basic, output   satisfies
 tasks.obi.json: conformant; 2 kind checks without a verdict; 2 example values satisfy their schemas (OpenBindings 0.2.0, revision c1419c9)
-"
+warning: the target of each of 3 bindings in tasks.obi.json was not checked: "
         ),
         "{text}"
     );
@@ -344,7 +345,7 @@ tasks.obi.json: conformant; 2 kind checks without a verdict; 2 example values sa
         "listTasks",
     ]);
     assert!(
-        text.ends_with("listTasks\n  no examples\ntasks.obi.json: conformant; 2 kind checks without a verdict; no examples (OpenBindings 0.2.0, revision c1419c9)\n"),
+        text.contains("listTasks\n  no examples\ntasks.obi.json: conformant; 2 kind checks without a verdict; no examples (OpenBindings 0.2.0, revision c1419c9)\nwarning: "),
         "{text}"
     );
 }
@@ -1291,17 +1292,77 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
         ["part", "key", "kind", "provider", "outcome"]
     );
     // A no-verdict entry is located like a finding (R7), in prose words.
+    // The warning follows the result line (S2).
     let (text, code) = dir.console(&["validate", "tasks.obi.json", "--kinds"]);
     assert_eq!(code, 4);
     assert_eq!(
         text,
         "tasks.obi.json:66:18: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /sources/mcpServer)
 tasks.obi.json:80:23: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /bindings/createTask.mcp)
+tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, revision c1419c9)
 warning: the target of each of 3 bindings in tasks.obi.json was not checked: source httpApi references its OpenAPI document instead of embedding it; ob source pull tasks.obi.json httpApi --check checks them
   binding createTask.http (at /bindings/createTask.http/data/target)
   binding listTasks.http (at /bindings/listTasks.http/data/target)
   binding completeTask.http (at /bindings/completeTask.http/data/target)
-tasks.obi.json: conformant; 2 kind checks without a verdict (OpenBindings 0.2.0, revision c1419c9)
+"
+    );
+}
+
+/// Every warning --kinds finds follows the result line, as the examples and
+/// external-schema warnings do, and the hint comes last (STYLE S2): the
+/// kind's warnings first, as their clause leads the summary.
+#[test]
+fn kinds_warnings_follow_the_result_line() {
+    let dir = Dir::new();
+    let artifact = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Tasks", "version": "1"},
+        "paths": {"/tasks/{id}": {"delete": {
+            "parameters": [{"in": "path", "name": "id", "required": true,
+                "schema": {"type": "string"}}],
+            "responses": {"204": {"description": "Removed"}}
+        }}}
+    });
+    let document = serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {
+            "remove": {"input": {"type": "object"}},
+            "read": {
+                "output": {"$ref": "https://schemas.example.com/note.json"},
+                "examples": {"basic": {"output": 1}}
+            },
+            "count": {
+                "output": {"type": "string"},
+                "examples": {"basic": {"output": 1}}
+            }
+        },
+        "sources": {
+            "embedded": {"kind": "example.openapi@1", "data": {"artifact": artifact}},
+            "remote": {"kind": "example.openapi@1",
+                "data": {"origin": "https://api.example.com/openapi.json"}}
+        },
+        "bindings": {
+            "remove.embedded": {"operation": "remove", "source": "embedded",
+                "data": {"target": "#/paths/~1tasks~1{id}/delete"}},
+            "read.remote": {"operation": "read", "source": "remote",
+                "data": {"target": "#/paths/~1notes/get"}}
+        }
+    });
+    dir.write(
+        "notes.obi.json",
+        serde_json::to_string_pretty(&document).unwrap(),
+    );
+    let (text, code) = dir.console(&["validate", "notes.obi.json", "--kinds"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text,
+        "notes.obi.json: conformant; 2 sources and 2 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)
+warning: notes.obi.json: binding remove.embedded's target takes a string as its input (the path parameter id itself), but operation remove's input is an object, so no input satisfies both; ob kind example.openapi@1 shows the input mapping
+warning: binding read.remote's target in notes.obi.json was not checked: source remote references its OpenAPI document instead of embedding it; ob source pull notes.obi.json remote --check checks it
+warning: an example value fails its schema; ob validate notes.obi.json --examples lists it
+warning: notes.obi.json references a schema it does not contain
+  https://schemas.example.com/note.json (at /operations/read/output/$ref)
+hint: ob bundle notes.obi.json embeds it
 "
     );
 }

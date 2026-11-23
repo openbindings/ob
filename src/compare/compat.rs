@@ -333,28 +333,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         keys.insert(d.operation_key().to_owned());
     }
     let roles = Roles::new(&provided.doc, arg(args, "check-as"));
-    let mut rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
-    // In the shared contract's document order, as every other list is
-    // (STYLE S12); several operations of <obi> identified by one operation
-    // follow <obi>'s document order.
-    let order = |doc: &ConformantDocument| -> std::collections::HashMap<String, usize> {
-        let root = doc.document().value().view();
-        root.get("operations")
-            .and_then(|ops| ops.members())
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m.name.as_str().map(str::to_owned))
-            .enumerate()
-            .map(|(i, key)| (key, i))
-            .collect()
-    };
-    let (theirs, ours) = (order(&required.doc), order(&provided.doc));
-    rows.sort_by_key(|r| {
-        (
-            theirs.get(&r.required).copied(),
-            r.provided.as_ref().and_then(|key| ours.get(key)).copied(),
-        )
-    });
+    // In the shared contract's document order (profile::interface).
+    let rows = interface(&required, &provided, &keys, &roles, dep.is_some())?;
     // <obi>'s operations that no published name of the shared contract
     // identifies, which are never checked (an added operation is
     // compatible, the profile says): listed only when every operation of

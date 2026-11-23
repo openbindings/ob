@@ -57,9 +57,14 @@ pub(super) struct Checks {
     failed: usize,
     unchecked: usize,
     pub(super) rows: Vec<Json>,
+    /// The warnings, without their prefix, held for after the document's
+    /// result line, as every warning follows the report (S2).
+    warnings: Vec<String>,
 }
 
 impl Checks {
+    /// Checks each entry's data, printing its findings as it goes; its
+    /// warnings wait for [`Checks::warn`].
     pub(super) fn run(
         argument: &str,
         doc: &ConformantDocument,
@@ -168,15 +173,13 @@ impl Checks {
                             // No call can succeed, but the data satisfies
                             // the kind: a warning, as the kind's input
                             // mapping may change.
-                            output.note(
-                                "warning",
-                                &text::visible(&format!(
-                                    "{}: {}; ob kind {} shows the input mapping",
-                                    text::name(&loaded.name),
-                                    mismatch.sentence(&format!("binding {key}'s target")),
-                                    text::shell(&kind)
-                                )),
-                            )?;
+                            let warning = format!(
+                                "{}: {}; ob kind {} shows the input mapping",
+                                text::name(&loaded.name),
+                                mismatch.sentence(&format!("binding {key}'s target")),
+                                text::shell(&kind)
+                            );
+                            checks.warnings.push(text::visible(&warning).into_owned());
                             warnings.push((data, mismatch.sentence("the target")));
                         }
                     }
@@ -239,9 +242,17 @@ impl Checks {
             }
         }
         for group in unread {
-            output.note("warning", &group.warning(argument, &loaded.name))?;
+            checks.warnings.push(group.warning(argument, &loaded.name));
         }
         Ok(checks)
+    }
+
+    /// The warnings the check found, in the order it found them.
+    pub(super) fn warn(&self, output: &Output) -> io::Result<()> {
+        for warning in &self.warnings {
+            output.note("warning", warning)?;
+        }
+        Ok(())
     }
 
     pub(super) fn status(&self) -> Status {

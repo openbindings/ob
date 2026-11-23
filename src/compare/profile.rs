@@ -464,6 +464,24 @@ pub(super) fn interface(
             }
         }
     }
+    // In the required document's order, as every list ob prints (STYLE
+    // S12; the SDK's is sorted), so compat's rows and merge's plan follow
+    // it; several operations of the provided document identified by one
+    // operation follow that document's order.
+    let order = |side: &Side| -> HashMap<String, usize> {
+        crate::names::keys(side.doc.document().value().view(), "operations")
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| (key.to_owned(), i))
+            .collect()
+    };
+    let (theirs, ours) = (order(required), order(provided));
+    rows.sort_by_key(|r| {
+        (
+            theirs.get(&r.required).copied(),
+            r.provided.as_ref().and_then(|key| ours.get(key)).copied(),
+        )
+    });
     Ok(rows)
 }
 
