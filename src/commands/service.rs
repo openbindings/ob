@@ -352,6 +352,8 @@ Exit status:
   2    bad arguments, such as inline JSON as <value>, a file that does not
        exist, or input that is not a JSON object; <obi> cannot be read, or
        has no source <source>; nothing was stored
+  3    refused: <obi> declares a version outside the 0.2 line; nothing was
+       stored
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_list() -> Command {
@@ -418,6 +420,8 @@ Exit status:
   0    listed, including when nothing is stored
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
        has no source <source>
+  3    refused: nothing is stored, and <obi> declares a version outside
+       the 0.2 line
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_context_remove() -> Command {
@@ -470,6 +474,8 @@ Exit status:
   0    removed, or already absent
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
        has no source <source>
+  3    refused: nothing is stored, and <obi> declares a version outside
+       the 0.2 line
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_kind() -> Command {

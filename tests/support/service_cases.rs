@@ -2252,6 +2252,26 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     remove("nope.json", "api").exact(2, "", missing);
     list("nope.json", Some("api")).exact(2, "", missing);
     list("nope.json", None).exact(2, "", missing);
+    // A document of another OpenBindings line is refused, as every command
+    // but ob show refuses one (R2), and as the pages' exit 3 says.
+    fs::write(
+        d.path("future.obi.json"),
+        TASKS.replacen("\"0.2.0\"", "\"0.3.0\"", 1),
+    )
+    .unwrap();
+    for run in [
+        remove("future.obi.json", "httpApi"),
+        list("future.obi.json", Some("httpApi")),
+        list("future.obi.json", None),
+    ] {
+        run.exact(
+            3,
+            "",
+            "error: future.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, \
+             so it is not checked (ERR_UNSUPPORTED_VERSION)\n\
+             hint: ob help documents says which versions this ob reads\n",
+        );
+    }
 }
 #[test]
 fn service_errors_say_where_the_problem_is_and_what_to_do() {
