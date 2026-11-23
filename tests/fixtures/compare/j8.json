@@ -5,6 +5,7 @@
   "profile": "OB-2020-12",
   "profileVersion": "0.1",
   "verdict": "incompatible",
+  "additionalOperations": ["completeTask", "notifications.send"],
   "operations": [
     {
       "publishedName": "acme.tasks.createTask",
@@ -12,6 +13,8 @@
       "identifiedBy": "alias",
       "checkedAs": ["realized"],
       "unbound": false,
+      "namesNotCarried": [],
+      "notCompared": [],
       "verdict": "compatible",
       "issues": []
     },
@@ -21,10 +24,12 @@
       "identifiedBy": "alias",
       "checkedAs": ["realized"],
       "unbound": false,
+      "namesNotCarried": [],
+      "notCompared": [],
       "verdict": "incompatible",
       "issues": [
         {
-          "issue": "output_incompatible",
+          "issue": "output-incompatible",
           "checkedAs": "realized",
           "slot": "output",
           "pointer": "",

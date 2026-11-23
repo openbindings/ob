@@ -40,6 +40,18 @@ pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
     }
 }
 
+/// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.
+pub(crate) fn series<S: AsRef<str>>(names: &[S], conjunction: &str) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.as_ref().to_owned(),
+        [rest @ .., last] => {
+            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
+            format!("{} {conjunction} {}", rest.join(", "), last.as_ref())
+        }
+    }
+}
+
 /// Quote a document operand, spelling an option-like relative path explicitly.
 pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {
     if argument.starts_with('-') && argument != "-" {

@@ -1,0 +1,41 @@
+{
+    "openbindings": "0.2.0",
+    "name": "Notes",
+    "version": "2.0.0",
+    "schemas": {
+        "Note": {
+            "type": "object",
+            "required": [
+                "id"
+            ],
+            "properties": {
+                "id": {
+                    "type": "string"
+                }
+            }
+        }
+    },
+    "operations": {
+        "getNote": {
+            "input": {
+                "type": "string"
+            },
+            "output": {
+                "$ref": "#/schemas/Note"
+            }
+        },
+        "revoke": {
+            "input": {
+                "type": "string"
+            }
+        },
+        "listNotes": {
+            "output": {
+                "type": "array",
+                "items": {
+                    "$ref": "#/schemas/Note"
+                }
+            }
+        }
+    }
+}

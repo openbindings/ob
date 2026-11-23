@@ -6,6 +6,8 @@ acme.tasks.listTasks    listTasks               alias           realized        
   this breaks callers of acme-tasks.obi.json served by tasks.obi.json (checked as realized):
     output: alternative 2 of tasks.obi.json's output has no compatible alternative in acme-tasks.obi.json's
 acme.tasks.deleteTask   acme.tasks.deleteTask   key             realized, consumed   compatible
-  tasks.obi.json has no binding that carries its calls
+  acme.tasks.deleteTask has no binding in tasks.obi.json
+
+not in acme-tasks.obi.json: completeTask, notifications.send
 
 verdict: incompatible (2 compatible, 1 incompatible)

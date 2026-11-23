@@ -98,63 +98,21 @@ impl Settings {
     }
 }
 
-/// Check each job's correspondence. `given` is the delegate OBI argument
-/// when this run read one, for the hint that shows every difference.
+/// Check each job's correspondence. A refusal names each difference in
+/// compat's words, so it needs no hint to see them; `delegate` names the
+/// OBI as those words do, and `given` is the argument that read it.
 fn admit(
     row: &Registration,
     jobs_to_check: impl Iterator<Item = String>,
-    given: Option<&str>,
+    delegate: &str,
+    given: &str,
 ) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
     for j in jobs_to_check {
-        let checked = jobs::admit(&row.document, &j).map_err(|problem| {
-            if problem.status == crate::exit::Status::Refused {
-                problem.hint(compare_hint(&j, given))
-            } else {
-                problem
-            }
-        })?;
+        warnings.extend(jobs::admit(&row.document, (delegate, given), &j)?);
         jobs::carriage(&row.document, &j)?;
-        warnings.extend(checked);
     }
     Ok(warnings)
-}
-/// The commands that compare the delegate's OBI with the interfaces the
-/// job accepts, published with the interfaces at their canonical URLs
-/// (ob delegate --help, "Jobs"): the job's own, and Kind Descriptor's
-/// listKinds and describeKind, which every delegate provides.
-fn compare_hint(job: &str, given: Option<&str>) -> String {
-    let obi = given
-        .filter(|a| *a != "-" && !a.contains(['?', '#']))
-        .map_or_else(
-            || "<delegate-obi>".to_owned(),
-            |a| crate::text::document_argument(&visible(a)).into_owned(),
-        );
-    let (directory, version) = if job == "pull" {
-        ("source-puller", openbindings_source_pull::INTERFACE_VERSION)
-    } else {
-        (
-            "binding-invoker",
-            openbindings_invocation::INTERFACE_VERSION,
-        )
-    };
-    format!(
-        "compare the OBI with the interfaces the job accepts to see each difference:\n    \
-         ob compat {obi} {}\n    \
-         ob compat {obi} {} --operation {LIST_KINDS} --operation {DESCRIBE_KIND}",
-        canonical_url(directory, version),
-        canonical_url(
-            "kind-descriptor",
-            openbindings_kind_description::INTERFACE_VERSION
-        ),
-    )
-}
-/// An interface's canonical URL, which addresses its contract: the file is
-/// named by the major and minor parts of its version (the interfaces
-/// README).
-fn canonical_url(directory: &str, version: &str) -> String {
-    let file = version.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
-    format!("https://openbindings.com/interfaces/{directory}/{file}.json")
 }
 
 const UNREACHABLE: &str = "ob reaches a delegate only through a kind it invokes built in \
@@ -210,13 +168,13 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     }
     settings.validate()?;
     let given = super::arg(args, "delegate-obi")?;
-    let document = read::document(given, ADD, "<delegate-obi>")?;
+    let (document, name) = read::document(given, ADD, "<delegate-obi>")?;
     let mut row = Registration {
         id: String::new(),
         settings,
         document,
     };
-    let warnings = admit(&row, row.settings.jobs.iter().cloned(), Some(given))?;
+    let warnings = admit(&row, row.settings.jobs.iter().cloned(), &name, given)?;
     let unreachable = reachability(&row.document)?;
     let store = Store::create()?;
     row.id = store.allocate()?;

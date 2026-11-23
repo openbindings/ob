@@ -83,6 +83,10 @@ struct Entry {
     serving: Option<Answer>,
     /// The identified operation has no binding and no dependency names it.
     unbound: bool,
+    /// Unbound in a document with bindings, which describes software that
+    /// serves operations: one it does not serve, which the row notes
+    /// (choice 73). With --dependency, the bindings are listed instead.
+    unserved: bool,
 }
 impl Entry {
     fn new(
@@ -97,12 +101,21 @@ impl Entry {
             .as_deref()
             .and_then(|key| doc.doc.operation(key))
             .is_some_and(|op| roles.defaulted(&op));
+        let serves = doc
+            .doc
+            .document()
+            .value()
+            .view()
+            .get("bindings")
+            .and_then(|b| b.members())
+            .is_some_and(|mut m| m.next().is_some());
         let mut result = Self {
             row,
             remedies: None,
             bindings: vec![],
             serving: None,
             unbound,
+            unserved: unbound && serves && dep.is_none(),
         };
         if let Some(d) = dep {
             if let Some(op) = result
@@ -202,6 +215,24 @@ impl Entry {
                     report::strings(r.roles.iter().copied().map(role_name)),
                 ),
                 ("unbound", Json::Bool(self.unbound)),
+                (
+                    "namesNotCarried",
+                    report::strings(r.not_carried.iter().map(String::as_str)),
+                ),
+                (
+                    "notCompared",
+                    Json::Array(
+                        r.not_compared
+                            .iter()
+                            .map(|(slot, document)| {
+                                Json::Object(vec![
+                                    ("slot", Json::string(*slot)),
+                                    ("document", Json::string(document)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
             ]);
         }
         object.extend([
@@ -324,6 +355,19 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             r.provided.as_ref().and_then(|key| ours.get(key)).copied(),
         )
     });
+    // <obi>'s operations that no published name of the shared contract
+    // identifies, which are never checked (an added operation is
+    // compatible, the profile says): listed only when every operation of
+    // the shared contract was checked (choice 73).
+    let additional = keys.is_empty().then(|| {
+        let identified: BTreeSet<&str> =
+            rows.iter().filter_map(|r| r.provided.as_deref()).collect();
+        crate::names::keys(provided.doc.document().value().view(), "operations")
+            .into_iter()
+            .filter(|key| !identified.contains(key))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()
@@ -348,6 +392,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             &required,
             &entries,
             verdict,
+            additional.as_deref(),
             dep.as_ref(),
             answer,
         ))?;
@@ -357,6 +402,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             &required,
             &entries,
             verdict,
+            additional.as_deref(),
             dep.as_ref(),
             answer,
         )?;
@@ -372,7 +418,27 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     for hint in undecided_hints(args, (&provided, &required), &entries, dep.is_some()) {
         writeln!(err, "hint: {hint}")?;
     }
+    if let Some(hint) = binding_hint(&entries) {
+        writeln!(err, "hint: {hint}")?;
+    }
     Ok(status)
+}
+
+/// The next step for the operations a document with bindings does not
+/// serve: one hint, however many rows note one (STYLE S6), since writing a
+/// binding is the same step for each.
+fn binding_hint(entries: &[Entry]) -> Option<String> {
+    let unserved: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.unserved)
+        .filter_map(|e| e.row.provided.as_deref())
+        .collect();
+    let step = match unserved.as_slice() {
+        [] => return None,
+        [one] => format!("write a binding for {} in your editor", text::visible(one)),
+        _ => "write a binding in your editor for each operation that has none".into(),
+    };
+    Some(format!("{step}; ob help obi shows the smallest binding"))
 }
 
 /// The two ways to serve the missing operations, as their remedies give
@@ -473,6 +539,7 @@ fn json(
     required: &Side,
     entries: &[Entry],
     verdict: Verdict,
+    additional: Option<&[String]>,
     dep: Option<&Dependency>,
     answer: Answer,
 ) -> Json {
@@ -483,11 +550,17 @@ fn json(
         ("profile", Json::string(PROFILE)),
         ("profileVersion", Json::string(PROFILE_VERSION)),
         ("verdict", Json::string(name(verdict))),
-        (
-            "operations",
-            Json::Array(entries.iter().map(Entry::json).collect()),
-        ),
     ];
+    if let Some(keys) = additional {
+        object.push((
+            "additionalOperations",
+            report::strings(keys.iter().map(String::as_str)),
+        ));
+    }
+    object.push((
+        "operations",
+        Json::Array(entries.iter().map(Entry::json).collect()),
+    ));
     if let Some(d) = dep {
         let mut fields = vec![
             ("key", Json::string(d.key())),
@@ -506,6 +579,7 @@ fn show(
     required: &Side,
     entries: &[Entry],
     verdict: Verdict,
+    additional: Option<&[String]>,
     dep: Option<&Dependency>,
     answer: Answer,
 ) -> io::Result<()> {
@@ -546,6 +620,26 @@ fn show(
         writeln!(out)?;
     }
     show_operations(&mut out, provided, required, entries)?;
+    // Apart from the result, which they never change.
+    if let Some(keys @ [_, ..]) = additional {
+        let shown: Vec<_> = keys
+            .iter()
+            .take(crate::names::LISTED)
+            .map(|key| text::visible(key))
+            .collect();
+        let rest = keys.len() - shown.len();
+        let more = if rest == 0 {
+            String::new()
+        } else {
+            format!(" and {rest} more")
+        };
+        writeln!(
+            out,
+            "\nnot in {}: {}{more}",
+            text::visible(&required.name),
+            shown.join(", ")
+        )?;
+    }
     let counts: Vec<_> = [
         "compatible",
         "incompatible",
@@ -638,16 +732,6 @@ fn show_operations(
     required: &Side,
     entries: &[Entry],
 ) -> io::Result<()> {
-    // A document with bindings describes software that serves operations;
-    // one of its operations without a binding is one it does not serve.
-    let serves = provided
-        .doc
-        .document()
-        .value()
-        .view()
-        .get("bindings")
-        .and_then(|b| b.members())
-        .is_some_and(|mut m| m.next().is_some());
     let header = [
         "PUBLISHED NAME",
         "OPERATION",
@@ -663,12 +747,31 @@ fn show_operations(
     writeln!(out, "\n{}", crate::output::row(&rows[0], &widths))?;
     for (entry, cells) in entries.iter().zip(&rows[1..]) {
         writeln!(out, "{}", crate::output::row(cells, &widths))?;
-        if entry.unbound && serves && entry.serving.is_none() {
+        if let (Some(key), [_, ..]) = (&entry.row.provided, entry.row.not_carried.as_slice()) {
+            let names: Vec<_> = entry
+                .row
+                .not_carried
+                .iter()
+                .map(|n| text::visible(n))
+                .collect();
             writeln!(
                 out,
-                "  {} has no binding that carries its calls",
+                "  {} does not carry {}, which {} publishes for it",
+                text::visible(key),
+                text::series(&names, "or"),
+                text::visible(&required.name)
+            )?;
+        }
+        if let (true, Some(key)) = (entry.unserved, &entry.row.provided) {
+            writeln!(
+                out,
+                "  {} has no binding in {}",
+                text::visible(key),
                 text::visible(&provided.name)
             )?;
+        }
+        for line in entry.row.not_compared_lines() {
+            writeln!(out, "  {line}")?;
         }
         for line in entry.row.lines(required, provided) {
             writeln!(out, "  {line}")?;

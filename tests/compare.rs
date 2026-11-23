@@ -209,7 +209,12 @@ fn j17_copy_and_claim_preview_preserve_bytes() {
         stdout(&out),
         include_str!("fixtures/compare/j17-checked.txt")
     );
-    assert!(out.stderr.is_empty());
+    // The copy has no binding yet: the row notes it, and one hint names
+    // the step (choice 73).
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding for acme.tasks.deleteTask in your editor; ob help obi shows the smallest binding\n"
+    );
     assert_eq!(stderr(&f.run(&cmd, 0)), "no change\n");
 }
 #[test]
@@ -480,7 +485,7 @@ fn sdk_roles_skipped_slots_errors_and_dominance() {
     assert_eq!(ops[1]["verdict"], "compatible");
     assert_eq!(ops[1]["issues"], json!([]));
     assert_eq!(ops[2]["verdict"], "incompatible");
-    assert_eq!(ops[2]["issues"][0]["issue"], "input_incompatible");
+    assert_eq!(ops[2]["issues"][0]["issue"], "input-incompatible");
     assert_eq!(ops[2]["issues"][1]["issue"], "comparison-error");
     f.two(
         doc(json!({"x":{"input":{"$ref":"#/operations/x/input"}}})),
@@ -567,6 +572,219 @@ fn dependency_uses_any_correspondence_and_any_matching_kind() {
     let out = f.run(&cmd, 1);
     assert!(out.stderr.is_empty());
     assert!(report(&out)["operations"][0].get("remedies").is_none());
+}
+
+// What compat did not compare, in the report only (choice 73): the panel's
+// probe documents, Notes 1.0.0 and the 2.0.0 that drops getNote's alias
+// fetchNote, states no output for revoke and adds listNotes.
+const NOTES_OLD: &str = include_str!("fixtures/compare/notes-old.obi.json");
+const NOTES_NEW: &str = include_str!("fixtures/compare/notes-new.obi.json");
+const NOTES_SVC: &str = include_str!("fixtures/compare/notes-svc.obi.json");
+impl Files {
+    fn notes() -> Self {
+        let f = Self::new();
+        f.write("old.obi.json", NOTES_OLD);
+        f.write("new.obi.json", NOTES_NEW);
+        f.write("svc.obi.json", NOTES_SVC);
+        f
+    }
+}
+
+/// A published name the operation does not carry is a note, never an
+/// issue: one carried name is the claim (spec 5.1), so the verdict stays.
+#[test]
+fn a_row_names_each_published_name_the_operation_does_not_carry() {
+    let f = Files::notes();
+    let out = f.run(&["compat", "new.obi.json", "old.obi.json"], 0);
+    assert!(
+        stdout(&out).contains(
+            "getNote          getNote     key             realized, consumed   compatible\n  \
+             getNote does not carry fetchNote, which old.obi.json publishes for it\nrevoke"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&["compat", "new.obi.json", "old.obi.json", "-F", "json"], 0));
+    assert_eq!(r["verdict"], "compatible");
+    assert_eq!(r["operations"][0]["namesNotCarried"], json!(["fetchNote"]));
+    assert_eq!(r["operations"][0]["issues"], json!([]));
+    assert_eq!(r["operations"][1]["namesNotCarried"], json!([]));
+    // Identified by an alias, the key and the other aliases are not
+    // carried, in the shared contract's order; a missing operation's entry
+    // has no such member.
+    f.two(
+        doc(json!({"fetch":{"aliases":["fetchNote"]}})),
+        doc(json!({"getNote":{"aliases":["readNote","fetchNote","loadNote"]},"gone":{}})),
+    );
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert!(
+        stdout(&out).contains(
+            "  fetch does not carry getNote, readNote or loadNote, which b publishes for it\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    assert_eq!(
+        r["operations"][0]["namesNotCarried"],
+        json!(["getNote", "readNote", "loadNote"])
+    );
+    assert!(r["operations"][1].get("namesNotCarried").is_none());
+}
+
+/// A slot only one operation states a schema for is skipped with no finding
+/// (the profile's suppression); the row says so, once whatever the sides
+/// checked, naming the document that states none. A slot neither states
+/// gets no note.
+#[test]
+fn a_row_names_each_slot_only_one_document_states() {
+    let f = Files::notes();
+    let cmd = ["compat", "new.obi.json", "old.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert!(
+        stdout(&out).contains(
+            "revoke           revoke      key             realized, consumed   compatible\n  \
+             output not compared: new.obi.json states no output schema\n\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+    assert_eq!(r["verdict"], "compatible");
+    assert_eq!(r["operations"][0]["notCompared"], json!([]));
+    assert_eq!(
+        r["operations"][1]["notCompared"],
+        json!([{"slot": "output", "document": "new.obi.json"}])
+    );
+    assert_eq!(r["operations"][1]["issues"], json!([]));
+    // The other way round, the shared contract states none; a missing
+    // operation's entry has no such member.
+    f.two(
+        doc(json!({"x":{"input":{"type":"string"}},"y":{}})),
+        doc(json!({"x":{"output":{"type":"string"}},"y":{},"gone":{}})),
+    );
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert!(
+        stdout(&out).contains(
+            "  input not compared: b states no input schema\n  \
+             output not compared: a states no output schema\ny "
+        ),
+        "{}",
+        stdout(&out)
+    );
+    // The rows are gone, x and y, as b holds them.
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    assert!(r["operations"][0].get("notCompared").is_none());
+    assert_eq!(
+        r["operations"][1]["notCompared"],
+        json!([{"slot": "input", "document": "b"}, {"slot": "output", "document": "a"}])
+    );
+    assert_eq!(r["operations"][2]["notCompared"], json!([]));
+}
+
+/// <obi>'s operations that no published name of the shared contract
+/// identifies are listed after the table, apart from the result, in <obi>'s
+/// order: never checked, never counted. --operation and --dependency check
+/// part of the shared contract, so neither the line nor the member appears.
+#[test]
+fn operations_no_published_name_identifies_are_listed_apart() {
+    let f = Files::notes();
+    let cmd = ["compat", "new.obi.json", "old.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert!(
+        stdout(&out).ends_with(
+            "  output not compared: new.obi.json states no output schema\n\n\
+             not in old.obi.json: listNotes\n\n\
+             verdict: compatible (2 compatible)\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+    assert_eq!(r["additionalOperations"], json!(["listNotes"]));
+    for extra in [&["--operation", "revoke"][..], &["--check-as", "realized"]] {
+        let r = report(&f.run(&[&cmd[..], extra, &["-F", "json"]].concat(), 0));
+        assert_eq!(
+            r.get("additionalOperations").is_some(),
+            extra[0] == "--check-as"
+        );
+    }
+    let out = f.run(&[&cmd[..], &["--operation", "revoke"]].concat(), 0);
+    assert!(!stdout(&out).contains("not in"));
+    let mut old: Value = serde_json::from_str(NOTES_OLD).unwrap();
+    old["dependencies"] = json!({"notes": {"operation": "getNote"}});
+    f.json("old.obi.json", old);
+    let dependency = [&cmd[..], &["--dependency", "notes"]].concat();
+    assert!(!stdout(&f.run(&dependency, 1)).contains("not in"));
+    let r = report(&f.run(&[&dependency[..], &["-F", "json"]].concat(), 1));
+    assert!(r.get("additionalOperations").is_none());
+    // An alias identifies as a key does; with none left over, the member is
+    // empty and the line absent. Past 20 keys, the count of the rest.
+    let out = f.run(&["compat", "old.obi.json", "new.obi.json"], 1);
+    assert!(!stdout(&out).contains("not in"), "{}", stdout(&out));
+    let mut ops = serde_json::Map::new();
+    for i in 0..23 {
+        ops.insert(format!("op{i:02}"), json!({}));
+    }
+    ops.insert("kept".into(), json!({"aliases": ["shared"]}));
+    f.two(doc(Value::Object(ops)), doc(json!({"shared": {}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    let listed: Vec<String> = (0..20).map(|i| format!("op{i:02}")).collect();
+    assert!(
+        stdout(&out).contains(&format!("\nnot in b: {} and 3 more\n", listed.join(", "))),
+        "{}",
+        stdout(&out)
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 0));
+    assert_eq!(r["additionalOperations"].as_array().unwrap().len(), 23);
+    f.two(
+        doc(json!({"kept": {"aliases": ["shared"]}})),
+        doc(json!({"shared": {}})),
+    );
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 0));
+    assert_eq!(r["additionalOperations"], json!([]));
+}
+
+/// In a document with bindings, an operation with none is one it does not
+/// serve: the row says so with the operation as its subject, and one hint
+/// names the step, whatever the number of rows. Verdict and exit status
+/// stay; JSON keeps unbound.
+#[test]
+fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
+    let f = Files::notes();
+    let cmd = ["compat", "svc.obi.json", "old.obi.json"];
+    let out = f.run(&cmd, 0);
+    assert!(
+        stdout(&out).contains(
+            "revoke           revoke      key             realized, consumed   compatible\n  \
+             revoke has no binding in svc.obi.json\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("getNote has no binding"));
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
+    );
+    let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+    assert_eq!(r["operations"][1]["unbound"], true);
+    assert!(f.run(&[&cmd[..], &["-q"]].concat(), 0).stderr.is_empty());
+    // Two unbound rows, one hint.
+    let mut a = doc(json!({"x":{},"y":{},"z":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"x.s":{"operation":"x","source":"s"}});
+    f.two(a, doc(json!({"x":{},"y":{},"z":{}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    assert_eq!(stdout(&out).matches(" has no binding in a\n").count(), 2);
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n"
+    );
+    // A document with no bindings serves nothing yet: no note, no hint.
+    let out = f.run(&["compat", "new.obi.json", "old.obi.json"], 0);
+    assert!(!stdout(&out).contains("has no binding"));
+    assert!(out.stderr.is_empty());
 }
 
 #[test]
@@ -1008,7 +1226,17 @@ fn report_schemas_accept_real_reports() {
     let mut claimed: Value = serde_json::from_str(TASKS).unwrap();
     claimed["operations"]["completeTask"]["aliases"] = json!([DELETE]);
     f.json("claimed.obi.json", claimed);
+    // The notes choice 73 added: names not carried, a slot not compared,
+    // additional operations.
+    f.write("notes-old.obi.json", NOTES_OLD);
+    f.write("notes-new.obi.json", NOTES_NEW);
     for (command, input, schema, status) in [
+        (
+            "compat",
+            vec!["notes-new.obi.json", "notes-old.obi.json"],
+            include_str!("../schemas/reports/1/compat.json"),
+            0,
+        ),
         (
             "compat",
             vec![
@@ -1116,8 +1344,8 @@ fn compat_schema_enumerates_issue_values() {
         values,
         &json!([
             "missing",
-            "input_incompatible",
-            "output_incompatible",
+            "input-incompatible",
+            "output-incompatible",
             "outside-profile",
             "unresolved",
             "comparison-error"
@@ -1696,12 +1924,12 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     assert_eq!(
         r["operations"][0]["issues"],
         json!([
-            {"issue":"input_incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
+            {"issue":"input-incompatible","checkedAs":"realized","slot":"input","pointer":"/properties/meta",
              "detail":"mine forbids additional properties, which shared allows, at /properties/meta",
              "locations":[
                 {"document":"shared","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75},
                 {"document":"mine","pointer":"/operations/put/input/properties/meta","line":1,"column":76,"offset":75}]},
-            {"issue":"output_incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
+            {"issue":"output-incompatible","checkedAs":"realized","slot":"output","pointer":"/properties/at",
              "detail":"mine does not declare the property \"at\", so the profile reads it as allowing every type there; shared allows only strings, at /properties/at",
              "locations":[{"document":"shared","pointer":"/operations/put/output/properties/at","line":1,"column":141,"offset":140}]}
         ])
@@ -1922,9 +2150,11 @@ fn compat_shows_the_published_name_that_matched() {
 
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 adoptPet         adoptPet    key             realized     compatible
+  adoptPet does not carry adopt, which b publishes for it
 gone             -           -               -            missing
   no operation of a carries it, so this breaks callers of b served by a
 aa               x           alias           realized     compatible
+  x does not carry zz, which b publishes for it
 
 verdict: incompatible (2 compatible, 1 missing)
 "

@@ -25,6 +25,12 @@
         "indeterminate"
       ]
     },
+    "additionalOperations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "operations": {
       "type": "array",
       "items": {
@@ -54,6 +60,33 @@
           "unbound": {
             "type": "boolean"
           },
+          "namesNotCarried": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notCompared": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "slot": {
+                  "enum": [
+                    "input",
+                    "output"
+                  ]
+                },
+                "document": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "document"
+              ]
+            }
+          },
           "verdict": {
             "enum": [
               "compatible",
@@ -70,8 +103,8 @@
                 "issue": {
                   "enum": [
                     "missing",
-                    "input_incompatible",
-                    "output_incompatible",
+                    "input-incompatible",
+                    "output-incompatible",
                     "outside-profile",
                     "unresolved",
                     "comparison-error"
@@ -223,7 +256,9 @@
           "operation": [
             "identifiedBy",
             "checkedAs",
-            "unbound"
+            "unbound",
+            "namesNotCarried",
+            "notCompared"
           ],
           "serving": [
             "bindings",

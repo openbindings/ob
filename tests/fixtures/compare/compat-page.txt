@@ -15,8 +15,9 @@ to correspond to the operation it names. The report's published name is
 the one that identified the operation: <obi>'s key when it is one of them,
 otherwise the alias it carries. Where several of <obi>'s operations carry
 names of one operation, each is checked and listed. Operations that carry
-no published name of the shared contract are not part of the check;
---operation limits it to the shared contract's operations it names.
+no published name of the shared contract are not part of the check, and
+are listed after the table, apart from the result; --operation limits the
+check to the shared contract's operations it names, and lists none.
 
 Each pair is checked the way <obi> uses its operation:
 
@@ -28,21 +29,24 @@ Each pair is checked the way <obi> uses its operation:
              or it breaks the callers of <obi> served by an
              implementation of <shared-contract>
 
-An operation with both bindings and dependencies is checked both ways;
-one with neither, as --check-as says: realized, consumed, or both (the
-default). A side for which either operation states no schema is not
-compared. A row that is not compatible says, per side, whose callers
-its definite differences break, then whose its undecided ones may; in an
-<obi> with bindings, a row notes an operation with no binding.
+An operation with both bindings and dependencies is checked both ways; one
+with neither, as --check-as says: realized, consumed, or both (the
+default). A row that is not compatible says, per side, whose callers its
+definite differences break, then whose its undecided ones may. A side for
+which either operation states no schema is not compared, and where only
+one states it, the row says so: output not compared: new.obi.json states
+no output schema. In an <obi> with bindings, a row notes an operation with
+no binding, with a hint to write one.
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json
-old.obi.json. An operation renamed with its old key kept as an alias
-still corresponds. An unbound contract's operations are checked both
+old.obi.json. An operation renamed with its old key kept as an alias still
+corresponds, and a row names each published name it no longer carries,
+such as a dropped alias. An unbound contract's operations are checked both
 ways by default: as realized, whether the new version serves existing
 callers; as consumed, whether existing implementations serve callers of
-the new one. When only the second fails, a hint gives --check-as
-realized, which asks the first alone.
+the new one. When only the second fails, a hint gives --check-as realized,
+which asks the first alone.
 
 An operation of the shared contract that no operation of <obi> carries is
 missing, and counts as incompatible: it breaks the callers of
@@ -54,12 +58,10 @@ then checks.
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
 
-The result is incompatible when anything is, a missing operation
-included; otherwise indeterminate when any comparison is indeterminate
-or errored; otherwise compatible. An operation checked on several sides
-combines them the same way. The exit status follows the result, so a
-definite incompatibility beside an indeterminate comparison exits 1, and
-the report still lists each operation's verdict and each side's result.
+The result is incompatible when anything is, a missing operation included;
+otherwise indeterminate when any comparison is indeterminate or errored;
+otherwise compatible. An operation checked on several sides combines them
+the same way, and the report keeps each side's result.
 
 A keyword the profile does not decide, such as pattern, not or oneOf,
 makes a comparison indeterminate where the two schemas differ (identical
@@ -68,23 +70,25 @@ treats as an error rather than a verdict (a reference cycle, or an
 external schema, which ob never fetches) ob reports as error, apart from
 indeterminate, naming the cause; it counts as indeterminate does. Each
 difference is said in plain words, at the JSON Pointer where it was found,
-with its cause where the documents give one, such as a property one side
-requires and the other forbids with additionalProperties: false; an
-indeterminate pair's hint shows the two operations, to judge by hand.
+with its cause where the documents give one; an indeterminate pair's hint
+shows the two operations, to judge by hand.
 
-With -F json, the report adds profileVersion, and each identified
-operation's entry adds unbound, true when it has neither bindings nor a
-dependency. Each issue is missing, input_incompatible,
-output_incompatible, outside-profile, unresolved or comparison-error,
-with checkedAs (the side, as above), slot (input or output), pointer
-(the position as a JSON Pointer into the slot's schema, "" at its root),
-detail (the words the text prints) and locations: where each document
-states that position, or where the shared contract states a missing
-operation, each a location (ob help output) with the document's name.
-
-A missing operation's JSON entry lists both ways as remedies: remedy
-merge, with command (quoted for the shell) and argv (its arguments, ob
-first, each placeholder an element of its own), or remedy alias, with
+With -F json, the report adds profileVersion and additionalOperations, the
+keys of the operations listed after the table (omitted with --operation or
+--dependency). Each identified operation's entry adds unbound, true when
+it has neither bindings nor a dependency; namesNotCarried, the published
+names it does not carry; and notCompared, each slot only one document
+states a schema for, with the document that states none. Each issue is
+missing, input-incompatible, output-incompatible (the profile's
+input_incompatible and output_incompatible), outside-profile, unresolved
+or comparison-error, with checkedAs (the side, as above), slot (input or
+output), pointer (the position as a JSON Pointer into the slot's schema,
+"" at its root), detail (the words the text prints) and locations: where
+each document states that position, or where the shared contract states a
+missing operation, each a location (ob help output) with the document's
+name. A missing operation's entry lists both ways as remedies: remedy
+merge, with command (quoted for the shell) and argv (its arguments,
+ob first, each placeholder an element of its own), or remedy alias, with
 alias, the published name to add to an operation's aliases.
 
 --dependency checks a candidate for a dependency; <shared-contract> is
@@ -121,10 +125,9 @@ reads only the two documents; whether this ob can invoke such a binding
 is a question for ob kind <kind>. --dependency does not combine with
 --operation or --check-as.
 
-Both documents must conform: see 'ob help documents'. Each argument is a
-path, -, or a URL; at most one may be -. -q prints no report, warning or
-hint and answers through the exit status; an error that stops the check
-still prints its error: line.
+Both documents must conform (ob help documents), and at most one argument
+may be -. -q prints no report, warning or hint and answers through the
+exit status; an error that stops the check still prints its error: line.
 
 Arguments:
   <obi>                The document to check: a path, -, or a URL; with
@@ -150,9 +153,6 @@ Examples:
 
   # Does the next version break callers of this one?
   ob compat tasks-next.obi.json tasks.obi.json
-
-  # A new version of an unbound shared contract, checked as realized
-  ob compat acme-tasks-v3.obi.json acme-tasks.obi.json --check-as realized
 
   # Can the notification service serve the assigneeNotifier dependency?
   ob compat https://notify.example.com tasks.obi.json \

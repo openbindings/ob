@@ -314,13 +314,23 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     doc["operations"]["describeOne"] = operation;
     let id = s.add(&doc.to_string(), "invoke");
     let before = s.json(&["delegate", "list"]);
-    // Refuse a narrower input and a broader output, registering nothing.
-    for (slot, bad) in [
-        ("input", json!({"type":"null"})),
-        ("output", json!({"type":"string"})),
+    // Refuse a narrower input and a broader output, registering nothing,
+    // each difference in compat's words with the interface it comes from
+    // named (choice 73).
+    for (bad, difference) in [
+        (
+            json!({"input": {"type":"null"}}),
+            "input: <stdin> does not allow the type \"object\", which Kind Descriptor 0.1.0 allows",
+        ),
+        (
+            json!({"output": {"type":"string"}}),
+            "output: <stdin> may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow",
+        ),
     ] {
         let mut changed = doc.clone();
-        changed["operations"]["describeOne"][slot] = bad;
+        for (slot, schema) in bad.as_object().unwrap() {
+            changed["operations"]["describeOne"][slot] = schema.clone();
+        }
         let output = s.input(
             &[
                 "delegate",
@@ -334,7 +344,12 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
             changed.to_string().as_bytes(),
             3,
         );
-        assert!(text(&output.stderr).contains(&format!("the {slot} of {key} is incompatible")));
+        assert_eq!(
+            text(&output.stderr),
+            format!(
+                "error: cannot register for invoke: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0\n  {difference}\n"
+            )
+        );
         assert!(output.stdout.is_empty());
         assert_eq!(s.json(&["delegate", "list"]), before);
     }
@@ -345,24 +360,17 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         doc.to_string().as_bytes(),
         3,
     );
-    // No code outside R7's classes, and a hint that shows every difference.
-    assert_eq!(
-        text(&no.stderr),
-        "error: cannot register for invoke: missing operation openbindings.kind-descriptor.describeKind\n\
-         hint: compare the OBI with the interfaces the job accepts to see each difference:\n    \
-         ob compat <delegate-obi> https://openbindings.com/interfaces/binding-invoker/0.1.json\n    \
-         ob compat <delegate-obi> https://openbindings.com/interfaces/kind-descriptor/0.1.json --operation openbindings.kind-descriptor.listKinds --operation openbindings.kind-descriptor.describeKind\n"
-    );
+    // No code outside R7's classes, and the hint that lists each job's keys
+    // and the commands that copy them in, for a file as for standard input.
+    let missing = "error: cannot register for invoke: missing operation openbindings.kind-descriptor.describeKind\n\
+         hint: ob delegate --help lists each job's operation keys and the commands that copy them in\n";
+    assert_eq!(text(&no.stderr), missing);
     s.file("-bridge.json", doc.to_string());
     let named = s.call(
         &["delegate", "add", "--job", "invoke", "--", "-bridge.json"],
         3,
     );
-    assert!(
-        text(&named.stderr).contains("\n    ob compat ./-bridge.json https://openbindings.com/interfaces/binding-invoker/0.1.json\n"),
-        "{}",
-        text(&named.stderr)
-    );
+    assert_eq!(text(&named.stderr), missing);
     let mut undecidable: Value = serde_json::from_str(INVOKE).unwrap();
     undecidable["operations"][key]["input"] =
         json!({"$ref":"https://schemas.example.invalid/missing"});
@@ -371,7 +379,18 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         undecidable.to_string().as_bytes(),
         0,
     );
-    assert!(text(&yes.stderr).contains("could not establish compatibility"));
+    // A comparison that cannot decide warns, with the cause in compat's
+    // words.
+    assert!(
+        text(&yes.stderr).contains(&format!(
+            "warning: could not establish compatibility of {key} with Kind Descriptor 0.1.0 for invoke; \
+             accepting the delegate's correspondence claim\n  \
+             input: <stdin> references the external schema https://schemas.example.invalid/missing \
+             at /operations/{key}/input/$ref, and ob does not fetch it\n"
+        )),
+        "{}",
+        text(&yes.stderr)
+    );
     assert!(!yes.stdout.is_empty());
 }
 
@@ -503,11 +522,61 @@ fn an_admission_refusal_names_every_missing_operation() {
              openbindings.binding-invoker.preflightBinding, \
              openbindings.kind-descriptor.describeKind and \
              openbindings.kind-descriptor.listKinds\n\
-             hint: compare the OBI"
+             hint: ob delegate --help lists each job's operation keys"
         ),
         "{}",
         text(&refused.stderr)
     );
+}
+
+/// A refusal names every difference ob found, across operations and slots,
+/// in the words compat prints for a realized check, with the interface each
+/// operation comes from named in place of a shared contract's file
+/// (choice 73). Several operations are each a detail line, their
+/// differences under them; nothing points elsewhere to see them.
+#[test]
+fn an_admission_refusal_names_every_difference_in_compats_words() {
+    let s = Install::new();
+    let mut doc: Value = serde_json::from_str(PULL).unwrap();
+    let operations = &mut doc["operations"];
+    operations["openbindings.kind-descriptor.describeKind"]["output"] = json!({"type":"string"});
+    operations["openbindings.source-puller.pullSource"]["input"] = json!({"type":"null"});
+    operations["openbindings.source-puller.pullSource"]["output"] = json!({"type":"number"});
+    s.file("toy.obi.json", doc.to_string());
+    let refused = s.call(&["delegate", "add", "toy.obi.json", "--job", "pull"], 3);
+    assert_eq!(
+        text(&refused.stderr),
+        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts\n  \
+         openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1.0\n    \
+         output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow\n  \
+         openbindings.source-puller.pullSource is incompatible with Source Puller 0.1.0\n    \
+         input: toy.obi.json does not allow the type \"object\", which Source Puller 0.1.0 allows\n    \
+         output: toy.obi.json may produce the type \"number\", which Source Puller 0.1.0 does not allow\n"
+    );
+    assert!(refused.stdout.is_empty());
+    assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
+    // The words are compat's own for the same pair, checked as realized.
+    s.file("pull.obi.json", PULL);
+    let compat = s.call(
+        &[
+            "compat",
+            "toy.obi.json",
+            "pull.obi.json",
+            "--check-as",
+            "realized",
+        ],
+        1,
+    );
+    for line in [
+        "output: toy.obi.json may produce the type \"string\", which pull.obi.json does not allow",
+        "input: toy.obi.json does not allow the type \"object\", which pull.obi.json allows",
+    ] {
+        assert!(
+            text(&compat.stdout).contains(line),
+            "{}",
+            text(&compat.stdout)
+        );
+    }
 }
 
 #[test]

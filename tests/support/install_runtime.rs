@@ -947,7 +947,12 @@ fn review_an_invoke_delegate_without_check_source_is_admitted() {
         .conformant()
         .unwrap();
     assert!(
-        jobs::admit(&document, "invoke").is_ok(),
+        jobs::admit(
+            &document,
+            ("delegate.obi.json", "delegate.obi.json"),
+            "invoke"
+        )
+        .is_ok(),
         "a delegate without checkSource was refused"
     );
 }

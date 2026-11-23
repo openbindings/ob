@@ -8,30 +8,46 @@ pub(super) use sdk::{
 };
 use std::{cell::OnceCell, collections::HashMap};
 
-pub(super) struct Side {
-    pub doc: ConformantDocument,
-    pub context: ComparisonContext,
-    pub name: String,
-    pub argument: String,
+/// One of the two documents a comparison reads, named as its report names
+/// it.
+pub(crate) struct Side {
+    pub(super) doc: ConformantDocument,
+    pub(super) context: ComparisonContext,
+    pub(super) name: String,
+    pub(super) argument: String,
     /// The argument's placeholder in a copyable command (STYLE S6).
-    pub placeholder: &'static str,
+    pub(super) placeholder: &'static str,
     /// Each `$ref` site the SDK locates statically in this document, and its
     /// target, read once when a cause is looked for.
-    pub references: OnceCell<HashMap<String, String>>,
+    references: OnceCell<HashMap<String, String>>,
 }
 impl Side {
-    pub fn load(reader: &mut obi::Reader, arg: &str, edit: bool, operand: Operand) -> Result<Self> {
+    /// `name` is what the words of a comparison call the document;
+    /// `argument` and `placeholder`, how a copyable command names it.
+    pub(crate) fn new(
+        doc: ConformantDocument,
+        name: String,
+        argument: String,
+        placeholder: &'static str,
+    ) -> Self {
+        Self {
+            context: ComparisonContext::new(doc.document().value().clone()),
+            doc,
+            name,
+            argument,
+            placeholder,
+            references: OnceCell::new(),
+        }
+    }
+    pub(super) fn load(
+        reader: &mut obi::Reader,
+        arg: &str,
+        edit: bool,
+        operand: Operand,
+    ) -> Result<Self> {
         let loaded = read(reader, arg)?;
         let doc = proof(&loaded, arg, edit, operand)?;
-        let context = ComparisonContext::new(doc.document().value().clone());
-        Ok(Self {
-            doc,
-            context,
-            name: loaded.name,
-            argument: arg.into(),
-            placeholder: operand.placeholder,
-            references: OnceCell::new(),
-        })
+        Ok(Self::new(doc, loaded.name, arg.into(), operand.placeholder))
     }
     /// The pointer a `$ref` at `site` reaches in this document, when the
     /// SDK locates it statically (no dynamic scope, no other resource).
@@ -139,12 +155,17 @@ impl Issue {
             None => self.detail.clone(),
         }
     }
+    /// The text line as printed, controls escaped: `output: new.obi.json
+    /// may produce the type "string", which old.obi.json does not allow`.
+    pub fn line(&self) -> String {
+        text::visible(&self.text()).into_owned()
+    }
     /// Whether the profile established the incompatibility, rather than
     /// leaving the comparison undecided.
     pub fn definite(&self) -> bool {
         matches!(
             self.kind,
-            "missing" | "input_incompatible" | "output_incompatible"
+            "missing" | "input-incompatible" | "output-incompatible"
         )
     }
 }
@@ -178,6 +199,14 @@ pub(super) struct Row {
     pub published: String,
     pub provided: Option<String>,
     pub identified_by_key: bool,
+    /// The shared contract operation's published names, key first, that
+    /// `provided` carries neither as its key nor as an alias: one carried
+    /// name is the claim (spec 5.1), so these are a note, never an issue.
+    pub not_carried: Vec<String>,
+    /// Each slot only one of the two operations states a schema for, and
+    /// the document that states none: the profile skips it with no finding
+    /// (README, "Suppression"), so it is a note, never an issue.
+    pub not_compared: Vec<(&'static str, String)>,
     pub roles: Vec<Role>,
     pub verdict: Verdict,
     pub issues: Vec<Issue>,
@@ -192,6 +221,8 @@ impl Row {
             published: required.into(),
             provided: provided.map(str::to_owned),
             identified_by_key: false,
+            not_carried: vec![],
+            not_compared: vec![],
             roles: vec![],
             verdict: Verdict::Compatible,
             issues: vec![],
@@ -205,6 +236,16 @@ impl Row {
         } else {
             name(self.verdict)
         }
+    }
+    /// A line for each slot only one operation states a schema for:
+    /// `output not compared: new.obi.json states no output schema`.
+    pub fn not_compared_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.not_compared.iter().map(|(slot, document)| {
+            format!(
+                "{slot} not compared: {} states no {slot} schema",
+                text::visible(document)
+            )
+        })
     }
     pub fn checked_as(&self) -> String {
         self.roles
@@ -250,11 +291,7 @@ impl Row {
                     "this {verb} callers of {callers} served by {server} (checked as {}):",
                     role_name(role)
                 ));
-                lines.extend(
-                    issues
-                        .into_iter()
-                        .map(|i| format!("  {}", text::visible(&i.text()))),
-                );
+                lines.extend(issues.into_iter().map(|i| format!("  {}", i.line())));
             }
         }
         lines
@@ -314,6 +351,25 @@ struct Pair<'a> {
     provided: &'a Side,
     target: Operation,
     candidate: Operation,
+}
+impl Pair<'_> {
+    /// Each slot exactly one operation states a schema for, with the
+    /// document whose operation states none.
+    fn unstated(&self) -> Vec<(&'static str, String)> {
+        ["input", "output"]
+            .into_iter()
+            .filter_map(|slot| {
+                match (
+                    self.target.value().get(slot).is_some(),
+                    self.candidate.value().get(slot).is_some(),
+                ) {
+                    (true, false) => Some((slot, self.provided.name.clone())),
+                    (false, true) => Some((slot, self.required.name.clone())),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
 }
 
 pub(super) fn interface(
@@ -382,16 +438,24 @@ pub(super) fn interface(
         let names: Vec<&str> = std::iter::once(pair.target.key())
             .chain(pair.target.aliases().into_iter().flatten())
             .collect();
+        let carried: BTreeSet<&str> = std::iter::once(key)
+            .chain(pair.candidate.aliases().into_iter().flatten())
+            .collect();
         row.identified_by_key = names.contains(&key);
         let matched = if row.identified_by_key {
             Some(key)
         } else {
-            let aliases: BTreeSet<&str> = pair.candidate.aliases().into_iter().flatten().collect();
-            names.into_iter().find(|name| aliases.contains(name))
+            names.iter().copied().find(|name| carried.contains(name))
         };
         if let Some(name) = matched {
             row.published = name.to_owned();
         }
+        row.not_carried = names
+            .iter()
+            .filter(|name| !carried.contains(*name))
+            .map(|name| (*name).to_owned())
+            .collect();
+        row.not_compared = pair.unstated();
         row.roles.push(role);
         // Input before output, as an operation states them, for every role.
         for (slot, res) in [("input", checked.input()), ("output", checked.output())] {
@@ -401,6 +465,37 @@ pub(super) fn interface(
         }
     }
     Ok(rows)
+}
+
+/// What a realized check of one operation against another found, in the
+/// words compat prints under a row: each definite difference, and what
+/// keeps the check from deciding, each comparison the profile leaves
+/// undecided or treats as an error and each slot only one operation states
+/// a schema for. Delegate admission judges a delegate's operation this way
+/// against the one a job accepts (ob delegate add), so it words a refusal
+/// as compat words the difference.
+pub(crate) struct Realized {
+    pub(crate) differences: Vec<String>,
+    pub(crate) undecided: Vec<String>,
+}
+
+/// Check `provided`'s operation `candidate` as realizing `required`'s
+/// operation `key`: whether it accepts every input and returns only outputs
+/// that one allows. Both keys are the documents' own.
+pub(crate) fn realized(required: &Side, key: &str, provided: &Side, candidate: &str) -> Realized {
+    let target = required.doc.operation(key).expect("required key");
+    let operation = provided.doc.operation(candidate).expect("provided key");
+    let row = explicit(required, target, provided, operation, Role::Realized);
+    let lines = |definite: bool| {
+        row.issues
+            .iter()
+            .filter(move |i| i.definite() == definite)
+            .map(Issue::line)
+    };
+    Realized {
+        differences: lines(true).collect(),
+        undecided: lines(false).chain(row.not_compared_lines()).collect(),
+    }
 }
 
 /// One pair checked as `role` says, whatever its own role, as merge checks
@@ -420,6 +515,7 @@ pub(super) fn explicit(
         target,
         candidate,
     };
+    row.not_compared = pair.unstated();
     for flow in [Role::Realized, Role::Consumed] {
         if role != Role::Both && flow != role {
             continue;
@@ -538,9 +634,9 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     };
     let (kind, detail) = if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
-            "input_incompatible"
+            "input-incompatible"
         } else {
-            "output_incompatible"
+            "output-incompatible"
         };
         (kind, plain())
     } else {

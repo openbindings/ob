@@ -4,17 +4,17 @@ use crate::{exit::Status, obi, text};
 use openbindings::{Conformance, ConformantDocument, Evidence};
 use reqwest::Url;
 
-/// A delegate's OBI, which must be conformant to be registered. `command`
-/// is the command that read it, for its syntax hint, and `placeholder` the
-/// argument's name in that command's usage, for a copyable hint when the
-/// OBI came from standard input.
+/// A delegate's OBI, which must be conformant to be registered, and the
+/// name reports give it (R7). `command` is the command that read it, for
+/// its syntax hint, and `placeholder` the argument's name in that command's
+/// usage, for a copyable hint when the OBI came from standard input.
 pub(super) fn document(
     argument: &str,
     command: &str,
     placeholder: &str,
-) -> Result<ConformantDocument> {
+) -> Result<(ConformantDocument, String)> {
     let loaded = read(argument, command)?;
-    loaded.validation.conformant().ok_or_else(|| {
+    let document = loaded.validation.conformant().ok_or_else(|| {
         let (code, verdict, status) = match loaded.validation.report().conclusion {
             Conformance::Undetermined => (
                 "ERR_DOCUMENT_UNDETERMINED",
@@ -54,7 +54,8 @@ pub(super) fn document(
             };
             format!("ob validate {shown} lists the findings")
         })
-    })
+    })?;
+    Ok((document, loaded.name))
 }
 
 fn read(argument: &str, command: &str) -> Result<obi::Loaded> {
