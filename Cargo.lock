@@ -1115,6 +1115,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rustix",
+ "rustls",
  "same-file",
  "security-framework",
  "serde",

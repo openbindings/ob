@@ -781,12 +781,28 @@ fn transport(error: reqwest::Error) -> RequestError {
     RequestError::new(kind, reason)
 }
 
-/// A cause in plain words: an OS reason by its kind, and a failed host name
-/// lookup, which the HTTP client reports as a "dns error" around the
-/// resolver's own text.
+/// A cause in plain words: an OS reason by its kind; a failed TLS handshake,
+/// which the TLS library reports as its own error, or as "tls handshake
+/// eof" when the server closes the connection during it; and a failed host
+/// name lookup, which the HTTP client reports as a "dns error" around the
+/// resolver's own text. An I/O error keeps the error it wraps out of its
+/// sources, and the client wraps a TLS failure in one, so that is read too.
 fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
     use std::io::ErrorKind::*;
+    const UNSECURED: &str = "the secure connection could not be set up";
+    if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+        return Some(match tls {
+            rustls::Error::InvalidCertificate(_) => "its certificate could not be verified",
+            _ => UNSECURED,
+        });
+    }
     if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+        let wrapped = io
+            .get_ref()
+            .map(|e| e as &(dyn std::error::Error + 'static));
+        if let Some(reason) = wrapped.and_then(plain_reason) {
+            return Some(reason);
+        }
         return match io.kind() {
             ConnectionRefused => Some("the connection was refused"),
             ConnectionReset => Some("the connection was reset"),
@@ -794,6 +810,7 @@ fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static st
             NetworkUnreachable => Some("the network is unreachable"),
             HostUnreachable => Some("the host is unreachable"),
             AddrNotAvailable => Some("the address is not available"),
+            UnexpectedEof if io.to_string() == "tls handshake eof" => Some(UNSECURED),
             _ => None,
         };
     }
@@ -1132,6 +1149,63 @@ mod tests {
         );
         let other = std::io::Error::other("something else");
         assert_eq!(plain_reason(&other), None);
+    }
+
+    /// A failed TLS handshake in plain words, never the TLS library's own
+    /// text such as "tls handshake eof" (e2e7 cons F10).
+    #[test]
+    fn a_failed_tls_handshake_reads_in_plain_words() {
+        use std::io::{Error, ErrorKind};
+        let unsecured = Some("the secure connection could not be set up");
+        let closed = Error::new(ErrorKind::UnexpectedEof, "tls handshake eof");
+        assert_eq!(plain_reason(&closed), unsecured);
+        let alert = rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure);
+        assert_eq!(
+            plain_reason(&Error::new(ErrorKind::InvalidData, alert)),
+            unsecured
+        );
+        let issuer = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        assert_eq!(
+            plain_reason(&Error::new(ErrorKind::InvalidData, issuer)),
+            Some("its certificate could not be verified")
+        );
+        // An end of input after the handshake is not a failed handshake.
+        let late = Error::new(ErrorKind::UnexpectedEof, "peer closed connection");
+        assert_eq!(plain_reason(&late), None);
+    }
+
+    /// The same, through the client, against a loopback server that speaks
+    /// no TLS: one that closes the connection, and one that answers in
+    /// plain HTTP.
+    #[test]
+    #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+    fn https_to_a_server_without_tls_reads_in_plain_words() {
+        use std::io::Write;
+        use std::net::{Shutdown, TcpListener};
+        for answer in [
+            &b""[..],
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("https://{}/doc.json", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut hello = [0; 4096];
+                let _ = Read::read(&mut stream, &mut hello);
+                stream.write_all(answer).unwrap();
+                stream.shutdown(Shutdown::Write).unwrap();
+                std::thread::sleep(Duration::from_millis(500));
+            });
+            let error = runtime()
+                .block_on(document(&client().unwrap(), &url, DEADLINE))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.message,
+                format!("cannot read {url}: the secure connection could not be set up")
+            );
+            server.join().unwrap();
+        }
     }
 
     // One policy for both paths: a refused discovery redirect says why, as
