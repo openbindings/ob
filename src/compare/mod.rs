@@ -1,6 +1,7 @@
-//! The two-document commands. Document meaning comes from retained SDK proofs.
+//! compat and merge, the two-document commands. Document meaning comes
+//! from retained SDK proofs.
+mod changes;
 mod compat;
-mod diff;
 mod merge;
 mod profile;
 mod report;
@@ -50,7 +51,6 @@ fn operations(args: &ArgMatches) -> impl Iterator<Item = &str> {
 }
 pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
     let result = match id {
-        CommandId::Diff => diff::run(args),
         CommandId::Compat => compat::run(args),
         CommandId::Merge => merge::run(args),
         _ => unreachable!("two-document command dispatch"),
@@ -137,45 +137,6 @@ fn proof(
             validate::operand(argument, operand.placeholder)
         ))
         .into())
-}
-fn readable<'a>(
-    loaded: &'a obi::Loaded,
-    argument: &str,
-    placeholder: &str,
-) -> Result<&'a Document> {
-    let report = loaded.validation.report();
-    let doc = loaded.validation.document().filter(|doc| {
-        doc.value().view().members().is_some()
-            && report.evidence.get("OBI-01") == Some(&Evidence::Met)
-    });
-    let hint = format!(
-        "ob validate {} lists the findings",
-        validate::operand(argument, placeholder)
-    );
-    let Some(doc) = doc else {
-        let operand = validate::operand(argument, placeholder);
-        return Err(trouble(findings::unreadable(loaded, &operand)));
-    };
-    if report.conclusion != Conformance::Conformant {
-        let affected: Vec<_> = report
-            .evidence
-            .iter()
-            .filter(|(_, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive))
-            .map(|(r, _)| *r)
-            .collect();
-        let state = if report.conclusion == Conformance::NonConformant {
-            "is non-conformant"
-        } else {
-            "is undetermined"
-        };
-        writeln!(
-            io::stderr().lock(),
-            "warning: {} {state} ({}); {hint}",
-            text::visible(&loaded.name),
-            affected.join(", ")
-        )?;
-    }
-    Ok(doc)
 }
 fn selected(args: &ArgMatches, side: &profile::Side) -> Result<BTreeSet<String>> {
     let (doc, file) = (&side.doc, side.argument.as_str());

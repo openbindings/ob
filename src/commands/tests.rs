@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 48);
+    assert_eq!(count, 47);
 }
 
 #[test]
@@ -656,8 +656,7 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(!set.contains("which the hint names"));
     assert!(set.contains("lists the document's\nsources"));
     // Round four: compat's JSON issue says what the text says, with its
-    // parts as members, and each side names whose callers it breaks;
-    // diff's hint gives compat's default, which hides no break.
+    // parts as members, and each side names whose callers it breaks.
     let compat = page_text(&["compat"]);
     assert!(!compat.contains("detail carries it verbatim"));
     assert!(!compat.contains("candidate does not allow"));
@@ -665,7 +664,6 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
     assert!(compat.contains("breaks the callers of <shared-contract> served by <obi>"));
     assert!(compat.contains("input_incompatible"));
     assert!(page_text(&["validate"]).contains("naming the rules (OBI-01 to OBI-14)"));
-    assert!(!page_text(&["diff"]).contains("add --check-as realized"));
 }
 
 /// The pages describe what the round-four service seat changed: an error
@@ -782,7 +780,7 @@ fn pages_describe_the_round_five_follow_up_edits_behaviour() {
     let fmt = words(&page_text(&["fmt"]));
     assert!(!fmt.contains("the one ob's edits write"));
     assert!(fmt.contains("Rewrite each document in ob's layout: two-space indentation"));
-    assert!(fmt.contains("The edits do not reformat a document: they keep its own indent unit"));
+    assert!(fmt.contains("do not reformat it: they keep its own indent unit"));
     let documents = TOPICS
         .iter()
         .find(|(name, _)| *name == "documents")

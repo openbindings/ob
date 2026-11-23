@@ -68,8 +68,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 matches!(
                     name,
                     "obi"
-                        | "before"
-                        | "after"
                         | "shared-contract"
                         | "from"
                         | "patch"
@@ -446,15 +444,7 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
 }
 
 /// The arguments that name a document, which a name is never typed for.
-const DOCUMENT_ARGUMENTS: [&str; 7] = [
-    "obi",
-    "before",
-    "after",
-    "shared-contract",
-    "from",
-    "patch",
-    "delegate-obi",
-];
+const DOCUMENT_ARGUMENTS: [&str; 5] = ["obi", "shared-contract", "from", "patch", "delegate-obi"];
 
 /// The positional words of the command the words name, each with its
 /// place in `words`: what is left after the command's own words, the

@@ -895,12 +895,12 @@ fn edit_report(
     changed: bool,
     applied: bool,
 ) -> Result<Json> {
-    let changes = diff::differences(merge.ours.doc.document(), result)?;
+    let changes = changes::differences(merge.ours.doc.document(), result)?;
     Ok(crate::json::edit_report(
         &merge.ours.name,
         changed,
         applied,
-        diff::patch(&changes),
+        changes::patch(&changes),
         [
             ("added", locations(result, &e.added)?),
             (

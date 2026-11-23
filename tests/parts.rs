@@ -1818,7 +1818,6 @@ fn a_missing_document_does_not_exist_in_every_reader() {
         vec!["schema", "list", "nope.json"],
         vec!["show", "nope.json"],
         vec!["validate", "nope.json"],
-        vec!["diff", "tasks.obi.json", "nope.json"],
     ] {
         let out = w.run(&args);
         status(&out, 2);

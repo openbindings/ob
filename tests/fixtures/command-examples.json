@@ -150,40 +150,6 @@
     ]
   },
   {
-    "source_path": "ob diff",
-    "args": [
-      "diff",
-      "tasks.obi.json",
-      "tasks-next.obi.json"
-    ]
-  },
-  {
-    "source_path": "ob diff",
-    "args": [
-      "diff",
-      "-",
-      "tasks.obi.json"
-    ]
-  },
-  {
-    "source_path": "ob diff",
-    "args": [
-      "diff",
-      "tasks.obi.json",
-      "tasks-next.obi.json",
-      "--patch"
-    ]
-  },
-  {
-    "source_path": "ob diff",
-    "args": [
-      "diff",
-      "https://api.example.com",
-      "tasks.obi.json",
-      "--exit-code"
-    ]
-  },
-  {
     "source_path": "ob compat",
     "args": [
       "compat",
@@ -298,15 +264,6 @@
       "tasks.obi.json",
       "deprecate-binding.json",
       "--dry-run"
-    ]
-  },
-  {
-    "source_path": "ob patch",
-    "args": [
-      "diff",
-      "tasks.obi.json",
-      "tasks-next.obi.json",
-      "--patch"
     ]
   },
   {

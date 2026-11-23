@@ -67,6 +67,10 @@ fn removed_commands_get_a_fixed_hint() {
             "ob kind list --supports",
         ),
         (vec!["version"], "ob --version prints the version"),
+        (
+            vec!["diff", "a.obi.json", "b.obi.json"],
+            "git diff shows what changed; ob compat shows whether it matters to callers",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -462,14 +466,6 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, codes, _) = run_in(path, &["help", "exit-codes"]);
     assert!(!codes.contains("Scripts written for diff or grep"));
     assert!(codes.contains("ob diff,\nlike git diff, exits 0 when the documents differ; --exit-code makes it\nexit 1 then."));
-    assert_eq!(
-        run_in(path, &["diff", "a.obi.json", "b.obi.json"]).0,
-        Some(0)
-    );
-    assert_eq!(
-        run_in(path, &["diff", "a.obi.json", "b.obi.json", "--exit-code"]).0,
-        Some(1)
-    );
 
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));

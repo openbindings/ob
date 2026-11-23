@@ -141,6 +141,10 @@ const REMOVED: &[(&str, &str)] = &[
         "version",
         "ob --version prints the version; ob describe describes this ob",
     ),
+    (
+        "diff",
+        "git diff shows what changed; ob compat shows whether it matters to callers",
+    ),
 ];
 
 fn main() -> ExitCode {
@@ -253,7 +257,7 @@ fn run() -> io::Result<u8> {
     if id == CommandId::Validate {
         return validate::run(leaf);
     }
-    if matches!(id, CommandId::Diff | CommandId::Compat | CommandId::Merge) {
+    if matches!(id, CommandId::Compat | CommandId::Merge) {
         return compare::run(id, leaf);
     }
     if matches!(id, CommandId::KindList | CommandId::KindDescribe) {

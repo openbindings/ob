@@ -6,7 +6,6 @@ pub(super) fn commands() -> Vec<Command> {
         cmd_init(),
         cmd_show(),
         cmd_validate(),
-        cmd_diff(),
         cmd_compat(),
         cmd_merge(),
         cmd_patch(),
@@ -384,115 +383,6 @@ Exit status:
        for values, a side has no schema to check
   With several documents, the most serious status wins: 2, then 3, then
   1, then 4, then 0.
-  See 'ob help exit-codes'."####;
-
-pub(super) fn cmd_diff() -> Command {
-    leaf(
-        "diff",
-        "Show what changed between two documents",
-        PAGE_DIFF,
-        "ob diff [options] <before> <after>",
-    )
-    .arg(positional(
-        "before",
-        "The earlier document: a path, -, or a URL",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "after",
-        "The later document: a path, -, or a URL",
-        true,
-        false,
-    ))
-    .arg(boolean(
-        "patch",
-        "Print an RFC 6902 JSON Patch from <before> to <after>",
-    ))
-    .arg(boolean(
-        "exit-code",
-        "Exit 1 when the documents differ, other than in changes reported as reordered",
-    ))
-    .arg(format(&["text", "json"]))
-}
-const PAGE_DIFF: &str = r####"Show what changed between two documents
-
-Usage: ob diff [options] <before> <after>
-
-List the differences between two documents, part by part: the
-document's own fields, then operations, sources, bindings, dependencies
-and schemas. Each change names the part and its key, says whether it was
-added, removed, changed or reordered, and gives a JSON Pointer to what
-changed.
-
-The documents are compared as JSON values, so layout, field order and
-the spelling of a number (1.0 and 1) are not differences. ob fmt settles
-layout and the order of the fields the specification defines; it keeps
-number spelling (ob fmt --canonical writes one spelling, for hashing).
-Array order is a difference, except in aliases, tags and kinds, whose
-order means nothing to the specification: there a reorder, or for tags a
-repetition (a repeated tag adds nothing), is reported as reordered, not
-changed. --patch still turns <before> into <after> exactly.
-
-ob diff reports differences only, not whether they matter to anyone who
-calls the operations. ob compat <after> <before> checks that, treating
-<before> as the shared contract: whether <after> still serves the callers
-of <before>, and, for an operation that no binding or dependency names,
-also whether an implementation of <before> serves the callers of <after>.
-It says whose callers each difference breaks. When a change may matter to
-callers, a hint after the differences gives that command.
-
---patch prints the differences as an RFC 6902 JSON Patch that turns
-<before> into <after>; ob patch applies it to this or another document.
-Each replace and remove follows a test of the value <before> holds
-there, so on a copy that differs there the patch fails and writes
-nothing; an add tests nothing, since RFC 6902 cannot test for absence.
---exit-code makes the run a predicate: exit 1 when the documents differ,
-0 when they do not. A change reported as reordered does not count, so a
-CI gate does not fail over an order the specification gives no meaning.
-
--F json prints the differences as a report. Each change also carries the
-exact values as stored: oldValue when it was removed, changed or
-reordered, and newValue when it was added, changed or reordered; each is
-absent when that side is absent.
-
-Each argument is a path, -, or a URL; at most one may be -. Like ob show,
-ob diff reads drafts, with one warning for each document that does not
-conform: see 'ob help documents'.
-
-Arguments:
-  <before>    The earlier document: a path, -, or a URL
-  <after>     The later document: a path, -, or a URL
-
-Options:
-      --patch              Print an RFC 6902 JSON Patch from <before> to
-                           <after>
-      --exit-code          Exit 1 when the documents differ, other than
-                           in changes reported as reordered
-  -F, --format <format>    Output format: text or json [default: text]
-  -h, --help               Print help (see a summary with '-h')
-
-Examples:
-  # What changed between two versions
-  ob diff tasks.obi.json tasks-next.obi.json
-
-  # What changed since the last commit
-  git show HEAD:tasks.obi.json | ob diff - tasks.obi.json
-
-  # The change as a patch, to apply elsewhere with ob patch
-  ob diff tasks.obi.json tasks-next.obi.json --patch > changes.json
-
-  # In CI: fail when the published document differs from yours
-  ob diff https://api.example.com tasks.obi.json --exit-code
-
-Exit status:
-  0    done; with --exit-code, the documents do not differ, other than
-       in changes reported as reordered
-  1    with --exit-code, the documents differ in a change that is not
-       reordered; or no OBI is published at an origin given
-  2    bad arguments, a file or URL that does not exist, input ob cannot
-       read, or a network failure
-  3    refused: a document declares a version outside the 0.2 line
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_compat() -> Command {
@@ -988,10 +878,6 @@ Examples:
 
   # See what a patch would change, without writing it
   ob patch tasks.obi.json deprecate-binding.json --dry-run
-
-  # Apply the change between two versions to another document
-  ob diff tasks.obi.json tasks-next.obi.json --patch |
-    ob patch tasks-staging.obi.json -
 
 Exit status:
   0    applied, or "no change"
