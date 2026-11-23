@@ -2075,11 +2075,13 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "context-list.json",
             "delegate-list.json",
             "delegate.json",
+            "fmt.json",
             "kind.json",
             "merge.json",
             "source-add.json",
             "source-edit.json",
             "source-pull.json",
+            "validate.json",
         ]
     );
 }

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ob fmt report, format version 1",
+  "description": "The report of ob fmt: one entry per document, in the order given, as ob validate's. It holds no patch, since formatting changes no value.",
+  "type": "object",
+  "properties": {
+    "formatVersion": {
+      "const": 1
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/formatted"
+          },
+          {
+            "$ref": "#/$defs/notFormatted"
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "formatVersion",
+    "documents"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "formatted": {
+      "description": "A document fmt judged: whether formatting changes its bytes, and whether fmt wrote it.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "description": "The argument as given.",
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "changed",
+            "no-change"
+          ]
+        },
+        "applied": {
+          "description": "Whether fmt wrote the document: false with --check or --dry-run, and for no-change.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document",
+        "change",
+        "applied"
+      ],
+      "additionalProperties": false
+    },
+    "notFormatted": {
+      "description": "A document fmt could not format, with its error.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "ob's code for the error where it has one, an open string.",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "document",
+        "error"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
