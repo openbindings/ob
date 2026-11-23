@@ -2482,3 +2482,37 @@ fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
     ]);
     assert_eq!((run.code, run.stderr.as_str()), (1, ""));
 }
+
+/// provider F9, contracts F10, dogfood C2: a member a closed schema rules
+/// out is labelled in text by the keyword that rules it out, as the page
+/// says ("its keyword in place of the rule"), never the SDK's falseSchema,
+/// which JSON keeps as the problem's code.
+#[test]
+fn a_false_schema_problem_is_labelled_by_its_keyword() {
+    let dir = Dir::new();
+    dir.write(
+        "closed.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"add":{"input":{"type":"object","properties":{"title":{}},"additionalProperties":false}}}}"#,
+    );
+    let args = [
+        "validate",
+        "closed.obi.json",
+        "--operation",
+        "add",
+        "--input",
+        r#"{"title":"a","q":1}"#,
+    ];
+    let text = dir.run(&args);
+    assert_eq!(
+        (text.code, text.stdout.as_str()),
+        (
+            1,
+            "add\n  input 1    fails\n             at /q: additionalProperties: member \"q\" is not allowed\n"
+        )
+    );
+    let json = dir.run(&[&args[..], &["-F", "json"]].concat()).json();
+    assert_eq!(
+        json["documents"][0]["results"][0]["problems"][0]["code"],
+        "falseSchema"
+    );
+}

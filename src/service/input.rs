@@ -1,9 +1,10 @@
 use super::*;
 use crate::values::{self, Outcome, Side, Takes};
 use openbindings::{InputError, JsonLimits, JsonValue, Operation};
-use openbindings_invocation::InvocationInput;
+use openbindings_invocation::{InvocationInput, InvocationLimits};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::VecDeque,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
@@ -160,7 +161,7 @@ pub(super) fn details(outcome: Outcome) -> Vec<String> {
                 format!(
                     "at {}: {}: {}",
                     text::at(&p.pointer),
-                    text::visible(&p.code),
+                    text::visible(&p.keyword),
                     text::visible(&p.message)
                 )
             })
@@ -176,11 +177,49 @@ pub(super) fn details(outcome: Outcome) -> Vec<String> {
     }
 }
 
-/// Write every input value, in order, counting each one the call accepted.
+/// The input values one attempt of the call accepted: how many, and the
+/// latest of them, which the SDK may not have checked yet. The SDK checks a
+/// value as it delivers it, and holds at most its input capacity plus the
+/// one it is checking, under the default limits ob's invoker keeps; so the
+/// value a failed check names is among the last of them, kept until the
+/// later values show it delivered and so checked. A failure is then worded
+/// from the value itself, as one ob checked before the call is.
+pub(super) struct Sent {
+    count: Cell<usize>,
+    unchecked: RefCell<VecDeque<JsonValue>>,
+}
+impl Sent {
+    pub fn new() -> Self {
+        Self {
+            count: Cell::new(0),
+            unchecked: RefCell::new(VecDeque::new()),
+        }
+    }
+    /// How many values the call accepted.
+    pub fn count(&self) -> usize {
+        self.count.get()
+    }
+    /// The `n`th value the call accepted, counting from 1, while it may be
+    /// unchecked.
+    pub fn value(&self, n: usize) -> Option<JsonValue> {
+        let unchecked = self.unchecked.borrow();
+        let first = self.count() + 1 - unchecked.len();
+        unchecked.get(n.checked_sub(first)?).cloned()
+    }
+    fn accepted(&self, value: JsonValue) {
+        let mut unchecked = self.unchecked.borrow_mut();
+        if unchecked.len() == InvocationLimits::default().input_capacity + 1 {
+            unchecked.pop_front();
+        }
+        unchecked.push_back(value);
+        self.count.set(self.count() + 1);
+    }
+}
+/// Write every input value, in order, keeping each one the call accepted.
 pub(super) async fn feed(
     inputs: &mut [Input],
     mut sink: InvocationInput,
-    sent: &Cell<usize>,
+    sent: &Sent,
 ) -> Result<()> {
     for input in inputs {
         if sink.is_closed() {
@@ -191,7 +230,7 @@ pub(super) async fn feed(
                 if sink.send(value.clone()).await.is_err() {
                     break;
                 }
-                sent.set(sent.get() + 1);
+                sent.accepted(value.clone());
             }
             Input::Stream(stream) => stream.send(&mut sink, sent).await?,
         }
@@ -251,7 +290,7 @@ impl Stream {
     // Only an interactive attempt can be retried. Retain the bytes it has
     // actually read in a private, unnamed file. On a guaranteed no-effect
     // challenge, replay that prefix then resume the same file or live stdin.
-    async fn send(&mut self, sink: &mut InvocationInput, sent: &Cell<usize>) -> Result<()> {
+    async fn send(&mut self, sink: &mut InvocationInput, sent: &Sent) -> Result<()> {
         let mut cached = if let Some(file) = &mut self.cache {
             let end = file.metadata()?.len();
             file.seek(SeekFrom::Start(0))?;
@@ -289,10 +328,10 @@ impl Stream {
                 values.feed(&bytes, &self.name)
             };
             for value in complete {
-                if sink.send(value).await.is_err() {
+                if sink.send(value.clone()).await.is_err() {
                     return Ok(());
                 }
-                sent.set(sent.get() + 1);
+                sent.accepted(value);
             }
             if let Some(problem) = problem {
                 return Err(Error::usage(problem));

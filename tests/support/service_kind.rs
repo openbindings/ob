@@ -73,6 +73,18 @@ fn pin() -> ContextChallenge {
     ))
     .unwrap()
 }
+/// The built-in kind's code for a connection that could not be made, so
+/// nothing was sent.
+fn unreachable() -> InvocationError {
+    InvocationError::new(
+        "example.openapi.unreachable",
+        Some(
+            JsonValue::string("Could not connect to api.test:443, so the request was not sent.")
+                .unwrap(),
+        ),
+    )
+    .unwrap()
+}
 fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
@@ -98,6 +110,9 @@ impl BindingInvoker for Fixture {
             "preflight-error" => Err(InvocationError::execution_failed()),
             "preflight-cancelled" => Err(InvocationError::cancelled()),
             "preflight-refused" => Err(InvocationError::refused()),
+            // The built-in kind reads its OpenAPI document to answer
+            // preflight, so a service it cannot reach fails preflight too.
+            "unreachable" => Err(unreachable()),
             _ if self.0 == "example.openapi@1"
                 || matches!(mode.as_str(), "challenge" | "advisory-challenge") =>
             {
@@ -244,20 +259,7 @@ impl BindingInvoker for Fixture {
                     io.send(output(&serde_json::to_string(&keys).unwrap()))
                         .await?;
                 }
-                // The built-in kind's code for a connection that could not
-                // be made, so nothing was sent.
-                "unreachable" => {
-                    return Err(InvocationError::new(
-                        "example.openapi.unreachable",
-                        Some(
-                            JsonValue::string(
-                                "Could not connect to api.test:443, so the request was not sent.",
-                            )
-                            .unwrap(),
-                        ),
-                    )
-                    .unwrap());
-                }
+                "unreachable" => return Err(unreachable()),
                 "cancelled" => return Err(InvocationError::cancelled()),
                 "context-keys" => {
                     let keys: Vec<_> = r

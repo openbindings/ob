@@ -236,16 +236,6 @@ fn admit(name: &str, loaded: Loaded) -> Result<Loaded> {
     }
     Ok(loaded)
 }
-fn suggestion<'a>(given: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let length = given.chars().count();
-    let max = length / 3;
-    names
-        .filter(|name| name.chars().count().abs_diff(length) <= max)
-        .map(|name| (crate::validate::distance(given, name), name))
-        .filter(|(distance, _)| *distance <= max)
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, name)| name)
-}
 fn rules(validation: &DocumentValidation) -> String {
     let evidence = match validation.report().conclusion {
         Conformance::NonConformant => Evidence::Violated,

@@ -46,7 +46,7 @@ pub(super) fn run(
                 ],
                 "no change".into(),
             );
-            edit::finish(loaded, m, Plan::new(doc), result, io)?;
+            edit::finish("source add", loaded, m, Plan::new(doc), result, io)?;
             return Ok(Status::Done);
         }
         if check.executes() {
@@ -367,7 +367,7 @@ fn write_checked(
             }
         ));
     }
-    edit::finish(loaded, m, plan, result, io)?;
+    edit::finish("source add", loaded, m, plan, result, io)?;
     Ok(Status::Done)
 }
 fn summary(verb: &str, key: &str, source: JsonRef<'_>) -> String {

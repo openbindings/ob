@@ -18,8 +18,9 @@ type Locate<'a> = &'a dyn Fn(&findings::Shown<'_>) -> Option<String>;
 
 /// One edit command's change, as the guard needs to know it.
 pub(crate) struct Guard<'a> {
-    /// What messages call the change: "merge" for ob merge, "edit"
-    /// otherwise.
+    /// What messages call the change: the command that makes it, such as
+    /// "pull" or "bundle", since "edit" is the word for what a person does
+    /// in an editor ('ob help documents').
     noun: &'static str,
     /// The line for a finding the edit wrote outside the document's own
     /// text, such as inside a schema it fetched.
@@ -27,15 +28,14 @@ pub(crate) struct Guard<'a> {
 }
 
 impl<'a> Guard<'a> {
-    pub(crate) fn edit() -> Self {
-        Self::named("edit")
-    }
     /// ob merge judges rules itself, since both its documents conform, and
     /// asks the guard only for its example warnings.
     pub(crate) fn merge() -> Self {
         Self::named("merge")
     }
-    fn named(noun: &'static str) -> Self {
+    /// The guard of the command `noun` names, as its messages call it:
+    /// "pull", "source add" or "bundle".
+    pub(crate) fn named(noun: &'static str) -> Self {
         Self { noun, locate: None }
     }
     #[must_use]
@@ -527,12 +527,13 @@ mod tests {
             "]".repeat(10_001)
         );
         let after = loaded(&deep);
-        let Err(Error::Command(status, message)) = Guard::edit().judge(&before, &after) else {
+        let Err(Error::Command(status, message)) = Guard::named("pull").judge(&before, &after)
+        else {
             panic!("an undecided rule the document met was written");
         };
         assert_eq!(status, Status::Refused);
         assert!(
-            message.starts_with("the edit leaves OBI-01, OBI-02,")
+            message.starts_with("the pull leaves OBI-01, OBI-02,")
                 && message.contains(" undecided, rules the document met, so nothing was written"),
             "{message}"
         );
@@ -546,7 +547,7 @@ mod tests {
         let after =
             Document::parse(r#"{"openbindings":"0.2.0","operations":{},"owner":1,"team":2}"#)
                 .unwrap();
-        let lines = Guard::edit().check(&before, &after).unwrap();
+        let lines = Guard::named("pull").check(&before, &after).unwrap();
         assert_eq!(
             lines,
             [
@@ -571,11 +572,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            Guard::edit().check(&before, &after).unwrap(),
+            Guard::named("pull").check(&before, &after).unwrap(),
             [
-                "warning: example e of o: the edit added its input value, which fails the input schema",
-                "  doc:1:170: falseSchema: member \"notes\" is not allowed (at /notes)",
-                "warning: example f of p: the edit added its input value, which fails the input schema",
+                "warning: example e of o: the pull added its input value, which fails the input schema",
+                "  doc:1:170: additionalProperties: member \"notes\" is not allowed (at /notes)",
+                "warning: example f of p: the pull added its input value, which fails the input schema",
                 "  doc:1:232: type: 5 is not a string (at /)",
             ]
         );
@@ -594,14 +595,19 @@ mod tests {
         let before = loaded(&schema(r#""notes":{},"#));
         let after = Document::parse(schema("")).unwrap();
         assert_eq!(
-            Guard::edit().check(&before, &after).unwrap(),
+            Guard::named("pull").check(&before, &after).unwrap(),
             [
-                "warning: example e of o: the edit changed the schema for its input value, which now fails the input schema",
-                "  doc:1:109: falseSchema: member \"notes\" is not allowed (at /notes)",
+                "warning: example e of o: the pull changed the schema for its input value, which now fails the input schema",
+                "  doc:1:109: additionalProperties: member \"notes\" is not allowed (at /notes)",
             ]
         );
         let unchanged = Document::parse(schema(r#""notes":{},"#)).unwrap();
-        assert!(Guard::edit().check(&before, &unchanged).unwrap().is_empty());
+        assert!(
+            Guard::named("pull")
+                .check(&before, &unchanged)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -611,7 +617,7 @@ mod tests {
             r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"#/schemas/Tsk"}}},"schemas":{"Task":{}}}"##,
         )
         .unwrap();
-        let Err(Error::Command(_, message)) = Guard::edit().check(&before, &after) else {
+        let Err(Error::Command(_, message)) = Guard::named("pull").check(&before, &after) else {
             panic!("a dangling reference was written");
         };
         assert!(
@@ -633,7 +639,7 @@ mod tests {
         let before = loaded(&doc(r#""TaskId":{},"Task":{}"#, "TaskId"));
         let refusal = |after: &str| {
             let Err(Error::Command(_, message)) =
-                Guard::edit().check(&before, &Document::parse(after).unwrap())
+                Guard::named("pull").check(&before, &Document::parse(after).unwrap())
             else {
                 panic!("a dangling reference was written");
             };

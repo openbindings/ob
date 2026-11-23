@@ -1134,7 +1134,7 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
     assert!(
         r.stderr.contains(
-            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the edit changed the schema for its input value, which now fails the input schema\n  doc:1:"
+            "\napplied 1 proposal (1 breaking)\nwarning: example one of op: the pull changed the schema for its input value, which now fails the input schema\n  doc:1:"
         ),
         "{}",
         r.stderr
@@ -1147,13 +1147,13 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     // The guard every edit command shares, in the draft's words (R3).
     assert!(
         r.stderr
-            .starts_with("error: the edit introduces a violation of OBI-"),
+            .starts_with("error: the pull introduces a violation of OBI-"),
         "{}",
         r.stderr
     );
     assert!(
         r.stderr.contains(
-            ", a rule the document met, so nothing was written\n  doc after the edit: OBI-"
+            ", a rule the document met, so nothing was written\n  doc after the pull: OBI-"
         )
     );
     assert_eq!(s.doc(), d);
@@ -2011,11 +2011,12 @@ fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
         "s   test@1   read in full\n  stale       bindings/b: new binding data  (proposal, non-breaking)\n  unmatched   bindings/gone: target removed (g)\nno change; 1 proposal left as it is; 1 unmatched binding left\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
     assert_eq!(r.stdout, "");
+    // e2e6-provider C5: the label column is three spaces past the longest
+    // label the report prints, for every row of the report (STYLE S8).
     let r = s.cmd(&["pull", "doc", "s", "--prune", "--dry-run"]).code(0);
-    assert!(
-        r.stderr.contains("  would prune bindings/gone\n"),
-        "{}",
-        r.stderr
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  stale         bindings/b: new binding data  (proposal, non-breaking)\n  would prune   bindings/gone\nwould prune 1 binding; 1 proposal left as it is\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
 }
 

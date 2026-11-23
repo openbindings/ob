@@ -1,11 +1,13 @@
-//! Schema edits are guarded as every edit is (documents::Guard).
+//! ob bundle's change is guarded as every change to a document is
+//! (documents::Guard).
 use super::{Result, edit::Change, schema_path};
 use crate::{findings, obi::Loaded, text};
 
-/// The shared guard (R3), told where the schemas an edit fetched came from.
+/// The shared guard (R3), told where the schemas the bundle fetched came
+/// from.
 pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
     let locate = |shown: &findings::Shown<'_>| fetched(shown, change);
-    let guard = crate::documents::Guard::edit().locate(&locate);
+    let guard = crate::documents::Guard::named("bundle").locate(&locate);
     Ok(guard.check(before, &change.doc)?)
 }
 
@@ -50,8 +52,8 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "warning: example e of op: the edit changed the schema for its input value, which now fails the input schema",
-                "  draft.obi:1:104: falseSchema: no value is allowed here (at /)",
+                "warning: example e of op: the bundle changed the schema for its input value, which now fails the input schema",
+                "  draft.obi:1:104: false: no value is allowed here (at /)",
             ]
         );
         let after = doc.set("/schemas/Slot", &JsonValue::boolean(true)).unwrap();

@@ -1851,7 +1851,20 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "0", "--input", "-"], "1 \"x\" 3").exact(
         1,
         "0\n1\n",
-        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
+        "using binding b\nerror: input 3 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+    );
+    // newcomer C8: ob wrote the streamed value, so the problem is worded
+    // from it, as for the same value given inline, which is refused first;
+    // later in a stream too, past the values the SDK had already checked.
+    echo(&["--input", "-"], "1 2 3 4 5 6 \"x\" 8").exact(
+        1,
+        "1\n2\n3\n4\n5\n6\n",
+        "using binding b\nerror: input 7 fails the input schema of echo and was not sent; the call had opened, so it may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+    );
+    echo(&["--input", "\"x\""], "").exact(
+        3,
+        "",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);
@@ -2334,6 +2347,13 @@ fn a_binding_name_that_identifies_nothing_lists_suggests_or_maps_a_source() {
         "",
         "error: echo has no binding named \"echo.zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean echo.zeta?\n",
     );
+    // consumer F8: a source's key is a --binding too, so a misspelt one
+    // gets the close source key, not the list.
+    call(&["--binding", "zeat"]).exact(
+        2,
+        "",
+        "error: echo has no binding named \"zeat\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean zeta?\n",
+    );
     call(&["--input", "1"]).exact(
         3,
         "",
@@ -2362,6 +2382,20 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
         2,
         "",
         "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n",
+    );
+    // consumer C8: --preflight prints the error: line the call would print,
+    // with the same next tries, each kept a preflight.
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1", "--preflight",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "",
+        "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 --preflight checks it through source local\n",
     );
 }
 /// ob context set replaces the stored object, so a hint that sends a call

@@ -65,11 +65,17 @@ pub(super) fn render(
         .map(|r| r.key.chars().take(100).count())
         .max()
         .unwrap_or(0);
+    // Each source's entry rows, the label column measured over them all.
+    let entries: Vec<_> = rows
+        .iter()
+        .map(|row| row.pulled.as_ref().map(|p| entries(p, mode)))
+        .collect();
+    let labels = label_width(entries.iter().flatten().flatten());
     let mut notes = Notes::default();
     let mut sources = Vec::new();
     let mut totals = Totals::default();
     let mut steps = Steps::default();
-    for row in rows {
+    for (row, entries) in rows.iter().zip(&entries) {
         let mut fields = vec![
             ("source", Json::string(&row.key)),
             ("kind", Json::string(&row.kind)),
@@ -92,7 +98,7 @@ pub(super) fn render(
                 }
             }
         }
-        if let Some(p) = &row.pulled {
+        if let (Some(p), Some(entries)) = (&row.pulled, entries) {
             fields.extend(details(p));
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
@@ -105,7 +111,9 @@ pub(super) fn render(
                 "{key:<width$}   {kind}   {}{through}",
                 completeness(p)
             )?;
-            entries_of(&mut io.err(), p, mode)?;
+            for (status, detail) in entries {
+                writeln!(io.err(), "  {status:<labels$}{}", text::visible(detail))?;
+            }
             totals.add(p, mode);
             warnings(&mut notes, row, p, m);
             steps.collect(row, p, m, mode);
@@ -209,9 +217,21 @@ fn counts(p: &Pulled, mode: Mode) -> [usize; 3] {
         sum
     })
 }
+/// A row of a source's entries: its status label and the entry it labels.
+type Entry = (&'static str, String);
+/// The width of the label column: three spaces past the longest label the
+/// report prints (STYLE S8), and never narrower than the draft's reports
+/// set it (J11, J16), three spaces past `would add` and `unmatched`.
+fn label_width<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> usize {
+    entries
+        .into_iter()
+        .map(|(status, _)| status.chars().count() + 3)
+        .fold(12, usize::max)
+}
 /// One row for each entry of the source, the same in every mode: what was
 /// applied, pruned, then each existing entry by status, then each addition.
-fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
+fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
+    let mut rows = Vec::new();
     let existing: Vec<_> = p.report.existing().into_iter().flatten().collect();
     for label in &p.applied {
         let verb = if mode.written() {
@@ -236,7 +256,7 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
                 detail
             })
             .unwrap_or_default();
-        line(out, verb, &format!("{label}{detail}"))?;
+        rows.push((verb, format!("{label}{detail}")));
     }
     for status in [
         ExistingStatus::Stale,
@@ -249,12 +269,12 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
         if status == ExistingStatus::Current {
             for loss in latest(p).omitted().into_iter().flatten() {
                 if loss.status() == OmittedStatus::Conflict {
-                    line(out, "conflict", &omission(&loss))?;
+                    rows.push(("conflict", omission(&loss)));
                 }
             }
         }
         for entry in existing.iter().filter(|e| e.status() == status) {
-            existing_line(out, p, entry, mode)?;
+            rows.extend(existing_entry(p, entry, mode));
         }
     }
     let check = mode == Mode::Check;
@@ -272,22 +292,18 @@ fn entries_of(out: &mut impl Write, p: &Pulled, mode: Mode) -> Result<()> {
             } else {
                 "added"
             };
-            line(out, label, &value)?;
+            rows.push((label, value));
         }
     }
     // Every schema the pull writes is named, so nothing is applied unsaid.
     let schemas: Vec<_> = added(p).flat_map(|(_, a)| a.schemas(check)).collect();
     if !schemas.is_empty() {
-        line(
-            out,
+        rows.push((
             if mode.written() { "added" } else { "would add" },
-            &schemas.join(", "),
-        )?;
+            schemas.join(", "),
+        ));
     }
-    Ok(())
-}
-fn line(out: &mut impl Write, status: &str, detail: &str) -> Result<()> {
-    Ok(writeln!(out, "  {status:<12}{}", text::visible(detail))?)
+    rows
 }
 /// What a proposal changes: the kind's message for the entry when it gives
 /// one, otherwise what ob reads from the two values (describe).
@@ -302,11 +318,11 @@ fn what_changed(p: &Pulled, e: &ExistingEntry, label: &str) -> String {
         .unwrap_or_default()
 }
 /// Each entry is named by its label, `<map>/<key>`, the name --apply takes.
-fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode) -> Result<()> {
+fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let (map, key) = proposal::target(e);
     let label = format!("{map}/{key}");
     if p.applied.contains(&label) {
-        return Ok(());
+        return None;
     }
     if p.pruned.contains(&key) && map == "bindings" {
         let verb = if mode.written() {
@@ -314,10 +330,10 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
         } else {
             "would prune"
         };
-        return line(out, verb, &label);
+        return Some((verb, label));
     }
     if e.status() == ExistingStatus::Current {
-        return line(out, "current", &label);
+        return Some(("current", label));
     }
     let proposal = p.proposals.iter().find(|p| p.label == label);
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
@@ -341,7 +357,7 @@ fn existing_line(out: &mut impl Write, p: &Pulled, e: &ExistingEntry, mode: Mode
     {
         detail.push_str(&format!(" ({})", word(code)));
     }
-    line(out, e.status().as_str(), &detail)
+    Some((e.status().as_str(), detail))
 }
 /// The kind's class for a proposal and, when ob compat's profile finds an
 /// operation it changes incompatible, that verdict beside it, so the two

@@ -3,7 +3,7 @@ use crate::{
     kinds::{Provider, Registry},
     validate,
 };
-use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, Operation};
+use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
     CancellationToken, DefaultOperationInvoker, Invocation, InvocationError, InvocationSupport,
@@ -359,10 +359,11 @@ async fn execute(
     // only for --preflight, or at a terminal before reading streamed input,
     // so what it predicts is acquired before the stream is consumed.
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
-    if (opts.preflight || streamed && prompt::interactive())
-        && let Some(status) = call.preflight(&invoker, control, &mut context).await?
-    {
-        return Ok(status);
+    if opts.preflight || streamed && prompt::interactive() {
+        let predicted = call.preflight(&invoker, control, &mut context).await;
+        if let Some(status) = predicted.map_err(|e| call.other_bindings(e, &op, registry))? {
+            return Ok(status);
+        }
     }
     loop {
         let request = call.request(context.clone());
@@ -386,27 +387,8 @@ async fn execute(
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
                 None => {
-                    let mut err = terminal(&error, false, &call.binding, call.provider);
-                    if unreachable(&call.binding, error.code()) {
-                        // Nothing was sent, so the operation's other bindings
-                        // are a safe next try.
-                        err.hints.extend(
-                            ordered_bindings(&op)
-                                .iter()
-                                .filter(|b| {
-                                    b.key() != call.binding.key()
-                                        && registry.can_invoke(b.source().kind())
-                                })
-                                .map(|b| {
-                                    format!(
-                                        "{} calls it through source {}",
-                                        opts.retry(b.key()),
-                                        text::visible(b.source_key())
-                                    )
-                                }),
-                        );
-                    }
-                    return Err(err);
+                    let err = terminal(&error, false, &call.binding, call.provider);
+                    return Err(call.other_bindings(err, &op, registry));
                 }
             },
         }
@@ -501,7 +483,15 @@ fn selection_error(
             code,
             format!("{key} has no binding named {}", quoted(name)),
         );
-        if let Some(key) = suggestion(name, all.iter().map(Binding::key)) {
+        // --binding takes a binding's key or its source's key (choice 65),
+        // so a close match is looked for among both, bindings first.
+        let mut names: Vec<&str> = all.iter().map(Binding::key).collect();
+        for b in &all {
+            if !names.contains(&b.source_key()) {
+                names.push(b.source_key());
+            }
+        }
+        if let Some(key) = crate::names::closest(name, names) {
             err.hints
                 .push(format!("did you mean {}?", text::visible(key)));
         } else if all.is_empty() {
@@ -601,6 +591,32 @@ struct Call<'a> {
     other_entry: Cell<bool>,
 }
 impl Call<'_> {
+    /// A binding that could not reach its service sent nothing, so the same
+    /// command through each of the operation's other bindings ob can invoke
+    /// is a safe next try, for a call and --preflight alike (the invoke
+    /// page's Errors).
+    fn other_bindings(&self, mut err: Error, op: &Operation, registry: &Registry) -> Error {
+        if !unreachable(&self.binding, &err.code) {
+            return err;
+        }
+        let (flag, verb) = match self.opts.preflight {
+            true => (" --preflight", "checks"),
+            false => ("", "calls"),
+        };
+        err.hints.extend(
+            ordered_bindings(op)
+                .iter()
+                .filter(|b| b.key() != self.binding.key() && registry.can_invoke(b.source().kind()))
+                .map(|b| {
+                    format!(
+                        "{}{flag} {verb} it through source {}",
+                        self.opts.retry(b.key()),
+                        text::visible(b.source_key())
+                    )
+                }),
+        );
+        err
+    }
     fn request(&self, context: Option<Context>) -> OperationRequest {
         let mut request =
             OperationRequest::binding(self.binding.document().clone(), self.binding.key());
@@ -1015,7 +1031,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    let sent = Cell::new(0);
+    let sent = input::Sent::new();
     let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
     let mut done = false;
     let mut outputs = 0;
@@ -1064,15 +1080,19 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             Some(OutputEvent::Error(e)) => {
                 if let Some(failure) = control.validation_failure() {
                     // The SDK withholds a failing value: an input was accepted
-                    // but never delivered, an output never printed.
-                    let n = match failure.direction() {
+                    // but never delivered, an output never printed. ob wrote
+                    // the input, so it words the failure from it; an output
+                    // it never received.
+                    let (n, value) = match failure.direction() {
                         Direction::Input => {
-                            sent.get() - control.undelivered_inputs().unwrap_or(0).min(sent.get())
-                                + 1
+                            let count = sent.count();
+                            let n =
+                                count - control.undelivered_inputs().unwrap_or(0).min(count) + 1;
+                            (n, sent.value(n))
                         }
-                        Direction::Output => outputs + 1,
+                        Direction::Output => (outputs + 1, None),
                     };
-                    return Err(invalid_value(&e, &failure, n, op));
+                    return Err(invalid_value(&e, &failure, (n, value.as_ref()), op));
                 }
                 return Ok(Some(e));
             }
@@ -1087,11 +1107,12 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         out.flush().map_err(Error::output)?;
     }
 }
-/// A value the SDK checked during the call, after the call opened.
+/// A value the SDK checked during the call, after the call opened: the `n`th
+/// on its side, and the value itself when ob holds it.
 fn invalid_value(
     e: &InvocationError,
     failure: &ValidationFailure,
-    n: usize,
+    (n, value): (usize, Option<&JsonValue>),
     op: &Operation,
 ) -> Error {
     let side = failure.direction().as_str();
@@ -1114,7 +1135,9 @@ fn invalid_value(
         ),
     );
     error.details = input::details(match failure.evidence() {
-        ValidationEvidence::Evaluation(outcome) => crate::values::judged(outcome, op.document()),
+        ValidationEvidence::Evaluation(outcome) => {
+            crate::values::judged(outcome, value, op.document())
+        }
         ValidationEvidence::Preparation(failure) => crate::values::unprepared(failure),
     });
     error
