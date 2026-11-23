@@ -732,11 +732,18 @@ fn prune_and_check_use_the_role_completeness_test() {
         json!({}),
     );
     s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    let j = s
+    let r = s
         .cmd(&["pull", "doc", "s", "--prune", "-F", "json"])
-        .code(0)
-        .json();
+        .code(0);
+    let j = r.json();
     assert_eq!(j["sources"][0]["pruned"], json!(["b"]));
+    // ob never removes an operation; the hint leaves it to the editor.
+    assert!(
+        r.stderr
+            .ends_with("hint: op has no bindings left; remove it in your editor if it is gone\n"),
+        "{}",
+        r.stderr
+    );
     assert!(s.doc()["operations"]["op"].is_object());
     assert_eq!(s.doc()["bindings"], json!({}));
 }
@@ -766,16 +773,17 @@ fn selective_addition_carries_schema_and_opaque_closure() {
     );
     assert_eq!(d["bindings"], json!({"b":{"operation":"new","source":"s"}}));
     assert!(d["operations"].get("unrelated").is_none());
+    // An offered operation with the existing one's schemas is reused: its
+    // binding is written, and the report has no withheld member (choice 69
+    // removed --no-reuse).
     s.put("doc", &doc);
-    let j = s
-        .cmd(&["pull", "doc", "s", "--no-reuse", "-F", "json"])
-        .code(0)
-        .json();
+    s.cmd(&["pull", "doc", "s", "--no-reuse"]).code(2);
+    let j = s.cmd(&["pull", "doc", "s", "-F", "json"]).code(0).json();
+    assert!(j["sources"][0].get("withheld").is_none(), "{j}");
     assert_eq!(
-        j["sources"][0]["withheld"],
-        json!([{"binding":"reuse","operation":"old","reason":"no-reuse"}])
+        s.doc()["bindings"]["reuse"],
+        json!({"source":"s","operation":"old"})
     );
-    assert!(s.doc()["bindings"].get("reuse").is_none());
     assert_eq!(j["sources"][0]["report"]["added"][2]["reused"], true);
 }
 #[test]
@@ -1684,12 +1692,12 @@ fn report_lines_name_entries_and_say_what_is_left() {
         // A conflict is a row, as the help says, and its remedy a next
         // step (e2e3-provider C3). It is counted, never "nothing to add"
         // (e2e2-contracts).
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: ob binding add doc <binding-key> --operation op --source s --data <data> binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: write a binding of op through s in your editor, its data as ob kind test@1 gives it; ob validate --kinds checks it\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nfound 1 unmatched binding and 1 conflict\nhint: ob binding add doc <binding-key> --operation op --source s --data <data> binds it by hand\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nfound 1 unmatched binding and 1 conflict\nhint: write a binding of op through s in your editor, its data as ob kind test@1 gives it; ob validate --kinds checks it\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
     );
 }
 #[test]

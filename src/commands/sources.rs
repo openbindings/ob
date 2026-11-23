@@ -255,10 +255,6 @@ pub(super) fn cmd_source_pull() -> Command {
         "Remove bindings the source no longer offers",
     ))
     .arg(boolean(
-        "no-reuse",
-        "Never bind to an existing operation; leave such items out as conflicts",
-    ))
-    .arg(boolean(
         "check",
         "Write nothing; exit 1 when anything is stale, unmatched or in conflict",
     ))
@@ -277,7 +273,7 @@ the source no longer offers for --prune.
 
 Pull reads a source as the document holds it: an embedded description from
 the document, a referenced one from where its kind says, and nothing else
-(ob kind describe shows what a kind consults). With no <key>, a source
+(ob kind <kind> shows what a kind consults). With no <key>, a source
 this ob cannot pull is skipped and named, with why, and the run exits 4
 unless something failed; a source named by <key> is pulled or refused.
 
@@ -289,7 +285,8 @@ What pull writes, and what it leaves to you:
     input and output schemas are equal (reused); otherwise it is left
     out as a conflict: its row names the entry it meets, and a hint the
     remedy (applying the proposal that writes that entry, after which
-    the run pulls again and adds it; ob binding add; or another key).
+    the run pulls again and adds it; a binding written in your editor;
+    or another key).
     --add applies only the addition it names, by its added binding
     (bindings/<key>) or its key, with the operation and schemas it
     needs, and lists the rest as what a pull would add; it takes one
@@ -318,10 +315,10 @@ What pull writes, and what it leaves to you:
     and not applied; a pull of one source with --apply=<entry> chooses.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
-    never removes an operation; the hint names ob operation remove when
-    one has no bindings left. An entry the kind could not judge
-    (unassessed) is listed with its reason and left as it is, with no
-    proposal and no second binding beside it.
+    never removes an operation; when one has no bindings left, the hint
+    says so, for you to remove in your editor if it is gone. An entry
+    the kind could not judge (unassessed) is listed with its reason and
+    left as it is, with no proposal and no second binding beside it.
 
 --prune needs a complete pull: the kind read the whole source
 (exhaustive), left nothing out as unsupported and judged every existing
@@ -340,9 +337,7 @@ with the current getPet); its applied row keeps both. The report lists
 what the source offers that pull did not represent (omitted), with the
 reason: a conflict, in its row, or, in a warning after the closing line,
 a rule of the kind, invalid in the source, or not supported by this ob's
-implementation of the kind. Pulling again changes nothing. --no-reuse
-leaves out every item that would bind to an existing operation, listed
-as withheld, apart from the kind's own conflicts.
+implementation of the kind. Pulling again changes nothing.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched, or an item is left out as a conflict, and its closing
@@ -364,17 +359,18 @@ it stops (exit 3) and gives the ob context set command. When --apply
 changes the source entry itself, the old entry's stored context is not
 kept, and an answer acquired at a terminal is offered for storing only
 against the exact entry ob writes. A pull that runs something the source's
-data names, such as a server, is confirmed first, with what ob kind
-describe says the pull does; --yes answers for a script.
+data names, such as a server, is confirmed first, with what
+ob kind <kind> says the pull does; --yes answers for a script.
 
 Pull relies on what the document means, so it refuses a document that is
 non-conformant or whose conformance is undetermined (exit 3), and never
-writes a result that violates a rule. Like every edit, it changes <obi>
-in place, or filters - to standard output (see 'ob help documents').
+writes a result that violates a rule. Like every command that changes a
+document, it changes <obi> in place, or filters - to standard output
+(see 'ob help documents').
 With -F json, the report holds the patch applied and, per source, the
 kind's report exactly as returned (added, existing, omitted, exhaustive,
 limitation) and ob's members: provider (built-in or a delegate's ID),
-appliedProposals, pruned, withheld, affected, contested, compatibility,
+appliedProposals, pruned, affected, contested, compatibility,
 reportAfterApply (the pull made again after --apply), droppedAnnotations
 and skipped; with --check, there is no patch.
 
@@ -392,8 +388,6 @@ Options:
                                applied either way
       --prune                  Remove unmatched bindings; needs a complete
                                pull
-      --no-reuse               Never bind to an existing operation; leave
-                               such items out, as withheld
       --check                  Write nothing; exit 1 when anything is
                                stale, unmatched or in conflict
       --yes                    Run a pull that executes something without

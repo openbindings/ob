@@ -378,10 +378,8 @@ fn orphan_hints(
     };
     for op in orphans {
         notes.hint(format!(
-            "{} {verb} no bindings left; ob operation remove {} {} removes it",
-            text::visible(op),
-            hint_document(one(m, "obi")),
-            text::shell(op)
+            "{} {verb} no bindings left; remove it in your editor if it is gone",
+            text::visible(op)
         ));
     }
 }

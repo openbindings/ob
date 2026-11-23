@@ -1684,15 +1684,6 @@
               "default": null
             },
             {
-              "name": "no-reuse",
-              "short": null,
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
               "name": "check",
               "short": null,
               "takesValue": false,

@@ -38,28 +38,6 @@
                       "type": "string"
                     }
                   },
-                  "withheld": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "binding": {
-                          "type": "string"
-                        },
-                        "operation": {
-                          "type": "string"
-                        },
-                        "reason": {
-                          "const": "no-reuse"
-                        }
-                      },
-                      "required": [
-                        "binding",
-                        "operation",
-                        "reason"
-                      ]
-                    }
-                  },
                   "affected": {
                     "type": "array",
                     "items": {
@@ -181,7 +159,6 @@
                   "report",
                   "appliedProposals",
                   "pruned",
-                  "withheld",
                   "affected",
                   "contested",
                   "compatibility",
