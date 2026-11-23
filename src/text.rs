@@ -163,6 +163,13 @@ pub(crate) fn column(text: &[u8], at: &SourceLocation) -> usize {
     Columns::default().column(text, at)
 }
 
+/// The byte offset in `source` of `token`, a value's or a name's text from
+/// the document parsed from `source`: JsonRef::text is a slice of that
+/// source, so this builds no pointer, as JsonRef::location does.
+pub(crate) fn offset(source: &[u8], token: &str) -> usize {
+    token.as_ptr().addr() - source.as_ptr().addr()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

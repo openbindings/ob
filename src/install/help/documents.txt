@@ -58,28 +58,26 @@ refuses it (exit 3).
 Changing a document: ob init, ob merge, ob bundle, ob fmt, ob source add
 and ob source pull change one. They write it in place (or filter - to
 standard output), keep every byte they do not change, lay out what they
-insert as ob fmt does, in the document's own indent unit (with each
-object's members, or each array's elements, on lines of their own where
-the document lays out every one that way), and refuse to break a rule
-the document met (exit 3); a further violation of a rule it already
-breaks is written, with a warning. A refusal's finding at a value the
-change left as it was gives the file's line and column; one inside what
-the change wrote reads <doc> after the change, with its pointer. They
-refuse a file that declares no OpenBindings version, such as a
-package.json (exit 3): ob changes OBIs only, and ob init writes a new
-one. A draft that declares a version may break any other rule and still
-be changed. They warn, without refusing, when they make an example fail
-that passed before, or add one that fails. They never replace a
-read-only file in place (exit 2); --force on ob init does. All but
-ob init take --dry-run and -F json: --dry-run prints the change instead
-of writing it, a unified diff, or with -F json a report holding the RFC
-6902 patch. An applied change prints nothing on
-standard output in text; with -F json it prints that report after
-writing, holding the patch it applied, and refuses -F json when it reads
-- (exit 2), since standard output then carries the document. ob fmt's
-report holds no patch, since formatting changes no value. Each also
-prints a one-line summary of what changed on standard error, or no
-change.
+insert in the document's own whitespace, as ob fmt lays out a whole
+document (ob init writes two spaces), and refuse to break a rule the
+document met (exit 3); a further violation of a rule it already breaks
+is written, with a warning. A refusal's finding at a value the change
+left as it was gives the file's line and column; one inside what the
+change wrote reads <doc> after the change, with its pointer. They refuse
+a file that declares no OpenBindings version, such as a package.json
+(exit 3): ob changes OBIs only, and ob init writes a new one. A draft
+that declares a version may break any other rule and still be changed.
+They warn, without refusing, when they make an example fail that passed
+before, or add one that fails. They never replace a read-only file in
+place (exit 2); --force on ob init does. All but ob init take --dry-run
+and -F json: --dry-run prints the change instead of writing it, a
+unified diff, or with -F json a report holding the RFC 6902 patch. An
+applied change prints nothing on standard output in text; with -F json
+it prints that report after writing, holding the patch it applied, and
+refuses -F json when it reads - (exit 2), since standard output then
+carries the document. ob fmt's report holds no patch, since formatting
+changes no value. Each also prints a one-line summary of what changed on
+standard error, or no change.
 
 Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).

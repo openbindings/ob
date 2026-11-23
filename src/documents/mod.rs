@@ -5,8 +5,6 @@ mod guard;
 pub(crate) use guard::Guard;
 
 mod layout;
-#[cfg(test)]
-pub(crate) use layout::format;
 mod show;
 mod write;
 use crate::{
@@ -35,6 +33,12 @@ pub(crate) fn beyond_limit(code: &str) -> Option<String> {
         "the result {} {}; nothing was written",
         passed.would, passed.limit
     ))
+}
+
+/// A document as ob fmt lays it out: in its own whitespace (Style::of),
+/// its fields in ob's order, every value as written.
+pub(crate) fn format(doc: &Document) -> Result<String> {
+    layout::format(doc, &Style::of(doc))
 }
 
 /// [beyond_limit] for the byte limit, which ob's own writers measure.
@@ -125,7 +129,7 @@ pub(crate) fn report_value(
 ) -> crate::json::Json {
     // A role with no field order keeps the value's members as written.
     let role: &[&str] = if document { &[] } else { &["x-value"] };
-    layout::fragment_in(value, role, column, false, &Style::report())
+    layout::fragment_in(value, role, column, false, &Style::default())
         .ok()
         .and_then(|laid| JsonValue::parse(laid).ok())
         .map_or_else(
@@ -262,7 +266,7 @@ fn init(m: &ArgMatches) -> Result<Status> {
             "the supplied fields do not form a conformant document",
         ));
     }
-    let bytes = layout::format(&doc)?;
+    let bytes = layout::format(&doc, &Style::default())?;
     storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
     if path != "-" {
         crate::output::summary(

@@ -1,8 +1,8 @@
 //! Values an edit command writes on its caller's behalf, in the document's
 //! layout. A new member follows its siblings' separators, and a new root map
 //! takes its place in ob's field order. Each written value takes the layout
-//! ob fmt gives it in its role, in the document's own indent unit and line
-//! ending, and a part in ob's layout that a write reaches into is laid out
+//! ob fmt gives it in its role, in the document's own whitespace (Style),
+//! and a part already so laid out that a write reaches into is laid out
 //! again, so a formatted document stays formatted. An object or array a
 //! removal empties closes up. Every other byte stays as it was. Each kind of
 //! change is one snapshot, so a large pull costs a few admissions.
@@ -90,9 +90,10 @@ fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
     changed.then(|| JsonValue::parse(out).ok()).flatten()
 }
 
-/// A document's own whitespace: the indentation of its first root member
-/// (two spaces when it has none), its line ending, and the containers it
-/// lays out one member or element to a line where ob fmt would not.
+/// Whitespace to lay a document out in: an indent unit, a line ending, and
+/// the containers laid out one member or element to a line where ob's
+/// packing would put them on one line. ob fmt lays a whole document out in
+/// its own (`of`), and every edit what it writes, so the two never differ.
 pub(crate) struct Style {
     pub(crate) indent: String,
     pub(crate) newline: &'static str,
@@ -100,6 +101,12 @@ pub(crate) struct Style {
 }
 
 impl Style {
+    /// A document's own whitespace, each part as most of the document has
+    /// it, so one deviation is corrected rather than adopted: the
+    /// indentation of its first root member (two spaces when it has none);
+    /// CRLF when more than half of its line breaks are CRLF, otherwise LF;
+    /// and its expansion (layout::expanded). A document with no indented
+    /// line, as jq -c writes one, has ob's own (`default`).
     pub(crate) fn of(doc: &Document) -> Self {
         let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
         let root = doc.value().view();
@@ -115,20 +122,23 @@ impl Style {
             })
             .filter(|indent| !indent.is_empty())
             .unwrap_or_else(|| "  ".to_owned());
-        let newline = if source.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
+        // JSON holds a line break only as whitespace, never in a token.
+        let bytes = doc.as_bytes();
+        let breaks = bytes.iter().filter(|&&b| b == b'\n').count();
+        let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
+        let newline = if 2 * crlf > breaks { "\r\n" } else { "\n" };
         Self {
             indent,
             newline,
-            expanded: layout::expanded(root, doc.as_bytes()),
+            expanded: layout::expanded(root, bytes),
         }
     }
+}
 
-    /// ob's own layout, as a report lays out a value.
-    pub(crate) fn report() -> Self {
+/// ob's own whitespace: two spaces, LF, and ob's packing, as ob init
+/// writes a new document and a report lays out a value.
+impl Default for Style {
+    fn default() -> Self {
         Self {
             indent: "  ".to_owned(),
             newline: "\n",

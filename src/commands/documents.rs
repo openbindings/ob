@@ -983,9 +983,9 @@ const PAGE_FMT: &str = r####"Format documents
 
 Usage: ob fmt [options] <obi>...
 
-Rewrite each document in ob's layout: two-space indentation and ob's
-field order, with every value kept exactly. --check lists the documents
-that would change, and --canonical prints the RFC 8785 form of one.
+Rewrite each document in its own whitespace and ob's field order, with
+every value kept exactly. --check lists the documents that would change,
+and --canonical prints the RFC 8785 form of one.
 
 ob formats OBIs only: a file that declares no OpenBindings version, such
 as a package.json or a tsconfig.json, is refused (exit 3) and left as it
@@ -994,29 +994,40 @@ the run exit 3, as ob validate finds the file non-conformant; for a CI
 gate, give ob fmt the OBIs alone, such as with a glob that matches only
 their names.
 
-The root object, and each of its top-level maps that is not empty
-(operations, sources, bindings, dependencies, schemas), always puts its
-members one to a line, so the first member added never reflows the file.
-Below them, an object or array is written on one line when that line is
-at most 80 columns, and otherwise has its members one to a line.
+ob keeps the document's whitespace and makes it consistent: its indent
+unit, the indentation of the root's first member, in spaces or tabs (two
+spaces when no line is indented); its line ending, CRLF where most lines
+end so, otherwise LF; and how it lays out objects and arrays. The root
+object, and each of its top-level maps that is not empty (operations,
+sources, bindings, dependencies, schemas), always puts its members one to
+a line, so the first member added never reflows the file. Below them, an
+object or array is written on one line when that line is at most 80
+columns, and otherwise has its members one to a line, unless most of the
+document's objects that would fit on one line have their members one to a
+line, as jq and JSON.stringify(value, null, 4) write them: then every
+object does. Arrays are judged the same way, on their own. A document on
+one line, as jq -c writes it, gets two spaces, with objects and arrays on
+one line where they fit.
 
-The specification defines no layout; the layout is ob's own. The fields
-of each object the specification defines come in the order its tables
-list them: openbindings, name, version, description, operations,
+The specification defines no layout, so the whitespace stays the
+document's; the field order is ob's, everywhere, the root included. The
+fields of each object the specification defines come in the order its
+tables list them: openbindings, name, version, description, operations,
 sources, bindings, dependencies, schemas at the top; description,
-deprecated, tags, aliases, input, output, examples in an operation;
-kind, data, description in a source; operation, source, data,
-idempotent, preference, description, deprecated in a binding; and so on
-for dependencies and examples. Unknown fields, such as extensions,
-follow in the order they had. Map entries (operations, sources,
-bindings and the other maps) keep their order, and so do the members of
-schemas, data and every other value.
+deprecated, tags, aliases, input, output, examples in an operation; kind,
+data, description in a source; operation, source, data, idempotent,
+preference, description, deprecated in a binding; and so on for
+dependencies and examples. Unknown fields, such as extensions, follow in
+the order they had. Map entries (operations, sources, bindings and the
+other maps) keep their order, and so do the members of schemas, data and
+every other value.
 
-ob init writes this layout. The other commands that change a document
-(ob merge, ob bundle, ob source add and ob source pull) do not reformat
-it: they keep its own indent unit and lay out only what they insert as
-ob fmt does, in that unit (see 'ob help documents'). ob fmt is what brings a
-whole document into ob's layout.
+ob init writes two spaces, with objects and arrays on one line where they
+fit. The other commands that change a document (ob merge, ob bundle,
+ob source add and ob source pull) do not reformat it: they lay out only
+what they insert, in its whitespace as above, and keep every other byte
+(see 'ob help documents'). ob fmt is what makes a whole document
+consistent and puts its fields in ob's order.
 
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.

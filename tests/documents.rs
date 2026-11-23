@@ -636,6 +636,203 @@ fn layout_uses_actual_line_width_including_the_member_and_trailing_comma() {
     }
 }
 
+/// A document in JSON.stringify(value, null, 4) form, as the interfaces
+/// repository writes one, with its root members given in pieces.
+fn stringified(members: &[&str]) -> String {
+    format!(
+        "{{\n    \"openbindings\": \"0.2.0\",\n    \"name\": \"Notes\",\n{}\n}}\n",
+        members.join(",\n")
+    )
+}
+const SCHEMAS4: &str = r##"    "schemas": {
+        "Note": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "id"
+            ]
+        }
+    }"##;
+const OPERATIONS4: &str = r##"    "operations": {
+        "getNote": {
+            "description": "Get one note.",
+            "input": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id"
+                ]
+            },
+            "output": {
+                "$ref": "#/schemas/Note"
+            }
+        },
+        "listNotes": {
+            "output": {
+                "type": "array",
+                "items": {
+                    "$ref": "#/schemas/Note"
+                }
+            }
+        }
+    }"##;
+const JOINED: (&str, &str) = (
+    "\"output\": {\n                \"$ref\": \"#/schemas/Note\"\n            }",
+    "\"output\": {\"$ref\": \"#/schemas/Note\"}",
+);
+
+/// ob fmt of `input` gives `want`, and ob fmt of that is no change.
+fn formats_to(d: &Dir, input: &str, want: &str) {
+    let r = d.run(&["fmt", "-"], input);
+    r.code(0);
+    assert_eq!(r.out(), want);
+    d.run(&["fmt", "-"], want).expect(0, want, "no change\n");
+}
+
+/// Choice 73: ob fmt keeps the document's whitespace and applies ob's field
+/// order, so a repository written by JSON.stringify(value, null, 4) passes
+/// --check once its fields are in order; one object joined by hand is
+/// corrected, not adopted; and arrays are judged apart from objects.
+#[test]
+fn fmt_keeps_a_stringified_documents_whitespace_and_moves_only_root_fields() {
+    let d = Dir::new();
+    let want = stringified(&[OPERATIONS4, SCHEMAS4]);
+    formats_to(&d, &stringified(&[SCHEMAS4, OPERATIONS4]), &want);
+    formats_to(&d, &want.replacen(JOINED.0, JOINED.1, 1), &want);
+    let packed = want
+        .replace(
+            "[\n                    \"id\"\n                ]",
+            "[\"id\"]",
+        )
+        .replace("[\n                \"id\"\n            ]", "[\"id\"]");
+    assert_eq!(packed.matches("[\"id\"]").count(), 2, "{packed}");
+    formats_to(&d, &packed, &packed);
+}
+
+/// The indent unit and the line ending stay the document's, the line
+/// ending as most of its line breaks have it.
+#[test]
+fn fmt_keeps_tabs_and_crlf_as_most_of_the_document_has_them() {
+    let d = Dir::new();
+    let (input, want) = (
+        stringified(&[SCHEMAS4, OPERATIONS4]),
+        stringified(&[OPERATIONS4, SCHEMAS4]),
+    );
+    formats_to(
+        &d,
+        &input.replace("    ", "\t"),
+        &want.replace("    ", "\t"),
+    );
+    formats_to(
+        &d,
+        &input.replace('\n', "\r\n"),
+        &want.replace('\n', "\r\n"),
+    );
+    formats_to(&d, &want.replacen('\n', "\r\n", 1), &want);
+}
+
+/// A kind is expanded when more than half of the containers judged are;
+/// half is not.
+#[test]
+fn fmt_expands_a_kind_only_when_more_than_half_of_it_is_expanded() {
+    let d = Dir::new();
+    let doc = |members: &[&str]| {
+        format!(
+            "{{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {{}},\n{}\n}}\n",
+            members.join(",\n")
+        )
+    };
+    let (packed, expanded) = (
+        |k: &str| format!("  \"{k}\": {{ \"k\": 1 }}"),
+        |k: &str| format!("  \"{k}\": {{\n    \"k\": 1\n  }}"),
+    );
+    formats_to(
+        &d,
+        &doc(&[&packed("x-a"), &expanded("x-b")]),
+        &doc(&[&packed("x-a"), &packed("x-b")]),
+    );
+    formats_to(
+        &d,
+        &doc(&[&packed("x-a"), &expanded("x-b"), &expanded("x-c")]),
+        &doc(&[&expanded("x-a"), &expanded("x-b"), &expanded("x-c")]),
+    );
+}
+
+/// A document in ob's packing stays in it: one short object expanded by
+/// hand is packed again, and one line, as jq -c writes it, gets two spaces
+/// and ob's packing (J19: the sample's own bytes).
+#[test]
+fn fmt_packs_a_hand_expanded_object_and_lays_out_one_line_in_obs_packing() {
+    let d = Dir::new();
+    let expanded = TASKS.replacen(
+        "\"done\": { \"type\": \"boolean\" }",
+        "\"done\": {\n          \"type\": \"boolean\"\n        }",
+        1,
+    );
+    assert_ne!(expanded, TASKS);
+    formats_to(&d, &expanded, TASKS);
+    formats_to(&d, PACKED, TASKS);
+}
+
+/// The edits read the document's whitespace as ob fmt does, so what they
+/// insert follows most of the document: expanded beside one joined object,
+/// and LF beside one stray CRLF.
+#[test]
+fn edits_insert_in_the_whitespace_most_of_the_document_has() {
+    let d = Dir::new();
+    d.put(
+        "from.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"deleteNote":{"input":{"type":"object","properties":{"id":{"type":"string"}}}}}}"#,
+    );
+    let merge = [
+        "merge",
+        "notes.obi.json",
+        "from.obi.json",
+        "--operation",
+        "deleteNote",
+    ];
+    let want = stringified(&[OPERATIONS4, SCHEMAS4]);
+    let joined = want.replacen(JOINED.0, JOINED.1, 1);
+    d.put("notes.obi.json", &joined);
+    d.run(&merge, "").code(0);
+    let written = d.get("notes.obi.json");
+    let block = r##"        },
+        "deleteNote": {
+            "input": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    }
+                }
+            }
+        }
+    },"##;
+    assert!(written.contains(block), "{written}");
+    // Every other byte stays, the joined object included.
+    assert!(written.contains(JOINED.1), "{written}");
+    let stray = want.replacen('\n', "\r\n", 1);
+    d.put("notes.obi.json", &stray);
+    d.run(&merge, "").code(0);
+    let written = d.get("notes.obi.json");
+    assert_eq!(written.matches("\r\n").count(), 1, "{written:?}");
+    assert!(written.contains(block), "{written}");
+}
+
 #[test]
 fn formatting_processes_readable_documents_after_a_refusal_and_after_io_errors() {
     let d = Dir::new();
