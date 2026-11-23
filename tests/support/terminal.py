@@ -64,7 +64,11 @@ try:
             raise AssertionError("the prompt printed the raw source-data schema")
     if mode == "context" and b"writeOnly" in seen:
         raise AssertionError("the context prompt printed the raw challenge schema")
-    if mode == "race" and b"the document changed since it was read" not in seen:
+    # The file as given, what was not done, and the way on (e2e6-ci F7).
+    if mode == "race" and (
+        b"error: doc changed after ob read it; nothing was written" not in seen
+        or b"hint: run the same command again to start from the file as it is now" not in seen
+    ):
         raise AssertionError("source command did not report the concurrent edit")
     if b"test-secret" in seen:
         raise AssertionError("context was echoed in terminal output")

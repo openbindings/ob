@@ -224,6 +224,9 @@ pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
     write(path, new, true)
 }
 
+/// Lock `path` for a change planned from `old`, unless its bytes changed
+/// meanwhile: then the change is refused, naming the file as given, and
+/// running the command again plans it from what the file holds now.
 pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Handle> {
     let file = lock_current(path).map_err(|e| unreadable(path, &e))?;
     let mut current = Vec::new();
@@ -231,9 +234,10 @@ pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Handle> {
         .take(old.len() as u64 + 1)
         .read_to_end(&mut current)?;
     if current != old {
-        return Err(Error::refused(
-            "the document changed since it was read; retry the edit",
-        ));
+        let name = text::name(path);
+        return Err(Error::refused(format!(
+            "{name} changed after ob read it; nothing was written\nhint: run the same command again to start from the file as it is now"
+        )));
     }
     Ok(file)
 }
