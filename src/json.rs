@@ -322,6 +322,15 @@ pub(crate) fn edit_report(
     Json::Object(fields)
 }
 
+/// A value as a member of a report writes it at `depth`, for a report
+/// written partly by hand: its lines indented to that depth, the first
+/// following the member's name.
+pub(crate) fn member_text(value: &Json, depth: usize) -> String {
+    let mut text = String::new();
+    value.render(&mut text, depth);
+    text
+}
+
 /// Write a report followed by a newline.
 pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
     let mut text = String::new();

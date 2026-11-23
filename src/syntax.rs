@@ -227,15 +227,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                 return usage("<value> takes @FILE or -; context values stay off the command line");
             }
         }
-        DelegateSet => {
-            let added = values(m, "add-job");
-            if values(m, "remove-job")
-                .iter()
-                .any(|job| added.contains(job))
-            {
-                return usage("--add-job and --remove-job name the same job");
-            }
-        }
         _ => {}
     }
     Ok(())
@@ -725,8 +716,7 @@ pub(crate) fn parser_error<S: AsRef<str>>(
 }
 
 /// `ob --version` with anything else, which the parser would ignore: the
-/// version line has no other form, so a word beside it is refused (S4),
-/// and -F gets the command that describes this ob in JSON.
+/// version line has no other form, so a word beside it is refused (S4).
 pub(crate) fn version_with<S: AsRef<str>>(words: &[S]) -> Option<Usage> {
     let extra = words
         .iter()
@@ -734,17 +724,12 @@ pub(crate) fn version_with<S: AsRef<str>>(words: &[S]) -> Option<Usage> {
         .find(|w| !matches!(*w, "--version" | "-V"))?;
     let (message, hint) = if extra.starts_with('-') {
         let option = extra.split('=').next().unwrap_or(extra);
-        let hint = if option == "--format" || option.starts_with("-F") {
-            "ob describe -F json reports the version in JSON".to_owned()
-        } else {
-            syntax_hint("ob")
-        };
         (
             format!(
                 "ob --version takes no {} option",
                 crate::text::visible(option)
             ),
-            hint,
+            syntax_hint("ob"),
         )
     } else {
         (

@@ -517,9 +517,11 @@ impl Steps {
         // A plain pull applies its additions; one that names some with --add
         // leaves the rest, and a check applies none.
         let unwritten = added(p).any(|(report, additions)| {
-            report
-                .added()
-                .any(|a| !additions.chosen.contains(&format!("bindings/{}", word(a.binding()))))
+            report.added().any(|a| {
+                !additions
+                    .chosen
+                    .contains(&format!("bindings/{}", word(a.binding())))
+            })
         });
         let offered = p.report.added().len() > 0;
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {

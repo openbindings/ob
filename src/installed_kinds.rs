@@ -27,6 +27,21 @@ pub(crate) async fn registry_within(
 ) -> Result<kinds::Registry, Problem> {
     asked(Some(job), Some(wanted)).await
 }
+/// What ob kind <kind> consults: the registry, with every registered
+/// delegate asked, and what ob would use for pull and invoke on the kind.
+/// A delegate that cannot be asked is skipped with a warning naming it and
+/// why, and whether it might have ranked above the provider chosen.
+pub(crate) fn survey(
+    kind: &str,
+) -> Result<(kinds::Registry, Vec<install::resolve::Choice>), Problem> {
+    let (registry, jobs, warnings) =
+        install::runtime()?.block_on(install::resolve::survey(kinds::registry(), kind))?;
+    let mut err = std::io::stderr().lock();
+    for warning in warnings {
+        let _ = crate::output::diagnostic(&mut err, "warning", warning);
+    }
+    Ok((registry, jobs))
+}
 /// The kinds the sources of a document name, each once: what a command
 /// over the document consults, for [registry_for_kinds].
 pub(crate) fn source_kinds(document: openbindings::JsonRef<'_>) -> Vec<String> {

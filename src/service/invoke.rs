@@ -969,7 +969,7 @@ fn unreachable(binding: &Binding, code: &str) -> bool {
 /// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
 /// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
 /// that may have taken effect. A connection that could not be made is a
-/// network failure, as ob show and ob fetch report one (exit 2). A message
+/// network failure, as ob show reports one (exit 2). A message
 /// the kind carries as its data, a JSON string, follows ob's sentence after a
 /// colon; other data is shown below it. A failure in carrying the call to
 /// a delegate names the delegate's own binding, whose kind governs the code.

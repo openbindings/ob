@@ -43,7 +43,7 @@ fn real_http_discovery_direct_path_redirect_and_no_credentials() {
     });
     for url in [origin.clone(), format!("{origin}/copy?download")] {
         let out = Command::new(env!("CARGO_BIN_EXE_ob"))
-            .args(["fetch", &url])
+            .args(["show", &url, "-F", "json"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{:?}", out.stderr);
@@ -149,8 +149,8 @@ fn invoke_timeout_bounds_reading_a_url_document() {
 }
 
 /// provider C2: every command that reads a document by discovery warns, once
-/// per read, when the well-known path serves another media type (DISC-S-02),
-/// as fetch does; -q prints no warning (STYLE S11).
+/// per read, when the well-known path serves another media type (DISC-S-02);
+/// -q prints no warning (STYLE S11).
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn every_discovery_read_warns_about_the_media_type_once() {
@@ -164,8 +164,7 @@ fn every_discovery_read_warns_about_the_media_type_once() {
         (out.status.code(), String::from_utf8(out.stderr).unwrap())
     };
     for args in [
-        &["fetch", &origin][..],
-        &["show", &origin],
+        &["show", &origin][..],
         &["validate", &origin],
         &["operation", "list", &origin],
     ] {
@@ -186,73 +185,18 @@ fn every_discovery_read_warns_about_the_media_type_once() {
     );
 }
 
-/// A fetched OBI is a public document: honour the umask, and keep the mode of
-/// a file that --force replaces.
-#[cfg(unix)]
-#[test]
-#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn fetch_saves_with_the_umask_and_force_keeps_the_existing_mode() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = scratch();
-    let origin = serve(&[("/tasks.obi.json", "doc")]);
-    let url = format!("{origin}/tasks.obi.json");
-    let run = |args: &str| {
-        let out = Command::new("/bin/sh")
-            .current_dir(dir.path())
-            .env("OB_CONFIG_DIR", dir.path().join("config"))
-            .args([
-                "-c",
-                &format!("umask 022; exec \"$0\" {args}"),
-                env!("CARGO_BIN_EXE_ob"),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run(&format!("fetch {url} -o new.obi.json"));
-    let mode = |name: &str| {
-        std::fs::metadata(dir.path().join(name))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777
-    };
-    assert_eq!(mode("new.obi.json"), 0o644, "new copy ignores the umask");
-    std::fs::write(dir.path().join("shared.obi.json"), "old").unwrap();
-    std::fs::set_permissions(
-        dir.path().join("shared.obi.json"),
-        std::fs::Permissions::from_mode(0o664),
-    )
-    .unwrap();
-    run(&format!("fetch {url} -o shared.obi.json --force"));
-    assert_eq!(
-        mode("shared.obi.json"),
-        0o664,
-        "--force changed the file's mode"
-    );
-}
-
 /// A redirect target chosen by the server can carry a credential in its query
 /// (presigned URLs). ob must not echo it in errors or copyable hints.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn fetch_errors_do_not_echo_a_redirect_targets_query() {
+fn url_read_errors_do_not_echo_a_redirect_targets_query() {
     let dir = scratch();
     let origin = serve(&[
         ("/tasks.obi.json", "/private?X-Signature=SEKRET-SIG"),
         ("/private?X-Signature=SEKRET-SIG", "403"),
     ]);
     let out = ob(dir.path())
-        .args([
-            "fetch",
-            &format!("{origin}/tasks.obi.json"),
-            "-o",
-            "copy.json",
-        ])
+        .args(["show", &format!("{origin}/tasks.obi.json")])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -260,8 +204,8 @@ fn fetch_errors_do_not_echo_a_redirect_targets_query() {
     assert!(!err.contains("SEKRET-SIG"), "{err}");
 }
 
-/// A refused connection reads in plain words, one way for fetch and show
-/// (STYLE S4, consumer C1).
+/// A refused connection reads in plain words, one way for every URL ob
+/// reads (STYLE S4, consumer C1).
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
 fn a_refused_connection_reads_in_plain_words() {
@@ -271,7 +215,7 @@ fn a_refused_connection_reads_in_plain_words() {
         format!("http://{}", listener.local_addr().unwrap())
     };
     for (command, url) in [
-        ("fetch", closed.clone()),
+        ("show", closed.clone()),
         ("show", format!("{closed}/x.json")),
     ] {
         let out = ob(dir.path()).args([command, &url]).output().unwrap();

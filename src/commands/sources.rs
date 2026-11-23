@@ -58,8 +58,6 @@ Options:
 
 Run 'ob source <command> --help' for details."####;
 
-
-
 pub(super) fn cmd_source_add() -> Command {
     leaf(
         "add",

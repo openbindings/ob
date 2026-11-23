@@ -89,8 +89,8 @@ pub(crate) fn root() -> Command {
 
 /// What a shell offers for each value, so completion never offers a file
 /// name where a name, a kind, a number or a JSON value belongs: files for
-/// the arguments that take a document or a path to write, URLs for
-/// fetch's <url>, and nothing else. Fixed choices are offered either way.
+/// the arguments that take a document or a path to write, and nothing
+/// else. Fixed choices are offered either way.
 fn value_hints(command: Command) -> Command {
     command
         .mut_args(|arg| {
@@ -100,7 +100,6 @@ fn value_hints(command: Command) -> Command {
             let hint = match arg.get_id().as_str() {
                 "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
                 | "patch" | "out" => ValueHint::FilePath,
-                "url" => ValueHint::Url,
                 _ => ValueHint::Other,
             };
             arg.value_hint(hint)

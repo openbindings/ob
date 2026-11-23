@@ -2,7 +2,6 @@
 pub(crate) mod answer;
 pub(crate) mod bridge;
 pub(crate) mod completion;
-mod describe;
 mod frames;
 mod jobs;
 mod manage;
@@ -133,18 +132,9 @@ pub(crate) fn dispatch(id: CommandId, args: &ArgMatches) -> Option<io::Result<u8
         .flatten()
         .is_some_and(|f| f == "json");
     let result = match id {
-        Describe => describe::run(json),
-        DelegateJobs => Ok(if json {
-            Answer::report("jobs", jobs::report())
-        } else {
-            Answer::text(jobs::text())
-        }),
         DelegateAdd => manage::add(args, json),
-        DelegateSet => manage::set(args, json),
         DelegateRemove => manage::remove(args),
-        DelegateList => manage::list(args, json),
-        DelegateShow => manage::show(args, json),
-        DelegateResolve => resolve::run(args, json),
+        DelegateList => manage::list(json),
         _ => return None,
     };
     Some(print(

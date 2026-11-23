@@ -1,70 +1,17 @@
 use super::{Result, refused, trouble};
-use crate::{json::Json, text::visible};
+use crate::text::visible;
 use openbindings::{ConformantDocument, validate_document};
 use openbindings_schema_comparison::{
     ComparisonContext, ComparisonLimits, Direction, Verdict, compare,
 };
 
-const RULE: &str = include_str!("rule.txt");
-const JOBS: [(&str, &str, &str); 2] = [
-    ("pull", "Source Puller", include_str!("contracts/pull.json")),
-    (
-        "invoke",
-        "Binding Invoker",
-        include_str!("contracts/invoke.json"),
-    ),
+/// Each job's accepted interface: the operations of the interface the job
+/// accepts and of Kind Descriptor that a delegate must provide, copied
+/// unchanged from the interfaces (ob delegate --help, "Jobs").
+const JOBS: [(&str, &str); 2] = [
+    ("pull", include_str!("contracts/pull.json")),
+    ("invoke", include_str!("contracts/invoke.json")),
 ];
-
-pub(super) fn text() -> String {
-    format!(
-        "JOB      ACCEPTS\npull     Source Puller 0.1.0, with Kind Descriptor 0.1.0\ninvoke   Binding Invoker 0.1.0, with Kind Descriptor 0.1.0\n\nThe rule, the same for every job:\n{RULE}"
-    )
-}
-/// The rule for a program to read: one line per part, "eligible: ...",
-/// without the text output's columns and wrapping.
-fn rule_prose() -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for line in RULE.lines() {
-        let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        match parts.last_mut() {
-            Some(part) if line.starts_with("   ") => {
-                part.push(' ');
-                part.push_str(&words);
-            }
-            _ => {
-                let (label, rest) = words.split_once(' ').unwrap_or((&words, ""));
-                parts.push(format!("{label}: {rest}"));
-            }
-        }
-    }
-    parts.join("\n")
-}
-pub(super) fn report() -> Json {
-    let rule = rule_prose();
-    Json::Array(
-        JOBS.iter()
-            .map(|(id, role, contract)| {
-                Json::Object(vec![
-                    ("id", Json::string(*id)),
-                    (
-                        "description",
-                        Json::string(format!(
-                            "{role} 0.1.0, with Kind Descriptor 0.1.0's listKinds and \
-                             describeKind; checkSource is optional. The rule, the same \
-                             for every job:\n{rule}"
-                        )),
-                    ),
-                    (
-                        "acceptedInterfaces",
-                        Json::Array(vec![Json::Indented(
-                            openbindings::JsonValue::parse(contract).expect("embedded contract"),
-                        )]),
-                    ),
-                ])
-            })
-            .collect(),
-    )
-}
 
 /// Refuse a delegate ob could never call for `job`: one whose operation that
 /// exchanges a stream of frames (Binding Invoker's invokeBinding: an open
@@ -129,9 +76,9 @@ fn and(names: &[String]) -> String {
 }
 
 pub(super) fn admit(document: &ConformantDocument, job: &str) -> Result<Vec<String>> {
-    let (_, _, contract) = JOBS
+    let (_, contract) = JOBS
         .iter()
-        .find(|(id, _, _)| *id == job)
+        .find(|(id, _)| *id == job)
         .ok_or_else(|| trouble("unknown delegate job"))?;
     let required = validate_document(contract.as_bytes())
         .ok()

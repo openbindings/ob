@@ -62,7 +62,6 @@ pub(crate) fn run_using(
 ) -> Option<io::Result<u8>> {
     use CommandId::*;
     let result = match id {
-        Fetch => fetch::run(m),
         Invoke => invoke::run(m, async |_| Ok(registry())),
         ContextSet | ContextList | ContextRemove => context::run(id, m),
         _ => return None,

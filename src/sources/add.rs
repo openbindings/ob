@@ -159,11 +159,7 @@ fn derived(
 /// would use for it: check and pull from the one it pulls the kind with (or,
 /// where nothing pulls it, invokes it with), invoke from the one it invokes
 /// it with, as ob kind attributes them.
-fn support(
-    registry: &Registry,
-    kind: &str,
-    rt: &tokio::runtime::Runtime,
-) -> Result<Vec<String>> {
+fn support(registry: &Registry, kind: &str, rt: &tokio::runtime::Runtime) -> Result<Vec<String>> {
     let main = registry.get(kind);
     let invoker = registry.for_invoke(kind);
     let main_listing = main.map(|p| listed(p, rt)).transpose()?;

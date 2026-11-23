@@ -64,7 +64,7 @@ fn removed_commands_get_a_fixed_hint() {
         (vec!["source", "status", "x"], "ob source pull --check"),
         (
             vec!["kind", "check", "example.openapi@1"],
-            "ob kind list --supports",
+            "ob kind lists what this ob supports",
         ),
         (vec!["version"], "ob --version prints the version"),
     ] {
@@ -93,13 +93,58 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["context", "show", "tasks.obi.json", "httpApi"],
             "ob context list <obi> <source> shows one record, masked",
         ),
+        (
+            vec!["kind", "list"],
+            "ob kind lists the kinds; ob kind <kind> describes one",
+        ),
+        (
+            vec!["kind", "describe", "example.openapi@1"],
+            "ob kind lists the kinds; ob kind <kind> describes one",
+        ),
+        (
+            vec!["kind", "check", "example.openapi@1"],
+            "ob kind lists what this ob supports; ob kind <kind> describes a kind",
+        ),
+        (
+            vec!["delegate", "jobs"],
+            "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+        ),
+        (
+            vec!["delegate", "resolve", "--job", "pull"],
+            "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+        ),
+        (
+            vec!["delegate", "set", "d_0001"],
+            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        ),
+        (
+            vec!["delegate", "show", "d_0001"],
+            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        ),
+        (
+            vec!["delegate", "roles"],
+            "ob delegate --help states the jobs and their rule",
+        ),
+        (
+            vec!["fetch", "https://api.example.com"],
+            "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
+        ),
+        (
+            vec!["describe"],
+            "ob --version prints the version; ob help interfaces lists what ob follows",
+        ),
+        (
+            vec!["source", "inspect", "tasks.obi.json"],
+            "ob source pull --dry-run shows what a pull would add; ob kind <kind> shows what a kind reads",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty());
+        // The command's own words: up to the first that is an argument.
         let path = args
             .iter()
-            .take_while(|word| !word.contains('.'))
+            .take_while(|word| !word.contains(['.', '_', ':']) && !word.starts_with('-'))
             .copied()
             .collect::<Vec<_>>()
             .join(" ");
@@ -194,10 +239,6 @@ fn usage_errors_are_obs_own_lines() {
             vec!["show", "tasks.obi.json", "-F", "yaml"],
             "error: -F takes text or json, not \"yaml\"\nhint: ob show --help shows the syntax\n",
         ),
-        (
-            vec!["fetch"],
-            "error: ob fetch needs <url>\nhint: ob fetch --help shows the syntax\n",
-        ),
         (vec!["nope"], "error: ob has no nope command\n"),
         (
             vec!["operaton", "list"],
@@ -218,8 +259,8 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob has no operation ad command\nhint: did you mean operation add?\n",
         ),
         (
-            vec!["kind", "des", "example.openapi@1"],
-            "error: ob has no kind des command\nhint: did you mean kind describe?\n",
+            vec!["delegate", "ad", "x.obi.json"],
+            "error: ob has no delegate ad command\nhint: did you mean delegate add?\n",
         ),
         (vec!["schema", "re"], "error: ob has no schema re command\n"),
         (

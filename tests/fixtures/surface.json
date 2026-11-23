@@ -1743,44 +1743,6 @@
       ]
     },
     {
-      "path": "ob fetch",
-      "id": "fetch",
-      "usage": "ob fetch [options] <url>",
-      "summary": "Download a service's OBI",
-      "description": "Download the OBI a service publishes and print it to standard output,\nbyte for byte as served, or save it with -o. A bare origin such as\nhttps://api.example.com is looked up at /.well-known/openbindings (HTTP\nDiscovery 0.1); any other URL is fetched as given. ob follows redirects.\n\nob sends no credentials of its own: a URL that answers 401 or 403 is one\nob cannot read (exit 2). Fetch such a document with a tool that can sign\nin and give ob the result on standard input, as every command that takes\na document accepts it (curl -H 'Authorization: Bearer ...' URL | ob show -).\n\nob saves any response that declares an OpenBindings version (§8.1),\nwhatever the line: one that declares another line unchanged, with a\nwarning that this ob reads 0.2, and a 0.2-line document that does not\nconform, or whose conformance is undetermined, with a warning naming the\nrules and pointing to ob validate. A response that is not JSON, or\ndeclares no version, is not saved.\n\nCommands that read a document, such as ob show and ob invoke, also take a\nURL and fetch it the same way; fetch is for keeping a copy.",
-      "examples": "  ob fetch https://api.example.com -o tasks.obi.json\n  ob fetch https://api.example.com -o tasks.obi.json --force\n  ob fetch https://api.example.com/tasks.obi.json | jq '.operations | keys'",
-      "exitStatus": "  0    fetched\n  1    no OBI is published at the origin (its well-known path answered\n       404)\n  2    the URL was not found (a 404 at any other URL), the server asked\n       for sign-in (401 or 403) or answered with another error, the\n       network failed, or the response declares no OpenBindings version\n       (it is not JSON, or names no version)\n  3    refused, nothing saved: -o names an existing file and --force is\n       not given\n  See 'ob help exit-codes'.",
-      "arguments": [
-        {
-          "name": "url",
-          "required": true,
-          "repeated": false,
-          "help": "An https:// or http:// URL, or a bare origin"
-        }
-      ],
-      "flags": [
-        {
-          "name": "out",
-          "short": "o",
-          "takesValue": true,
-          "optionalValue": false,
-          "repeatable": false,
-          "required": false,
-          "default": null
-        },
-        {
-          "name": "force",
-          "short": null,
-          "takesValue": false,
-          "optionalValue": false,
-          "repeatable": false,
-          "required": false,
-          "default": null
-        }
-      ],
-      "children": null
-    },
-    {
       "path": "ob invoke",
       "id": "invoke",
       "usage": "ob invoke [options] <obi> <operation>",
@@ -1975,76 +1937,32 @@
     },
     {
       "path": "ob kind",
-      "id": "",
-      "usage": "ob kind <command> [options]",
-      "summary": "See which kinds this ob supports",
+      "id": "kind",
+      "usage": "ob kind [options] [<kind>]",
+      "summary": "See which kinds this ob supports, or describe one",
       "description": "A kind is the exact string a source carries to say how its data and its\nbindings' data are read (§6). Kinds are compared whole: example.openapi@1\nand example.openapi@2 are unrelated kinds, and so are two strings that\ndiffer only in case. Support is per exact kind and per operation, built\nin or through a delegate: check, pull and invoke are ob's names for the Kind\nDescriptor's checkSource (what ob source add and ob binding add use),\nthe Source Puller's pullSource (ob source pull) and the Binding Invoker's\ninvokeBinding (ob invoke), so ob may support a kind for invoke and not\nfor pull. These commands report what this installation can do with a\nkind; they never judge a document, which may use any kind.",
       "examples": "",
       "exitStatus": "",
-      "arguments": [],
-      "flags": [],
-      "children": [
+      "arguments": [
         {
-          "path": "ob kind list",
-          "id": "kind-list",
-          "usage": "ob kind list [options]",
-          "summary": "List the kinds this ob supports, and the jobs for each",
-          "description": "List each kind this ob supports: the operations it supports it for\n(check, pull, invoke) and whether that support is built in or comes from\na delegate, given by its registration ID. A kind supported by more than\none provider is listed once for each; ob delegate resolve says which one\nob would use. A document can use any kind; this only says what this\ninstallation can do with one.\n\nFor a delegate, the list is what the delegate advertises (its Kind\nDescriptor's listKinds, with each kind's supports). When a delegate\ncannot be asked, ob lists the rest and prints a warning naming it.\n--supports limits the list to kinds supported for that operation.\n\n-F json prints kinds (kind, supports as the operation keys the Kind\nDescriptor names, and provider: built-in or a delegate's registration\nID) and unasked, the delegates that could not be asked (delegate,\nreason).",
-          "examples": "  ob kind list\n  ob kind list --supports pull\n  ob kind list -F json \\\n      | jq -r '.kinds[] | select(.supports | index(\"invoke\")).kind'",
-          "exitStatus": "  0    listed, including when no kind is supported\n  2    bad arguments, such as an operation ob does not know\n  See 'ob help exit-codes'.",
-          "arguments": [],
-          "flags": [
-            {
-              "name": "supports",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob kind describe",
-          "id": "kind-describe",
-          "usage": "ob kind describe [options] <kind>",
-          "summary": "Describe a kind: what it reads, its check, and the schemas of its data",
-          "description": "Describe an exact kind as its Kind Descriptor describes it, built in or\nthrough the delegate ob would use for it: a description of what the kind\nreads and how its bindings reach their targets, the operations the\nprovider supports it for, what its check does and whether that runs\nanything (ob source add asks before a check that executes), its\nsource-data schema, and its binding-data schema. The schemas are what\nob source add and ob binding add prompt from and check against; an agent\nfills them as it fills any JSON Schema. The kind is compared whole, so\nexample.openapi@1 says nothing about example.openapi@2.\n\n-F json prints the Kind Descriptor's describeKind result exactly as\nreturned (kind, description, supports, check, sourceData, bindingData)\nwith provider added: built-in, or the delegate's registration ID.",
-          "examples": "  ob kind describe example.openapi@1\n  ob kind describe example.mcp@1 -F json | jq .sourceData\n  ob kind describe example.openapi@1 -F json | jq .bindingData",
-          "exitStatus": "  0    described\n  1    nothing supports the kind\n  2    bad arguments\n  4    no verdict: nothing that could be asked supports the kind, and a\n       registered delegate could not be asked\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "kind",
-              "required": true,
-              "repeated": false,
-              "help": "The exact kind, such as example.openapi@1"
-            }
-          ],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
+          "name": "kind",
+          "required": false,
+          "repeated": false,
+          "help": "An exact kind, such as example.openapi@1; without one, ob lists the kinds it supports"
         }
-      ]
+      ],
+      "flags": [
+        {
+          "name": "format",
+          "short": "F",
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": false,
+          "required": false,
+          "default": "text"
+        }
+      ],
+      "children": null
     },
     {
       "path": "ob delegate",
@@ -2057,28 +1975,6 @@
       "arguments": [],
       "flags": [],
       "children": [
-        {
-          "path": "ob delegate jobs",
-          "id": "delegate-jobs",
-          "usage": "ob delegate jobs [options]",
-          "summary": "List the jobs ob accepts delegates for",
-          "description": "List the jobs ob accepts delegates for, each with its description and its\naccepted interfaces. ob accepts Source Puller for pull and Binding\nInvoker for invoke, each together with Kind Descriptor for the kinds the\ndelegate supports.\n\nThe description gives the job's rule, which ob documents and follows, as\nthe Delegate Manager requires. Every job has the same rule, so the text\noutput prints it once, after the jobs; -F json carries it in each job's\ndescription:\n\n  eligible      Built-in support for the kind, and each delegate\n                registered for the job whose Kind Descriptor says it\n                supports the kind for the job's operation. Kinds enter\n                only here, through the delegate's own descriptor: a\n                registration names jobs, never kinds.\n  rank          By preference for the job, higher first. Built-in\n                support is a fixed candidate at preference 0, and a\n                delegate with no preference counts as 0. At equal\n                preference, built-in support comes first, then the\n                earlier registration.\n  unreachable   A delegate that cannot be asked is skipped, with a\n                warning; ob delegate resolve says so when its preference\n                would have ranked it above the provider chosen.\n  use           ob uses the highest-ranked eligible provider. Once a\n                call has begun, it never tries another, and a preference\n                never pins a provider, however large: the Delegate\n                Manager fixes these two.\n\nSo registering a delegate without a preference changes nothing ob\nalready does; a positive preference puts it ahead of built-in support,\nand a negative one makes it a last resort. A preference counts for every\nkind the delegate supports for the job: ob has no per-kind choice of\nprovider. Choosing by kind, or by other logic of your own, is for an\napplication built on the SDK, which sees the same candidates and decides\nfor itself.\n\nEach accepted interface is a complete unbound OBI: the operations a\ndelegate must provide and the schemas they reference, with no bindings\nor dependencies.\n\nA delegate is admitted for a job when its operations correspond to every\noperation of one accepted interface: each of that interface's operation\nkeys is a key or alias in the delegate's OBI, and no comparison\nestablishes that their contracts are incompatible.\n\n-F json prints jobs, each with id, description (the job's rule) and\nacceptedInterfaces, every accepted interface in full, so a tool's OBI\ncan be checked against one with ob compat before it is registered. ob\ncompat matches every published name, aliases included, while admission\nmatches the accepted interface's operation keys only, so compat can\nreport a correspondence that admission does not accept.",
-          "examples": "  ob delegate jobs\n  ob delegate jobs -F json \\\n      | jq '.jobs[] | select(.id == \"invoke\") | .acceptedInterfaces[0]' \\\n      > invoke-job.obi.json\n  ob compat grpc-invoker.obi.json invoke-job.obi.json",
-          "exitStatus": "  0    listed\n  2    bad arguments\n  See 'ob help exit-codes'.",
-          "arguments": [],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
         {
           "path": "ob delegate add",
           "id": "delegate-add",
@@ -2107,80 +2003,6 @@
             },
             {
               "name": "preference",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": true,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob delegate set",
-          "id": "delegate-set",
-          "usage": "ob delegate set [options] <id>",
-          "summary": "Change a registration",
-          "description": "Change a registered delegate: replace its OBI, change its jobs, or set\nits preference for a job. Only the options you give change anything, and\na change that is already true is \"no change\". The whole change applies,\nor nothing does.\n\n--obi replaces the retained OBI with a new one, read now and checked for\nevery job the registration keeps, as ob delegate add checks it. ob never\nfetches a delegate's OBI again on its own; this is how its copy is\nupdated. --add-job registers it for another job, with the same check.\n--remove-job stops using it for a job and removes that job's preference;\nat least one job must remain (ob delegate remove removes the whole\nregistration). A job removed and added again starts with no preference.\n\n--preference JOB=NUMBER sets the preference for a job the registration\nhas, or gains in this change, which ranks it for that job under the\njob's rule (ob delegate jobs): any finite number, negative and\nfractional included, kept exactly as given. --unset preference.JOB\nremoves the explicit preference, leaving an effective preference of\nzero, which ranks it after built-in support.\nContradictory changes, such as --add-job and --remove-job for one job,\nare a usage error.\n\n-F json prints a report whose delegate member is the resulting\nregistration, as ob delegate show does.",
-          "examples": "  ob delegate set d_91c2 --preference invoke=20\n  ob delegate set d_91c2 --add-job pull\n  ob delegate set d_91c2 --unset preference.invoke\n  ob delegate set d_91c2 --obi grpc-invoker.obi.json",
-          "exitStatus": "  0    changed, or no change\n  1    no OBI is published at the --obi URL\n  2    bad arguments, contradictory changes, removing the last job, no\n       registration with that ID, a file that does not exist, or a\n       document ob cannot read\n  3    refused, nothing changed: the new OBI declares another OpenBindings\n       line (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an\n       accepted interface of a job\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "id",
-              "required": true,
-              "repeated": false,
-              "help": "The registration's ID, as ob delegate list shows it"
-            }
-          ],
-          "flags": [
-            {
-              "name": "obi",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "add-job",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": true,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "remove-job",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": true,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "preference",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": true,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "unset",
               "short": null,
               "takesValue": true,
               "optionalValue": false,
@@ -2230,84 +2052,6 @@
           "arguments": [],
           "flags": [
             {
-              "name": "job",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob delegate show",
-          "id": "delegate-show",
-          "usage": "ob delegate show [options] <id>",
-          "summary": "Show a registration",
-          "description": "Show one registered delegate: its OBI's name, version label and\noperations, its jobs, and its explicit preferences. -F json prints a\nreport whose delegate member is the registration: id, jobs,\njobPreferences, and interface, the retained OBI exactly as given, with\nits schemas, sources, bindings and extension fields. Extract\n.delegate.interface to reuse it with ob delegate set --obi -.",
-          "examples": "  ob delegate show d_91c2\n  ob delegate show d_91c2 -F json \\\n      | jq .delegate.interface > grpc-invoker.obi.json",
-          "exitStatus": "  0    shown\n  2    bad arguments, or no registration with that ID\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "id",
-              "required": true,
-              "repeated": false,
-              "help": "The registration's ID, as ob delegate list shows it"
-            }
-          ],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob delegate resolve",
-          "id": "delegate-resolve",
-          "usage": "ob delegate resolve [options] --job <job> --kind <kind>",
-          "summary": "Explain what ob would use for a job on a kind",
-          "description": "Explain what ob would use for a job on an exact kind, its built-in\nsupport or a delegate (given by its registration ID), and why. ob asks\neach delegate registered for the job whether it supports the kind for\nthe job's operation (its Kind Descriptor), then applies the job's rule,\nwhich ob delegate jobs prints.\n\nThe report gives the provider ob would use, or says that nothing\nsupports the kind; the reason, the part of the rule that decided: the\nonly one that supports the kind, the higher preference, built-in support\nfirst at equal preference, or the earlier registration; and, in rank\norder, built-in support and each delegate registered for the job, each\nwith its effective preference (0 for built-in support) and whether it\nsupports the kind. A delegate that cannot be asked is skipped with a\nwarning, as it is whenever ob does the job; the report lists it with the\nreason and says when it might have ranked higher than the provider\nchosen.\n\n-F json prints job, kind, provider (built-in or a delegate's\nregistration ID, absent when nothing supports the kind), reason\n(only-supporter, higher-preference, built-in-at-tie or\nearlier-registration), and candidates in rank order: built-in support\nand each delegate registered for the job, each with provider, preference\n(the effective preference: 0 for built-in) and supported, true or false;\nor, for a delegate that could not be asked, answered false with a reason\nin place of supported.\n\nThis explains a choice; it is not a check. For what a kind's support says\nabout it, use ob kind describe, whose exit status says whether anything\nsupports the kind.",
-          "examples": "  ob delegate resolve --job invoke --kind example.grpc@1\n  ob delegate resolve --job pull --kind example.openapi@1 -F json",
-          "exitStatus": "  0    explained, including when nothing supports the kind\n  2    bad arguments, including a missing --job or --kind\n  See 'ob help exit-codes'.",
-          "arguments": [],
-          "flags": [
-            {
-              "name": "job",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": true,
-              "default": null
-            },
-            {
-              "name": "kind",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": true,
-              "default": null
-            },
-            {
               "name": "format",
               "short": "F",
               "takesValue": true,
@@ -2320,28 +2064,6 @@
           "children": null
         }
       ]
-    },
-    {
-      "path": "ob describe",
-      "id": "describe",
-      "usage": "ob describe [options]",
-      "summary": "Describe this ob: what it is and what it supports",
-      "description": "Describe this ob as the Software Descriptor interface's describe operation\ndoes: its name, version, description, homepage, repository and\nmaintainer. Then what it supports: the OpenBindings line it reads (0.2)\nand the specification release and revision it applies, the version of\nHTTP Discovery it follows, the interfaces and shared documents it follows\nor uses, each with its version (Operation Invoker, Binding Invoker,\nSource Puller, Kind Descriptor, the context document, Delegate Manager\nand Software Descriptor), the comparison profiles it claims, each with\nits version (OB-2020-12 0.1, which ob compat stamps on its reports), and\nthe kinds it supports built in, with the operations for each.\n\nThe build fixes all of this, as the Software Descriptor requires: for a\ngiven build, describe's output is stable, so it leaves out support\nthrough delegates, which changes without a new build. ob kind list shows\ncurrent support, delegates included.\n\n-F json prints the Software Descriptor's identity fields (name, version,\ndescription, homepage, repository, maintainer) at the top level, followed\nby the rest: openbindings (line, release, revision), httpDiscovery,\ninterfaces, profiles and kinds. A comparison profile is not an\ninterface, so profiles is a member of its own; the Software Descriptor\nlets an implementation return fields beyond its own. For the version\nline alone, use ob --version (or -V).",
-      "examples": "  ob describe\n  ob describe -F json | jq '{name, version, repository}'\n  ob describe -F json | jq .openbindings\n  ob describe -F json | jq .profiles",
-      "exitStatus": "  0    described\n  2    bad arguments\n  See 'ob help exit-codes'.",
-      "arguments": [],
-      "flags": [
-        {
-          "name": "format",
-          "short": "F",
-          "takesValue": true,
-          "optionalValue": false,
-          "repeatable": false,
-          "required": false,
-          "default": "text"
-        }
-      ],
-      "children": null
     }
   ]
 }

@@ -497,15 +497,7 @@ fn add_checked_data_confirmation_and_precision() {
     );
     let j = s
         .cmd(&[
-            "add",
-            "doc",
-            "s",
-            "--kind",
-            "test@1",
-            "--data",
-            "@data",
-            "-F",
-            "json",
+            "add", "doc", "s", "--kind", "test@1", "--data", "@data", "-F", "json",
         ])
         .code(0);
     assert!(j.stdout.contains("9007199254740993.0000"));
@@ -516,7 +508,11 @@ fn add_checked_data_confirmation_and_precision() {
     assert!(text.contains("\"kind\": \"test@1\","), "{text}");
     s.put(
         "doc",
-        &text.replacen("\"kind\": \"test@1\",", "\"kind\": \"test@1\", \"description\": \"A\",", 1),
+        &text.replacen(
+            "\"kind\": \"test@1\",",
+            "\"kind\": \"test@1\", \"description\": \"A\",",
+            1,
+        ),
     );
     let saved = s.text("doc");
     s.cmd(&["add", "doc", "s", "--kind", "test@1", "--data", "@data"])
@@ -1058,7 +1054,15 @@ fn a_context_cleanup_failure_keeps_the_document() {
     s.put("ctx", r#"{"token":"test-secret"}"#);
     let r = s
         .cmd(&[
-            "add", "doc", "p", "--kind", "private@1", "--data", "{}", "--replace", "--context",
+            "add",
+            "doc",
+            "p",
+            "--kind",
+            "private@1",
+            "--data",
+            "{}",
+            "--replace",
+            "--context",
             "@ctx",
         ])
         .code(3);
@@ -1071,12 +1075,7 @@ fn version_one_schemas_validate_each_report() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
     let s = Session::new();
     s.put("doc", EMPTY);
-    let names = [
-        "schema-common",
-        "source-edit",
-        "source-add",
-        "source-pull",
-    ];
+    let names = ["schema-common", "source-edit", "source-add", "source-pull"];
     let uri = |name: &str| format!("https://example.invalid/reports/v1/{name}.json");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/v1");
     let resources = ExternalSchemas::new(names.iter().map(|name| ExternalSchema {
@@ -1159,7 +1158,6 @@ fn example_regression_warns_and_invalid_result_never_claims_success() {
     );
     assert_eq!(s.doc(), d);
 }
-
 
 // Review findings M1 to M4 and m1 to m7 (rv-sources/REPORT.md).
 
@@ -1751,14 +1749,13 @@ fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
     }
     // The edits seat's storage check: exit 2 and one sentence, also where a
     // source edit commits through the context store.
-    for args in [vec!["add", "doc", "t", "--kind", "empty@1"]] {
-        assert_eq!(
-            s.cmd(&args).code(2).stderr,
-            "error: cannot write doc: it is read-only\n",
-            "{args:?}"
-        );
-        assert_eq!(s.text("doc"), doc, "{args:?}");
-    }
+    assert_eq!(
+        s.cmd(&["add", "doc", "t", "--kind", "empty@1"])
+            .code(2)
+            .stderr,
+        "error: cannot write doc: it is read-only\n"
+    );
+    assert_eq!(s.text("doc"), doc);
 }
 
 #[test]
@@ -1898,8 +1895,6 @@ fn a_dry_run_says_what_stored_context_the_edit_would_remove() {
     let r = s.cmd(&dry).code(0);
     assert!(!r.stderr.contains("would be removed"), "{}", r.stderr);
 }
-
-
 
 fn proposal_only_doc() -> Value {
     let additions = json!({"operations":{"new":{"output":{"$ref":"#/schemas/Public"}}},"schemas":{"Public":{"type":"string"},"Only":{"type":"integer"}},"bindings":{"b":{"operation":"new","source":"s"}}});

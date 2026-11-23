@@ -108,37 +108,27 @@ const GRPC: &str = "example.grpc@1      invoke                 delegate d_4e07\n
 async fn j26_j27_and_j28_list_advertised_providers() {
     let mut reg = kinds::registry();
     add(&mut reg, "example.mcp@1", "d_91c2", 0, None, false);
-    for filter in [None, Some(INVOKE_BINDING)] {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(
-            list(&reg, filter, false, &mut out, &mut err).await.unwrap(),
-            Status::Done
-        );
-        assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}").as_bytes());
-        assert!(err.is_empty());
-    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(
+        list(&reg, false, &mut out, &mut err).await.unwrap(),
+        Status::Done
+    );
+    assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}").as_bytes());
+    assert!(err.is_empty());
     add(&mut reg, "example.grpc@1", "d_4e07", 0, None, false);
     let mut out = Vec::new();
-    list(&reg, Some(INVOKE_BINDING), false, &mut out, &mut Vec::new())
-        .await
-        .unwrap();
+    list(&reg, false, &mut out, &mut Vec::new()).await.unwrap();
     assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}{GRPC}").as_bytes());
-    out.clear();
-    list(&reg, Some(CHECK_SOURCE), false, &mut out, &mut Vec::new())
-        .await
-        .unwrap();
-    assert_eq!(out, format!("{HEADER}{BUILTIN}").as_bytes());
 }
 
 #[tokio::test]
-async fn unasked_delegate_is_named_filtered_results_still_succeed_and_unknown_support_has_no_verdict()
- {
+async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     let mut reg = kinds::registry();
     add(&mut reg, "example.offline", "d_down", 3, None, true);
     reg.unavailable("d_other".into());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
-        list(&reg, None, true, &mut out, &mut err).await.unwrap(),
+        list(&reg, true, &mut out, &mut err).await.unwrap(),
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
@@ -155,24 +145,12 @@ async fn unasked_delegate_is_named_filtered_results_still_succeed_and_unknown_su
     out.clear();
     err.clear();
     assert_eq!(
-        describe(&reg, "unknown", false, &mut out, &mut err)
+        describe(&reg, &[], "unknown", false, &mut out, &mut err)
             .await
             .unwrap(),
         Status::NoVerdict
     );
     assert!(out.is_empty());
-    let mut reg = Registry::default();
-    add(&mut reg, "invoke-only", "d_one", 0, None, false);
-    assert_eq!(
-        list(&reg, Some(PULL_SOURCE), true, &mut out, &mut Vec::new())
-            .await
-            .unwrap(),
-        Status::Done
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&out).unwrap()["kinds"],
-        json!([])
-    );
 }
 
 #[tokio::test]
@@ -187,7 +165,7 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     add(&mut reg, k, "d_later", 0, Some(2), false);
     assert_eq!(reg.get(k).unwrap().origin(), "d_pull");
     let mut out = Vec::new();
-    describe(&reg, k, true, &mut out, &mut Vec::new())
+    describe(&reg, &[], k, true, &mut out, &mut Vec::new())
         .await
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
@@ -203,14 +181,16 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     out.clear();
     let mut err = Vec::new();
     assert_eq!(
-        describe(&reg, k, true, &mut out, &mut err).await.unwrap(),
+        describe(&reg, &[], k, true, &mut out, &mut err)
+            .await
+            .unwrap(),
         Status::NoVerdict
     );
     assert!(out.is_empty());
     assert!(String::from_utf8(err).unwrap().contains("d_failed"));
     reg.unavailable("d_failed".into());
     assert_eq!(
-        describe(&reg, k, true, &mut out, &mut Vec::new())
+        describe(&reg, &[], k, true, &mut out, &mut Vec::new())
             .await
             .unwrap(),
         Status::Done
@@ -226,9 +206,16 @@ async fn a_description_keeps_its_paragraphs_and_execution_reads_plainly() {
     let mut reg = kinds::registry();
     add(&mut reg, "example.bridge@1", "d_91c2", 0, Some(0), false);
     let mut out = Vec::new();
-    describe(&reg, "example.bridge@1", false, &mut out, &mut Vec::new())
-        .await
-        .unwrap();
+    describe(
+        &reg,
+        &[],
+        "example.bridge@1",
+        false,
+        &mut out,
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.starts_with(

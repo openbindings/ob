@@ -130,6 +130,14 @@ const REMOVED: &[(&str, &str)] = &[
         "ob context list <obi> <source> shows one record, masked",
     ),
     (
+        "fetch",
+        "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
+    ),
+    (
+        "describe",
+        "ob --version prints the version; ob help interfaces lists what ob follows",
+    ),
+    (
         "synthesize",
         "ob source add adds a source; ob source pull pulls its operations in",
     ),
@@ -139,7 +147,7 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     (
         "source inspect",
-        "ob source pull --dry-run shows what a pull would add; ob kind describe shows what a kind reads",
+        "ob source pull --dry-run shows what a pull would add; ob kind <kind> shows what a kind reads",
     ),
     (
         "status",
@@ -150,12 +158,36 @@ const REMOVED: &[(&str, &str)] = &[
         "ob source pull --check checks a document against its sources",
     ),
     (
+        "kind list",
+        "ob kind lists the kinds; ob kind <kind> describes one",
+    ),
+    (
+        "kind describe",
+        "ob kind lists the kinds; ob kind <kind> describes one",
+    ),
+    (
         "kind check",
-        "ob kind list --supports <op> lists what this ob supports; ob kind describe describes a kind",
+        "ob kind lists what this ob supports; ob kind <kind> describes a kind",
+    ),
+    (
+        "delegate jobs",
+        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+    ),
+    (
+        "delegate resolve",
+        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+    ),
+    (
+        "delegate set",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate show",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
     ),
     (
         "delegate roles",
-        "ob delegate jobs lists the jobs and their rule",
+        "ob delegate --help states the jobs and their rule",
     ),
     (
         "version",
@@ -276,8 +308,8 @@ fn run() -> io::Result<u8> {
     if matches!(id, CommandId::Diff | CommandId::Compat | CommandId::Merge) {
         return compare::run(id, leaf);
     }
-    if matches!(id, CommandId::KindList | CommandId::KindDescribe) {
-        return kind_commands::run(id, leaf);
+    if id == CommandId::Kind {
+        return kind_commands::run(leaf);
     }
     if parts::handles(id) {
         return parts::run(id, leaf);

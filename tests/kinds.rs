@@ -36,12 +36,10 @@ fn original() -> Value {
 
 #[test]
 fn j27_description_and_j29_builtin_table() {
-    assert_eq!(out(&["kind", "list"]), LIST);
-    for op in ["check", "pull", "invoke"] {
-        assert_eq!(out(&["kind", "list", "--supports", op]), LIST);
-    }
+    assert_eq!(out(&["kind"]), LIST);
+    // J27: the description, then the provider ob would use for each job.
     assert_eq!(
-        out(&["kind", "describe", KIND]),
+        out(&["kind", KIND]),
         include_str!("fixtures/kinds/j27-describe.txt")
     );
     // Kinds are compared whole. A kind close to a supported one gets a
@@ -61,7 +59,7 @@ fn j27_description_and_j29_builtin_table() {
         ("example.openapi", "hint: did you mean example.openapi@1?\n"),
     ] {
         // A definite no is the report, with no error line (S1, S13).
-        let result = ob(&["kind", "describe", unknown]);
+        let result = ob(&["kind", unknown]);
         assert_eq!(result.status.code(), Some(1));
         assert_eq!(
             String::from_utf8(result.stdout).unwrap(),
@@ -451,7 +449,7 @@ fn kind_data_failures_name_the_expected_form() {
     };
     let (head, hint) = (
         "error: example.openapi@1: source data does not satisfy the kind's schema\n",
-        "hint: ob kind describe example.openapi@1 shows the source-data schema\n",
+        "hint: ob kind example.openapi@1 shows the source-data schema\n",
     );
     let forms = "origin (Reference the document at a URL), fetch (Embed the document fetched from a URL) or artifact (Embed a document you have)";
     assert_eq!(
@@ -494,35 +492,27 @@ fn kind_data_failures_name_the_expected_form() {
 #[test]
 fn parser_and_help_cover_the_published_surface() {
     for args in [
-        &["kind", "list", "--supports", "call"][..],
-        &["kind", "describe"],
-        &["kind", "list", "-F", "xml"],
-        &["kind", "list", "file"],
+        &["kind", "--supports", "pull"][..],
+        &["kind", "-F", "xml"],
+        &["kind", KIND, "file"],
     ] {
         let result = ob(args);
         assert_eq!(result.status.code(), Some(2));
         assert!(result.stdout.is_empty());
     }
-    for name in ["list", "describe"] {
-        let page = out(&["kind", name, "--help"]);
-        assert_eq!(page, out(&["help", "kind", name]));
-        assert!(page.starts_with(if name == "list" {
-            "List the kinds"
-        } else {
-            "Describe a kind"
-        }));
-        assert!(page.contains("Exit status:") && out(&["kind", name, "-h"]).len() < page.len());
-    }
-    let result = ob(&["kind", "describe", "x\n\u{1b}[2J"]);
+    let page = out(&["kind", "--help"]);
+    assert_eq!(page, out(&["help", "kind"]));
+    assert!(page.starts_with("See which kinds this ob supports, or describe one\n"));
+    assert!(page.contains("Exit status:") && out(&["kind", "-h"]).len() < page.len());
+    let result = ob(&["kind", "x\n\u{1b}[2J"]);
     assert_eq!(result.stdout, b"x\\u000a\\u001b[2J\n\nSupports   none\n");
 }
 
 #[test]
 fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
-    let description = out(&["kind", "describe", KIND]);
+    let description = out(&["kind", KIND]);
     assert!(description.starts_with("example.openapi@1 (built in, preview)\n"));
-    let report: Value =
-        serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    let report: Value = serde_json::from_str(&out(&["kind", KIND, "-F", "json"])).unwrap();
     assert!(
         report["description"]
             .as_str()
@@ -530,14 +520,13 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
             .contains("supported here as a preview")
     );
     assert_eq!(report["preview"], true);
-    // kind list marks it as ob describe does, in text and in JSON.
-    assert!(out(&["kind", "list"]).contains("   built in (preview)\n"));
-    let list: Value = serde_json::from_str(&out(&["kind", "list", "-F", "json"])).unwrap();
+    // The list marks it as its description does, in text and in JSON.
+    assert!(out(&["kind"]).contains("   built in (preview)\n"));
+    let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
     assert_eq!(list["kinds"][0]["preview"], true);
-    let describe: Value = serde_json::from_str(&out(&["describe", "-F", "json"])).unwrap();
-    assert_eq!(describe["kinds"], list["kinds"]);
-    // A definite no carries its fact in JSON too, as validate's does.
-    let result = ob(&["kind", "describe", "example.grpc@1", "-F", "json"]);
+    // A definite no carries its fact in JSON too, as validate's does, and
+    // no jobs, since there is nothing to choose.
+    let result = ob(&["kind", "example.grpc@1", "-F", "json"]);
     assert_eq!(result.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
@@ -548,7 +537,7 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
 
 #[test]
 fn kind_describe_teaches_the_input_and_output_mapping() {
-    let text = out(&["kind", "describe", KIND]);
+    let text = out(&["kind", KIND]);
     for paragraph in [
         "\n\nInput: an operation with a request body and no parameters takes the body\nitself. One with a single path parameter and no body takes that parameter's\nvalue itself, such as \"t_1\" for /tasks/{id}, not an object. Any other takes\none object, with each parameter under its own name and the body under body;\none with neither takes an empty object or no input.\n\n",
         "\n\nOutput: the body of each response the operation declares, error statuses\nincluded, so a declared 404 body is the call's output and the call succeeds.\nA status the operation does not declare, or a body where it declares none,\nfails the call.\n\n",
@@ -562,8 +551,7 @@ fn kind_describe_teaches_the_input_and_output_mapping() {
         "{text}"
     );
     assert!(!text.contains("does not execute"), "{text}");
-    let report: Value =
-        serde_json::from_str(&out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
+    let report: Value = serde_json::from_str(&out(&["kind", KIND, "-F", "json"])).unwrap();
     let description = report["description"].as_str().unwrap();
     assert!(description.contains("\n\nInput: an operation with a request body"));
     assert!(description.contains("\n\nOutput: the body of each response"));
@@ -581,7 +569,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         )
         .await
         .unwrap();
-    let report = out(&["kind", "describe", KIND, "-F", "json"]);
+    let report = out(&["kind", KIND, "-F", "json"]);
     assert!(report.starts_with("{\n  \"formatVersion\": 1,"));
     let mut reported: Value = serde_json::from_str(&report).unwrap();
     assert_eq!(
@@ -596,6 +584,20 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         reported.as_object_mut().unwrap().remove("preview"),
         Some(json!(true))
     );
+    // ob's own member: for pull and invoke, the provider ob would use and
+    // why, with every candidate considered (choice 68).
+    let only = json!({"provider":"built-in","reason":"only-supporter","candidates":[{"provider":"built-in","preference":0,"supported":true}]});
+    let mut pull = json!({"job":"pull"});
+    let mut invoke = json!({"job":"invoke"});
+    for job in [&mut pull, &mut invoke] {
+        job.as_object_mut()
+            .unwrap()
+            .extend(only.as_object().unwrap().clone());
+    }
+    assert_eq!(
+        reported.as_object_mut().unwrap().remove("jobs"),
+        Some(json!([pull, invoke]))
+    );
     assert_eq!(
         reported,
         serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
@@ -603,8 +605,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     for role in ["check", "pull", "invoke"] {
         assert_eq!(reported[role]["executes"], false);
     }
-    let list: Value =
-        serde_json::from_str(&out(&["kind", "list", "--supports", "pull", "-F", "json"])).unwrap();
+    let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
     assert_eq!(
         list,
         json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[]})
@@ -961,18 +962,12 @@ fn schema_accepts(schema: JsonValue, instance: &JsonValue) -> bool {
 
 #[test]
 fn versioned_reports_and_both_published_data_schemas_validate_real_values() {
-    let listing = JsonValue::parse(out(&["kind", "list", "-F", "json"])).unwrap();
-    let descriptor = JsonValue::parse(out(&["kind", "describe", KIND, "-F", "json"])).unwrap();
-    for (schema, report) in [
-        (
-            include_str!("../schemas/reports/v1/kind-list.json"),
-            &listing,
-        ),
-        (
-            include_str!("../schemas/reports/v1/kind-describe.json"),
-            &descriptor,
-        ),
-    ] {
+    let listing = JsonValue::parse(out(&["kind", "-F", "json"])).unwrap();
+    let descriptor = JsonValue::parse(out(&["kind", KIND, "-F", "json"])).unwrap();
+    let none = ob(&["kind", "example.grpc@1", "-F", "json"]);
+    let none = JsonValue::parse(none.stdout).unwrap();
+    let schema = include_str!("../schemas/reports/v1/kind.json");
+    for report in [&listing, &descriptor, &none] {
         assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
     }
     let source = descriptor.get("sourceData").unwrap().to_owned();

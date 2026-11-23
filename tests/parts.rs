@@ -1790,7 +1790,6 @@ fn operation_remove_names_what_still_names_it() {
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }
 
-
 // Round two (STYLE S4, J19): a missing document reads one way in every
 // command, the readers' lists included.
 #[test]
@@ -2037,7 +2036,6 @@ fn every_edit_refuses_a_url_in_one_sentence() {
         );
     }
 }
-
 
 // Round three (e2e2-ci, e2e2-consumer): every name that identifies nothing
 // answers alike. A close name gets a suggestion; one close to nothing lists

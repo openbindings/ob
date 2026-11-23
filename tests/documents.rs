@@ -1776,7 +1776,7 @@ fn a_patch_that_changes_a_source_entry_removes_its_stored_context() {
     );
     assert_eq!(stored(), ["httpApi", "mcpServer"]);
     let origin = r#"[{"op":"replace","path":"/sources/httpApi/data/origin","value":"https://tasks.example.com/openapi.json"}]"#;
-    let warning = "warning: the context stored for source httpApi would be removed; ob context show tasks.obi.json httpApi shows it\n";
+    let warning = "warning: the context stored for source httpApi would be removed; ob context list tasks.obi.json httpApi shows it\n";
     let r = d.run(&["patch", "tasks.obi.json", origin, "--dry-run"], "");
     r.code(0);
     assert_eq!(r.err(), warning);
