@@ -1150,6 +1150,25 @@ fn merge_guard_rejects_duplicate_resource_identity_and_stale_claims() {
     f.run(&["merge", "a", "b", "--operation", "incoming"], 3);
 }
 
+/// A merge whose result would pass the byte limit is declined in the words
+/// ob help documents gives the limit, as fmt and every change declines it,
+/// never the SDK's (e2e6-ci F6).
+#[test]
+fn merge_past_the_byte_limit_is_declined_in_the_limits_words() {
+    let f = Files::new();
+    let pad = "x".repeat(33_554_432 - 200);
+    let a = format!(r#"{{"openbindings":"0.2.0","operations":{{}},"x-pad":"{pad}"}}"#);
+    f.write("a", &a);
+    f.json("b", doc(json!({"get":{"description":"d".repeat(300)}})));
+    let refusal = "error: the result would exceed the admission limit of 32 MiB (33,554,432 bytes); nothing was written\n";
+    for extra in [&[][..], &["--dry-run", "-F", "json"]] {
+        let out = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
+        assert_eq!(stderr(&out), refusal, "{extra:?}");
+        assert_eq!(stdout(&out), "");
+    }
+    assert_eq!(f.read("a"), a);
+}
+
 #[test]
 fn merge_detects_competing_replacements_and_handles_exact_snapshots() {
     let f = Files::new();

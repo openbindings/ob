@@ -1092,9 +1092,9 @@ Exit status:
   2    bad arguments, such as a URL, or --canonical with more than one
        document or with --check, --dry-run or -F json; a file that does
        not exist; input that is not JSON
-  3    refused: --canonical on a document JCS cannot carry exactly, or a
+  3    refused: --canonical on a document JCS cannot carry exactly; a
        document that declares no OpenBindings version, or one outside
-       the 0.2 line
+       the 0.2 line; or a result past the admission limit
   With several documents, the most serious status wins: 2, then 3, then
   1, then 0.
   See 'ob help exit-codes'."####;

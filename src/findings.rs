@@ -216,22 +216,57 @@ fn unadmitted(finding: &Finding) -> Option<String> {
     if finding.rule == "OBI-01" && SYNTAX.contains(&finding.code) {
         return Some(format!("the text is not JSON: {}", finding.message));
     }
+    let passed = admission_limit(finding.code)?;
+    Some(format!("the document {} {}", passed.passes, passed.limit))
+}
+
+/// An admission limit every document is admitted under, by the SDK's code.
+/// A document found past one and a change whose result would pass one say
+/// it alike (STYLE S4).
+pub(crate) struct Limit {
+    /// How a document passes it: `exceeds`, `nests deeper than`.
+    pub(crate) passes: &'static str,
+    /// How a result would pass it: `would exceed`.
+    pub(crate) would: &'static str,
+    /// The limit, in the words and figures ob help documents gives: `the
+    /// admission limit of 32 MiB (33,554,432 bytes)`.
+    pub(crate) limit: String,
+}
+
+pub(crate) fn admission_limit(code: &str) -> Option<Limit> {
     let limits = openbindings::JsonLimits::default();
-    Some(match finding.code {
-        "byte-limit" => format!(
-            "the document exceeds the admission limit of {} MiB ({} bytes)",
-            limits.max_bytes >> 20,
-            grouped(limits.max_bytes)
+    let (passes, would, limit) = match code {
+        "byte-limit" => (
+            "exceeds",
+            "would exceed",
+            format!(
+                "the admission limit of {} MiB ({} bytes)",
+                limits.max_bytes >> 20,
+                grouped(limits.max_bytes)
+            ),
         ),
-        "node-limit" => format!(
-            "the document exceeds the admission limit of {} JSON values",
-            grouped(limits.max_nodes)
+        "node-limit" => (
+            "exceeds",
+            "would exceed",
+            format!(
+                "the admission limit of {} JSON values",
+                grouped(limits.max_nodes)
+            ),
         ),
-        "depth-limit" => format!(
-            "the document nests deeper than the admission limit of {} levels",
-            grouped(limits.max_depth)
+        "depth-limit" => (
+            "nests deeper than",
+            "would nest deeper than",
+            format!(
+                "the admission limit of {} levels",
+                grouped(limits.max_depth)
+            ),
         ),
         _ => return None,
+    };
+    Some(Limit {
+        passes,
+        would,
+        limit,
     })
 }
 
