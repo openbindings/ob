@@ -1019,6 +1019,11 @@ fn terminal(e: &InvocationError, preflight: bool, binding: &Binding, provider: &
         Some(relayed) => format!("{sentence}: {}", text::visible(relayed)),
         None => sentence,
     };
+    // A delegate's answer that is not what its operation returns is named.
+    let message = match carrier.as_ref().and_then(|c| c.why.as_deref()) {
+        Some(why) => format!("{message}: {why}"),
+        None => message,
+    };
     let mut error = Error::new(status, e.code(), message);
     error.data = e.data().cloned();
     error

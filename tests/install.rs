@@ -1594,6 +1594,75 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
 }
 const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
 
+/// An answer that is not what its operation returns is named by where it
+/// fails the operation's output schema, in ob validate's words, and never
+/// as a bare ERR_FRAME_PROTOCOL (choice 73). The delegate's own OBI states
+/// the schemas, as one made by the delegate page's recipe does, so the
+/// call itself catches the answer; a delegate whose OBI states none is
+/// checked against the output schema ob holds.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_malformed_answer_names_where_it_fails_the_output_schema() {
+    // A listed kind lacking its name.
+    let (doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, r#"[{"supports":[]}]"#),
+        _ => (500, r#"{"message":"not asked"}"#),
+    });
+    let s = seeded(&doc);
+    let listed = s.call(&["kind"], 0);
+    assert_eq!(
+        text(&listed.stderr),
+        "warning: delegate d_0001 could not be asked: its openbindings.kind-descriptor.listKinds \
+         answer fails the operation's output schema: required: \"kind\" is missing (at /0)\n"
+    );
+    // A description whose description is a number, from a delegate whose
+    // OBI states no output schema, so ob's own check names it with the
+    // value at hand.
+    let (mut doc, _) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (
+            200,
+            r#"{"kind":"mini.echo@1","description":5,"supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+    });
+    doc["operations"]["openbindings.kind-descriptor.describeKind"]
+        .as_object_mut()
+        .unwrap()
+        .remove("output");
+    let s = seeded(&doc);
+    let described = s.call(&["kind", "mini.echo@1"], 4);
+    assert_eq!(
+        text(&described.stderr),
+        "error: could not describe mini.echo@1 through delegate d_0001: its \
+         openbindings.kind-descriptor.describeKind answer fails the operation's output schema: \
+         type: 5 is not a string (at /description)\n\
+         hint: ob delegate list shows registration d_0001\n"
+    );
+    // A pull whose report says nothing of whether it read the whole source.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (200, r#"{"additions":{},"report":{"exhaustive":"yes"}}"#),
+    });
+    let s = seeded_for("pull", &doc);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
+    assert_eq!(
+        text(&pull.stderr),
+        "error: mini.text@1 could not read source t through delegate d_0001: its \
+         openbindings.source-puller.pullSource answer fails the operation's output schema: \
+         oneOf: the value does not satisfy exactly one of the alternatives (at /report), \
+         and 2 more problems\n\
+         hint: ob delegate list shows registration d_0001\n"
+    );
+}
+
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {

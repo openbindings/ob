@@ -360,9 +360,14 @@ fn framed_bridge_requires_exactly_one_terminal_and_preserves_earlier_output() {
                             },
                         )
                         .unwrap();
-                        super::frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
-                            .await
-                            .map_err(InvocationError::from)
+                        super::frames::relay(
+                            JsonValue::parse("{}").unwrap(),
+                            caller,
+                            wire,
+                            &unbound(),
+                        )
+                        .await
+                        .map_err(InvocationError::from)
                     },
                 )
                 .unwrap();
@@ -667,7 +672,7 @@ fn wire_input_closed_reaches_the_caller_before_the_terminal() {
                             },
                         )
                         .unwrap();
-                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
+                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire, &unbound())
                             .await
                             .map_err(InvocationError::from)
                     },
@@ -769,9 +774,10 @@ fn the_opening_frame_is_submitted_even_when_the_peer_finishes_immediately() {
                     )
                     .unwrap();
                     let observations = wire.control();
-                    let result = frames::relay(JsonValue::parse("{}").unwrap(), caller, wire)
-                        .await
-                        .map_err(InvocationError::from);
+                    let result =
+                        frames::relay(JsonValue::parse("{}").unwrap(), caller, wire, &unbound())
+                            .await
+                            .map_err(InvocationError::from);
                     assert_eq!(
                         observations.undelivered_inputs(),
                         Some(1),
@@ -863,7 +869,8 @@ fn a_describe_query_the_delegate_never_answers_is_cancelled_at_the_deadline() {
                 .unwrap();
             assert!(matches!(
                 failure,
-                openbindings_kind_description::KindError::Provider(e) if e.code() == "ERR_CANCELLED"
+                openbindings_kind_description::KindError::Provider(bridge::Fault::Call(e))
+                    if e.code() == "ERR_CANCELLED"
             ));
         });
 }
@@ -1007,11 +1014,12 @@ fn registration_warns_when_no_descriptor_call_can_be_made() {
 }
 
 /// A delegate whose checkSource, pullSource or describeKind answer is not
-/// what the operation returns is said so in plain words, as a malformed
-/// listKinds answer is, never as a bare ERR_FRAME_PROTOCOL (STYLE S4;
-/// e2e6-ci F1).
+/// what the operation returns is named by where the answer fails the
+/// output schema ob holds for the operation, never as a bare
+/// ERR_FRAME_PROTOCOL (choice 73; e2e6-ci F1).
 #[test]
-fn a_malformed_answer_says_what_the_operation_returns() {
+fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
+    use crate::kinds::ProviderError;
     use openbindings_kind_description::{CheckFailure, DESCRIBE_KIND, KindError};
     use openbindings_source_pull::{PullError, PullFailure};
     let mut doc: serde_json::Value = serde_json::from_slice(
@@ -1036,6 +1044,11 @@ fn a_malformed_answer_says_what_the_operation_returns() {
             .unwrap(),
         Rc::new(install_fake::registry(Local::default())),
     );
+    // The answer, {"kind": 5, "added": "x"}, fails each schema: the first
+    // problem, at its pointer within the answer, and how many follow.
+    let fails = |op: &str, first: &str| {
+        format!("its {op} answer fails the operation's output schema: {first}")
+    };
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
@@ -1046,8 +1059,8 @@ fn a_malformed_answer_says_what_the_operation_returns() {
                 panic!("expected a failed check");
             };
             assert_eq!(
-                bridge::call_failed(CHECK_SOURCE, &e),
-                format!("its {CHECK_SOURCE} answer is not a source entry")
+                bridge::call_failed(CHECK_SOURCE, &e.into_io()),
+                Some(fails(CHECK_SOURCE, "type: 5 is not a string (at /kind)"))
             );
             let pull = PullRequest::new(target(), "remote");
             let Err(PullError::Provider(PullFailure::Operational(e))) =
@@ -1056,8 +1069,11 @@ fn a_malformed_answer_says_what_the_operation_returns() {
                 panic!("expected a failed pull");
             };
             assert_eq!(
-                bridge::call_failed(PULL_SOURCE, &e),
-                format!("its {PULL_SOURCE} answer is not the additions and report of a pull")
+                bridge::call_failed(PULL_SOURCE, &e.into_io()),
+                Some(fails(
+                    PULL_SOURCE,
+                    r#"required: "additions" is missing (at /), and 1 more problem"#
+                ))
             );
             // ob asks a delegate through the provider it registers it as.
             let provider =
@@ -1074,13 +1090,25 @@ fn a_malformed_answer_says_what_the_operation_returns() {
                 bridge::undescribed("d_0001", "test.remote@1", &error),
                 (
                     format!(
-                        "could not describe test.remote@1 through delegate d_0001: \
-                         its {DESCRIBE_KIND} answer is not a description of the kind"
+                        "could not describe test.remote@1 through delegate d_0001: {}",
+                        fails(
+                            DESCRIBE_KIND,
+                            r#"required: "description" is missing (at /), and 2 more problems"#
+                        )
                     ),
                     "ob delegate list shows registration d_0001".to_owned()
                 )
             );
         });
+}
+
+/// A document with nothing in it, for a relay whose frames no output
+/// schema of the delegate's withholds.
+fn unbound() -> openbindings::ConformantDocument {
+    openbindings::validate_document(br#"{"openbindings":"0.2.0","operations":{}}"#)
+        .unwrap()
+        .conformant()
+        .unwrap()
 }
 
 #[test]
