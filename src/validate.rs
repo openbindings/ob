@@ -717,11 +717,11 @@ pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, st
     }
 }
 
-/// An operation named by key or alias (spine, R4). A name that identifies
-/// none is not found, with no code: ob show and ob compat look an operation
-/// up, and only a command that resolves one for its values gives the
-/// Operation Invoker's code ([resolved]).
-pub(crate) fn operation(
+/// The operation a name identifies, its key or an alias (spine, R4). A name
+/// that identifies none is the Operation Invoker's ERR_OPERATION_NOT_FOUND,
+/// a requested name that cannot be resolved, in every command that takes an
+/// operation's name (choice 75; STYLE S4).
+pub(crate) fn resolved(
     document: &ConformantDocument,
     name: &str,
     argument: &str,
@@ -729,37 +729,28 @@ pub(crate) fn operation(
     if let Some(operation) = document.resolve_operation(name) {
         return Ok(operation);
     }
-    let problem = Problem::new(
-        Status::Trouble,
-        "",
-        format!(
-            "no operation named {} in {}",
-            quoted(name),
-            text::name(obi::name(argument))
-        ),
-    );
+    let problem = not_found(name, obi::name(argument));
     Err(match suggestion(document, name) {
         Some(suggestion) => problem.hint(format!("did you mean {suggestion}?")),
         None => problem,
     })
 }
 
-/// An operation resolved for its values, as the Operation Invoker resolves
-/// one, so a name that resolves to none is that interface's
-/// ERR_OPERATION_NOT_FOUND, in ob validate --operation as in ob invoke
-/// (choice 74; STYLE S4).
-pub(crate) fn resolved(
-    document: &ConformantDocument,
-    name: &str,
-    argument: &str,
-) -> Result<Operation, Problem> {
-    operation(document, name, argument).map_err(|problem| Problem {
-        code: "ERR_OPERATION_NOT_FOUND",
-        ..problem
-    })
+/// The refusal of `name`, which identifies no operation of `document`, a
+/// document as prose names it: its sentence and code, before any hint.
+pub(crate) fn not_found(name: &str, document: &str) -> Problem {
+    Problem::new(
+        Status::Trouble,
+        "ERR_OPERATION_NOT_FOUND",
+        format!(
+            "no operation named {} in {}",
+            quoted(name),
+            text::name(document)
+        ),
+    )
 }
 
-/// [operation]'s refusal, when no identifier is close, with what there is:
+/// [resolved]'s refusal, when no identifier is close, with what there is:
 /// the document's operation keys in document order, in the form every name
 /// that identifies nothing takes (crate::names). A refusal with a
 /// did-you-mean is returned as it is.

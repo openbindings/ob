@@ -142,7 +142,7 @@ fn selected(args: &ArgMatches, side: &profile::Side) -> Result<BTreeSet<String>>
     let (doc, file) = (&side.doc, side.argument.as_str());
     operations(args)
         .map(|name| {
-            validate::operation(doc, name, file)
+            validate::resolved(doc, name, file)
                 .map(|op| op.key().to_owned())
                 .map_err(|p| validate::listed(p, doc, file, side.placeholder).into())
         })

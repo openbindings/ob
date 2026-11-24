@@ -67,7 +67,7 @@
     "command": "show tasks.obi.json acme.task.listTasks",
     "status": 2,
     "stdout": "",
-    "stderr": "error: no operation named \"acme.task.listTasks\" in tasks.obi.json\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n"
+    "stderr": "error: no operation named \"acme.task.listTasks\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n"
   },
   {
     "session": "J26",

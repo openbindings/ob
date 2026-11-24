@@ -1,8 +1,8 @@
 //! Document findings as ob prints them (spine, R7): in document order, located
 //! by line and character column, in the document's words where the SDK's
-//! structured facts give them, and with the alias hint for OBI-06 and OBI-08
-//! or the did-you-mean of a finding that names something close to what
-//! exists (choice 74).
+//! structured facts give them, and with the alias hint for OBI-06 and OBI-08,
+//! the did-you-mean of a finding that names something close to what exists
+//! (choice 74), or where an operation's idempotent belongs (choice 75).
 use crate::{
     json::quoted,
     obi::{Loaded, Problem},
@@ -132,8 +132,10 @@ pub(crate) struct Shown<'a> {
     pub(crate) place: Option<Place>,
     pub(crate) message: String,
     pub(crate) hint: Option<AliasHint>,
-    /// The did-you-mean, for a finding the alias hint does not explain.
+    /// The did-you-mean, for a finding no other hint explains.
     pub(crate) suggestion: Option<Suggestion>,
+    /// Where the field the finding names belongs: a hint's text alone.
+    misplaced: Option<&'static str>,
 }
 
 pub(crate) struct AliasHint {
@@ -166,12 +168,12 @@ impl Suggestion {
 
 impl Shown<'_> {
     /// The hint that follows the finding: the alias hint where it applies
-    /// (R3), otherwise the did-you-mean.
+    /// (R3), where a misplaced field belongs, or the did-you-mean.
     pub(crate) fn hint_message(&self) -> Option<&str> {
         match (&self.hint, &self.suggestion) {
             (Some(hint), _) => Some(&hint.message),
             (None, Some(suggestion)) => Some(&suggestion.message),
-            (None, None) => None,
+            (None, None) => self.misplaced,
         }
     }
 
@@ -329,6 +331,7 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
             suggestion: None,
+            misplaced: misplaced(finding),
         })
         .collect();
     if let Some(document) = document {
@@ -337,16 +340,16 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
     shown
 }
 
-/// The did-you-mean of each finding the alias hint does not explain (choice
-/// 74). A suggested reference is kept only where the SDK, judging the
-/// document with every suggested reference in its place, finds that it
-/// identifies a schema the document contains (OBI-12): what a reference
-/// identifies rests on the document's schemas and their identifiers, never
-/// on another reference, so one judgement serves them all.
+/// The did-you-mean of each finding no other hint explains (choice 74). A
+/// suggested reference is kept only where the SDK, judging the document with
+/// every suggested reference in its place, finds that it identifies a schema
+/// the document contains (OBI-12): what a reference identifies rests on the
+/// document's schemas and their identifiers, never on another reference, so
+/// one judgement serves them all.
 fn suggest(shown: &mut [Shown<'_>], document: &Document) {
     let mut references = Vec::new();
     for (index, item) in shown.iter_mut().enumerate() {
-        if item.hint.is_some() {
+        if item.hint.is_some() || item.misplaced.is_some() {
             continue;
         }
         item.suggestion = suggestion(item.finding, document);
@@ -765,6 +768,19 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
             text::visible(key)
         ),
     })
+}
+
+/// Where an operation's unknown field idempotent belongs (STYLE S6, choice
+/// 75): the claim is each binding's (§5.3), and the one misplaced field ob
+/// says so of.
+fn misplaced(finding: &Finding) -> Option<&'static str> {
+    if (finding.rule, finding.keyword) != ("OBI-02", Some("additionalProperties")) {
+        return None;
+    }
+    let at = segments(finding.location.as_ref()?.pointer.as_ref()?)?;
+    let (field, parent) = at.split_last()?;
+    (field == "idempotent" && defined(parent) == Some(Some("operations")))
+        .then_some("idempotent is a field of a binding")
 }
 
 /// A pointer's decoded segments, or `None` through an unpaired surrogate.

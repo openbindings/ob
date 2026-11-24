@@ -1,5 +1,10 @@
 use super::*;
-use crate::{findings, json::quoted, names, obi::Loaded};
+use crate::{
+    findings,
+    json::quoted,
+    names,
+    obi::{Loaded, Problem},
+};
 use openbindings::{Document, Evidence, JsonKind, ValidationLimits, ValidationReport};
 use std::{
     cell::{OnceCell, RefCell},
@@ -172,33 +177,41 @@ impl<'a> Parts<'a> {
                     quoted(key),
                     text::visible(&self.loaded.name)
                 );
-                self.unknown(message, key, keys.iter().copied(), map, &keys, form)
+                let refusal = Problem::new(Status::Trouble, "", message);
+                self.unknown(refusal, key, keys.iter().copied(), map, &keys, form)
+                    .into()
             })
     }
 
-    /// The refusal of `name`, which identifies nothing in `map`: `message`,
-    /// then a did-you-mean naming the part `form` and `name` may have meant
-    /// ([Parts::meant]), or the closest of `candidates` after `form`, or
-    /// what there is.
+    /// The refusal of `name`, which identifies nothing in `map`: `problem`,
+    /// its sentence, then a did-you-mean naming the part `form` and `name`
+    /// may have meant ([Parts::meant]), or the closest of `candidates` after
+    /// `form`, or what there is.
     fn unknown<'k>(
         &self,
-        message: String,
+        problem: Problem,
         name: &str,
         candidates: impl IntoIterator<Item = &'k str>,
         map: &str,
         keys: &[&str],
         form: &str,
-    ) -> Error {
+    ) -> Problem {
         let close = self
             .meant(&format!("{form}{name}"))
             .or_else(|| names::closest(name, candidates).map(|close| format!("{form}{close}")));
-        if let Some(close) = close {
-            return Error::usage(format!(
-                "{message}\nhint: did you mean {}?",
-                text::visible(&close)
-            ));
+        match close {
+            Some(close) => problem.hint(format!("did you mean {}?", text::visible(&close))),
+            None => self.listed(problem, map, keys),
         }
-        Error::usage(names::unknown(&message, name, [], &self.there(map, keys)))
+    }
+
+    /// `problem`, a name close to none of `map`, with what there is.
+    fn listed(&self, mut problem: Problem, map: &str, keys: &[&str]) -> Problem {
+        let there = self.there(map, keys).fallback();
+        problem.message.push_str(&there.clause);
+        problem.details.extend(there.details);
+        problem.hints.extend(there.hint);
+        problem
     }
 
     /// The part a name that names none may have meant beyond a typo, as
@@ -240,7 +253,7 @@ impl<'a> Parts<'a> {
     pub fn operation(&self, name: &str, form: &str) -> Result<String> {
         let keys: Vec<_> = self.entries("operations").map(|(k, _)| k).collect();
         if let Some(proof) = self.loaded.validation.conformant() {
-            return crate::validate::operation(&proof, name, self.argument)
+            return crate::validate::resolved(&proof, name, self.argument)
                 .map(|operation| operation.key().to_owned())
                 .map_err(|mut problem| {
                     // The did-you-mean in the form the name was typed in;
@@ -255,13 +268,7 @@ impl<'a> Parts<'a> {
                     }
                     // No close name: what there is, as every unknown name says.
                     if problem.hints.is_empty() {
-                        let there = self.there("operations", &keys).fallback();
-                        problem.message.push_str(&there.clause);
-                        for line in there.details {
-                            problem.message.push_str("\n  ");
-                            problem.message.push_str(&line);
-                        }
-                        problem.hints.extend(there.hint);
+                        problem = self.listed(problem, "operations", &keys);
                     }
                     problem.into()
                 });
@@ -275,19 +282,17 @@ impl<'a> Parts<'a> {
                 text::visible(a),
                 text::visible(b)
             ))),
-            _ => Err(self.unknown(
-                format!(
-                    "no operation named {} in {}",
-                    quoted(name),
-                    text::visible(&self.loaded.name)
-                ),
-                name,
-                self.entries("operations")
-                    .flat_map(|(k, v)| std::iter::once(k).chain(strings(v, "aliases"))),
-                "operations",
-                &keys,
-                form,
-            )),
+            _ => Err(self
+                .unknown(
+                    crate::validate::not_found(name, &self.loaded.name),
+                    name,
+                    self.entries("operations")
+                        .flat_map(|(k, v)| std::iter::once(k).chain(strings(v, "aliases"))),
+                    "operations",
+                    &keys,
+                    form,
+                )
+                .into()),
         }
     }
 }
