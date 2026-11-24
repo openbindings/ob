@@ -268,6 +268,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
     // (the_job_rule_selects_the_advertised_bridge_byte_for_byte).
     let result = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let cause = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in";
     assert_eq!(
         report["jobs"],
         json!([
@@ -275,11 +276,10 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
                 {"provider":"built-in","preference":0,"supported":true}]},
             {"job":"invoke","provider":"built-in","reason":"only-supporter","candidates":[
                 {"provider":"built-in","preference":0,"supported":true},
-                {"provider":mcp,"preference":0,"answered":false,"reason":"delegate-unavailable"},
-                {"provider":grpc,"preference":0,"answered":false,"reason":"delegate-unavailable"}]}
+                {"provider":mcp,"preference":0,"answered":false,"reason":"delegate-unavailable","message":cause},
+                {"provider":grpc,"preference":0,"answered":false,"reason":"delegate-unavailable","message":cause}]}
         ])
     );
-    let cause = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in";
     assert_eq!(
         text(&result.stderr),
         format!(
@@ -349,6 +349,97 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
             "delegates {first}, {second} and {third} could not be asked, {closed}; {unbound}; {record}"
         ),
     );
+}
+
+/// Each delegate ob kind could not ask carries in JSON what the line about
+/// it says: message, ob's sentence with the relayed words, and code, where
+/// the failure has one; in the listing's unasked, and on each candidate
+/// that did not answer (choice 76). The published schema asks for message.
+#[test]
+fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
+    use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
+    let schemas = ExternalSchemas::new([ExternalSchema {
+        uri: "urn:test:ob:kind".into(),
+        document: JsonValue::parse(include_str!("../schemas/reports/1/kind.json")).unwrap(),
+    }])
+    .unwrap();
+    let conforms = |report: &Value| {
+        let schema = schemas
+            .prepare(
+                "urn:test:ob:kind",
+                &openbindings_json_schema_evaluator::DefaultEvaluator::new(),
+            )
+            .unwrap();
+        let outcome = schema.evaluate(&JsonValue::parse(report.to_string()).unwrap());
+        assert!(
+            matches!(
+                outcome,
+                ValueOutcome::Satisfies | ValueOutcome::Fails { .. }
+            ),
+            "{outcome:?}"
+        );
+        matches!(outcome, ValueOutcome::Satisfies)
+    };
+    let s = Install::new();
+    // One whose listKinds call fails with a code, one ob has no call to
+    // make to, and one whose record ob cannot read.
+    let failed = s.seed("pull", &callable(PULL));
+    let unbound = s.seed("invoke", INVOKE);
+    let unread = s.seed("pull", &callable(PULL));
+    let damaged = s.0.join(format!("config/delegates/{unread}.obi"));
+    fs::write(&damaged, b"damaged").unwrap();
+    let call = "its openbindings.kind-descriptor.listKinds call failed: Could not connect to \
+         127.0.0.1:9, so the request was not sent.";
+    let code = "example.openapi.unreachable";
+    let binding = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
+         invokes built in";
+    let record = format!("{} is not a valid registration record", damaged.display());
+    let listed = s.call(&["kind", "-F", "json"], 0);
+    let mut listing: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        listing["unasked"],
+        json!([
+            {"delegate":failed,"reason":"delegate-unavailable","message":call,"code":code},
+            {"delegate":unbound,"reason":"delegate-unavailable","message":binding},
+            {"delegate":unread,"reason":"delegate-unavailable","message":record}
+        ])
+    );
+    let warnings = format!(
+        "warning: skipped registration {unread}: {record}; ob delegate remove {unread} removes it\n\
+         warning: delegate {failed} could not be asked: {call} ({code})\n\
+         warning: delegate {unbound} could not be asked: {binding}\n"
+    );
+    assert_eq!(text(&listed.stderr), warnings);
+    let described = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
+    let mut description: Value = serde_json::from_slice(&described.stdout).unwrap();
+    let builtin = json!({"provider":"built-in","preference":0,"supported":true});
+    assert_eq!(
+        [
+            &description["jobs"][0]["candidates"],
+            &description["jobs"][1]["candidates"]
+        ],
+        [
+            &json!([builtin, {"provider":failed,"preference":0,"answered":false,
+                "reason":"delegate-unavailable","message":call,"code":code}]),
+            &json!([builtin, {"provider":unbound,"preference":0,"answered":false,
+                "reason":"delegate-unavailable","message":binding}])
+        ]
+    );
+    assert_eq!(text(&described.stderr), warnings);
+    assert!(conforms(&listing) && conforms(&description));
+    // The schema asks for the cause, and takes none of it from a candidate
+    // that answered.
+    listing["unasked"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("message");
+    assert!(!conforms(&listing));
+    let candidates = &mut description["jobs"][0]["candidates"];
+    candidates[1].as_object_mut().unwrap().remove("message");
+    assert!(!conforms(&description));
+    description["jobs"][0]["candidates"] = json!([
+        {"provider":"built-in","preference":0,"supported":true,"message":call}]);
+    assert!(!conforms(&description));
 }
 
 /// The reason for a provider where a delegate registered for the job, or

@@ -1061,13 +1061,44 @@ fn every_could_not_be_asked_warning_says_why() {
         row
     };
     let ask = |local: Local, rows: Vec<store::Registration>| {
-        runtime()
-            .unwrap_or_else(|_| panic!("runtime"))
-            .block_on(async {
-                tokio::time::pause();
-                choose(install_fake::registry(local), rows, "invoke", "example.x@1").await
+        let (_, report, warnings) =
+            runtime()
+                .unwrap_or_else(|_| panic!("runtime"))
+                .block_on(async {
+                    tokio::time::pause();
+                    choose(install_fake::registry(local), rows, "invoke", "example.x@1").await
+                });
+        // Each candidate that did not answer carries its line's cause: the
+        // sentence, and the code that ends it where it has one (choice 76).
+        let report: serde_json::Value = serde_json::from_slice(report.bytes()).unwrap();
+        let causes: String = report["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["answered"] == false)
+            .map(|c| {
+                let text = |name: &str| c[name].as_str().unwrap();
+                let code = match c.get("code") {
+                    Some(_) => format!(" ({})", text("code")),
+                    None => String::new(),
+                };
+                format!(
+                    "warning: delegate {} could not be asked: {}{code}\n",
+                    text("provider"),
+                    text("message")
+                )
             })
-            .2
+            .collect();
+        assert_eq!(causes, warnings);
+        let coded = |c: &serde_json::Value| {
+            let message = c["message"].as_str().unwrap_or_default();
+            c.get("code").is_some() == message.contains(" call failed") && !message.ends_with(')')
+        };
+        assert!(
+            report["candidates"].as_array().unwrap().iter().all(coded),
+            "{report}"
+        );
+        warnings
     };
     let listing = "openbindings.kind-descriptor.listKinds";
     assert_eq!(
@@ -1326,7 +1357,8 @@ fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
         serde_json::from_slice::<serde_json::Value>(report.bytes()).unwrap(),
         serde_json::json!({"job":"invoke","candidates":[
             {"provider":"built-in","preference":0,"supported":false},
-            {"provider":"d_0001","preference":0,"answered":false,"reason":"delegate-unavailable"}
+            {"provider":"d_0001","preference":0,"answered":false,"reason":"delegate-unavailable",
+             "message":"no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in"}
         ]})
     );
     assert!(

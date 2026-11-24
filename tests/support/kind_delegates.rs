@@ -144,7 +144,10 @@ async fn the_list_adds_what_each_delegate_advertises_in_registration_order() {
 async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     let mut reg = kinds::registry();
     add(&mut reg, "example.offline", "d_down", 3, None, true);
-    reg.unavailable("d_other".into(), "it did not answer".into());
+    reg.unavailable(
+        "d_other".into(),
+        kinds::Cause::new("it did not answer", None),
+    );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
         list(&reg, true, &mut out, &mut err).await.unwrap(),
@@ -152,14 +155,19 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["kinds"].as_array().unwrap().len(), 1);
+    let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation \
+         returns: test unavailable";
     assert_eq!(
         v["unasked"],
-        json!([{"delegate":"d_other","reason":"delegate-unavailable"},{"delegate":"d_down","reason":"delegate-unavailable"}])
+        json!([
+            {"delegate":"d_other","reason":"delegate-unavailable","message":"it did not answer"},
+            {"delegate":"d_down","reason":"delegate-unavailable","message":down}
+        ])
     );
     // d_other was skipped, with its cause, when the registry was assembled.
     assert_eq!(
         String::from_utf8(err.clone()).unwrap(),
-        "warning: could not ask delegate d_down\n"
+        format!("warning: delegate d_down could not be asked: {down}\n")
     );
     out.clear();
     err.clear();
@@ -212,7 +220,10 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     );
     assert!(out.is_empty());
     assert!(String::from_utf8(err).unwrap().contains("d_failed"));
-    reg.unavailable("d_failed".into(), "it did not answer".into());
+    reg.unavailable(
+        "d_failed".into(),
+        kinds::Cause::new("it did not answer", None),
+    );
     assert_eq!(
         describe(&reg, &[], k, true, &mut out, &mut Vec::new())
             .await

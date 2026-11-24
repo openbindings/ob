@@ -1,6 +1,9 @@
 use crate::{
     exit::Status,
-    install::resolve::{self, Choice},
+    install::{
+        bridge,
+        resolve::{self, Choice},
+    },
     json::{self, Json},
     kinds::Registry,
     text::{self, visible},
@@ -10,6 +13,7 @@ use openbindings::{JsonRef, JsonValue};
 use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
     CHECK_SOURCE, CancellationToken, DescribeKindRequest, KindDescription, KindDescriptorExt,
+    LIST_KINDS,
 };
 use openbindings_source_pull::PULL_SOURCE;
 use std::io::{self, Write};
@@ -88,14 +92,18 @@ async fn list(
     err: &mut impl Write,
 ) -> io::Result<Status> {
     let mut kinds = Vec::new();
-    let mut unasked = registry.unasked();
+    let mut unasked: Vec<_> = registry
+        .unasked()
+        .into_iter()
+        .zip(registry.causes().into_iter().cloned())
+        .collect();
     let assembled = unasked.len();
     // A descriptor advertises every kind it provides. Query it once per
     // registration even if multiple entries are installed for selection.
     let mut asked = std::collections::BTreeSet::new();
     for provider in registry.iter() {
         let id = provider.origin();
-        if unasked.contains(&id)
+        if unasked.iter().any(|(known, _)| *known == id)
             || provider.summary().is_none() && id != "built-in" && !asked.insert(id)
         {
             continue;
@@ -109,8 +117,8 @@ async fn list(
                 .await
             {
                 Ok(listed) => listed,
-                Err(_) if id != "built-in" => {
-                    unasked.push(id);
+                Err(e) if id != "built-in" => {
+                    unasked.push((id, bridge::unanswered(LIST_KINDS, &e).cause()));
                     continue;
                 }
                 Err(_) => {
@@ -136,8 +144,8 @@ async fn list(
         }
     }
     // Assembling the registry already warned about its unasked delegates.
-    for id in &unasked[assembled..] {
-        writeln!(err, "warning: could not ask delegate {}", visible(id))?;
+    for (id, cause) in &unasked[assembled..] {
+        crate::output::diagnostic(err, "warning", bridge::warning(id, cause))?;
     }
     if as_json {
         let rows = kinds
@@ -160,11 +168,10 @@ async fn list(
             .collect();
         let unavailable = unasked
             .into_iter()
-            .map(|id| {
-                Json::Object(vec![
-                    ("delegate", Json::string(id)),
-                    ("reason", Json::string("delegate-unavailable")),
-                ])
+            .map(|(id, cause)| {
+                let mut fields = vec![("delegate", Json::string(id))];
+                fields.extend(resolve::unavailable(&cause));
+                Json::Object(fields)
             })
             .collect();
         json::write(
@@ -238,8 +245,7 @@ async fn describe(
                 return Ok(Status::Done);
             }
             Err(e) if provider.origin() != "built-in" => {
-                let (message, hint) =
-                    crate::install::bridge::undescribed(provider.origin(), kind, &e);
+                let (message, hint) = bridge::undescribed(provider.origin(), kind, &e);
                 crate::output::diagnostic(err, "error", message)?;
                 crate::output::diagnostic(err, "hint", hint)?;
                 return Ok(Status::NoVerdict);
@@ -267,7 +273,12 @@ async fn describe(
                     "delegates"
                 },
                 text::series(&unasked, "and"),
-                registry.causes().join("; ")
+                registry
+                    .causes()
+                    .into_iter()
+                    .map(bridge::said)
+                    .collect::<Vec<_>>()
+                    .join("; ")
             ),
         )?;
         crate::output::diagnostic(err, "hint", "ob delegate list shows the registrations")?;
