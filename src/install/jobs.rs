@@ -1,4 +1,4 @@
-use super::{Result, bridge::Delegate, refused, trouble};
+use super::{Problem, Result, bridge::Delegate, refused, trouble};
 use crate::{compare::Side, kinds::Registry, text::visible};
 use openbindings::{ConformantDocument, validate_document};
 use std::collections::BTreeMap;
@@ -32,6 +32,17 @@ fn named(document: &ConformantDocument, accepted: &str) -> String {
     }
 }
 
+/// Why ob could not call a delegate for a job: the refusal, and whether any
+/// of its reasons is a route failure, an operation with no binding ob would
+/// call it through, which how ob reaches a delegate explains. A binding
+/// that cannot carry invokeBinding's frames is not one: it already uses a
+/// kind ob invokes built in, and no kind built into this ob carries frames
+/// (choice 74), so no step follows it.
+pub(super) struct Uncallable {
+    pub(super) refusal: Problem,
+    pub(super) unrouted: bool,
+}
+
 /// Refuse a delegate ob could not call for `job`: one where the job's
 /// operation, or listKinds, which choosing a delegate needs, has no binding
 /// ob would call it through, as every later call selects one
@@ -48,13 +59,17 @@ pub(super) async fn callable(
     builtins: &Registry,
     document: &ConformantDocument,
     job: &str,
-) -> Result<()> {
+) -> std::result::Result<(), Uncallable> {
     use openbindings_invocation::INVOKE_BINDING;
     let mut reasons = Vec::new();
+    let mut unrouted = false;
     for op in [operation(job), openbindings_kind_description::LIST_KINDS] {
         let subject = named(document, op);
         match delegate.route(op).await {
-            Err(cause) => reasons.push(cause.why(&subject)),
+            Err(cause) => {
+                unrouted = true;
+                reasons.push(cause.why(&subject));
+            }
             Ok(binding)
                 if op == INVOKE_BINDING && builtins.carries_one_value(binding.source().kind()) =>
             {
@@ -79,9 +94,9 @@ pub(super) async fn callable(
             reasons,
         ),
     };
-    let mut problem = refused(format!("{message}; nothing was registered"));
-    problem.details = details;
-    Err(problem)
+    let mut refusal = refused(format!("{message}; nothing was registered"));
+    refusal.details = details;
+    Err(Uncallable { refusal, unrouted })
 }
 fn and(names: &[String]) -> String {
     crate::text::series(names, "and")

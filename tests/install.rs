@@ -1414,9 +1414,11 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
          but the binding ob would call it through";
     let one_value = "uses example.openapi@1, which carries one value each way per call; \
          nothing was registered (ERR_DELEGATE)";
+    // The binding already uses a kind ob invokes built in, and none carries
+    // frames, so no step follows: no hint (S6).
     let refusal = format!(
         "error: cannot register for invoke: {frames}, openbindings.binding-invoker.invokeBinding, \
-         {one_value}\n{REACH}"
+         {one_value}\n"
     );
     // Refused before anything is written, with no correspondence hint.
     let refused = s.input(
@@ -1442,6 +1444,27 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         3,
     );
     assert_eq!(text(&refused.stderr), refusal);
+    // Beside a route failure, listKinds with no binding, the hint on how
+    // ob reaches a delegate names that one's next step.
+    let mut unlisted = bound_through_openapi(INVOKE);
+    unlisted["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("openbindings.kind-descriptor.listKinds");
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        unlisted.to_string().as_bytes(),
+        3,
+    );
+    let stderr = text(&refused.stderr);
+    assert!(stderr.contains(&format!("\n  {frames}, ")), "{stderr}");
+    assert!(
+        stderr.contains(
+            "\n  no binding of openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.ends_with(&format!("\n{REACH}")), "{stderr}");
     // Two built-in bindings that nothing chooses between: no call could
     // choose one. An alias names the operation by its key, then the
     // accepted key.
