@@ -1745,6 +1745,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     );
 }
 
+const CONFLICT_HINTS: &str = "hint: if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key\nhint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n";
 #[test]
 fn report_lines_name_entries_and_say_what_is_left() {
     let s = Session::new();
@@ -1761,19 +1762,21 @@ fn report_lines_name_entries_and_say_what_is_left() {
     );
     let report = json!({"added":[],"exhaustive":true,
         "existing":[{"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"}],
-        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"type":"string"},"reasonCode":"c","message":"different contract"}]});
+        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":{"type":"string"}},"reasonCode":"c","message":"different contract"}]});
     s.put_result(report, json!({}));
     assert_eq!(
         s.cmd(&["pull", "doc", "s"]).code(0).stderr,
         // A conflict is a row, as the help says, and its remedy a next
         // step (e2e3-provider C3). It is counted, never "nothing to add"
-        // (e2e2-contracts).
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: write a binding of op through s in your editor, its data as ob kind test@1 gives it; ob validate --kinds checks it\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        // (e2e2-contracts). The row says which schemas differ, and the
+        // remedies are the editor's, never a binding written by hand
+        // (item 27).
+        format!("s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n")
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nfound 1 unmatched binding and 1 conflict\nhint: write a binding of op through s in your editor, its data as ob kind test@1 gives it; ob validate --kinds checks it\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        format!("s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n")
     );
 }
 #[test]
@@ -1783,10 +1786,15 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
     let s = Session::new();
     let report = json!({"added":[],"exhaustive":true,
         "existing":[{"binding":"b","status":"current"}],
-        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"type":"string"},"reasonCode":"c","message":"The source offers different input or output schemas under an existing name."}]});
+        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":{"type":"string"},"output":{"type":"string"}},"reasonCode":"c","message":"The source offers different input or output schemas under an existing name."}]});
     s.put_result(report, json!({}));
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(r.stderr.contains("\nfound 1 conflict\n"), "{}", r.stderr);
+    assert!(
+        r.stderr.contains("\n  conflict    operations/op (input and output schemas differ): The source offers"),
+        "{}",
+        r.stderr
+    );
     let j = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
         .code(1)

@@ -573,6 +573,45 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
 }
 
 #[test]
+fn a_conflict_over_an_operation_says_which_schemas_differ_and_offers_no_hand_binding() {
+    // e2e7-newcomer F10 (item 27): an operation written by hand under the
+    // key the source offers, with another input. The row says which schema
+    // differs, and the hint gives the editor's remedies, never a binding
+    // written by hand, which would claim a realization the schemas
+    // contradict (spec section 5.3).
+    let s = Session::new();
+    s.put_json(
+        "n.json",
+        &json!({"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{
+            "completeTask":{"input":{"type":"object","properties":{"taskId":{"type":"string"}}}}}}),
+    );
+    let data = format!("{{\"artifact\":{V1}}}");
+    s.ob_in(
+        &[
+            "source",
+            "add",
+            "n.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "-",
+        ],
+        &data,
+    )
+    .code(0);
+    let r = s.ob(&["source", "pull", "n.json", "httpApi"]).code(0);
+    assert!(
+        r.stderr.contains("\n  conflict    operations/completeTask (input schema differs): ")
+            && r.stderr.contains("\nhint: if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key\nhint: ob source pull n.json httpApi --check -F json shows the schemas the source offers, as offered\n")
+            && !r.stderr.contains("write a binding"),
+        "{}",
+        r.stderr
+    );
+    assert!(s.json("n.json")["bindings"].get("completeTask.httpApi").is_none());
+}
+
+#[test]
 fn a_check_that_finds_nothing_says_what_it_compared() {
     let s = Session::new();
     embedded(&s, "e.json", V1);

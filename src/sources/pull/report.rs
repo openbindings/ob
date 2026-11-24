@@ -267,9 +267,10 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
         // An item left out as a conflict is drift as a stale entry is, so it
         // has its row with them, before what is current.
         if status == ExistingStatus::Current {
-            for loss in latest(p).omitted().into_iter().flatten() {
+            let omitted = latest(p).omitted().into_iter().flatten();
+            for (loss, differs) in omitted.zip(&p.differs) {
                 if loss.status() == OmittedStatus::Conflict {
-                    rows.push(("conflict", omission(&loss)));
+                    rows.push(("conflict", omission(&loss, differs)));
                 }
             }
         }
@@ -753,8 +754,9 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
     }
 }
 /// A conflict's row: the item, what the document holds that it meets and
-/// through what, then the kind's message and rule.
-fn omission(loss: &openbindings_source_pull::OmittedEntry) -> String {
+/// through what, and which of an operation's schemas differ (item 27),
+/// then the kind's message and rule.
+fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> String {
     let item = loss.item().map(word);
     let mut what = item.clone().unwrap_or_default();
     if let Some(existing) = loss.existing().map(word)
@@ -771,6 +773,11 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry) -> String {
         what.push_str(" through ");
         what.push_str(&through.join(", "));
     }
+    match differs {
+        [] => {}
+        [slot] => what.push_str(&format!(" ({slot} schema differs)")),
+        slots => what.push_str(&format!(" ({} schemas differ)", slots.join(" and "))),
+    }
     format!("{what}: {}{}", word(loss.message()), rule(loss))
 }
 fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
@@ -778,12 +785,16 @@ fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
         .map(|r| format!(" ({})", word(r)))
         .unwrap_or_default()
 }
-/// The remedy for a conflict. When a proposal of the same pull writes what
-/// the item conflicts with, applying it lets the pull add the item, in the
-/// same run. An operation already under the item's name gets a binding
-/// written in the editor (draft, ob source pull and J16), its data in the
-/// form the kind's binding-data schema gives. A schema with no proposal is
-/// the author's to change; the report's offered member shows the source's.
+/// The remedy for a conflict, as the pull page lists them (item 27). When a
+/// proposal of the same pull writes what the item conflicts with, applying
+/// it lets the pull add the item, in the same run. An operation the item's
+/// identifiers identify is the author's to settle in the editor: the same
+/// operation takes the source's schemas, and the pull then reuses it; one
+/// that is not the source's takes another key. A binding written by hand is
+/// never offered, since it would claim a realization the schemas contradict
+/// (§5.3). Otherwise what the item meets, a schema, another operation's
+/// schema or an identifier's place, is the author's to change. Either way
+/// the report's offered member shows the source's, as offered.
 fn conflict_remedy(
     notes: &mut Notes,
     row: &Row,
@@ -806,20 +817,16 @@ fn conflict_remedy(
         return;
     }
     let existing = loss.existing().map(word).unwrap_or_default();
-    if let Some(operation) = existing.strip_prefix("operations/").map(|rest| {
-        rest.strip_suffix("/input")
-            .or_else(|| rest.strip_suffix("/output"))
-            .unwrap_or(rest)
-    }) {
-        notes.hint(format!(
-            "write a binding of {} through {} in your editor, its data as ob kind {} gives it; ob validate --kinds checks it",
-            text::visible(operation),
-            text::visible(&row.key),
-            text::shell(&row.kind),
-        ));
-    } else {
-        notes.hint(format!(
-            "ob source pull {doc} {key} --check -F json shows the schema the source offers, as offered"
-        ));
+    let operation = existing
+        .strip_prefix("operations/")
+        .is_some_and(|key| !key.contains('/'));
+    if operation {
+        notes.hint(
+            "if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key".into(),
+        );
     }
+    notes.hint(format!(
+        "ob source pull {doc} {key} --check -F json shows the {} the source offers, as offered",
+        if operation { "schemas" } else { "schema" }
+    ));
 }
