@@ -4,7 +4,7 @@ mod edit;
 mod references;
 
 use super::{
-    profile::{self, Role, Roles, Row, Side, Verdict},
+    profile::{self, NotCompared, Role, Roles, Row, Side, Verdict},
     *,
 };
 use crate::{
@@ -21,7 +21,8 @@ struct Edits {
     replaced: Vec<String>,
     aliases: Vec<String>,
     skipped: Vec<String>,
-    bindings_skipped: Vec<String>,
+    /// The bindings of <from> not brought, each by its path, and why.
+    bindings_skipped: Vec<(String, &'static str)>,
     /// Each replaced operation's sentence, by the operation's entry path.
     messages: Vec<(String, Replaced)>,
     /// The guard's lines for the examples the merge makes fail, each
@@ -98,7 +99,7 @@ impl Edits {
         self.messages
             .sort_by_cached_key(|(pointer, _)| place(result, pointer));
         self.bindings_skipped
-            .sort_by_cached_key(|pointer| place(from, pointer));
+            .sort_by_cached_key(|(pointer, _)| place(from, pointer));
     }
     fn conflict(&mut self, conflict: Conflict) {
         if !self.conflicts.iter().any(|c| c.message == conflict.message) {
@@ -442,46 +443,74 @@ impl Merge<'_> {
             .to_owned()
             .semantic_eq(&incoming.value().to_owned())
             == Some(true);
-        let has_bindings = self.bindings && !incoming.bindings().is_empty();
-        if row.verdict == Verdict::Compatible {
-            let both = !affected
-                && (!has_bindings
-                    || row.roles.len() == 2
-                    || profile::explicit(
-                        self.from,
-                        incoming.clone(),
-                        self.ours,
-                        local.clone(),
-                        Role::Both,
-                    )
-                    .verdict
-                        == Verdict::Compatible);
-            if both || self.choice != Choice::Theirs {
-                if !same {
-                    e.skipped.push(key.into());
-                }
-                if both {
-                    if has_bindings {
-                        e.retained_with_bindings
-                            .push((incoming.clone(), key.into()));
-                    }
-                    self.bind(e, incoming, key)?;
-                    return Ok(true);
-                }
-                e.bindings_skipped.extend(
-                    incoming
-                        .bindings()
-                        .iter()
-                        .map(|b| entry("bindings", b.key())),
-                );
-                e.hints.insert(
-                    "take the incoming schemas with --theirs, or write the binding in your editor"
-                        .into(),
-                );
-                return Ok(true);
-            }
+        // Skipped only where it states each schema the incoming one states:
+        // a schema only <from> states was compared with nothing, and skipping
+        // it would lose it (choice 76).
+        if row.verdict != Verdict::Compatible || row.not_compared.iter().any(|n| n.by_provided) {
+            return Ok(false);
         }
-        Ok(false)
+        let has_bindings = self.bindings && !incoming.bindings().is_empty();
+        let kept_out = if has_bindings {
+            self.unbindable(incoming, local, row, affected)
+        } else {
+            None
+        };
+        if kept_out.is_some() && self.choice == Choice::Theirs {
+            return Ok(false);
+        }
+        if !same {
+            e.skipped.push(key.into());
+        }
+        if let Some(why) = kept_out {
+            e.bindings_skipped.extend(
+                incoming
+                    .bindings()
+                    .iter()
+                    .map(|b| (entry("bindings", b.key()), why)),
+            );
+            e.hints.insert(
+                "take the incoming schemas with --theirs, or write the binding in your editor"
+                    .into(),
+            );
+            return Ok(true);
+        }
+        if has_bindings {
+            e.retained_with_bindings
+                .push((incoming.clone(), key.into()));
+        }
+        self.bind(e, incoming, key)?;
+        Ok(true)
+    }
+    /// Why `incoming`'s bindings cannot come with `local`, an operation the
+    /// merge keeps: a binding of <from>'s operation must take <obi>'s inputs
+    /// and stay inside <obi>'s outputs, which only a comparison both ways
+    /// establishes, and only for a slot both state or neither does (choices
+    /// 40, 76). `None` when they can.
+    fn unbindable(
+        &self,
+        incoming: &Operation,
+        local: &Operation,
+        row: &Row,
+        affected: bool,
+    ) -> Option<&'static str> {
+        let both = !affected
+            && (row.roles.len() == 2
+                || profile::explicit(
+                    self.from,
+                    incoming.clone(),
+                    self.ours,
+                    local.clone(),
+                    Role::Both,
+                )
+                .verdict
+                    == Verdict::Compatible);
+        if !both {
+            Some("compatible one way only")
+        } else if !row.not_compared.is_empty() {
+            Some("a slot not compared")
+        } else {
+            None
+        }
     }
     fn resolve_conflict(
         &self,
@@ -530,9 +559,16 @@ impl Merge<'_> {
                     text::visible(&self.from.name),
                     text::visible(&self.ours.name)
                 ));
-                // The lines compat prints for the pair: whose callers each
-                // side breaks, then that side's issues.
-                conflict.details = row.lines(self.from, self.ours);
+                // The lines compat prints for the pair, where they are why it
+                // conflicts: each schema only <from> states, then whose
+                // callers each side breaks, with that side's issues.
+                conflict.details = row
+                    .not_compared
+                    .iter()
+                    .filter(|n| n.by_provided)
+                    .map(NotCompared::line)
+                    .chain(row.lines(self.from, self.ours))
+                    .collect();
                 conflict.hints = row
                     .hints
                     .iter()
@@ -867,39 +903,42 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
     if !changed {
         parts.insert(0, "no change".into());
     }
-    let mut groups: Vec<(output::Verb, &str, Vec<String>)> = Vec::new();
+    // Entries of one part, one verb and one reason share a clause.
+    let mut groups: Vec<(output::Verb, &str, &str, Vec<String>)> = Vec::new();
     let mut dropped_clauses = Vec::new();
-    for (action, paths) in [
-        (output::ADD, &e.added),
-        (output::REPLACE, &e.replaced),
-        (output::SKIP, &e.bindings_skipped),
-    ] {
-        for path in paths {
-            let (map, key) = path
-                .trim_start_matches('/')
-                .split_once('/')
-                .expect("entry path");
-            // A replaced operation has its own sentence among the messages.
-            if map == "operations" && action == output::REPLACE {
-                continue;
-            }
-            let key = key.replace("~1", "/").replace("~0", "~");
-            dropped_clauses.push(
-                dropped(e, map, &key, tense)
-                    .trim_start_matches("; ")
-                    .to_owned(),
-            );
-            match groups
-                .iter_mut()
-                .find(|(a, m, _)| *a == action && *m == map)
-            {
-                Some((_, _, keys)) => keys.push(key),
-                None => groups.push((action, map, vec![key])),
-            }
+    let entries = [(output::ADD, &e.added), (output::REPLACE, &e.replaced)]
+        .into_iter()
+        .flat_map(|(action, paths)| paths.iter().map(move |path| (action, path, "")))
+        .chain(
+            e.bindings_skipped
+                .iter()
+                .map(|(path, why)| (output::SKIP, path, *why)),
+        );
+    for (action, path, why) in entries {
+        let (map, key) = path
+            .trim_start_matches('/')
+            .split_once('/')
+            .expect("entry path");
+        // A replaced operation has its own sentence among the messages.
+        if map == "operations" && action == output::REPLACE {
+            continue;
+        }
+        let key = key.replace("~1", "/").replace("~0", "~");
+        dropped_clauses.push(
+            dropped(e, map, &key, tense)
+                .trim_start_matches("; ")
+                .to_owned(),
+        );
+        match groups
+            .iter_mut()
+            .find(|(a, m, w, _)| *a == action && *m == map && *w == why)
+        {
+            Some((_, _, _, keys)) => keys.push(key),
+            None => groups.push((action, map, why, vec![key])),
         }
     }
-    let skipped = (output::SKIP, "operations", e.skipped.clone());
-    for (action, map, keys) in groups.into_iter().chain([skipped]) {
+    let skipped = (output::SKIP, "operations", "", e.skipped.clone());
+    for (action, map, why, keys) in groups.into_iter().chain([skipped]) {
         if keys.is_empty() {
             continue;
         }
@@ -909,22 +948,22 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
             "bindings" => "binding",
             _ => "schema",
         };
-        let compatible = if map == "operations" && action == output::SKIP {
-            " as already compatible"
-        } else {
-            ""
+        let fact = match (map, why) {
+            ("operations", _) if action == output::SKIP => " as already compatible".to_owned(),
+            (_, "") => String::new(),
+            (_, why) => format!(" ({why})"),
         };
         let keys_text = text::visible(&keys.join(", ")).into_owned();
         let action = tense.verb(action);
         parts.push(match keys.len() {
-            1 => format!("{action} {part} {keys_text}{compatible}"),
-            n => format!("{action} {n} {part}s{compatible}: {keys_text}"),
+            1 => format!("{action} {part} {keys_text}{fact}"),
+            n => format!("{action} {n} {part}s{fact}: {keys_text}"),
         });
     }
     parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
     parts.join("; ")
 }
-fn locations(doc: &Document, pointers: &[String]) -> Result<Json> {
+fn locations<'a>(doc: &Document, pointers: impl IntoIterator<Item = &'a String>) -> Result<Json> {
     let mut values = Vec::new();
     for p in pointers {
         let pointer = p
@@ -959,7 +998,10 @@ fn edit_report(
             ),
             (
                 "bindingsSkipped",
-                locations(merge.from.doc.document(), &e.bindings_skipped)?,
+                locations(
+                    merge.from.doc.document(),
+                    e.bindings_skipped.iter().map(|(path, _)| path),
+                )?,
             ),
             ("replaced", locations(result, &e.replaced)?),
             ("aliasesAdded", locations(result, &e.aliases)?),

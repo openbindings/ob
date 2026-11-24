@@ -232,10 +232,10 @@ impl Entry {
                     Json::Array(
                         r.not_compared
                             .iter()
-                            .map(|(slot, document)| {
+                            .map(|unstated| {
                                 Json::Object(vec![
-                                    ("slot", Json::string(*slot)),
-                                    ("document", Json::string(document)),
+                                    ("slot", Json::string(unstated.slot)),
+                                    ("document", Json::string(&unstated.document)),
                                 ])
                             })
                             .collect(),
@@ -720,8 +720,15 @@ fn show(
     } else {
         counts.join(", ")
     };
-    // The operations the rows note as having no binding, after the counts:
-    // a binding is a declaration, so the verdict stays (choice 74).
+    // What the rows note, after the counts: the slots not compared, then the
+    // operations with no binding. The profile skips a slot only one document
+    // states, and a binding is a declaration, so the verdict stays (choices
+    // 74, 76).
+    let skipped = match entries.iter().map(|e| e.row.not_compared.len()).sum() {
+        0 => String::new(),
+        1 => "; 1 slot not compared".into(),
+        n => format!("; {n} slots not compared"),
+    };
     let unbound = match unserved(entries).len() {
         0 => String::new(),
         1 => "; 1 has no binding".into(),
@@ -730,7 +737,11 @@ fn show(
     // With --dependency the answer decides, so it is the one result line;
     // each row still shows its own verdict (and JSON keeps the summary).
     if dep.is_none() {
-        writeln!(out, "\nverdict: {} ({count}{unbound})", name(verdict))?;
+        writeln!(
+            out,
+            "\nverdict: {} ({count}{skipped}{unbound})",
+            name(verdict)
+        )?;
     }
     if let Some(d) = dep {
         writeln!(out)?;
@@ -743,9 +754,17 @@ fn show(
                 .map(|b| b.key.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
+            // The comparison is compatible, so a slot it skipped is not one
+            // it found compatible (choice 76).
+            let slots: Vec<_> = entry.row.not_compared.iter().map(|n| n.slot).collect();
+            let skipped = if slots.is_empty() {
+                String::new()
+            } else {
+                format!(" ({} not compared)", slots.join(" and "))
+            };
             writeln!(
                 out,
-                "answer: {} serves {key}, through {}",
+                "answer: {} serves {key}, through {}{skipped}",
                 text::visible(entry.row.provided.as_deref().unwrap_or("-")),
                 text::visible(&bindings)
             )?;
@@ -839,8 +858,8 @@ fn show_operations(
                 text::visible(&provided.name)
             )?;
         }
-        for line in entry.row.not_compared_lines() {
-            writeln!(out, "  {line}")?;
+        for unstated in &entry.row.not_compared {
+            writeln!(out, "  {}", unstated.line())?;
         }
         for line in entry.row.lines(required, provided) {
             writeln!(out, "  {line}")?;

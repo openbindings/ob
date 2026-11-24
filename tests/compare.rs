@@ -722,7 +722,7 @@ fn operations_no_published_name_identifies_are_listed_apart() {
         stdout(&out).ends_with(
             "  output not compared: new.obi.json states no output schema\n\n\
              not in old.obi.json: listNotes\n\n\
-             verdict: compatible (2 compatible)\n"
+             verdict: compatible (2 compatible; 1 slot not compared)\n"
         ),
         "{}",
         stdout(&out)
@@ -875,6 +875,116 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
     let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
     assert!(!stdout(&out).contains("verdict:"), "{}", stdout(&out));
     assert!(!stdout(&out).contains("have no binding"));
+}
+
+/// The verdict line counts the slots only one document states, each once
+/// for its operation whatever the sides checked, before the operations with
+/// no binding (choice 76). The profile skips such a slot, so the verdict,
+/// the exit status and -q stay, and JSON has notCompared already; nothing
+/// is counted at zero.
+#[test]
+fn the_verdict_line_counts_the_slots_not_compared() {
+    let f = Files::new();
+    let ends = |out: &Output, line: &str| {
+        assert!(
+            stdout(out).ends_with(&format!("\n\n{line}\n")),
+            "{}",
+            stdout(out)
+        );
+    };
+    let both = json!({"input":{"type":"string"},"output":{"type":"integer"}});
+    f.two(doc(json!({"x":{}})), doc(json!({"x": both})));
+    let cmd = ["compat", "a", "b"];
+    let out = f.run(&cmd, 0);
+    assert!(stdout(&out).contains("   realized, consumed   compatible\n"));
+    ends(
+        &out,
+        "verdict: compatible (1 compatible; 2 slots not compared)",
+    );
+    let quiet = f.run(&["compat", "a", "b", "-q"], 0);
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 0));
+    assert_eq!(r["verdict"], "compatible");
+    assert_eq!(
+        r["operations"][0]["notCompared"],
+        json!([{"slot": "input", "document": "a"}, {"slot": "output", "document": "a"}])
+    );
+    // One slot, whichever document states it; before the operations with no
+    // binding; none where both state the slots or neither does.
+    let mut a = doc(json!({"x":{"input":{"type":"string"}},"w":{}}));
+    f.two(a.clone(), doc(json!({"x":{},"w":{}})));
+    ends(
+        &f.run(&cmd, 0),
+        "verdict: compatible (2 compatible; 1 slot not compared)",
+    );
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    f.json("a", a.clone());
+    ends(
+        &f.run(&cmd, 0),
+        "verdict: compatible (2 compatible; 1 slot not compared; 1 has no binding)",
+    );
+    f.json("b", doc(json!({"x":{"input":{"type":"string"}},"w":{}})));
+    ends(
+        &f.run(&cmd, 0),
+        "verdict: compatible (2 compatible; 1 has no binding)",
+    );
+    // A verdict that is not compatible counts them too.
+    f.two(
+        doc(json!({"x":{"input":{"type":"string"}},"y":{}})),
+        doc(json!({"x":{"input":{"type":"number"}},"y":{"output":{"type":"string"}}})),
+    );
+    ends(
+        &f.run(&cmd, 1),
+        "verdict: incompatible (1 compatible, 1 incompatible; 1 slot not compared)",
+    );
+}
+
+/// A candidate serves when its comparison is compatible, which a slot that
+/// was not compared does not show: the answer names each (choice 76).
+#[test]
+fn an_answer_that_serves_names_the_slots_not_compared() {
+    let f = Files::new();
+    let mut a = doc(json!({"op":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"op.s":{"operation":"op","source":"s"}});
+    f.json("a", a.clone());
+    let string = json!({"type":"string"});
+    for (stated, said) in [
+        (json!({}), ""),
+        (json!({"input": string}), " (input not compared)"),
+        (json!({"output": string}), " (output not compared)"),
+        (
+            json!({"input": string, "output": string}),
+            " (input and output not compared)",
+        ),
+    ] {
+        let mut b = doc(json!({"op": stated}));
+        b["dependencies"] = json!({"d":{"operation":"op"}});
+        f.json("b", b);
+        let cmd = ["compat", "a", "b", "--dependency", "d"];
+        let out = f.run(&cmd, 0);
+        assert!(
+            stdout(&out).ends_with(&format!("\n\nanswer: op serves d, through op.s{said}\n")),
+            "{}",
+            stdout(&out)
+        );
+        assert!(!stdout(&out).contains("verdict:"));
+        let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
+        assert_eq!(r["dependency"]["answer"], "serves");
+    }
+    // An answer that does not serve says why it does not, and nothing else.
+    let mut b = doc(json!({"op":{"input": string}}));
+    b["dependencies"] = json!({"d":{"operation":"op","kinds":["other"]}});
+    f.json("b", b);
+    let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
+    assert!(
+        stdout(&out).ends_with(
+            "answer: no operation can serve d, because no binding of op meets the kinds\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
 }
 
 /// JSON unbound is true when the operation has no bindings, whether or not
@@ -1106,6 +1216,147 @@ fn merge_checks_both_directions_before_bringing_bindings() {
     assert_eq!(r["skipped"], json!(["local"]));
     assert_eq!(r["added"].as_array().unwrap().len(), 2);
 }
+/// An operation is skipped as compatible only where it states each schema
+/// the incoming one states: a schema only <from> states was compared with
+/// nothing, so it is a conflict, in compat's words (choice 76). A schema
+/// only <obi> states loses nothing to a skip.
+#[test]
+fn a_schema_only_from_states_is_a_conflict() {
+    let f = Files::new();
+    let both = json!({"input":{"type":"string"},"output":{"type":"integer"}});
+    f.two(doc(json!({"op":{}})), doc(json!({"op": both})));
+    let cmd = ["merge", "a", "b"];
+    let out = f.run(&cmd, 3);
+    assert!(stdout(&out).is_empty());
+    assert_eq!(
+        stderr(&out),
+        "error: op in b conflicts with op in a; nothing was written
+  input not compared: a states no input schema
+  output not compared: a states no output schema
+hint: keep what a has with --ours, or take what b has with --theirs
+"
+    );
+    let written = f.read("a");
+    let out = f.run(&[&cmd[..], &["--no-bindings", "--dry-run"]].concat(), 3);
+    assert!(
+        stderr(&out).contains("  input not compared: a states no input schema\n"),
+        "{}",
+        stderr(&out)
+    );
+    let out = f.run(&[&cmd[..], &["--ours"]].concat(), 0);
+    assert_eq!(stderr(&out), "no change\n");
+    assert_eq!(f.read("a"), written);
+    let out = f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
+    assert_eq!(stderr(&out), "replaced op with op from b\n");
+    let result: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(result["operations"]["op"], both);
+
+    // A slot that was compared and differs, beside one only b states: both
+    // are why. One only a states is not, and does not stand in the way.
+    f.two(
+        doc(json!({"op":{"input":{"type":"integer"}}})),
+        doc(json!({"op": both})),
+    );
+    let out = f.run(&cmd, 3);
+    assert!(
+        stderr(&out).starts_with(
+            "error: op in b conflicts with op in a; nothing was written
+  output not compared: a states no output schema
+  this breaks callers of b served by a (checked as realized):
+    input: a does not allow the type \"string\", which b allows, at /
+"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    f.two(
+        doc(json!({"op":{"input":{"type":"integer"},"output":{}}})),
+        doc(json!({"op":{"input":{"type":"string"}}})),
+    );
+    let out = f.run(&cmd, 3);
+    assert!(!stderr(&out).contains("not compared"), "{}", stderr(&out));
+    f.two(doc(json!({"op": both})), doc(json!({"op":{}})));
+    let out = f.run(&cmd, 0);
+    assert_eq!(
+        stderr(&out),
+        "no change; skipped operation op as already compatible\n"
+    );
+}
+
+/// A kept operation brings <from>'s bindings only where the two operations
+/// are compatible both ways, which a slot only one of them states does not
+/// show (choices 40, 76): the binding is skipped, with the reason, and the
+/// hint of one that is compatible one way only.
+#[test]
+fn a_slot_only_one_document_states_brings_no_binding() {
+    let f = Files::new();
+    let a = doc(json!({"op":{"input":{"type":"string"},"output":{"type":"integer"}}}));
+    let mut b = doc(json!({"op":{"input":{"type":"string"}}}));
+    b["sources"] = json!({"s":{"kind":"k"},"t":{"kind":"k"}});
+    b["bindings"] =
+        json!({"op.s":{"operation":"op","source":"s"},"op.t":{"operation":"op","source":"t"}});
+    f.two(a.clone(), b.clone());
+    let cmd = ["merge", "a", "b"];
+    let hint =
+        "hint: take the incoming schemas with --theirs, or write the binding in your editor\n";
+    let written = f.read("a");
+    for choice in [&[][..], &["--ours"]] {
+        let out = f.run(&[&cmd[..], choice].concat(), 0);
+        assert_eq!(
+            stderr(&out),
+            format!(
+                "no change; skipped 2 bindings (a slot not compared): op.s, op.t; skipped operation op as already compatible\n{hint}"
+            )
+        );
+    }
+    let out = f.run(&[&cmd[..], &["-F", "json", "--dry-run"]].concat(), 0);
+    let r = report(&out);
+    assert_eq!(r["skipped"], json!(["op"]));
+    assert_eq!(r["added"], json!([]));
+    assert_eq!(r["bindingsSkipped"][0]["pointer"], "/bindings/op.s");
+    assert_eq!(r["bindingsSkipped"][1]["pointer"], "/bindings/op.t");
+    assert!(
+        stderr(&out).starts_with("no change; would skip 2 bindings (a slot not compared): "),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(f.read("a"), written);
+    // Without bindings there is nothing to withhold.
+    let out = f.run(&[&cmd[..], &["--no-bindings"]].concat(), 0);
+    assert_eq!(
+        stderr(&out),
+        "no change; skipped operation op as already compatible\n"
+    );
+    // --theirs takes <from>'s operation, and its bindings with it.
+    f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
+    let result: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(result["operations"]["op"], b["operations"]["op"]);
+    assert_eq!(result["bindings"], b["bindings"]);
+    // A slot both state, or neither, was compared or says nothing.
+    b["operations"]["op"] = a["operations"]["op"].clone();
+    f.two(a, b);
+    let out = f.run(&cmd, 0);
+    assert!(
+        stderr(&out).contains("added 2 bindings: op.s, op.t") && !stderr(&out).contains("hint:"),
+        "{}",
+        stderr(&out)
+    );
+    // Compatible one way only says so in the same place.
+    let mut a = doc(json!({"op":{"input":{"type":"number"}}}));
+    a["sources"] = json!({"t":{"kind":"k"}});
+    a["bindings"] = json!({"mine":{"operation":"op","source":"t"}});
+    let mut b = doc(json!({"op":{"input":{"type":"integer"}}}));
+    b["sources"] = json!({"s":{"kind":"k"}});
+    b["bindings"] = json!({"op.s":{"operation":"op","source":"s"}});
+    f.two(a, b);
+    assert_eq!(
+        stderr(&f.run(&cmd, 0)),
+        format!(
+            "no change; skipped binding op.s (compatible one way only); skipped operation op as already compatible\n{hint}"
+        )
+    );
+}
+
 #[test]
 fn merge_lists_independent_conflicts_and_never_swaps_a_sources_data() {
     let f = Files::new();

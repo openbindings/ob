@@ -29,16 +29,16 @@ Each pair is checked the way <obi> uses its operation:
              or it breaks the callers of <obi> served by an
              implementation of <shared-contract>
 
-An operation with both bindings and dependencies is checked both ways; one
-with neither, as --check-as says: realized, consumed, or both (the
+An operation with both bindings and dependencies is checked both ways;
+one with neither, as --check-as says: realized, consumed, or both (the
 default). A row that is not compatible says, per side, whose callers its
-definite differences break, then whose its undecided ones may. A side for
-which either operation states no schema is not compared, and where only
-one states it, the row says so: output not compared: new.obi.json states
-no output schema. In an <obi> with bindings, a row notes an operation with
-no binding that no dependency consumes, with hints to pull or write one,
-and the verdict line counts them: compatible (4 compatible; 3 have no
-binding). A binding is a declaration, so the verdict stays.
+definite differences break, then whose its undecided ones may. A side
+for which either operation states no schema is not compared, and where
+only one states it, the row says so: output not compared: new.obi.json
+states no output schema. In an <obi> with bindings, a row notes an
+operation with no binding that no dependency consumes, with hints to
+pull or write one. The verdict line counts both, and stays: compatible
+(4 compatible; 1 slot not compared; 3 have no binding).
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json
@@ -109,12 +109,12 @@ source's kind is the same string as one of them. A dependency without
 kinds accepts every kind.
 
 An operation serves when it has a binding that meets the kinds and its
-comparison is compatible. It cannot serve when no binding meets the
-kinds, or when the comparison is incompatible. Otherwise it gives no
-verdict. A dependency needs one realization, so the answer is yes (exit
-0) when some operation serves; no verdict (exit 4) when none serves and
-some gives no verdict; and no (exit 1) otherwise, including when no
-operation corresponds.
+comparison is compatible; the answer says which slots were not compared.
+It cannot serve when no binding meets the kinds, or when the comparison
+is incompatible. Otherwise it gives no verdict. A dependency needs one
+realization, so the answer is yes (exit 0) when some operation serves;
+no verdict (exit 4) when none serves and some gives no verdict; and no
+(exit 1) otherwise, including when no operation corresponds.
 
 With -F json, the report adds dependency (its key, its operation, its
 kinds when stated, and answer: serves, cannot-serve or no-verdict, which
