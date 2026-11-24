@@ -396,7 +396,11 @@ fn syntax_selection_help_and_remedy_quoting() {
         1,
     ));
     assert_eq!(r["operations"].as_array().unwrap().len(), 1);
-    let rem = &r["operations"][0]["remedies"][0];
+    assert_eq!(
+        r["operations"][0]["remedies"][0],
+        json!({"remedy": "alias", "alias": "operation"})
+    );
+    let rem = &r["operations"][0]["remedies"][1];
     assert_eq!(rem["remedy"], "merge");
     assert_eq!(rem["argv"][2], local);
     assert_eq!(rem["argv"][6], "--no-bindings");
@@ -405,10 +409,6 @@ fn syntax_selection_help_and_remedy_quoting() {
             .as_str()
             .unwrap()
             .contains("'my docs'\\'' copy'")
-    );
-    assert_eq!(
-        r["operations"][0]["remedies"][1],
-        json!({"remedy": "alias", "alias": "operation"})
     );
     let r = report(&f.stdin(
         &["compat", "-", "b", "-F", "json"],
@@ -1777,21 +1777,23 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     let out = f.stdin(&["compat", "tasks.obi.json", "-", "-F", "json"], ACME, 1);
     let r = report(&out);
     let remedies = &r["operations"][2]["remedies"];
-    assert_eq!(remedies[0]["argv"][3], "<shared-contract>");
+    assert_eq!(remedies[1]["argv"][3], "<shared-contract>");
     assert_eq!(
-        remedies[0]["command"],
+        remedies[1]["command"],
         "ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings"
     );
     assert_eq!(
         stderr(&out),
-        "hint: copy it in: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\nhint: or claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases\n"
+        "hint: claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases\n\
+         hint: or copy in its declaration, then bind it: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\n"
     );
 }
 
 /// Several missing operations share the two hints, so they do not grow
-/// with their number (e2e4-newcomer C-n, e2e4-contracts F8): one command
-/// copies them all in, and it runs; the other says the claim, the same
-/// edit for each. Each JSON entry keeps its own two remedies (choice 19).
+/// with their number (e2e4-newcomer C-n, e2e4-contracts F8): the first says
+/// the claim, the same edit for each; then one command copies all their
+/// declarations in, and it runs. Each JSON entry keeps its own two
+/// remedies, the alias first (choices 19, 74).
 #[test]
 fn several_missing_operations_share_two_hints() {
     let f = Files::new();
@@ -1799,20 +1801,20 @@ fn several_missing_operations_share_two_hints() {
     let out = f.run(&["compat", "a", "b"], 1);
     assert_eq!(
         stderr(&out),
-        "hint: copy them in:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n\
-         hint: or claim each for an operation that already does the job: add its published name to that operation's aliases\n"
+        "hint: claim each for an operation that already does the job: add its published name to that operation's aliases\n\
+         hint: or copy in their declarations, then bind them:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n"
     );
     let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
     for (i, name) in ["x", "y", "z"].iter().enumerate() {
         assert_eq!(
             r["operations"][i]["remedies"],
             json!([
+                {"remedy": "alias", "alias": name},
                 {
                     "remedy": "merge",
                     "command": format!("ob merge a b --operation {name} --no-bindings"),
                     "argv": ["ob", "merge", "a", "b", "--operation", name, "--no-bindings"]
-                },
-                {"remedy": "alias", "alias": name}
+                }
             ])
         );
     }

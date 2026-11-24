@@ -51,16 +51,21 @@ impl Merge {
         report::command(&self.argv, &self.placeholders)
     }
 }
-/// A missing operation's two ways to be served (choice 19): the merge that
-/// copies it in, and the published name an operation that already does the
-/// job claims by carrying it among its aliases, written in the editor.
+/// A missing operation's two ways to be answered (choices 19, 74): first
+/// the published name an operation that already does the job claims by
+/// carrying it among its aliases, written in the editor; then the merge
+/// that copies its declaration in, which serves no caller until it is bound.
 struct Remedies {
-    merge: Merge,
     alias: String,
+    merge: Merge,
 }
 impl Remedies {
     fn json(&self) -> Json {
         Json::Array(vec![
+            Json::Object(vec![
+                ("remedy", Json::string("alias")),
+                ("alias", Json::string(&self.alias)),
+            ]),
             Json::Object(vec![
                 ("remedy", Json::string("merge")),
                 ("command", Json::string(self.merge.command())),
@@ -68,10 +73,6 @@ impl Remedies {
                     "argv",
                     report::strings(self.merge.argv.iter().map(String::as_str)),
                 ),
-            ]),
-            Json::Object(vec![
-                ("remedy", Json::string("alias")),
-                ("alias", Json::string(&self.alias)),
             ]),
         ])
     }
@@ -170,8 +171,8 @@ impl Entry {
             .to_vec();
             let placeholders = if shared == "-" { vec![3] } else { vec![] };
             result.remedies = Some(Remedies {
-                merge: Merge { argv, placeholders },
                 alias: result.row.published.clone(),
+                merge: Merge { argv, placeholders },
             });
         }
         result
@@ -449,24 +450,34 @@ fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
     ]
 }
 
-/// The two ways to serve the missing operations, as their remedies give
-/// them (J8). Several missing operations share the two hints, so the lines
-/// do not grow with their number (e2e4-newcomer C-n, e2e4-contracts F8):
-/// one command copies them all in, which a user can shorten, and the claim
-/// is the same edit for each. Each JSON entry keeps its own.
+/// The two ways to answer the missing operations, in their remedies' order
+/// (J8; choice 74): the claim, then the copy of the declaration, which still
+/// needs a binding to serve a caller. Several missing operations share the
+/// two hints, so the lines do not grow with their number (e2e4-newcomer
+/// C-n, e2e4-contracts F8): the claim is the same edit for each, and one
+/// command copies them all in, which a user can shorten. Each JSON entry
+/// keeps its own.
 fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     let missing: Vec<&Remedies> = entries.iter().filter_map(|e| e.remedies.as_ref()).collect();
     let [first, rest @ ..] = missing.as_slice() else {
         return Ok(());
     };
     if rest.is_empty() {
-        writeln!(err, "hint: copy it in: {}", first.merge.command())?;
+        writeln!(
+            err,
+            "hint: claim it for an operation that already does the job: add {} to its aliases",
+            text::visible(&first.alias)
+        )?;
         return writeln!(
             err,
-            "hint: or claim it for an operation that already does the job: add {} to its aliases",
-            text::visible(&first.alias)
+            "hint: or copy in its declaration, then bind it: {}",
+            first.merge.command()
         );
     }
+    writeln!(
+        err,
+        "hint: claim each for an operation that already does the job: add its published name to that operation's aliases"
+    )?;
     // `ob merge <obi> <shared-contract>`, and which of those is a placeholder.
     let head = &first.merge.argv[..4];
     let mut all = head.to_vec();
@@ -476,12 +487,8 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     all.push("--no-bindings".into());
     writeln!(
         err,
-        "hint: copy them in:\n    {}",
+        "hint: or copy in their declarations, then bind them:\n    {}",
         report::command(&all, &first.merge.placeholders)
-    )?;
-    writeln!(
-        err,
-        "hint: or claim each for an operation that already does the job: add its published name to that operation's aliases"
     )
 }
 

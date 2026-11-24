@@ -55,13 +55,13 @@
       ],
       "remedies": [
         {
+          "remedy": "alias",
+          "alias": "acme.tasks.deleteTask"
+        },
+        {
           "remedy": "merge",
           "command": "ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --no-bindings",
           "argv": ["ob", "merge", "tasks.obi.json", "acme-tasks.obi.json", "--operation", "acme.tasks.deleteTask", "--no-bindings"]
-        },
-        {
-          "remedy": "alias",
-          "alias": "acme.tasks.deleteTask"
         }
       ]
     }
