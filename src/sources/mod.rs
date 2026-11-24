@@ -25,6 +25,9 @@ use std::io::{self, Write};
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// The hint that names the kinds this ob supports (STYLE S6).
+const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for what";
+
 #[derive(Debug)]
 struct Error {
     status: Status,

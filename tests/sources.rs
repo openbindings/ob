@@ -722,4 +722,23 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         "{}",
         r.stderr
     );
+    // An add cannot say it cannot check the kind's data either, so it keeps
+    // the hint that shows what this ob supports (choice 75, item 42).
+    let r = s
+        .ob(&[
+            "source",
+            "add",
+            "t.json",
+            "more",
+            "--kind",
+            "example.text@1",
+        ])
+        .code(3);
+    assert!(
+        r.stderr.ends_with(
+            "\nerror: this ob supports no kind named \"example.text@1\"; nothing was written\nhint: ob kind shows the kinds this ob supports, and for what\n"
+        ),
+        "{}",
+        r.stderr
+    );
 }

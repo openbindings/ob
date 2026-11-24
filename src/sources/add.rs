@@ -416,7 +416,11 @@ fn select<'a>(
             ));
             match similar_kind(kind, &kinds) {
                 Some(similar) => e.hint(format!("did you mean {}?", text::visible(similar))),
-                None => e.hint("ob kind shows the kinds it supports, and for what"),
+                None if registry.unasked().is_empty() => e.hint(
+                    "write the entry in your editor, unchecked; this ob cannot check its data",
+                ),
+                // A delegate that could not be asked may know the kind.
+                None => e.hint(SHOWS_KINDS),
             }
         });
     }
@@ -434,8 +438,7 @@ fn select<'a>(
         }
     }
     if providers.is_empty() {
-        return Err(Error::refuse("this ob supports no kinds for check")
-            .hint("ob kind shows the kinds it supports, and for what"));
+        return Err(Error::refuse("this ob supports no kinds for check").hint(SHOWS_KINDS));
     }
     let names = providers.iter().map(|p| p.kind()).collect::<Vec<_>>();
     Ok(providers[prompt::choose(&names, "Choose a kind:")?])

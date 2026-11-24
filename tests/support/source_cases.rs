@@ -350,10 +350,11 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         ])
         .code(3);
     // J13: this ob supports example.mcp@1 for nothing, so the add refuses
-    // it and points to ob kind (J27).
+    // it and gives the way that needs no check, which ob cannot make there
+    // either (choice 75, item 42).
     assert_eq!(
         r.stderr,
-        "error: this ob supports no kind named \"example.mcp@1\"; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
+        "error: this ob supports no kind named \"example.mcp@1\"; nothing was written\nhint: write the entry in your editor, unchecked; this ob cannot check its data\n"
     );
     // Written in the editor as tasks.obi.json's mcpServer is, the source is
     // one the pull refuses when it is named, in the add's words for the
@@ -369,7 +370,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         (r.stdout.as_str(), r.stderr.as_str()),
         (
             "",
-            "error: this ob does not support example.mcp@1 for pull; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
+            "error: this ob does not support example.mcp@1 for pull; nothing was written\nhint: ob kind shows the kinds this ob supports, and for what\n"
         )
     );
     assert_eq!(s.text(file), before);
@@ -1808,7 +1809,7 @@ fn a_kind_named_without_its_prefix_or_version_is_suggested() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: this ob supports no kind named \"unheard.of@9\"; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
+        "error: this ob supports no kind named \"unheard.of@9\"; nothing was written\nhint: write the entry in your editor, unchecked; this ob cannot check its data\n"
     );
 }
 #[test]

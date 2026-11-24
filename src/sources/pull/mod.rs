@@ -732,7 +732,7 @@ fn unsupported(registry: &Registry, kind: &str) -> Skip {
             format!("this ob does not support {kind_text} for pull"),
             "; nothing was written",
         )
-        .hint("ob kind shows the kinds it supports, and for what");
+        .hint(SHOWS_KINDS);
     }
     let ids: Vec<String> = unasked
         .iter()
