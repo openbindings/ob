@@ -1392,10 +1392,143 @@ fn edits_write_newlines_in_strings_as_short_escapes() {
     d.run(&["source", "pull", "p.obi.json", "s"], "").code(0);
     let doc = d.get("p.obi.json");
     assert!(
-        doc.contains(r#""description": "List tasks\n\nReturns every task.""#),
+        doc.contains(r#""description":"List tasks\n\nReturns every task.""#),
         "{doc}"
     );
     assert!(!doc.contains("\\u000a"), "{doc}");
+}
+
+/// What an edit writes into a document on one line goes on that line, with
+/// no whitespace of its own, and every other byte stays, so a file of
+/// one-line documents stays one; its fields keep ob's order. ob fmt alone
+/// lays such a document out (choices 73, 76).
+#[test]
+fn a_document_on_one_line_stays_on_it_until_fmt() {
+    let d = Dir::new();
+    d.put(
+        "from.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "b": {
+      "output": { "$ref": "#/schemas/T" },
+      "description": "Two  spaces,\n: and a \"quote\".",
+      "x-e": [ 1.50, { "y": {} }, [] ]
+    }
+  },
+  "sources": { "s": { "data": [ 1, 2 ], "kind": "k@1" } },
+  "bindings": { "b.s": { "source": "s", "operation": "b" } },
+  "schemas": { "T": { "type": "string" } }
+}
+"##,
+    );
+    let merged = r##"{"openbindings":"0.2.0","operations":{"a":{},"b":{"description":"Two  spaces,\n: and a \"quote\".","output":{"$ref":"#/schemas/T"},"x-e":[1.50,{"y":{}},[]]}},"sources":{"s":{"kind":"k@1","data":[1,2]}},"bindings":{"b.s":{"operation":"b","source":"s"}},"schemas":{"T":{"type":"string"}}}"##;
+    let one = r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#;
+    // In place and through a filter, with whatever follows the document.
+    for end in ["", "\n", "\r\n\n"] {
+        d.put("one.json", format!("{one}{end}"));
+        d.run(&["merge", "one.json", "from.json"], "").code(0);
+        assert_eq!(d.get("one.json"), format!("{merged}{end}"));
+        let r = d.run(&["merge", "-", "from.json"], format!("{one}{end}"));
+        r.code(0);
+        assert_eq!(r.out(), format!("{merged}{end}"));
+    }
+    let r = d.run(&["merge", "one.json", "from.json", "--dry-run"], "");
+    r.expect(0, "", "no change\n");
+    // The document's own spaces stay; what ob writes brings none, and a
+    // replaced value is ob's whole.
+    d.put(
+        "spaced.json",
+        r#"{ "openbindings": "0.2.0", "operations": { "a": {}, "b": { "input": true } }, "x-z": 1 }"#,
+    );
+    d.run(&["merge", "spaced.json", "from.json", "--theirs"], "")
+        .code(0);
+    assert_eq!(
+        d.get("spaced.json"),
+        r##"{ "openbindings": "0.2.0", "operations": { "a": {}, "b": {"description":"Two  spaces,\n: and a \"quote\".","output":{"$ref":"#/schemas/T"},"x-e":[1.50,{"y":{}},[]]} }, "sources":{"s":{"kind":"k@1","data":[1,2]}},"bindings":{"b.s":{"operation":"b","source":"s"}},"schemas":{"T":{"type":"string"}},"x-z": 1 }"##
+    );
+    // A line break anywhere between the first byte and the last, and the
+    // document is laid out as before.
+    d.put("two.json", format!("{{\n{}", &one[1..]));
+    d.run(&["merge", "two.json", "from.json"], "").code(0);
+    assert!(
+        d.get("two.json")
+            .contains("\"b.s\": { \"operation\": \"b\", \"source\": \"s\" }"),
+        "{}",
+        d.get("two.json")
+    );
+    // ob fmt lays it out, with two spaces.
+    d.run(&["fmt", "one.json"], "").code(0);
+    assert!(
+        d.get("one.json").starts_with(
+            "{\n  \"openbindings\": \"0.2.0\",\n  \"operations\": {\n    \"a\": {},\n"
+        ),
+        "{}",
+        d.get("one.json")
+    );
+
+    // A source and a pull, into maps that are absent, then into ones that
+    // hold entries; the report lays its values out as every report does.
+    let api = r#"{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","responses":{"200":{"description":"ok"}}}}}}}"#;
+    let add = |key: &str| {
+        let kind = "example.openapi@1";
+        d.run(
+            &[
+                "source",
+                "add",
+                "pull.json",
+                key,
+                "--kind",
+                kind,
+                "--data",
+                api,
+            ],
+            "",
+        )
+        .code(0);
+    };
+    d.put("pull.json", format!("{one}\n"));
+    add("s");
+    let added = d.get("pull.json");
+    assert_eq!(
+        added,
+        format!(
+            "{},\"sources\":{{\"s\":{{\"kind\":\"example.openapi@1\",\"data\":{api},\"description\":\"T 1\"}}}}}}\n",
+            &one[..one.len() - 1]
+        )
+    );
+    let r = d.run(
+        &[
+            "source",
+            "pull",
+            "pull.json",
+            "s",
+            "--dry-run",
+            "-F",
+            "json",
+        ],
+        "",
+    );
+    r.code(0);
+    assert!(
+        r.out()
+            .contains("\n      \"value\": {\n        \"operation\": \"getA\",\n"),
+        "{}",
+        r.out()
+    );
+    d.run(&["source", "pull", "pull.json", "s"], "").code(0);
+    add("t");
+    let pulled = d.get("pull.json");
+    assert_eq!(pulled.lines().count(), 1, "{pulled}");
+    assert!(
+        pulled.contains(
+            r##""getA.s":{"operation":"getA","source":"s","data":{"target":"#/paths/~1a/get"}}"##
+        ),
+        "{pulled}"
+    );
+    // As jq -c writes it: no space but the one in each source's description.
+    assert_eq!(pulled.replace("\"T 1\"", "").matches(' ').count(), 0);
+    d.run(&["validate", "pull.json"], "").code(0);
 }
 
 // Round three (e2e2-ci): ob fmt --check lists one file a line, each name

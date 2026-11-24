@@ -1579,7 +1579,8 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
     let out = f.run(&["merge", "a", "b", "--theirs"], 0);
     // As every edit warns, its problem located as ob validate --examples
     // locates it (round five follow-up).
-    let problem = "a:3:37: type: 2 is not a string (at /)";
+    // The document is on one line, and stays on it (choice 76).
+    let problem = "a:1:95: type: 2 is not a string (at /)";
     assert!(
         stderr(&out).contains(&format!(
             "warning: example e of x: the merge changed the schema for its input value, which now fails the input schema\n  {problem}\n"

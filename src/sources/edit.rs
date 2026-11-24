@@ -46,9 +46,11 @@ impl Plan {
             return Ok(());
         }
         self.doc = crate::documents::write(&self.doc, &edits)?;
-        // Each value as written, every token kept, laid out at its depth in
-        // the report (STYLE S12): the entry the document now holds, not the
+        // Each value as written, every token kept, laid out as every report
+        // lays out a value, from the column of the `value` member of a patch
+        // operation (STYLE S12): the entry the document now holds, not the
         // value as the kind serialised it.
+        const COLUMN: usize = "      \"value\": ".len();
         for (op, path) in ops {
             let mut fields = vec![("op", Json::string(op)), ("path", Json::string(&path))];
             if op != "remove" {
@@ -57,7 +59,10 @@ impl Plan {
                     .value()
                     .at(&path)
                     .ok_or_else(|| Error::refuse("cannot locate the written entry"))?;
-                fields.push(("value", Json::Indented(written.to_owned())));
+                fields.push((
+                    "value",
+                    crate::documents::report_value(written, COLUMN, false),
+                ));
             }
             self.patch.push(Json::Object(fields));
         }
