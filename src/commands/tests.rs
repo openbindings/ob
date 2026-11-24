@@ -108,6 +108,50 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
     assert_eq!(count, 17);
 }
 
+/// A page's description as the frozen surface records it: its paragraphs
+/// after the usage, up to its first heading (STYLE S14).
+fn described(page: &str) -> String {
+    const HEADINGS: [&str; 5] = [
+        "Arguments:",
+        "Options:",
+        "Examples:",
+        "Exit status:",
+        "Commands:",
+    ];
+    page.trim_end()
+        .split("\n\n")
+        .skip(2)
+        .take_while(|paragraph| !HEADINGS.contains(&paragraph.lines().next().unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Every entry's description is its page's, so a page that changes without
+/// its entry fails here, as the flags' and arguments' checks fail.
+#[test]
+fn every_frozen_description_is_its_pages() {
+    fn walk(reference: &Value, root: &Command, count: &mut usize) {
+        if let Some(description) = reference["description"].as_str() {
+            let path = reference["path"].as_str().unwrap();
+            let mut cmd = root.clone();
+            for name in path.split_whitespace().skip(1) {
+                cmd = cmd.find_subcommand(name).unwrap().clone();
+            }
+            let page = cmd.render_long_help().to_string();
+            assert_eq!(described(&page), description, "{path}");
+            *count += 1;
+        }
+        for child in reference["children"].as_array().into_iter().flatten() {
+            walk(child, root, count);
+        }
+    }
+    let reference: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
+    let mut count = 0;
+    walk(&reference, &root(), &mut count);
+    assert_eq!(count, 20);
+}
+
 #[test]
 fn explicit_false_repetition_and_opaque_values_are_preserved() {
     let (id, matches, command) = parsed(&[
