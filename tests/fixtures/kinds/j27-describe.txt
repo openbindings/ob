@@ -36,7 +36,7 @@ Source data (one of)
   Embed a document you have               artifact: object
 
 Binding data
-  target: string   # and a JSON Pointer to the path item and method, such as #/paths/~1tasks~1{id}/get
+  target: string   A JSON Pointer to the path item and method, after #, such as #/paths/~1tasks~1{id}/get
 
 JOB      PROVIDER   REASON
 pull     built in   the only one that supports the kind
