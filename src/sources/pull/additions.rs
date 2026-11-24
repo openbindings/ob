@@ -76,19 +76,38 @@ impl Additions {
             }
         }
         if let Some(key) = selected.iter().find(|k| !after && !found.contains(**k)) {
-            let offered: Vec<_> = report.added().map(|a| word(a.binding())).collect();
-            let offered: Vec<_> = offered.iter().map(String::as_str).collect();
+            let rows: Vec<_> = report
+                .added()
+                .map(|a| (word(a.binding()), word(a.operation())))
+                .collect();
+            let offered: Vec<_> = rows.iter().map(|(b, _)| b.as_str()).collect();
             let there = crate::names::There {
                 holder: "the pull",
                 noun: ("added binding", "added bindings"),
                 names: &offered,
                 list: None,
             };
-            return Err(unknown(
+            // --add names an added binding; an operation's key typed for it
+            // gets that operation's one added binding (item 5).
+            let parts: Vec<_> = rows
+                .iter()
+                .map(|(binding, operation)| crate::names::Part {
+                    map: "bindings",
+                    key: binding,
+                    operation: Some(operation),
+                })
+                .collect();
+            let typed = many(m, "add")
+                .into_iter()
+                .find(|typed| typed.strip_prefix("bindings/").unwrap_or(typed) == *key)
+                .unwrap_or(key);
+            return Err(Error::usage(crate::names::unknown_part(
                 &format!("no added binding named {}", json::quoted(key)),
-                key,
+                typed,
+                "bindings",
+                &parts,
                 &there,
-            ));
+            )));
         }
         // An addition comes with what it needs, and only that: a schema the
         // pull offers only for a proposal comes with the proposal (for_proposal).

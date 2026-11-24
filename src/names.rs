@@ -157,6 +157,97 @@ impl There<'_> {
     }
 }
 
+/// A part a command takes by name: its map and key, and for a binding the
+/// key of the operation it names.
+pub(crate) struct Part<'a> {
+    pub(crate) map: &'a str,
+    pub(crate) key: &'a str,
+    pub(crate) operation: Option<&'a str>,
+}
+
+/// What a name for a part that names none may have meant, beyond a typo
+/// ([closest]), among the `parts` a command takes ('ob help documents',
+/// "Names"; choice 74, item 5). It is only ever suggested, never taken as
+/// given: guessing would act on a part the user did not name. Each case
+/// rests on a name the document holds exactly as typed, which is surer
+/// than an edit distance, so a caller offers it before a typo's match.
+///
+/// - A reference spelling, `#/schemas/Token` or `/schemas/Token`, or a
+///   pointer below a part, `schemas/Task/properties/title`, means the part
+///   it starts with: `schemas/Task`.
+/// - A bare name, which names a part of `bare` (operations, where a command
+///   takes any part; bindings, for `--add`), that is the key of exactly one
+///   part of another map means it: `schemas/Token` for `Token`.
+/// - A binding named by its operation's key, `bindings/completeTask` or,
+///   where `bare` is bindings, `createTask`, means that operation's one
+///   binding, when it has exactly one: `createTask.httpApi`.
+///
+/// The part comes back as it would be typed: bare when it is in `bare` and
+/// the name was typed bare, otherwise `<map>/<key>`.
+pub(crate) fn meant(typed: &str, bare: &str, parts: &[Part<'_>]) -> Option<String> {
+    let fragment = typed.strip_prefix('#');
+    let reference = fragment.unwrap_or(typed);
+    let tokens: Vec<String> = match reference.strip_prefix('/') {
+        // An RFC 6901 pointer: each token decoded.
+        Some(pointer) => pointer
+            .split('/')
+            .map(|t| t.replace("~1", "/").replace("~0", "~"))
+            .collect(),
+        None => reference.split('/').map(str::to_owned).collect(),
+    };
+    let spelled = fragment.is_some() || reference.starts_with('/') || tokens.len() > 2;
+    let label = |part: &Part<'_>| format!("{}/{}", part.map, part.key);
+    match tokens.as_slice() {
+        [map, key, ..] if spelled => parts
+            .iter()
+            .find(|p| p.map == map && p.key == key)
+            .map(label),
+        [key] if !spelled => one(parts.iter().filter(|p| p.map != bare && p.key == key))
+            .map(label)
+            .or_else(|| {
+                (bare == "bindings")
+                    .then(|| one_binding(parts, key))
+                    .flatten()
+                    .map(|p| p.key.to_owned())
+            }),
+        [map, key] if !spelled && map == "bindings" => one_binding(parts, key).map(label),
+        _ => None,
+    }
+}
+/// The one part `found` yields, if it yields exactly one.
+fn one<'p, 'a>(mut found: impl Iterator<Item = &'p Part<'a>>) -> Option<&'p Part<'a>> {
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+/// The one binding among `parts` of the operation keyed `operation`.
+fn one_binding<'p, 'a>(parts: &'p [Part<'a>], operation: &str) -> Option<&'p Part<'a>> {
+    one(parts
+        .iter()
+        .filter(|p| p.map == "bindings" && p.operation == Some(operation)))
+}
+
+/// The refusal of `typed`, a name for one of `parts` that names none, with
+/// `bare` the map a name without one names: `message`, then a did-you-mean
+/// naming the part it may have meant ([meant]), or the closest of what
+/// `there` lists, the name typed with or without `bare`'s map, or what
+/// there is ([unknown]).
+pub(crate) fn unknown_part(
+    message: &str,
+    typed: &str,
+    bare: &str,
+    parts: &[Part<'_>],
+    there: &There<'_>,
+) -> String {
+    if let Some(meant) = meant(typed, bare, parts) {
+        return format!("{message}\nhint: did you mean {}?", text::visible(&meant));
+    }
+    let name = typed
+        .strip_prefix(bare)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(typed);
+    unknown(message, name, there.names.iter().copied(), there)
+}
+
 /// The refusal of `name`, which identifies nothing: `message`, then a
 /// did-you-mean naming the closest of `candidates`, or what there is.
 pub(crate) fn unknown<'a>(
@@ -214,6 +305,51 @@ mod tests {
         assert_eq!(closest("get", ["budget"]), None);
         // A close name wins over a suffix.
         assert_eq!(closest("gte", ["get", "a.gte"]), Some("get"));
+    }
+
+    #[test]
+    fn a_name_that_names_another_part_exactly_is_suggested_never_taken() {
+        let part = |map, key, operation| Part {
+            map,
+            key,
+            operation,
+        };
+        let parts = [
+            part("operations", "createTask", None),
+            part("operations", "completeTask", None),
+            part("schemas", "Token", None),
+            part("schemas", "Task", None),
+            part("sources", "Task", None),
+            part("bindings", "createTask.http", Some("createTask")),
+            part("bindings", "createTask.mcp", Some("createTask")),
+            part("bindings", "completeTask.http", Some("completeTask")),
+        ];
+        let meant = |typed| meant(typed, "operations", &parts);
+        // A bare name that is the key of exactly one part of another map.
+        assert_eq!(meant("Token").as_deref(), Some("schemas/Token"));
+        assert_eq!(meant("Task"), None, "two maps hold Task");
+        // A reference spelling, or a pointer below a part: the part it
+        // starts with.
+        assert_eq!(meant("#/schemas/Token").as_deref(), Some("schemas/Token"));
+        assert_eq!(meant("/schemas/Token").as_deref(), Some("schemas/Token"));
+        assert_eq!(
+            meant("schemas/Task/properties/title").as_deref(),
+            Some("schemas/Task")
+        );
+        assert_eq!(meant("#/schemas/Nope"), None);
+        // A binding named by its operation's key: the operation's one binding.
+        assert_eq!(
+            meant("bindings/completeTask").as_deref(),
+            Some("bindings/completeTask.http")
+        );
+        assert_eq!(meant("bindings/createTask"), None, "createTask has two");
+        // Where a bare name names a binding, the suggestion stays bare.
+        let added = [part("bindings", "createTask.httpApi", Some("createTask"))];
+        assert_eq!(
+            super::meant("createTask", "bindings", &added).as_deref(),
+            Some("createTask.httpApi")
+        );
+        assert_eq!(super::meant("nope", "bindings", &added), None);
     }
 
     #[test]

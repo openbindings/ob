@@ -179,8 +179,9 @@ impl<'a> Parts<'a> {
     }
 
     /// The refusal of `name`, which identifies nothing in `map`: `message`,
-    /// then a did-you-mean naming the closest of `candidates` after `form`,
-    /// or what there is.
+    /// then a did-you-mean naming the part `form` and `name` may have meant
+    /// ([Parts::meant]), or the closest of `candidates` after `form`, or
+    /// what there is.
     fn unknown<'k>(
         &self,
         message: String,
@@ -190,13 +191,35 @@ impl<'a> Parts<'a> {
         keys: &[&str],
         form: &str,
     ) -> Error {
-        if let Some(close) = names::closest(name, candidates) {
+        let close = self
+            .meant(&format!("{form}{name}"))
+            .or_else(|| names::closest(name, candidates).map(|close| format!("{form}{close}")));
+        if let Some(close) = close {
             return Error::usage(format!(
                 "{message}\nhint: did you mean {}?",
-                text::visible(&format!("{form}{close}"))
+                text::visible(&close)
             ));
         }
         Error::usage(names::unknown(&message, name, [], &self.there(map, keys)))
+    }
+
+    /// The part a name that names none may have meant beyond a typo, as
+    /// `typed` (crate::names::meant): every part of the document is one ob
+    /// show takes, and a bare name names an operation (R4). A name the
+    /// document holds as given, in another map or as an operation's key, is
+    /// surer than a typo, so it is offered first.
+    pub fn meant(&self, typed: &str) -> Option<String> {
+        let parts: Vec<_> = super::show::MAPS
+            .iter()
+            .flat_map(|&(map, _)| {
+                self.entries(map).map(move |(key, v)| names::Part {
+                    map,
+                    key,
+                    operation: (map == "bindings").then(|| field(v, "operation")).flatten(),
+                })
+            })
+            .collect();
+        names::meant(typed, "operations", &parts)
     }
 
     /// What the document has under `map`, for a name close to none of it.
@@ -222,11 +245,15 @@ impl<'a> Parts<'a> {
             return crate::validate::operation(&proof, name, self.argument)
                 .map(|operation| operation.key().to_owned())
                 .map_err(|mut problem| {
-                    // The did-you-mean in the form the name was typed in.
+                    // The did-you-mean in the form the name was typed in;
+                    // the part the name may have meant comes first.
                     for hint in &mut problem.hints {
                         if let Some(rest) = hint.strip_prefix("did you mean ") {
                             *hint = format!("did you mean {form}{rest}");
                         }
+                    }
+                    if let Some(meant) = self.meant(&format!("{form}{name}")) {
+                        problem.hints = vec![format!("did you mean {}?", text::visible(&meant))];
                     }
                     // No close name: what there is, as every unknown name says.
                     if problem.hints.is_empty() {

@@ -803,11 +803,26 @@ fn apply(
             names: &offered,
             list: None,
         };
-        return Err(unknown(
+        // --apply takes any entry, and a bare name names an operation (R4).
+        let parts: Vec<_> = offered
+            .iter()
+            .filter_map(|entry| entry.split_once('/'))
+            .map(|(map, key)| crate::names::Part {
+                map,
+                key,
+                operation: (map == "bindings")
+                    .then(|| plan.doc.value().at(&format!("{}/operation", label(map, key))))
+                    .flatten()
+                    .and_then(JsonRef::as_str),
+            })
+            .collect();
+        return Err(Error::usage(crate::names::unknown_part(
             &format!("no proposal named {}", json::quoted(s)),
             s,
+            "operations",
+            &parts,
             &there,
-        ));
+        )));
     }
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };

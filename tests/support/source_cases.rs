@@ -2067,6 +2067,29 @@ fn add_and_apply_take_the_labels_the_report_shows() {
             .stderr,
         "error: no proposal named \"bindings/existin\"\nhint: did you mean bindings/existing?\n"
     );
+    // Item 5: a name for another part is suggested, never taken: the
+    // proposal for a bare binding key, for a reference spelling, and for
+    // the one binding of the operation named.
+    for typed in ["existing", "#/bindings/existing", "bindings/old"] {
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", &format!("--apply={typed}")])
+                .code(2)
+                .stderr,
+            format!(
+                "error: no proposal named {}\nhint: did you mean bindings/existing?\n",
+                serde_json::to_string(typed).unwrap()
+            )
+        );
+    }
+    s.put("doc", &doc);
+    for (typed, hint) in [("new", "b"), ("bindings/new", "bindings/b")] {
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", "--add", typed]).code(2).stderr,
+            format!("error: no added binding named \"new\"\nhint: did you mean {hint}?\n")
+        );
+    }
+    assert_eq!(s.text("doc"), doc);
+    s.put("doc", &proposal_only_doc().to_string());
     // e2e2-newcomer: with nothing close, the error lists the proposals there
     // are, as ob invoke lists operations; and the sources, for a source.
     // Round five (e2e4-newcomer C-c): the error says what its list is.
