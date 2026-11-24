@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    kinds::{Provider, Registry},
+    kinds::{self, Provider, Registry},
     validate,
 };
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
@@ -682,7 +682,7 @@ impl Call<'_> {
     /// is a safe next try, for a call and --preflight alike (the invoke
     /// page's Errors), once it leaves out what was given for this source.
     fn other_bindings(&self, mut err: Error, op: &Operation, registry: &Registry) -> Error {
-        if !unreachable(&self.binding, &err.code) {
+        if !kinds::unreachable(self.binding.source().kind(), &err.code) {
             return err;
         }
         let verb = if self.opts.preflight {
@@ -1093,13 +1093,6 @@ impl Dropped {
     }
 }
 
-/// The built-in kind's code for a call that could not connect, so sent
-/// nothing (docs/kinds/example.openapi@1.md). A kind's code means what that
-/// kind defines, so it is read with the kind.
-const UNREACHABLE: (&str, &str) = ("example.openapi@1", "example.openapi.unreachable");
-fn unreachable(binding: &Binding, code: &str) -> bool {
-    (binding.source().kind(), code) == UNREACHABLE
-}
 /// The binding's unsuccessful completion. ERR_REFUSED asserts that the call
 /// had no effect (Binding Invoker), so it is a refusal (exit 3), never a call
 /// that may have taken effect. A connection that could not be made is a
@@ -1115,7 +1108,7 @@ fn terminal(e: &InvocationError, preflight: bool, binding: &Binding, provider: &
         None => (text::visible(binding.key()), source.kind()),
     };
     let (status, sentence) = match e.code() {
-        code if (kind, code) == UNREACHABLE => (2, format!("{b} could not reach its service")),
+        code if kinds::unreachable(kind, code) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (

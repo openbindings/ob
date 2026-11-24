@@ -408,7 +408,8 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
 /// `message` (S4). A built-in kind's: its own reason, which kinds keep
 /// fixed and free of credentials, then its code. A delegate's: the failure
 /// as the binding carrying the call reported it, with the registration to
-/// look at, as for a kind a delegate could not describe.
+/// look at, as for a kind a delegate could not describe. What the kind reads
+/// is the next step, except where the service could not be reached.
 fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
     if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
@@ -424,12 +425,16 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
     } else {
         format!("{message}: {}", text::visible(&reason))
     };
-    Error::usage(message)
-        .coded(crate::kinds::kind_code(error).unwrap_or_default())
-        .hint(format!(
-            "ob kind {} shows what the kind reads",
-            text::shell(provider.kind())
-        ))
+    let kind = provider.kind();
+    let code = crate::kinds::kind_code(error).unwrap_or_default();
+    let error = Error::usage(message).coded(code);
+    if crate::kinds::unreachable(kind, code) {
+        return error;
+    }
+    error.hint(format!(
+        "ob kind {} shows what the kind reads",
+        text::shell(kind)
+    ))
 }
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()

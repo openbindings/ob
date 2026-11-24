@@ -267,7 +267,8 @@ fn a_source_that_cannot_be_read_says_why() {
              instead of serving the OpenAPI document. (example.openapi.acquisition)\n{hint}"
         )
     );
-    // A host nothing listens on.
+    // A host nothing listens on: what the kind reads is no next step there,
+    // so no hint names it (STYLE S6; panel g9, S6).
     let closed = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -276,7 +277,17 @@ fn a_source_that_cannot_be_read_says_why() {
         add(json!({"fetch": format!("http://{closed}/openapi.json")})),
         format!(
             "error: example.openapi@1 could not check the source: Could not connect to \
-             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n{hint}"
+             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
+        )
+    );
+    doc["sources"]["httpApi"]["data"]["origin"] = json!(format!("http://{closed}"));
+    s.put_json("missing.json", &doc);
+    let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "error: example.openapi@1 could not read source httpApi: Could not connect to \
+             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
         )
     );
 }

@@ -53,6 +53,14 @@ pub fn registry() -> Registry {
     registry
 }
 
+/// Whether `code`, from a failure of `kind`, is the built-in kind's for a
+/// connection that could not be made, so nothing was sent
+/// (docs/kinds/example.openapi@1.md). A kind's code means what that kind
+/// defines, so it is read with the kind.
+pub fn unreachable(kind: &str, code: &str) -> bool {
+    openapi::unreachable(kind, code)
+}
+
 impl Registry {
     pub fn register(&mut self, provider: Provider) {
         self.providers.push(provider);
