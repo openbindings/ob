@@ -180,6 +180,30 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["source", "inspect", "tasks.obi.json"],
             "ob source pull --dry-run shows what a pull would add; ob kind <kind> shows what a kind reads",
         ),
+        // Verbs ob never had (choice 74), each row ahead of a spelling
+        // guess: delete is never answered with delegate, get with set.
+        (
+            vec!["context", "get", "tasks.obi.json", "httpApi"],
+            "ob context list <obi> <source> shows one record, masked",
+        ),
+        (vec!["add", "tasks.obi.json", "op"], edit),
+        (vec!["delete", "tasks.obi.json", "op"], edit),
+        (vec!["remove", "tasks.obi.json", "op"], edit),
+        (vec!["rm", "tasks.obi.json", "op"], edit),
+        (vec!["rename", "tasks.obi.json", "a", "b"], edit),
+        (
+            vec!["lint", "tasks.obi.json"],
+            "ob validate <obi> checks a document",
+        ),
+        (
+            vec!["check", "tasks.obi.json"],
+            "ob validate <obi> checks a document",
+        ),
+        (vec!["list"], show),
+        (
+            vec!["call", "tasks.obi.json", "createTask"],
+            "ob invoke <obi> <operation> calls an operation",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -304,6 +328,16 @@ fn usage_errors_are_obs_own_lines() {
         (
             vec!["delegate", "ad", "x.obi.json"],
             "error: ob has no delegate ad command\nhint: did you mean delegate add?\n",
+        ),
+        // A near spelling of a command still gets its guess; only the
+        // table's own words get a fixed hint.
+        (
+            vec!["delegat"],
+            "error: ob has no delegat command\nhint: did you mean delegate?\n",
+        ),
+        (
+            vec!["context", "gt", "tasks.obi.json"],
+            "error: ob has no context gt command\n",
         ),
         (vec!["co"], "error: ob has no co command\n"),
         (
