@@ -2156,14 +2156,15 @@ fn an_unreadable_context_object_names_its_argument() {
     assert!(!d.path("config/contexts").exists());
 }
 /// A name that identifies no operation and is close to none: the names
-/// there are what can be called, so the error lists them.
+/// there are what can be called, so the error lists them, marking one no
+/// binding realizes (item 49).
 #[test]
 fn an_unknown_operation_lists_the_operations_there_are() {
     let d = Dir::new();
     d.invoke(&["addNote"]).exact(
         2,
         "",
-        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\n",
     );
     d.invoke(&["listTask"]).exact(
         2,

@@ -120,6 +120,11 @@ pub(crate) struct Fallback {
 
 impl There<'_> {
     pub(crate) fn fallback(&self) -> Fallback {
+        self.fallback_marked(|_| None)
+    }
+    /// [There::fallback], each listed name followed by the fact `mark` gives
+    /// for it, if any, in parentheses: `acme.tasks.deleteTask (no binding)`.
+    pub(crate) fn fallback_marked<'m>(&self, mark: impl Fn(&str) -> Option<&'m str>) -> Fallback {
         let (one, many) = self.noun;
         let n = self.names.len();
         let holder = text::visible(self.holder);
@@ -138,7 +143,10 @@ impl There<'_> {
         } else {
             self.names
                 .iter()
-                .map(|name| text::visible(name).into_owned())
+                .map(|name| match mark(name) {
+                    Some(fact) => format!("{} ({fact})", text::visible(name)),
+                    None => text::visible(name).into_owned(),
+                })
                 .collect()
         };
         Fallback {
