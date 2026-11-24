@@ -46,11 +46,12 @@ ob's own codes, for failures no interface defines, are
 ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
 ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA for refusals;
 ERR_DOCUMENT_UNREADABLE for a document ob could not read;
-ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI;
-ERR_UNKNOWN_OPERATION for an operation validate --operation names that
-the document lacks; and ERR_DELEGATE for delegate registrations ob could
-not use. A kind may define codes of its own, such as
-example.openapi.status.
+ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI; and
+ERR_DELEGATE for delegate registrations ob could not use. An operation
+ob validate --operation names that the document lacks is the Operation
+Invoker's ERR_OPERATION_NOT_FOUND, as in ob invoke. A kind may define
+codes of its own, such as example.openapi.status. Every error: line ends
+with the code of its failure, where it has one.
 
 The specification's sections, for the words the pages use:
 

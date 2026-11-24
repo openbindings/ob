@@ -665,7 +665,9 @@ pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, st
     }
 }
 
-/// An operation named by key or alias (spine, R4).
+/// An operation named by key or alias (spine, R4), resolved as the Operation
+/// Invoker resolves one, so a name that resolves to none is that interface's
+/// ERR_OPERATION_NOT_FOUND, in validate as in invoke (choice 74).
 pub(crate) fn operation(
     document: &ConformantDocument,
     name: &str,
@@ -676,7 +678,7 @@ pub(crate) fn operation(
     }
     let problem = Problem::new(
         Status::Trouble,
-        "ERR_UNKNOWN_OPERATION",
+        "ERR_OPERATION_NOT_FOUND",
         format!(
             "no operation named {} in {}",
             quoted(name),

@@ -1237,12 +1237,34 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
             "json",
         ])
         .json();
-    assert_eq!(
-        json["documents"][0]["error"],
-        serde_json::json!({
-            "code": "ERR_UNKNOWN_OPERATION",
-            "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
-        })
+    // The Operation Invoker's code, as ob invoke gives it: validate
+    // resolves an operation as that interface does (choice 74).
+    let expected = serde_json::json!({
+        "code": "ERR_OPERATION_NOT_FOUND",
+        "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
+    });
+    assert_eq!(json["documents"][0]["error"], expected);
+    let values = dir
+        .run(&[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "zzzz",
+            "--input",
+            "{}",
+            "-F",
+            "json",
+        ])
+        .json();
+    assert_eq!(values["documents"][0]["error"], expected);
+    // ob help interfaces names the code for this failure, and ob has no
+    // code of its own for it.
+    let topic = dir.run(&["help", "interfaces"]).stdout;
+    assert!(
+        topic.contains(
+            "An operation\nob validate --operation names that the document lacks is the Operation\nInvoker's ERR_OPERATION_NOT_FOUND, as in ob invoke."
+        ) && !topic.contains("ERR_UNKNOWN_OPERATION"),
+        "{topic}"
     );
 }
 

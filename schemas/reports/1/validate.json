@@ -226,8 +226,16 @@
           "type": "object",
           "properties": {
             "code": {
-              "description": "ob's code for the error, an open string.",
-              "type": "string"
+              "description": "The error's code, an open string: an interface's where one defines the failure, such as the Operation Invoker's ERR_OPERATION_NOT_FOUND for an operation --operation names that the document lacks, otherwise one of ob's.",
+              "type": "string",
+              "examples": [
+                "ERR_OPERATION_NOT_FOUND",
+                "ERR_DOCUMENT_NON_CONFORMANT",
+                "ERR_DOCUMENT_UNDETERMINED",
+                "ERR_UNSUPPORTED_VERSION",
+                "ERR_DOCUMENT_UNREADABLE",
+                "ERR_NO_OBI_PUBLISHED"
+              ]
             },
             "message": {
               "type": "string"
