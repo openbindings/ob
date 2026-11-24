@@ -111,6 +111,10 @@
                     "comparison-error"
                   ]
                 },
+                "keyword": {
+                  "description": "On an outside-profile issue, the keyword the profile left undecided, such as pattern or additionalProperties, where the detail names it.",
+                  "type": "string"
+                },
                 "checkedAs": {
                   "enum": [
                     "realized",

@@ -168,6 +168,7 @@ fn j31_pattern_boundary_is_no_verdict() {
     let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 4);
     let issues = &report(&out)["operations"][2]["issues"];
     assert_eq!(issues[0]["issue"], "outside-profile");
+    assert_eq!(issues[0]["keyword"], "pattern");
     assert_eq!(issues[0]["slot"], "input");
     assert_eq!(issues[0]["pointer"], "/properties/id");
     assert_eq!(
@@ -1432,6 +1433,7 @@ fn report_schemas_accept_real_reports() {
     );
     let mut r = report(&out);
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "unresolved");
+    assert!(r["operations"][0]["issues"][0].get("keyword").is_none());
     r["operations"][0]["issues"][0]["issue"] = json!("undecided");
     f.json("result", r);
     let mut schema: Value =
@@ -2276,6 +2278,73 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
         "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x"
+    );
+}
+/// An outside-profile issue carries keyword, the keyword the profile left
+/// undecided, where the words name it (choice 74, owner item 2): a sole
+/// keyword outside the profile, a oneOf, or additionalProperties: false
+/// against a property the other side declares, which the profile's Objects
+/// rule leaves undecided. Where the words name none, nor does the JSON, and
+/// an unresolved issue has none.
+#[test]
+fn outside_profile_issues_carry_the_keyword_left_undecided() {
+    let f = Files::new();
+    let issue = |a: Value, b: Value| {
+        f.two(
+            doc(json!({"get":{"input":a}})),
+            doc(json!({"get":{"input":b}})),
+        );
+        let r = report(&f.run(
+            &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
+            4,
+        ));
+        r["operations"][0]["issues"][0].clone()
+    };
+    let string = json!({"type":"string"});
+    let i = issue(json!({"type":"string","pattern":"^t_"}), string.clone());
+    assert_eq!(
+        (&i["issue"], &i["keyword"]),
+        (&json!("outside-profile"), &json!("pattern"))
+    );
+    let i = issue(
+        json!({"type":"object","properties":{},"additionalProperties":false}),
+        json!({"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false}),
+    );
+    assert_eq!(i["keyword"], "additionalProperties", "{i}");
+    assert!(
+        i["detail"]
+            .as_str()
+            .unwrap()
+            .contains("forbids with additionalProperties: false"),
+        "{i}"
+    );
+    let i = issue(
+        json!({"oneOf":[string.clone(),{"type":"null"}]}),
+        string.clone(),
+    );
+    assert_eq!(i["keyword"], "oneOf", "{i}");
+    // Two keywords outside the profile at the position: the words name
+    // neither, so neither does the JSON.
+    let i = issue(
+        json!({"type":"string","pattern":"^t_","not":{"const":"x"}}),
+        string.clone(),
+    );
+    assert_eq!(i["issue"], "outside-profile");
+    assert!(i.get("keyword").is_none(), "{i}");
+    // keyword follows issue, as section 5 lists them.
+    f.two(
+        doc(json!({"get":{"input":{"type":"string","pattern":"^t_"}}})),
+        doc(json!({"get":{"input":string}})),
+    );
+    let out = f.run(
+        &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
+        4,
+    );
+    assert!(
+        stdout(&out)
+            .contains("\"issue\": \"outside-profile\",\n          \"keyword\": \"pattern\",\n"),
+        "{}",
+        stdout(&out)
     );
 }
 /// A oneOf stops the profile at a position where the schemas differ (rule

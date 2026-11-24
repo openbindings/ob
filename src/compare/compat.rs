@@ -262,6 +262,9 @@ impl Entry {
 /// An issue in JSON: what the text line says, with its parts as members.
 fn issue(i: &Issue) -> Json {
     let mut fields = vec![("issue", Json::string(i.kind))];
+    if let Some(keyword) = i.keyword {
+        fields.push(("keyword", Json::string(keyword)));
+    }
     if let Some(role) = i.role {
         fields.push(("checkedAs", Json::string(role_name(role))));
     }
