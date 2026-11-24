@@ -409,7 +409,7 @@ impl Totals {
         self.breaking += p
             .proposals
             .iter()
-            .filter(|q| q.breaking && p.applied.contains(&q.label))
+            .filter(|q| q.breaking() && p.applied.contains(&q.label))
             .count();
         self.pruned += p.pruned.len();
         self.left += p.proposals.len() - p.applied.len();
@@ -515,14 +515,16 @@ impl Totals {
 
 /// The next steps a run leaves, each one hint with its whole command
 /// (STYLE S6), for every source it applies to: the additions a pull would
-/// apply, each breaking proposal a plain --apply leaves, the other
-/// proposals left, the unmatched bindings left, and, after a --check that
-/// found nothing, what it compared.
+/// apply, each breaking or dangerous proposal a plain --apply leaves, the
+/// other proposals left, the unmatched bindings left, and, after a --check
+/// that found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
     additions: Vec<String>,
     proposals: Vec<String>,
-    breaking: Vec<(String, String, Vec<String>)>,
+    /// Each proposal a plain --apply leaves: the source, the entry, the
+    /// kind's class and the operations other parts rely on.
+    held: Vec<(String, String, &'static str, Vec<String>)>,
     prune: Vec<String>,
     compared: Vec<String>,
 }
@@ -543,20 +545,25 @@ impl Steps {
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
         }
-        // A plain --apply leaves a breaking proposal on an operation other
-        // parts rely on (draft choice 59); each gets its own --apply=<entry>,
-        // and the hint for --apply then speaks of the other proposals.
+        // A plain --apply leaves a breaking or dangerous proposal on an
+        // operation other parts rely on (choices 59 and 74); each gets its
+        // own --apply=<entry>, and the hint for --apply then speaks of the
+        // other proposals.
         let mut left = false;
         for item in &p.proposals {
             if p.applied.contains(&item.label) || !item.contested.is_empty() {
                 continue;
             }
-            let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
-            if item.breaking && !shared.is_empty() {
-                self.breaking.push((
+            if let Some(class) = item.held() {
+                self.held.push((
                     key.clone(),
                     item.label.clone(),
-                    shared.iter().map(|a| a.operation.clone()).collect(),
+                    class,
+                    item.affected
+                        .iter()
+                        .filter(|a| a.shared())
+                        .map(|a| a.operation.clone())
+                        .collect(),
                 ));
             } else {
                 left = true;
@@ -611,10 +618,10 @@ impl Steps {
                 command(&self.additions, "")
             ));
         }
-        let held = !self.breaking.is_empty();
-        for (key, label, operations) in self.breaking {
+        let held = !self.held.is_empty();
+        for (key, label, class, operations) in self.held {
             notes.hint(format!(
-                "{} applies this breaking change to {}",
+                "{} applies this {class} change to {}",
                 command(&[key], &format!("--apply={label}")),
                 operations.join(", ")
             ));

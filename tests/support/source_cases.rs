@@ -1402,8 +1402,13 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item\n"
     ));
     assert_eq!(s.text("doc"), before);
-    // Pulled alone, a's proposals apply, with a warning for each operation they change.
+    // Pulled alone, a's dangerous schema proposal on an operation others
+    // rely on is held back by --apply (choice 74) and applied when named,
+    // with a warning for each operation it changes.
     let r = s.cmd(&["pull", "doc", "a", "--apply"]).code(0);
+    assert!(r.stderr.ends_with("\nhint: ob source pull doc a --apply=schemas/Item applies this dangerous change to op\n"), "{}", r.stderr);
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    let r = s.cmd(&["pull", "doc", "a", "--apply=schemas/Item"]).code(0);
     assert!(r.stderr.contains("warning: the proposal for schemas/Item changed op's input, which bx, bz also realize and d consumes; check that it still does\n"), "{}", r.stderr);
     assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
     // A source that adds an entry in the run stands behind it too. z is
@@ -1447,7 +1452,7 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"}}});
     s.put("doc", &agreeing.to_string());
     let j = s
-        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .cmd(&["pull", "doc", "--apply=schemas/Item", "-F", "json"])
         .code(0)
         .json();
     assert_eq!(j["sources"][0]["contested"], json!([]));
@@ -2149,6 +2154,45 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
         "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (breaking)\n  applied     bindings/c: new binding data  (non-breaking)\napplied 2 proposals (1 breaking)\n"
+    );
+    assert_eq!(s.doc()["operations"]["op"]["input"], false);
+}
+
+#[test]
+fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
+    // Item 49 (choice 59 revised in choice 74): a dangerous change, the
+    // Source Puller's class for one a caller may fail on and for one a kind
+    // cannot classify, is held back as a breaking one is.
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"dangerous","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":true},"op2":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"op"},"c":{"source":"s","operation":"op2"},"x":{"source":"z","operation":"op"}},
+        "dependencies":{"calls":{"operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/c: new binding data  (non-breaking)\n  stale       bindings/b: op's input: replaces the schema  (proposal, dangerous; op is also realized by x; op is consumed by calls)\napplied 1 proposal; 1 proposal left as it is\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to op\n"
+    );
+    assert_eq!(s.doc()["operations"]["op"]["input"], true);
+    let r = s.cmd(&["pull", "doc", "s", "--apply", "-F", "json", "--dry-run"]);
+    let report = r.code(0).json();
+    assert_eq!(
+        report["sources"][0]["affected"],
+        json!([{"entry":"bindings/b","operation":"op","bindings":["x"],"dependencies":["calls"]}])
+    );
+    assert_eq!(report["sources"][0]["appliedProposals"], json!(["bindings/c"]));
+    // Named, it is applied, with the warning naming what relies on op.
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/b"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
