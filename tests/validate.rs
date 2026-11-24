@@ -2450,7 +2450,7 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
     let run = dir.run(&["fmt", "--check", newline, literal]);
     assert_eq!(run.stdout, "a\\u000ab.obi.json\na\\\\u000ab.obi.json\n");
     let run = dir.run(&["fmt", literal]);
-    assert_eq!(run.stderr, "formatted a\\\\u000ab.obi.json\n");
+    assert_eq!(run.stderr, "formatted a\\\\u000ab.obi.json (whitespace)\n");
     // JSON gives each name exactly.
     let run = dir.run(&["validate", literal, "-F", "json"]);
     assert_eq!(run.json()["documents"][0]["document"], literal);

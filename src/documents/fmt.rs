@@ -1,5 +1,8 @@
 use super::*;
-use crate::json::{self, Json};
+use crate::{
+    json::{self, Json},
+    output::{self, Tense},
+};
 
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let paths: Vec<_> = m
@@ -20,11 +23,16 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
             Ok(done) => {
                 listed |= done.listed;
                 if let Some(report) = &mut report {
+                    let changed = done.changes.any();
                     report.entry(Json::Object(vec![
                         ("document", Json::string(path.as_str())),
                         (
                             "change",
-                            Json::string(if done.changed { "changed" } else { "no-change" }),
+                            Json::string(if changed { "changed" } else { "no-change" }),
+                        ),
+                        (
+                            "formatChanges",
+                            Json::Array(done.changes.tokens().map(Json::string).collect()),
                         ),
                         ("applied", Json::Bool(done.applied)),
                     ]))?;
@@ -80,7 +88,7 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
 /// What fmt did with one document.
 struct Done {
     status: Status,
-    changed: bool,
+    changes: Changes,
     applied: bool,
     /// Whether --check listed the document in text.
     listed: bool,
@@ -119,7 +127,7 @@ fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
         io::stdout().lock().write_all(rendered.as_bytes())?;
         return Ok(Done {
             status: Status::Done,
-            changed: false,
+            changes: Changes::default(),
             applied: false,
             listed: false,
         });
@@ -134,7 +142,8 @@ fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
         error => error,
     })?;
     let before = std::str::from_utf8(doc.as_bytes()).expect("admitted JSON is UTF-8");
-    let changed = before != after;
+    let changes = Changes::of(doc, before, &after)?;
+    let changed = changes.any();
     let dry = m.get_flag("dry-run");
     let check = m.get_flag("check");
     let listed = changed && check && !dry && !json;
@@ -148,17 +157,22 @@ fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
     } else if writing && (changed || path == "-") {
         storage::write(path, after.as_bytes(), true)?;
     }
-    // Every edit says what it did, as fmt does when it formats (R5, STYLE
-    // S7 and S10), the document named last as an edit names its part.
-    // --check is a predicate: it answers by the files it lists.
-    if !check && (!changed || !dry) {
+    // Every edit says what it did, or with --dry-run what it would do, as
+    // fmt does when it formats (R5, STYLE S7 and S10), the document named
+    // last as an edit names its part, then what changed. --check is a
+    // predicate: it answers by the files it lists.
+    if !check {
         let name = text::name(&loaded.name);
         let summary = match (changed, several) {
-            (true, _) => format!("formatted {name}"),
+            (true, _) => format!(
+                "{} {name} ({})",
+                Tense::of(dry).verb(output::FORMAT),
+                changes.words()
+            ),
             (false, true) => format!("no change to {name}"),
             (false, false) => "no change".to_owned(),
         };
-        crate::output::summary(&mut io::stderr().lock(), summary)?;
+        output::summary(&mut io::stderr().lock(), summary)?;
     }
     Ok(Done {
         status: if check && changed {
@@ -166,8 +180,51 @@ fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
         } else {
             Status::Done
         },
-        changed,
+        changes,
         applied: writing && changed,
         listed,
     })
+}
+
+/// What ob fmt changed in a document (choice 74): its field order when it
+/// moved a member, its whitespace when it changed any byte outside the
+/// members' order (indentation, line endings, where a line breaks). Laying
+/// the document out with its members where they are tells the two apart.
+#[derive(Default)]
+struct Changes {
+    field_order: bool,
+    whitespace: bool,
+}
+impl Changes {
+    fn of(doc: &Document, before: &str, after: &str) -> Result<Self> {
+        if before == after {
+            return Ok(Self::default());
+        }
+        let kept = layout::laid_out(doc, &Style::of(doc))?;
+        Ok(Self {
+            field_order: kept != after,
+            whitespace: kept != before,
+        })
+    }
+    fn any(&self) -> bool {
+        self.field_order || self.whitespace
+    }
+    /// The summary's words: `field order`, `whitespace`, or both.
+    fn words(&self) -> &'static str {
+        match (self.field_order, self.whitespace) {
+            (true, true) => "field order and whitespace",
+            (true, false) => "field order",
+            _ => "whitespace",
+        }
+    }
+    /// The report's `formatChanges`: `field-order`, `whitespace`, both or
+    /// neither.
+    fn tokens(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.field_order, "field-order"),
+            (self.whitespace, "whitespace"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, token)| changed.then_some(token))
+    }
 }

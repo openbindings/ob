@@ -299,8 +299,11 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         format!("{:x}", Sha256::digest(&original)),
         "76db7d55936b12dfce7e26c1ecd7c6fd860ba984424bcb2d758ccfd813d1496b"
     );
-    d.run(&["fmt", "packed.obi.json"], "")
-        .expect(0, "", "formatted packed.obi.json\n");
+    d.run(&["fmt", "packed.obi.json"], "").expect(
+        0,
+        "",
+        "formatted packed.obi.json (whitespace)\n",
+    );
     assert_eq!(d.get("packed.obi.json"), TASKS);
     d.run(&["fmt", "--check", "tasks.obi.json", "packed.obi.json"], "")
         .expect(0, "", "");
@@ -361,7 +364,16 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
     d.put(newline, MIN);
     d.put(escaped, MIN);
     d.put("package.json", "{\"name\":\"x\"}");
-    let entry = |name: &str, change: &str, applied: bool| json!({"document": name, "change": change, "applied": applied});
+    // Each of these documents is packed, so formatting changes its
+    // whitespace alone (choice 74).
+    let entry = |name: &str, change: &str, applied: bool| {
+        let changes: &[&str] = if change == "changed" {
+            &["whitespace"]
+        } else {
+            &[]
+        };
+        json!({"document": name, "change": change, "formatChanges": changes, "applied": applied})
+    };
     let r = d.run(
         &[
             "fmt",
@@ -405,7 +417,7 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
     );
     assert_eq!(
         r.err(),
-        "formatted real\\u000aname.obi.json\nno change to tasks.obi.json\n"
+        "formatted real\\u000aname.obi.json (whitespace)\nno change to tasks.obi.json\n"
     );
     let r = d.run(&["fmt", "-", "--check", "-F", "json"], MIN);
     r.code(1);
@@ -495,7 +507,7 @@ fn fmt_summaries_over_several_documents_share_one_form() {
         .expect(
             0,
             "",
-            "formatted packed.obi.json\nno change to tasks.obi.json\n",
+            "formatted packed.obi.json (whitespace)\nno change to tasks.obi.json\n",
         );
     d.run(
         &["fmt", "--dry-run", "packed.obi.json", "tasks.obi.json"],
@@ -615,7 +627,7 @@ fn layout_orders_only_spec_fields_and_preserves_authored_tokens_and_extra_member
     }
     assert!(pretty.ends_with("}\n"));
     // A filter says what it did, as every edit does with - (STYLE S7).
-    assert_eq!(r.err(), "formatted <stdin>\n");
+    assert_eq!(r.err(), "formatted <stdin> (field order and whitespace)\n");
     d.run(&["fmt", "-"], pretty)
         .expect(0, pretty, "no change\n");
 }
@@ -1175,7 +1187,7 @@ fn fmt_and_init_force_write_through_a_symlinked_document() {
             .is_symlink()
     };
     d.run(&["fmt", "link.json"], "")
-        .expect(0, "", "formatted link.json\n");
+        .expect(0, "", "formatted link.json (whitespace)\n");
     assert!(linked());
     assert_eq!(
         d.get("doc.json"),
@@ -1230,7 +1242,7 @@ fn fmt_says_no_change_as_every_edit_does() {
         .expect(
             0,
             "",
-            "no change to tasks.obi.json\nformatted packed.obi.json\n",
+            "no change to tasks.obi.json\nformatted packed.obi.json (whitespace)\n",
         );
 }
 
@@ -1338,7 +1350,10 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     d.put("ok.obi.json", MIN);
     let r = d.run(&["fmt", "package.json", "ok.obi.json"], "");
     r.code(3);
-    assert_eq!(r.err(), format!("{unformatted}formatted ok.obi.json\n"));
+    assert_eq!(
+        r.err(),
+        format!("{unformatted}formatted ok.obi.json (whitespace)\n")
+    );
     // A draft that declares a version but breaks OBI-02 is still changed.
     d.put("versioned.json", r#"{"openbindings":"0.2.0","name":"x"}"#);
     d.run(&["bundle", "versioned.json"], "")
@@ -1427,4 +1442,72 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
             "{args:?}"
         );
     }
+}
+
+/// Choice 74 (item 21): fmt's summary names what it changed, field order
+/// when it moved a member and whitespace when it changed any byte outside
+/// the members' order, from what the formatter did; --dry-run says it in
+/// the conditional, -F json reports formatChanges, and --check still lists
+/// names only.
+#[test]
+fn fmt_names_what_it_changed_field_order_whitespace_or_both() {
+    let d = Dir::new();
+    let reordered = TASKS.replacen("{\n  \"openbindings\": \"0.2.0\",\n", "{\n", 1);
+    let reordered = reordered.replacen("\n}\n", ",\n  \"openbindings\": \"0.2.0\"\n}\n", 1);
+    let misindent =
+        |text: &str| text.replacen("\n    \"createTask\": {", "\n      \"createTask\": {", 1);
+    let four: String = TASKS
+        .lines()
+        .map(|line| {
+            let body = line.trim_start_matches(' ');
+            format!("{}{body}\n", " ".repeat(2 * (line.len() - body.len())))
+        })
+        .collect();
+    d.put("order.obi.json", &reordered);
+    d.put("indent.obi.json", misindent(TASKS));
+    d.put("both.obi.json", misindent(&reordered));
+    d.put("four.obi.json", four);
+    for (file, words, tokens) in [
+        (
+            "order.obi.json",
+            Some("field order"),
+            json!(["field-order"]),
+        ),
+        ("indent.obi.json", Some("whitespace"), json!(["whitespace"])),
+        (
+            "both.obi.json",
+            Some("field order and whitespace"),
+            json!(["field-order", "whitespace"]),
+        ),
+        ("tasks.obi.json", None, json!([])),
+    ] {
+        let summary = |verb: &str| match words {
+            Some(words) => format!("{verb} {file} ({words})\n"),
+            None => "no change\n".to_owned(),
+        };
+        let r = d.run(&["fmt", "--dry-run", file], "");
+        r.code(0);
+        assert_eq!(r.err(), summary("would format"), "{file}");
+        let r = d.run(&["fmt", "--dry-run", "-F", "json", file], "");
+        r.code(0);
+        assert_eq!(r.err(), summary("would format"), "{file}");
+        let report: Value = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(report["documents"][0]["formatChanges"], tokens, "{file}");
+        match words {
+            Some(_) => d.run(&["fmt", "--check", file], "").expect(
+                1,
+                &format!("{file}\n"),
+                "hint: --dry-run shows each change\n",
+            ),
+            None => d.run(&["fmt", "--check", file], "").expect(0, "", ""),
+        }
+        d.run(&["fmt", file], "")
+            .expect(0, "", &summary("formatted"));
+    }
+    // A wider indent can carry a short array past 80 columns, where the
+    // line breaks: whitespace alone.
+    d.run(&["fmt", "four.obi.json"], "")
+        .expect(0, "", "formatted four.obi.json (whitespace)\n");
+    d.run(&["fmt", "-"], TASKS.as_bytes())
+        .expect(0, TASKS, "no change\n");
 }

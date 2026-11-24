@@ -47,7 +47,10 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
         })
         .unwrap();
         assert_eq!(requests, [DATE]);
-        assert_eq!(change.summary, format!("embedded {DATE} as schemas/date"));
+        assert_eq!(
+            change.summary(crate::output::Tense::Done),
+            format!("embedded {DATE} as schemas/date")
+        );
         assert!(guard::check(&before, &change).unwrap().is_empty());
         let proof = checked(&change.doc);
         let value =
@@ -147,7 +150,10 @@ fn meta_schema_references_are_held_not_external() {
     })
     .unwrap();
     assert_eq!(requests, [REAL]);
-    assert_eq!(change.summary, format!("embedded {REAL} as schemas/real"));
+    assert_eq!(
+        change.summary(crate::output::Tense::Done),
+        format!("embedded {REAL} as schemas/real")
+    );
     for meta in META {
         let error = plan(&doc, "tasks.obi.json", &[meta], |uri| {
             panic!("unexpected GET {uri}")
@@ -427,7 +433,11 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
         if dry {
             previous_patch = Some(patch.text().to_owned());
             assert_eq!(std::fs::read(&path).unwrap(), src.as_bytes());
-            assert!(err.is_empty());
+            // A dry run says what it would embed (choice 74; STYLE S10).
+            assert_eq!(
+                err,
+                b"would embed https://test/number.json as schemas/number\n"
+            );
         } else {
             assert_eq!(previous_patch.as_deref(), Some(patch.text()));
             assert_eq!(std::fs::read(&path).unwrap(), candidate.as_bytes());
@@ -545,7 +555,7 @@ fn a_redirected_schema_keeps_the_served_base_behind_an_alias() {
         .unwrap();
         assert_eq!(requests, [MOVED, "https://test/v2/y.json"]);
         assert_eq!(
-            change.summary,
+            change.summary(crate::output::Tense::Done),
             format!(
                 "embedded {MOVED} as schemas/x (served from {SERVED}, as schemas/x-2), https://test/v2/y.json as schemas/y"
             )
@@ -580,7 +590,10 @@ fn a_redirected_schema_keeps_the_served_base_behind_an_alias() {
         })
     })
     .unwrap();
-    assert_eq!(change.summary, format!("embedded {MOVED} as schemas/x"));
+    assert_eq!(
+        change.summary(crate::output::Tense::Done),
+        format!("embedded {MOVED} as schemas/x")
+    );
     // An absolute $id other than the requested URI is still refused.
     let error = plan(doc, "tasks.obi.json", &[], |_| {
         Ok(Fetched {
@@ -616,7 +629,7 @@ fn a_redirect_to_a_schema_the_document_contains_adds_only_the_alias() {
     )
     .unwrap();
     assert_eq!(
-        change.summary,
+        change.summary(crate::output::Tense::Done),
         "embedded https://test/latest as schemas/latest (served from https://test/v2, which the document contains)"
     );
     assert!(guard::check(&before, &change).unwrap().is_empty());
@@ -770,7 +783,7 @@ fn a_key_differing_only_in_case_from_one_the_document_has_is_not_created() {
     })
     .unwrap();
     assert_eq!(
-        change.summary,
+        change.summary(crate::output::Tense::Done),
         format!(
             "embedded {uri} as schemas/priority-2 (not priority, which differs only in case from Priority)"
         )

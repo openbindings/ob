@@ -2,6 +2,7 @@ use super::{Error, Result, guard};
 use crate::{
     json::{self, Json},
     obi::Loaded,
+    output::{self, Tense},
     text,
 };
 use openbindings::{Document, JsonRef};
@@ -12,7 +13,9 @@ pub(super) struct Change {
     pub doc: Document,
     pub patch: Vec<Json>,
     pub fields: Vec<(&'static str, Json)>,
-    pub summary: String,
+    /// Each schema embedded, as the summary names it: `<uri> as
+    /// schemas/<key>`, with why its key is not the natural one.
+    pub embedded: Vec<String>,
     /// Each schema the edit embeds, by key, and the URI it was fetched for.
     pub fetched: Vec<(String, String)>,
 }
@@ -23,9 +26,18 @@ impl Change {
             doc,
             patch: Vec::new(),
             fields: Vec::new(),
-            summary: "no change".into(),
+            embedded: Vec::new(),
             fetched: Vec::new(),
         }
+    }
+
+    /// The one-line summary (STYLE S7): `embedded <uri> as schemas/<key>`,
+    /// in a dry run `would embed ...` (STYLE S10), or `no change`.
+    pub fn summary(&self, tense: Tense) -> String {
+        if self.embedded.is_empty() {
+            return "no change".into();
+        }
+        format!("{} {}", tense.verb(output::EMBED), self.embedded.join(", "))
     }
 }
 
@@ -66,10 +78,8 @@ pub(super) fn finish(
             crate::storage::replace(path, &loaded.text, change.doc.as_bytes())?;
         }
     }
-    // The summary, then the warnings (STYLE S2).
-    if !dry_run || !changed {
-        crate::output::summary(&mut err, change.summary)?;
-    }
+    // The summary, or what a dry run would do, then the warnings (STYLE S2).
+    output::summary(&mut err, change.summary(Tense::of(dry_run)))?;
     for warning in warnings {
         writeln!(err, "{warning}")?;
     }

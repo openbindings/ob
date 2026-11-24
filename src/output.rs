@@ -9,6 +9,38 @@ pub(crate) fn summary(out: &mut impl Write, message: impl fmt::Display) -> io::R
     writeln!(out, "{message}")
 }
 
+/// A verb of a change summary, its base form and its past tense.
+pub(crate) type Verb = (&'static str, &'static str);
+pub(crate) const ADD: Verb = ("add", "added");
+pub(crate) const APPLY: Verb = ("apply", "applied");
+pub(crate) const DROP: Verb = ("drop", "dropped");
+pub(crate) const EMBED: Verb = ("embed", "embedded");
+pub(crate) const FORMAT: Verb = ("format", "formatted");
+pub(crate) const PRUNE: Verb = ("prune", "pruned");
+pub(crate) const REPLACE: Verb = ("replace", "replaced");
+pub(crate) const SKIP: Verb = ("skip", "skipped");
+
+/// Whether a change summary says what a change did or, for `--dry-run`,
+/// what it would do: one summary, its verbs in the past tense or in the
+/// conditional (R5, STYLE S7 and S10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tense {
+    Done,
+    Would,
+}
+impl Tense {
+    pub(crate) fn of(dry: bool) -> Self {
+        if dry { Self::Would } else { Self::Done }
+    }
+    /// `added`, or `would add`.
+    pub(crate) fn verb(self, (base, past): Verb) -> String {
+        match self {
+            Self::Done => past.to_owned(),
+            Self::Would => format!("would {base}"),
+        }
+    }
+}
+
 pub(crate) fn diagnostic(
     out: &mut impl Write,
     label: &str,

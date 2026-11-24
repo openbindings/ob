@@ -80,12 +80,11 @@ impl Plan {
 
 pub(super) struct Finish {
     pub fields: Fields,
+    /// The summary, in the run's tense: what the edit did, or with
+    /// --dry-run what it would do (R5, STYLE S7 and S10).
     pub summary: String,
     pub forgotten: Vec<String>,
     pub stored: Vec<(String, openbindings_context::Context)>,
-    /// The summary is a report's closing line, printed by a dry run too
-    /// (source pull), rather than an edit's, which a dry run leaves out.
-    pub reported: bool,
     /// Next-step hints, printed after the summary of an edit that wrote.
     pub hints: Vec<String>,
 }
@@ -96,7 +95,6 @@ impl Finish {
             summary,
             forgotten: vec![],
             stored: vec![],
-            reported: false,
             hints: vec![],
         }
     }
@@ -148,14 +146,11 @@ pub(super) fn finish(
                 result.fields.push(("contextRemoved", Json::Bool(true)));
             }
         }
-        if !result.summary.is_empty() {
-            crate::output::summary(&mut io.err(), result.summary)?;
-        }
-    } else if result.reported && !result.summary.is_empty() {
+    }
+    // A dry run says what the edit would do, or that it changes nothing
+    // (STYLE S10), as the edit says what it did.
+    if !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
-    } else if !changed && !result.summary.is_empty() {
-        // A dry run that changes nothing says so (STYLE S10).
-        crate::output::summary(&mut io.err(), "no change")?;
     }
     for line in warnings {
         writeln!(io.err(), "{line}")?;

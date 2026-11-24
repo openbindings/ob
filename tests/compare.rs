@@ -192,7 +192,11 @@ fn j17_copy_and_claim_preview_preserve_bytes() {
         stdout(&copy),
         include_str!("fixtures/compare/j17-copy.diff")
     );
-    assert!(copy.stderr.is_empty());
+    // The dry run says what the merge would do (choice 74; STYLE S10).
+    assert_eq!(
+        String::from_utf8_lossy(&copy.stderr),
+        format!("would add operation {DELETE}\n")
+    );
     assert_eq!(f.read("tasks.obi.json"), TASKS);
     // In the editor, the author adds the name to completeTask's aliases.
     let mut claimed: Value = serde_json::from_str(TASKS).unwrap();
@@ -2757,4 +2761,28 @@ fn hints_for_standard_input_name_the_placeholder() {
         "{}",
         stderr(&out)
     );
+}
+
+/// Choice 74 (item 18; STYLE S10): a dry run prints, on standard error, the
+/// summary the merge would print, every clause in the conditional, with
+/// -F json as without; standard output keeps the diff or the report.
+#[test]
+fn a_merge_dry_run_says_what_it_would_do_in_every_clause() {
+    let f = Files::sample();
+    let merge = ["merge", "tasks.obi.json", "acme-tasks.obi.json", "--theirs"];
+    let would = "would replace listTasks with acme.tasks.listTasks from acme-tasks.obi.json, \
+                 keeping its key and its aliases; would add operation acme.tasks.deleteTask; \
+                 would skip operation createTask as already compatible\n";
+    let dry = f.run(&[&merge[..], &["--dry-run"]].concat(), 0);
+    assert!(stdout(&dry).starts_with("--- tasks.obi.json\n"));
+    assert!(String::from_utf8_lossy(&dry.stderr).starts_with(would));
+    let json = f.run(&[&merge[..], &["--dry-run", "-F", "json"]].concat(), 0);
+    assert!(stdout(&json).starts_with("{\n  \"formatVersion\": 1,"));
+    assert!(String::from_utf8_lossy(&json.stderr).starts_with(would));
+    let applied = f.run(&merge, 0);
+    let done = would
+        .replace("would replace", "replaced")
+        .replace("would add", "added")
+        .replace("would skip", "skipped");
+    assert!(String::from_utf8_lossy(&applied.stderr).starts_with(&done));
 }

@@ -323,7 +323,11 @@ fn write_checked(
     plan.ensure_maps(["sources".into()])?;
     let entry = label("sources", key);
     plan.batch(vec![(entry.clone(), Some(source.value().clone()))])?;
-    let verb = if old.is_none() { "added" } else { "replaced" };
+    let verb = if old.is_none() {
+        crate::output::ADD
+    } else {
+        crate::output::REPLACE
+    };
     let (keys, written) = if identical {
         (vec![], vec![])
     } else {
@@ -331,13 +335,14 @@ fn write_checked(
     };
     let mut result = Finish::new(
         vec![
-            (verb, strings(keys)),
+            (verb.1, strings(keys)),
             ("locations", edit::locations(&plan.doc, &written)?),
         ],
         if identical {
             "no change".into()
         } else {
-            summary(verb, key, source.value().view())
+            let tense = crate::output::Tense::of(flag(m, "dry-run"));
+            summary(&tense.verb(verb), key, source.value().view())
         },
     );
     if old.is_some_and(|o| {
@@ -360,7 +365,7 @@ fn write_checked(
             "ob source pull {} {} {}",
             hint_document(path),
             text::shell(key),
-            if verb == "added" {
+            if verb == crate::output::ADD {
                 "pulls in what it offers"
             } else {
                 "brings in what changed"
