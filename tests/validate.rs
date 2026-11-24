@@ -1450,11 +1450,13 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     assert!(loc["line"].as_u64().unwrap() > 1);
     // The result counts the failures of the sources and bindings checked,
     // never "1 of 1 source" (STYLE S7).
+    // An entry fails its kind's check, its schema or a rule beyond it, such
+    // as a target the embedded document must hold (choice 74).
     let run = dir.run(&["validate", "builtin", "--kinds"]);
     let result = run.stdout.lines().last().unwrap();
     assert_eq!(
         result,
-        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's schema (OpenBindings 0.2.0, revision c1419c9)"
+        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)"
     );
     for binding in contract["bindings"].as_object_mut().unwrap().values_mut() {
         binding["data"] = serde_json::json!({});
@@ -1463,7 +1465,7 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     let run = dir.run(&["validate", "builtin", "--kinds"]);
     assert_eq!(
         run.stdout.lines().last().unwrap(),
-        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)"
+        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' checks (OpenBindings 0.2.0, revision c1419c9)"
     );
 }
 
@@ -1493,6 +1495,22 @@ fn embedded(targets: &[&str]) -> serde_json::Value {
         "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": artifact}}},
         "bindings": bindings
     })
+}
+
+#[test]
+fn a_target_the_embedded_document_lacks_fails_the_kinds_check() {
+    let dir = Dir::new();
+    let document = embedded(&["#/paths/~1notes/get", "#/paths/~1nowhere/get"]);
+    dir.write("target", serde_json::to_string_pretty(&document).unwrap());
+    let run = dir.run(&["validate", "target", "--kinds"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout.lines().collect::<Vec<_>>(),
+        [
+            "target:12:19: example.openapi@1: binding data: the embedded OpenAPI document has no path /nowhere (at /bindings/list.1/data/target)",
+            "target: conformant; of 1 source and 2 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)",
+        ]
+    );
 }
 
 // ---- Did-you-mean inside findings (choice 74)

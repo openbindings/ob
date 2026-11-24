@@ -340,11 +340,13 @@ impl Checks {
             if bindings == 1 { "" } else { "s" }
         );
         // The count leads its own clause, so "N of" never reads as N of the
-        // sources alone (STYLE S7).
+        // sources alone (STYLE S7). An entry fails its kind's check, the
+        // schema or a rule beyond it, such as a target the source's
+        // document must hold (choice 74).
         let failures = match self.failed {
             0 => None,
-            1 => Some(format!("of {subjects}, 1 fails its kind's schema")),
-            n => Some(format!("of {subjects}, {n} fail their kinds' schemas")),
+            1 => Some(format!("of {subjects}, 1 fails its kind's check")),
+            n => Some(format!("of {subjects}, {n} fail their kinds' checks")),
         };
         match (failures, self.unchecked) {
             (Some(failed), 0) => failed,
