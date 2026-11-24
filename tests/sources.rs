@@ -707,11 +707,17 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let report: Value = serde_json::from_str(&r.stdout).unwrap();
     assert_eq!(report["sources"][0]["skipped"], "delegate-unavailable");
     assert!(report["sources"][0].get("provider").is_none());
-    // Named, the source is refused with the same cause.
+    // The skipped row's JSON message is the cause alone, as its text row.
+    assert_eq!(
+        report["sources"][0]["message"],
+        "nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked"
+    );
+    // Named, the source is refused with the same cause, and the refusal
+    // ends as the pull page's exit 3 row does (STYLE S4, S2).
     let r = s.ob(&["source", "pull", "t.json", "text"]).code(3);
     assert!(
         r.stderr.contains(
-            "error: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
+            "error: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked, so nothing was written\n"
         ),
         "{}",
         r.stderr

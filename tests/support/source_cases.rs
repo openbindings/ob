@@ -356,7 +356,9 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         "error: this ob supports no kind named \"example.mcp@1\"; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
     );
     // Written in the editor as tasks.obi.json's mcpServer is, the source is
-    // one the pull refuses when it is named.
+    // one the pull refuses when it is named, in the add's words for the
+    // same consequence (STYLE S4), while a pull of every source skips it
+    // with the cause alone (j11).
     let mut doc: Value = serde_json::from_str(&s.text(file)).unwrap();
     doc["sources"]["mcpServer"] =
         serde_json::from_str::<Value>(SAMPLE).unwrap()["sources"]["mcpServer"].clone();
@@ -367,7 +369,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         (r.stdout.as_str(), r.stderr.as_str()),
         (
             "",
-            "error: this ob does not support example.mcp@1 for pull\nhint: ob kind shows the kinds it supports, and for what\n"
+            "error: this ob does not support example.mcp@1 for pull; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
         )
     );
     assert_eq!(s.text(file), before);
