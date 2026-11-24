@@ -740,7 +740,6 @@ mod tests {
         );
         let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
             .loaded("doc")
-            .ok()
             .expect("a 0.2 document");
         let document = loaded.validation.conformant().expect("conformant");
         let side = Side::input(&document.operations()[0]);
@@ -858,7 +857,6 @@ mod tests {
             );
             let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
                 .loaded("doc")
-                .ok()
                 .expect("a 0.2 document");
             let document = loaded.validation.conformant().expect("conformant");
             let side = Side::input(&document.operations()[0]);
@@ -884,7 +882,6 @@ mod tests {
             );
             let loaded = crate::obi::Versioned::from_bytes(text.into_bytes())
                 .loaded("doc")
-                .ok()
                 .expect("a 0.2 document");
             let document = loaded.validation.conformant().expect("conformant");
             let side = Side::input(&document.operations()[0]);

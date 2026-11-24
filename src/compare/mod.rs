@@ -29,11 +29,7 @@ impl From<io::Error> for Error {
 }
 impl From<obi::Problem> for Error {
     fn from(problem: obi::Problem) -> Self {
-        let mut message = problem.text();
-        for hint in &problem.hints {
-            message.push_str(&format!("\nhint: {hint}"));
-        }
-        Self::Diagnostic(problem.status, message)
+        Self::Diagnostic(problem.status, problem.printed())
     }
 }
 fn trouble(message: impl std::fmt::Display) -> Error {
@@ -76,6 +72,7 @@ impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {
             crate::error::Error::Command(status, message) => Self::Diagnostic(status, message),
+            crate::error::Error::Problem(problem) => problem.into(),
             crate::error::Error::Output(error) => Self::Io(error),
         }
     }

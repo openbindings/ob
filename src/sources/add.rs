@@ -508,10 +508,10 @@ fn checked(
                     .map(|m| format!(": {}", text::visible(m)))
                     .unwrap_or_default();
                 return Err(Error::usage(format!(
-                    "{} rejected the source{reason} ({})",
-                    text::visible(kind),
-                    text::visible(r.code().as_str().unwrap_or("rejected"))
-                )));
+                    "{} rejected the source{reason}",
+                    text::visible(kind)
+                ))
+                .coded(r.code().as_str().unwrap_or("rejected")));
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
                 return Err(failed(

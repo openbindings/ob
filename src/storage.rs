@@ -57,13 +57,9 @@ pub(crate) fn versioned(path: &str) -> Result<obi::Versioned> {
     Ok(obi::Versioned::from_bytes(bytes))
 }
 
-/// A file argument ob could not read; a missing one is named as J19 names it.
-pub(crate) fn unreadable(path: &str, e: &io::Error) -> Error {
-    let path = text::name(path);
-    if e.kind() == io::ErrorKind::NotFound {
-        return Error::usage(format!("{path} does not exist"));
-    }
-    Error::usage(format!("cannot read {path}: {}", obi::reason(e)))
+/// A document argument ob could not read, as every command reads one.
+fn unreadable(path: &str, e: &io::Error) -> Error {
+    obi::unreadable(path, e).into()
 }
 
 pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {

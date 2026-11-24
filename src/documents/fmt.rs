@@ -31,23 +31,28 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
                 }
                 done.status
             }
-            Err(Failure {
-                error: Error::Output(e),
-                ..
-            }) => return Err(Error::Output(e)),
-            Err(Failure {
-                code,
-                error: Error::Command(status, message),
-            }) => {
-                crate::output::diagnostic(&mut io::stderr().lock(), "error", &message)?;
+            Err(Error::Output(e)) => return Err(Error::Output(e)),
+            Err(failure) => {
+                // The JSON entry holds the error's sentence and, where it
+                // has one, its code; the text, its whole error.
+                let (status, code, message, printed) = match failure {
+                    Error::Problem(problem) => {
+                        let printed = problem.printed();
+                        (problem.status, problem.code, problem.message, printed)
+                    }
+                    Error::Command(status, message) => {
+                        let first = message.lines().next().unwrap_or_default().to_owned();
+                        (status, "", first, message)
+                    }
+                    Error::Output(_) => unreachable!("an output error ends the run"),
+                };
+                crate::output::diagnostic(&mut io::stderr().lock(), "error", printed)?;
                 if let Some(report) = &mut report {
-                    // The error line alone, without its detail and hint lines.
-                    let first = message.lines().next().unwrap_or_default();
                     let mut error = Vec::new();
-                    if let Some(code) = code {
+                    if !code.is_empty() {
                         error.push(("code", Json::string(code)));
                     }
-                    error.push(("message", Json::string(without_code(first, code))));
+                    error.push(("message", Json::string(message)));
                     report.entry(Json::Object(vec![
                         ("document", Json::string(path.as_str())),
                         ("error", Json::Line(error)),
@@ -81,23 +86,6 @@ struct Done {
     listed: bool,
 }
 
-/// Why one document was not formatted, with ob's code for the class where
-/// it has one (the JSON report omits a code that does not apply).
-struct Failure {
-    code: Option<&'static str>,
-    error: Error,
-}
-
-fn failing(code: Option<&'static str>) -> impl FnOnce(Error) -> Failure {
-    move |error| Failure { code, error }
-}
-
-/// A message without the code its text ends with, which JSON gives apart.
-fn without_code<'a>(message: &'a str, code: Option<&str>) -> &'a str {
-    code.and_then(|code| message.strip_suffix(&format!(" ({code})")))
-        .unwrap_or(message)
-}
-
 fn url_refusal(path: &str, canonical: bool) -> Error {
     if canonical {
         // --canonical writes nothing, but reads a file as every fmt does;
@@ -118,45 +106,17 @@ fn url_refusal(path: &str, canonical: bool) -> Error {
     }
 }
 
-fn one(
-    path: &str,
-    several: bool,
-    m: &ArgMatches,
-    json: bool,
-) -> std::result::Result<Done, Failure> {
+fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
     let writing = !m.get_flag("canonical") && !m.get_flag("check") && !m.get_flag("dry-run");
-    let (loaded, _lock) = storage::read(path, writing).map_err(|error| {
-        // Reading refuses only a version outside the 0.2 line (R2).
-        let code = match &error {
-            Error::Command(Status::Refused, _) => "ERR_UNSUPPORTED_VERSION",
-            _ => "ERR_DOCUMENT_UNREADABLE",
-        };
-        Failure {
-            code: Some(code),
-            error,
-        }
-    })?;
+    let (loaded, _lock) = storage::read(path, writing)?;
     let doc = loaded
         .validation
         .document()
-        .ok_or_else(|| unreadable_document(&loaded, path))
-        .map_err(failing(Some("ERR_DOCUMENT_UNREADABLE")))?;
-    require_version(&loaded, path, "ob does not format it").map_err(|error| {
-        let code = match &error {
-            Error::Command(Status::Refused, _) => "ERR_DOCUMENT_NON_CONFORMANT",
-            _ => "ERR_DOCUMENT_UNREADABLE",
-        };
-        Failure {
-            code: Some(code),
-            error,
-        }
-    })?;
+        .ok_or_else(|| unreadable_document(&loaded, path))?;
+    require_version(&loaded, path, "ob does not format it")?;
     if m.get_flag("canonical") {
-        let rendered = canonical::render(doc.value(), &loaded).map_err(failing(None))?;
-        io::stdout()
-            .lock()
-            .write_all(rendered.as_bytes())
-            .map_err(|e| failing(None)(e.into()))?;
+        let rendered = canonical::render(doc.value(), &loaded)?;
+        io::stdout().lock().write_all(rendered.as_bytes())?;
         return Ok(Done {
             status: Status::Done,
             changed: false,
@@ -166,30 +126,27 @@ fn one(
     }
     // A layout ob declines names its document, as each of several
     // documents' errors does (STYLE S2).
-    let after = format(doc)
-        .map_err(|error| match error {
-            Error::Command(status, cause) => Error::Command(
-                status,
-                format!("cannot format {}: {cause}", text::name(&loaded.name)),
-            ),
-            error => error,
-        })
-        .map_err(failing(None))?;
+    let after = format(doc).map_err(|error| match error {
+        Error::Command(status, cause) => Error::Command(
+            status,
+            format!("cannot format {}: {cause}", text::name(&loaded.name)),
+        ),
+        error => error,
+    })?;
     let before = std::str::from_utf8(doc.as_bytes()).expect("admitted JSON is UTF-8");
     let changed = before != after;
     let dry = m.get_flag("dry-run");
     let check = m.get_flag("check");
     let listed = changed && check && !dry && !json;
     if changed && dry && !json {
-        storage::diff(&loaded.name, before, &after).map_err(failing(None))?;
+        storage::diff(&loaded.name, before, &after)?;
     } else if listed {
         // One file a line, its name escaped as validate escapes it, so a
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
-        writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))
-            .map_err(|e| failing(None)(e.into()))?;
+        writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))?;
     } else if writing && (changed || path == "-") {
-        storage::write(path, after.as_bytes(), true).map_err(failing(None))?;
+        storage::write(path, after.as_bytes(), true)?;
     }
     // Every edit says what it did, as fmt does when it formats (R5, STYLE
     // S7 and S10), the document named last as an edit names its part.
@@ -201,8 +158,7 @@ fn one(
             (false, true) => format!("no change to {name}"),
             (false, false) => "no change".to_owned(),
         };
-        crate::output::summary(&mut io::stderr().lock(), summary)
-            .map_err(|e| failing(None)(e.into()))?;
+        crate::output::summary(&mut io::stderr().lock(), summary)?;
     }
     Ok(Done {
         status: if check && changed {

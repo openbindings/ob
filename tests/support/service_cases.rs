@@ -237,7 +237,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     d.run(&["context", "list", "other.obi.json"], "").exact(
         2,
         "",
-        "error: other.obi.json does not exist\n",
+        "error: other.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
     );
     assert_eq!(
         d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
@@ -963,7 +963,11 @@ fn context_json_reports_validate_against_their_published_schemas() {
     // document to tell absent from mistyped, and says it does not exist
     // (choice 73).
     d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
-        .exact(2, "", "error: tasks.obi.json does not exist\n");
+        .exact(
+            2,
+            "",
+            "error: tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+        );
 }
 
 #[cfg(unix)]
@@ -2238,7 +2242,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     };
     let mistyped =
         "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n";
-    let missing = "error: nope.json does not exist\n";
+    let missing = "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n";
     // A stored record.
     d.store();
     remove("tasks.obi.json", "httpApi").exact(
@@ -2305,7 +2309,11 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
 fn service_errors_say_where_the_problem_is_and_what_to_do() {
     let d = Dir::new();
     let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
-    set("missing.json", "httpApi").exact(2, "", "error: missing.json does not exist\n");
+    set("missing.json", "httpApi").exact(
+        2,
+        "",
+        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+    );
     set("tasks.obi.json", "htpApi").exact(
         2,
         "",

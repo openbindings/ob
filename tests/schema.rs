@@ -561,6 +561,8 @@ mod http {
     /// Review rv-schema M2. A server that accepts and never answers must not
     /// hang ob: every retrieval has a deadline, and its expiry exits 2. The
     /// external schema, a direct document URL and an origin wait together.
+    /// A document ob could not read ends with its code; a schema, which is
+    /// no document, has none (R7).
     #[test]
     #[ignore = "requires a loopback listener; waits for the fetch deadline"]
     fn review_a_server_that_never_answers_ends_the_bundle_with_exit_2() {
@@ -569,14 +571,19 @@ mod http {
         let slow = format!("{}/slow.json", server.url);
         let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":slow}}}});
         fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
+        let document = " (ERR_DOCUMENT_UNREADABLE)";
         let commands = [
-            (vec!["bundle", "d.obi.json"], slow.clone()),
-            (vec!["show", slow.as_str()], slow.clone()),
-            (vec!["show", server.url.as_str()], server.url.clone()),
+            (vec!["bundle", "d.obi.json"], slow.clone(), ""),
+            (vec!["show", slow.as_str()], slow.clone(), document),
+            (
+                vec!["show", server.url.as_str()],
+                server.url.clone(),
+                document,
+            ),
         ];
         let children: Vec<_> = commands
             .iter()
-            .map(|(args, _)| {
+            .map(|(args, _, _)| {
                 Command::new(env!("CARGO_BIN_EXE_ob"))
                     .current_dir(dir.path())
                     .args(args)
@@ -588,7 +595,7 @@ mod http {
             })
             .collect();
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
-        for (mut child, (args, uri)) in children.into_iter().zip(&commands) {
+        for (mut child, (args, uri, code)) in children.into_iter().zip(&commands) {
             let status = loop {
                 if let Some(status) = child.try_wait().unwrap() {
                     break status;
@@ -603,7 +610,7 @@ mod http {
             assert_eq!(status.code(), Some(2), "{args:?}: {err}");
             assert_eq!(
                 err,
-                format!("error: cannot read {uri}: it did not answer within 30 seconds\n"),
+                format!("error: cannot read {uri}: it did not answer within 30 seconds{code}\n"),
                 "{args:?}"
             );
         }
@@ -925,7 +932,10 @@ mod http {
         // like a missing file (exit 2).
         assert_eq!(
             run(&["show", &format!("{}/absent", server.url)], "", 2).1,
-            format!("error: {}/absent does not exist\n", server.url)
+            format!(
+                "error: {}/absent does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+                server.url
+            )
         );
         server.finish(&["/go", "/obi", "/.well-known/openbindings", "/absent"]);
     }

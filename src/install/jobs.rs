@@ -1,5 +1,5 @@
-use super::{Problem, Result, bridge::Delegate, refused, trouble};
-use crate::{compare::Side, exit::Status, kinds::Registry, text::visible};
+use super::{Result, bridge::Delegate, refused, trouble};
+use crate::{compare::Side, kinds::Registry, text::visible};
 use openbindings::{ConformantDocument, validate_document};
 use std::collections::BTreeMap;
 
@@ -79,11 +79,7 @@ pub(super) async fn callable(
             reasons,
         ),
     };
-    let mut problem = Problem::new(
-        Status::Refused,
-        "ERR_DELEGATE",
-        format!("{message}; nothing was registered"),
-    );
+    let mut problem = refused(format!("{message}; nothing was registered"));
     problem.details = details;
     Err(problem)
 }

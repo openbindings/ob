@@ -325,7 +325,7 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
         .expect(
             2,
             "billing.obi.json\n",
-            "error: taks.obi.json does not exist\nhint: --dry-run shows each change\n",
+            "error: taks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: --dry-run shows each change\n",
         );
 }
 
@@ -389,10 +389,9 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
         ]})
     );
     // Standard error is unchanged by -F (STYLE S1): the errors, no list.
-    assert!(
-        r.err()
-            .starts_with("error: missing.json does not exist\nerror: package.json")
-    );
+    assert!(r.err().starts_with(
+        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\nerror: package.json"
+    ));
     assert_eq!(d.get(newline), MIN);
     // A run that writes says what it applied; standard input checks alike.
     let r = d.run(&["fmt", "-F", "json", newline, "tasks.obi.json"], "");
@@ -454,7 +453,7 @@ fn fmt_help_says_a_glob_holding_other_json_exits_3() {
 fn every_document_read_failure_reads_one_way() {
     let d = Dir::new();
     fs::create_dir(d.0.path().join("services")).unwrap();
-    let directory = "error: cannot read services: it is a directory\n";
+    let directory = "error: cannot read services: it is a directory (ERR_DOCUMENT_UNREADABLE)\n";
     for args in [
         &["validate", "services"][..],
         &["fmt", "services"],
@@ -477,7 +476,9 @@ fn every_document_read_failure_reads_one_way() {
         r.code(2);
         assert_eq!(
             r.err().lines().next(),
-            Some("error: cannot read loop.obi.json: too many levels of symbolic links"),
+            Some(
+                "error: cannot read loop.obi.json: too many levels of symbolic links (ERR_DOCUMENT_UNREADABLE)"
+            ),
             "{args:?}"
         );
     }
@@ -869,8 +870,11 @@ fn missing_files_and_directories_are_named_alike() {
         &["bundle", "nope.json"],
         &["bundle", "nope.json", "--dry-run"],
     ] {
-        d.run(args, "")
-            .expect(2, "", "error: nope.json does not exist\n");
+        d.run(args, "").expect(
+            2,
+            "",
+            "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+        );
     }
     d.run(&["init", "nodir/a.json"], "").expect(
         2,
@@ -1122,7 +1126,7 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
         2,
         "",
         &format!(
-            "error: cannot read {origin}/file: the response has a content encoding ob does not decode\n"
+            "error: cannot read {origin}/file: the response has a content encoding ob does not decode (ERR_DOCUMENT_UNREADABLE)\n"
         ),
     );
     request.join().unwrap();
@@ -1326,10 +1330,9 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     d.put("array.json", "[1,2]\n");
     let r = d.run(&["fmt", "array.json"], "");
     r.code(2);
-    assert!(
-        r.err()
-            .starts_with("error: cannot read array.json as an OpenBindings document\n")
-    );
+    assert!(r.err().starts_with(
+        "error: cannot read array.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n"
+    ));
     // In a batch, fmt goes on to the next document and the refusal sets the
     // status (R8).
     d.put("ok.obi.json", MIN);
@@ -1418,7 +1421,7 @@ fn a_document_past_a_limit_is_unreadable_and_says_so_once() {
         assert_eq!(
             r.err(),
             format!(
-                "error: cannot read big.obi.json as an OpenBindings document\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob validate big.obi.json lists the findings\n",
+                "error: cannot read big.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  big.obi.json:1:{}: OBI-01 to OBI-14: the document exceeds the admission limit of 1,000,000 JSON values\nhint: ob validate big.obi.json lists the findings\n",
                 values.len() + 32
             ),
             "{args:?}"

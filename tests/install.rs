@@ -399,7 +399,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         assert_eq!(
             text(&output.stderr),
             format!(
-                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0\n  {difference}\n"
+                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0 (ERR_DELEGATE)\n  {difference}\n"
             )
         );
         assert!(output.stdout.is_empty());
@@ -415,7 +415,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     );
     // No code outside R7's classes, and the hint that lists each job's keys
     // and the commands that copy them in, for a file as for standard input.
-    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind\n\
+    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind (ERR_DELEGATE)\n\
          hint: ob delegate --help lists each job's operation keys and the commands that copy them in\n";
     assert_eq!(text(&no.stderr), missing);
     s.file("-bridge.json", doc.to_string());
@@ -582,7 +582,7 @@ fn an_admission_refusal_names_every_missing_operation() {
              openbindings.binding-invoker.invokeBinding, \
              openbindings.binding-invoker.preflightBinding, \
              openbindings.kind-descriptor.describeKind and \
-             openbindings.kind-descriptor.listKinds\n\
+             openbindings.kind-descriptor.listKinds (ERR_DELEGATE)\n\
              hint: ob delegate --help lists each job's operation keys"
         ),
         "{}",
@@ -607,7 +607,7 @@ fn an_admission_refusal_names_every_difference_in_compats_words() {
     let refused = s.call(&["delegate", "add", "toy.obi.json", "--job", "pull"], 3);
     assert_eq!(
         text(&refused.stderr),
-        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts\n  \
+        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts (ERR_DELEGATE)\n  \
          openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1.0\n    \
          output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow, at /\n  \
          openbindings.source-puller.pullSource is incompatible with Source Puller 0.1.0\n    \
@@ -1304,7 +1304,7 @@ fn document_url_credentials_are_refused_without_disclosure() {
     for (url, expected) in [
         (
             "http://user:DO_NOT_ECHO@localhost",
-            "error: cannot fetch http://localhost: ob fetches only http and https URLs without credentials\n",
+            "error: cannot fetch http://localhost: ob fetches only http and https URLs without credentials (ERR_DOCUMENT_UNREADABLE)\n",
         ),
         (
             "ftp://user:DO_NOT_ECHO@localhost/doc",
@@ -2178,7 +2178,10 @@ fn all_per_user_state_shares_one_base_directory() {
     assert!(xdg.join("ob/delegates/d_0001.obi").is_file());
     // An empty OB_CONFIG_DIR is a mistake, never a fallback to the user's store.
     let empty = run(&[("OB_CONFIG_DIR", std::path::Path::new(""))], 2);
-    assert_eq!(text(&empty.stderr), "error: OB_CONFIG_DIR is empty\n");
+    assert_eq!(
+        text(&empty.stderr),
+        "error: OB_CONFIG_DIR is empty (ERR_DELEGATE)\n"
+    );
 }
 
 #[cfg(unix)]
@@ -2201,7 +2204,7 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     assert_eq!(
         text(&refused.stderr),
         format!(
-            "error: cannot write {}: permission denied\n\
+            "error: cannot write {}: permission denied (ERR_DELEGATE)\n\
              hint: OB_CONFIG_DIR chose {}; point it at a directory ob can write\n",
             store.display(),
             config.display()
@@ -2216,7 +2219,7 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     assert_eq!(
         text(&unreadable.stderr),
         format!(
-            "error: cannot read {}: permission denied\n\
+            "error: cannot read {}: permission denied (ERR_DELEGATE)\n\
              hint: OB_CONFIG_DIR chose {}; point it at a directory ob can read\n",
             store.display(),
             config.display()
@@ -2237,7 +2240,7 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     assert_eq!(
         text(&out.stderr),
         format!(
-            "error: cannot read {}: permission denied\n",
+            "error: cannot read {}: permission denied (ERR_DELEGATE)\n",
             delegates.display()
         )
     );

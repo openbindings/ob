@@ -55,13 +55,9 @@ impl Error {
 
 impl From<obi::Problem> for Error {
     fn from(p: obi::Problem) -> Self {
-        let mut message = p.text();
-        for hint in p.hints {
-            message.push_str(&format!("\nhint: {hint}"));
-        }
         Self {
             code: p.status.code(),
-            message,
+            message: p.printed(),
         }
     }
 }
@@ -73,6 +69,7 @@ impl From<crate::error::Error> for Error {
                 code: status.code(),
                 message,
             },
+            crate::error::Error::Problem(problem) => problem.into(),
             crate::error::Error::Output(error) => error.into(),
         }
     }

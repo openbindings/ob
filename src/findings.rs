@@ -3,7 +3,11 @@
 //! structured facts give them, and with the alias hint for OBI-06 and OBI-08
 //! or the did-you-mean of a finding that names something close to what
 //! exists (choice 74).
-use crate::{json::quoted, obi::Loaded, text};
+use crate::{
+    json::quoted,
+    obi::{Loaded, Problem},
+    text,
+};
 use openbindings::{
     Document, Edit, Evidence, Finding, JsonKind, JsonValue, Pointer, SourceLocation,
     ValueProblemDetails,
@@ -263,22 +267,26 @@ pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, 
         .collect()
 }
 
-/// The refusal of a text that is not a JSON object meeting OBI-01, in one
+/// The failure of a text that is not a JSON object meeting OBI-01, a
+/// document ob could not read (ERR_DOCUMENT_UNREADABLE, exit 2), in one
 /// sentence for every command that needs one (e2e3-ci C7): its first
 /// findings, a line for each run, and the command that lists them all.
 /// `operand` is the document as a copyable command names it.
-pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> String {
-    let mut message = format!(
-        "cannot read {} as an OpenBindings document",
-        text::name(&loaded.name)
-    );
+pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> Problem {
+    let mut problem = Problem::new(
+        crate::exit::Status::Trouble,
+        "ERR_DOCUMENT_UNREADABLE",
+        format!(
+            "cannot read {} as an OpenBindings document",
+            text::name(&loaded.name)
+        ),
+    )
+    .hint(format!("ob validate {operand} lists the findings"));
     let shown = shown(loaded);
     for (line, _) in lines(&shown, &text::name(&loaded.name)).into_iter().take(3) {
-        message.push_str("\n  ");
-        message.push_str(&line);
+        problem.details.push(line);
     }
-    message.push_str(&format!("\nhint: ob validate {operand} lists the findings"));
-    message
+    problem
 }
 
 /// Rules as a list: a run of three or more consecutive rules as its ends.

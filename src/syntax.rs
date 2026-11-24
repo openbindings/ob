@@ -463,9 +463,9 @@ fn positional_words<S: AsRef<str>>(leaf: &Command, words: &[S], skip: usize) -> 
 /// A name typed where the document goes and the document typed after it,
 /// as in `ob invoke createTask tasks.obi.json`: the name names no file,
 /// and the word in the name's place is a file or a URL. ob says what the
-/// command would have said, that the first does not exist, and gives the
-/// command with the two in their places. `exists` and `is_file` ask the
-/// file system; the grammar itself opens nothing.
+/// command would have said, that the first does not exist, with its code,
+/// and gives the command with the two in their places. `exists` and
+/// `is_file` ask the file system; the grammar itself opens nothing.
 pub(crate) fn swapped_document<S: AsRef<str>>(
     root: &Command,
     words: &[S],
@@ -496,7 +496,7 @@ pub(crate) fn swapped_document<S: AsRef<str>>(
         .map(|word| crate::text::shell(word).into_owned())
         .collect();
     Some(Usage::new(
-        format!("{} does not exist", crate::text::visible(name)),
+        crate::obi::missing(name).line(),
         Some(format!(
             "the document comes first: ob {}",
             command.join(" ")

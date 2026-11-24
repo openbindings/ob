@@ -141,5 +141,5 @@ impl Carrier {
 
 /// Input ob cannot read: exit 2, with its code on the error line (R7).
 fn unreadable(message: String) -> Problem {
-    Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message).coded()
+    Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
 }

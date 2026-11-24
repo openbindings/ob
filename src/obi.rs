@@ -23,10 +23,12 @@ pub(crate) struct Loaded {
 }
 
 /// Why a document was not judged, or a check of it was not made.
+#[derive(Debug)]
 pub(crate) struct Problem {
     pub(crate) status: Status,
-    /// ob's code for the class: shown in text for a refusal or no verdict
-    /// (spine, R7), and always in JSON.
+    /// The failure's code, an interface's or ob's for the class (spine,
+    /// R7), which its text ends with as its JSON carries it; empty for a
+    /// failure no class covers.
     pub(crate) code: &'static str,
     /// The error's sentence, which is all a JSON report carries.
     pub(crate) message: String,
@@ -34,9 +36,6 @@ pub(crate) struct Problem {
     /// text only.
     pub(crate) details: Vec<String>,
     pub(crate) hints: Vec<String>,
-    /// The text names the code whatever the status, as R7 has every error
-    /// line do (choice 74).
-    coded: bool,
 }
 
 impl Problem {
@@ -47,7 +46,6 @@ impl Problem {
             message,
             details: Vec::new(),
             hints: Vec::new(),
-            coded: false,
         }
     }
 
@@ -56,22 +54,9 @@ impl Problem {
         self
     }
 
-    /// A problem whose `error:` line ends with its code at any status, as
-    /// R7 has every error line end (choice 74).
-    pub(crate) fn coded(mut self) -> Self {
-        self.coded = true;
-        self
-    }
-
-    /// The `error:` line's own text. A refusal no drafted class covers
-    /// carries no code (an empty one).
+    /// The `error:` line's own text, ending with the code (R7).
     pub(crate) fn line(&self) -> String {
-        let named = self.coded || matches!(self.status, Status::Refused | Status::NoVerdict);
-        if named && !self.code.is_empty() {
-            format!("{} ({})", self.message, self.code)
-        } else {
-            self.message.clone()
-        }
+        crate::output::error_line(&self.message, self.code)
     }
 
     /// The `error:` line's text, then its detail lines, each indented two
@@ -81,6 +66,17 @@ impl Problem {
         for detail in &self.details {
             text.push_str("\n  ");
             text.push_str(detail);
+        }
+        text
+    }
+
+    /// [Problem::text], then a `hint:` line for each hint: everything a
+    /// command prints after `error: `.
+    pub(crate) fn printed(&self) -> String {
+        let mut text = self.text();
+        for hint in &self.hints {
+            text.push_str("\nhint: ");
+            text.push_str(hint);
         }
         text
     }
@@ -247,19 +243,28 @@ pub(crate) fn admitted(reader: impl Read) -> io::Result<Vec<u8>> {
     Ok(text)
 }
 
-fn unreadable(argument: &str, error: &io::Error) -> Problem {
+/// A document argument ob could not read (STYLE S4).
+pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
+    if error.kind() == io::ErrorKind::NotFound && argument != "-" {
+        return missing(argument);
+    }
     let source = if argument == "-" {
         "standard input"
     } else {
         argument
     };
-    // A missing file reads one way in every command (J19, STYLE S4).
-    let message = if error.kind() == io::ErrorKind::NotFound && argument != "-" {
-        format!("{} does not exist", text::name(argument))
-    } else {
-        format!("cannot read {}: {}", text::name(source), reason(error))
-    };
+    let message = format!("cannot read {}: {}", text::name(source), reason(error));
     Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
+}
+
+/// A document argument that names no file, which reads one way in every
+/// command (J19, STYLE S4), also where ob finds it before the command runs.
+pub(crate) fn missing(path: &str) -> Problem {
+    Problem::new(
+        Status::Trouble,
+        "ERR_DOCUMENT_UNREADABLE",
+        format!("{} does not exist", text::name(path)),
+    )
 }
 
 /// Why a file could not be read, in a few words (STYLE S4): the system's

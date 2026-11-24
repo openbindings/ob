@@ -686,7 +686,9 @@ fn swapped_document_and_name_get_the_corrected_command() {
         };
         assert_eq!(
             stderr,
-            format!("error: {name} does not exist\nhint: the document comes first: {hint}\n"),
+            format!(
+                "error: {name} does not exist (ERR_DOCUMENT_UNREADABLE)\nhint: the document comes first: {hint}\n"
+            ),
             "{args:?}"
         );
     }

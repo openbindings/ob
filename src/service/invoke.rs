@@ -165,11 +165,8 @@ async fn call(
         }
         return Err(e);
     }
-    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| {
-        let mut e = Error {
-            code: "ERR_OPERATION_NOT_FOUND".into(),
-            ..p.into()
-        };
+    let op = validate::resolved(&proof, opts.operation, opts.doc).map_err(|p| {
+        let mut e = Error::from(p);
         // With no close match, the error lists what there is to call.
         if e.hints.is_empty() {
             listing(&mut e, "it", opts.doc, &proof);

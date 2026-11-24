@@ -517,7 +517,7 @@ fn a_missing_document_does_not_exist_in_every_reader() {
         status(&out, 2);
         assert_eq!(
             stderr(&out),
-            "error: nope.json does not exist\n",
+            "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
             "{args:?}"
         );
     }

@@ -222,7 +222,9 @@ fn a_refused_connection_reads_in_plain_words() {
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(
             String::from_utf8(out.stderr).unwrap(),
-            format!("error: cannot read {url}: the connection was refused\n")
+            format!(
+                "error: cannot read {url}: the connection was refused (ERR_DOCUMENT_UNREADABLE)\n"
+            )
         );
     }
 }

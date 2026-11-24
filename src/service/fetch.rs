@@ -36,7 +36,7 @@ pub(super) fn parse_url(s: &str) -> Result<Url> {
 }
 
 /// Read a document by URL within what remains of a deadline, if one is set,
-/// for ob invoke, keeping each failure's code ([Error::coded]).
+/// for ob invoke, keeping each failure's code.
 pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded> {
     let started = Instant::now();
     let served = read(name, timeout)
@@ -45,7 +45,7 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
             Reason::TimedOut if timeout.is_some_and(|t| started.elapsed() >= t) => {
                 deadline_while_reading(name)
             }
-            _ => Error::coded(Problem::from(failure)),
+            _ => Problem::from(failure).into(),
         })?;
     if let Some(warning) = served.media_warning() {
         crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
@@ -55,7 +55,7 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
         validation: served.validation,
     }
     .loaded(name)
-    .map_err(Error::coded)
+    .map_err(Error::from)
 }
 /// A document URL, read by ob's network policy within the deadline, if any.
 async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Served, Failure> {

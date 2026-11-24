@@ -239,13 +239,11 @@ pub(super) fn challenge(
     );
     if !terminal() {
         // The schema to supply is a detail of the error line (S2).
-        let detail: String = schema
-            .value()
-            .text()
-            .lines()
-            .map(|line| format!("\n  {}", text::visible(line)))
-            .collect();
-        return Err(Error::refuse(format!("{label} (CONTEXT_REQUIRED){detail}")).hint(hint));
+        let mut error = Error::refuse(label).coded("CONTEXT_REQUIRED").hint(hint);
+        for line in schema.value().text().lines() {
+            error = error.detail(text::visible(line));
+        }
+        return Err(error);
     }
     eprintln!("{label}");
     context::object(fill(schema.value().view(), "Context", true, 0)?)

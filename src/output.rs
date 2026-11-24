@@ -17,6 +17,18 @@ pub(crate) fn diagnostic(
     writeln!(out, "{label}: {message}")
 }
 
+/// The text of an `error:` line (R7, STYLE S4): ob's sentence, then the
+/// failure's code in a final parenthesis when it has one, an interface's,
+/// a kind's or one of ob's, as the JSON carries it. A usage error has none
+/// (an empty code) and stays bare. Every error line is made here.
+pub(crate) fn error_line(message: &str, code: &str) -> String {
+    if code.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{message} ({})", crate::text::visible(code))
+    }
+}
+
 /// Only padding is bounded. A long key or value still appears in full.
 pub(crate) fn measure(widths: &mut Vec<usize>, cells: &[String]) {
     if widths.len() < cells.len() {
