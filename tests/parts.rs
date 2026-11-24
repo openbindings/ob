@@ -570,6 +570,23 @@ fn source_show_prints_long_data_under_its_column() {
     ), "{}", stdout(&out));
 }
 
+// Round nine (D3): a name of one character is one edit from every other, so
+// a suggestion needs something in common with the name typed.
+#[test]
+fn a_one_letter_name_suggests_no_other_letter() {
+    let w = Work::new();
+    w.write(
+        "ab.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#,
+    );
+    let out = w.run(&["show", "ab.obi.json", "b"]);
+    status(&out, 2);
+    assert_eq!(
+        stderr(&out),
+        "error: no operation named \"b\" in ab.obi.json; it has 1 operation (ERR_OPERATION_NOT_FOUND)\n  a\n"
+    );
+}
+
 // Round three (e2e2-ci, e2e2-consumer): every name that identifies nothing
 // answers alike. A close name gets a suggestion; one close to nothing lists
 // what there is, as ob invoke lists operations, or, past twenty keys, names

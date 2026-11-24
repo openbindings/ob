@@ -10,7 +10,9 @@ pub(crate) const LISTED: usize = 20;
 
 /// The name among `candidates` to suggest for `name`: the closest within a
 /// third of its length in edits, or one edit for a name shorter than three
-/// characters, an adjacent transposition counting as one edit;
+/// characters, an adjacent transposition counting as one edit, where the
+/// edits leave something the two have in common (one edit turns any name of
+/// one character into any other, which says nothing of what was meant);
 /// otherwise the only candidate that ends with `name` after a dot, as a
 /// qualified key typed by its last segments (`get` for
 /// `openbindings.document-store.get`, e2e4-dogfood F8).
@@ -25,9 +27,11 @@ pub(crate) fn closest<'a>(
     let mut suffixed: Option<Option<&str>> = None;
     for candidate in candidates {
         // A distance is at least the difference in length.
-        if candidate.chars().count().abs_diff(length) <= threshold {
+        let other = candidate.chars().count();
+        if other.abs_diff(length) <= threshold {
             let d = distance(name, candidate);
-            if d <= threshold && best.is_none_or(|(b, _)| d < b) {
+            let close = d <= threshold && d < other.max(length);
+            if close && best.is_none_or(|(b, _)| d < b) {
                 best = Some((d, candidate));
             }
         }
@@ -290,6 +294,19 @@ mod tests {
         assert_eq!(distance("", "abc"), 3);
         assert_eq!(distance("é", "é🍎"), 1);
         assert_eq!(closest("frist", ["first"]), Some("first"));
+    }
+
+    #[test]
+    fn a_suggestion_has_something_in_common_with_the_name() {
+        // One edit replaces the whole of a name of one character (D3).
+        assert_eq!(closest("b", ["a"]), None);
+        assert_eq!(closest("é", ["e"]), None);
+        assert_eq!(closest("", ["a"]), None);
+        assert_eq!(closest("b", ["ab"]), Some("ab"));
+        assert_eq!(closest("ab", ["a"]), Some("a"));
+        assert_eq!(closest("ab", ["cd", "ac"]), Some("ac"));
+        assert_eq!(closest("ab", ["ba"]), Some("ba"));
+        assert_eq!(closest("xyz", ["abc"]), None);
     }
 
     #[test]

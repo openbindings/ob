@@ -295,13 +295,6 @@ fn syntax(id: CommandId) -> String {
     };
     format!("ob source {name} --help shows the syntax")
 }
-/// The closest of `names` to a name that identifies nothing, if close.
-fn closest<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    names
-        .into_iter()
-        .filter(|k| k.len() <= 128 && name.len() <= 128 && strsim::levenshtein(k, name) <= 2)
-        .min_by_key(|k| strsim::levenshtein(k, name))
-}
 fn diagnosis(loaded: &Loaded) -> Option<String> {
     let report = loaded.validation.report();
     let label = match report.conclusion {
