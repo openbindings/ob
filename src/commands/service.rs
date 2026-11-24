@@ -534,7 +534,7 @@ When a delegate cannot be asked, ob lists the rest and warns, naming it.
 -F json prints kinds (kind, supports as the interfaces' operation keys,
 provider: built-in or a delegate's registration ID, and preview: true
 for a preview kind) and unasked, the delegates that could not be asked
-(delegate, reason).
+(delegate, reason, message, and code where the failure has one).
 
 Describing. ob consults one provider's descriptor for the kind: the one
 it would pull the kind with, or, where nothing pulls it, invoke it with.
@@ -568,7 +568,7 @@ for pull and invoke, job, provider (absent when nothing supports the
 kind for it), reason (only-supporter, higher-preference, built-in-at-tie
 or earlier-registration) and candidates in rank order, each with
 provider, preference (0 for built-in) and supported, or answered false
-with a reason for a delegate that could not be asked.
+with a reason, message and code for a delegate that could not be asked.
 
 A kind nothing supports is a definite no, not an error: ob prints the
 kind with nothing in its supports (Supports none, or supports empty in
@@ -691,6 +691,12 @@ they reach, then write a binding for each in your editor:
       --operation openbindings.kind-descriptor.describeKind
 
 For invoke, merge binding-invoker/0.1.json in place of source-puller's.
+A local copy of a file works as <from> in its place. The operations'
+examples hold whole requests and answers, which a delegate's own answers
+can follow:
+
+  ob show tool.obi.json openbindings.source-puller.pullSource
+
 ob compat checks a tool's OBI against an interface before it is
 registered, but it matches every published name, aliases included, so it
 can report a correspondence that admission, which matches the

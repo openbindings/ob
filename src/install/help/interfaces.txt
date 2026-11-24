@@ -46,6 +46,7 @@ ob's own codes, for failures no interface defines, are
 ERR_DOCUMENT_NON_CONFORMANT, ERR_DOCUMENT_UNDETERMINED,
 ERR_UNSUPPORTED_VERSION and ERR_EXTERNAL_SCHEMA for refusals;
 ERR_DOCUMENT_UNREADABLE for a document ob could not read;
+ERR_DOCUMENT_CHANGED for a file that changed after ob read it;
 ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI; and
 ERR_DELEGATE for delegate registrations ob could not use. A name that
 identifies no operation, given to ob invoke, ob show, ob compat, ob merge

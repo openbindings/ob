@@ -977,6 +977,40 @@ fn help_topics_and_full_and_short_command_pages() {
     }
 }
 
+/// What choice 76 changed in the help page and the topics, which no frozen
+/// description records (those of ob kind and ob delegate, surface.json
+/// does).
+#[test]
+fn the_help_page_and_the_topics_say_what_choice_76_ruled() {
+    let s = Install::new();
+    for (page, says) in [
+        (
+            "help",
+            "a summary cut from it: its usage, its first paragraph, its commands on a\n\
+             group's page, its arguments, options and examples.",
+        ),
+        (
+            "output",
+            "each report's warnings\narray holds every warning: line the run printed",
+        ),
+        (
+            "documents",
+            "into a document on one line they\ninsert on that line",
+        ),
+        (
+            "documents",
+            "They refuse a file that changed after ob read it (exit 3,\nERR_DOCUMENT_CHANGED)",
+        ),
+        (
+            "interfaces",
+            "ERR_DOCUMENT_CHANGED for a file that changed after ob read it;\n",
+        ),
+    ] {
+        let printed = s.call(&["help", page], 0);
+        assert!(text(&printed.stdout).contains(says), "ob help {page}");
+    }
+}
+
 #[test]
 fn completion_covers_the_generated_tree_in_all_four_shells() {
     let s = Install::new();

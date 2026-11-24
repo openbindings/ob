@@ -61,17 +61,18 @@ Changing a document: ob init, ob merge, ob bundle, ob fmt, ob source add
 and ob source pull change one. They write it in place (or filter - to
 standard output), keep every byte they do not change, lay out what they
 insert in the document's own whitespace, as ob fmt lays out a whole
-document (ob init writes two spaces), and refuse to break a rule the
-document met (exit 3); a further violation of a rule it already breaks
-is written, with a warning. A refusal's finding at a value the change
-left as it was gives the file's line and column; one inside what the
-change wrote reads <doc> after the change, with its pointer. They refuse
-a file that declares no OpenBindings version, such as a package.json
-(exit 3): ob changes OBIs only, and ob init writes a new one. A draft
-that declares a version may break any other rule and still be changed.
-They warn, without refusing, when they make an example fail that passed
-before, or add one that fails. They refuse a file that changed after ob
-read it (exit 3), so an edit made while they run is kept; the same
+document (ob init writes two spaces; into a document on one line they
+insert on that line), and refuse to break a rule the document met (exit
+3); a further violation of a rule it already breaks is written, with a
+warning. A refusal's finding at a value the change left as it was gives
+the file's line and column; one inside what the change wrote reads <doc>
+after the change, with its pointer. They refuse a file that declares no
+OpenBindings version, such as a package.json (exit 3): ob changes OBIs
+only, and ob init writes a new one. A draft that declares a version may
+break any other rule and still be changed. They warn, without refusing,
+when they make an example fail that passed before, or add one that
+fails. They refuse a file that changed after ob read it (exit 3,
+ERR_DOCUMENT_CHANGED), so an edit made while they run is kept; the same
 command run again starts from the file as it is now. They never replace
 a read-only file in place (exit 2); --force on ob init does. All but ob
 init take --dry-run and -F json: --dry-run prints the change instead of
