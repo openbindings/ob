@@ -78,11 +78,9 @@ pub(super) fn finish(
             crate::storage::replace(path, &loaded.text, change.doc.as_bytes())?;
         }
     }
-    // The summary, or what a dry run would do, then the warnings (STYLE S2).
-    output::summary(&mut err, change.summary(Tense::of(dry_run)))?;
-    for warning in warnings {
-        writeln!(err, "{warning}")?;
-    }
+    // The result, then the summary, or what a dry run would do, then the
+    // warnings (STYLE S2), as every edit orders them.
+    let summary = change.summary(Tense::of(dry_run));
     if as_json {
         let report = json::edit_report(
             &loaded.name,
@@ -99,6 +97,11 @@ pub(super) fn finish(
             .map_err(|_| Error::trouble("cannot read edited document text"))?;
         let shown = text::visible(&loaded.name);
         crate::storage::diff_to(&mut out, &shown, old, new)?;
+    }
+    out.flush()?;
+    output::summary(&mut err, summary)?;
+    for warning in warnings {
+        writeln!(err, "{warning}")?;
     }
     Ok(())
 }

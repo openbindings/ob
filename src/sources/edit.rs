@@ -147,19 +147,9 @@ pub(super) fn finish(
             }
         }
     }
-    // A dry run says what the edit would do, or that it changes nothing
-    // (STYLE S10), as the edit says what it did.
-    if !result.summary.is_empty() {
-        crate::output::summary(&mut io.err(), result.summary)?;
-    }
-    for line in warnings {
-        writeln!(io.err(), "{line}")?;
-    }
-    if !dry {
-        for hint in result.hints {
-            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
-        }
-    }
+    // The result, then the summary: what the edit did, or what a dry run
+    // would do or that it changes nothing (STYLE S10), as every edit orders
+    // them; then the warnings and hints (STYLE S2).
     if one(m, "format") == "json" {
         let report = json::edit_report(
             path,
@@ -176,6 +166,17 @@ pub(super) fn finish(
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let name = text::visible(obi::name(path));
         crate::storage::diff_to(&mut io.out(), &name, old, new)?;
+    }
+    if !result.summary.is_empty() {
+        crate::output::summary(&mut io.err(), result.summary)?;
+    }
+    for line in warnings {
+        writeln!(io.err(), "{line}")?;
+    }
+    if !dry {
+        for hint in result.hints {
+            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
+        }
     }
     Ok(())
 }

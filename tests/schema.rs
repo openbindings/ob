@@ -638,7 +638,12 @@ mod http {
         fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
         let args = ["bundle", "d.obi.json", "--dry-run"];
         let (_, err) = output(ob(dir.path(), &args, ""), 0);
-        assert_eq!(err, "");
+        // A dry run says what it would embed (choice 74; STYLE S10).
+        let would = format!(
+            "would embed {0}/a.json as schemas/a, {0}/b.json?v=1 as schemas/b",
+            server.url
+        );
+        assert_eq!(err, format!("{would}\n"));
         let terminal = Command::new("python3")
             .current_dir(dir.path())
             .args([
@@ -830,7 +835,7 @@ mod http {
         fs::write(&path, &original).unwrap();
         let cli = |args: &[&str]| output(ob(dir.path(), args, ""), 0);
         let (patch, err) = cli(&["bundle", "tasks.obi.json", "--dry-run", "-F", "json"]);
-        assert!(err.is_empty());
+        assert_eq!(err, format!("would embed {uri} as schemas/date\n"));
         assert_eq!(parse(&patch)["added"], json!(["date"]));
         assert_eq!(parse(&patch)["patch"][0]["value"]["$id"], uri);
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
