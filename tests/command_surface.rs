@@ -209,6 +209,29 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["call", "tasks.obi.json", "createTask"],
             "ob invoke <obi> <operation> calls an operation",
         ),
+        // Round nine (D4): a pull typed without its group, and a help topic
+        // typed as a command, whose hint names the topic typed.
+        (
+            vec!["pull", "tasks.obi.json"],
+            "ob source pull <obi> pulls what its sources offer into the document",
+        ),
+        (vec!["obi"], "ob help obi prints that help topic"),
+        (
+            vec!["documents"],
+            "ob help documents prints that help topic",
+        ),
+        (
+            vec!["exit-codes"],
+            "ob help exit-codes prints that help topic",
+        ),
+        (
+            vec!["output", "--help"],
+            "ob help output prints that help topic",
+        ),
+        (
+            vec!["interfaces"],
+            "ob help interfaces prints that help topic",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -393,6 +416,12 @@ fn usage_errors_are_obs_own_lines() {
         (
             vec!["help", "nope"],
             "error: ob help has no topic or command named \"nope\"\nhint: ob help lists them\n",
+        ),
+        // The command table's rows are for commands: ob help takes the name
+        // of a page, and pull is the name of none.
+        (
+            vec!["help", "pull"],
+            "error: ob help has no topic or command named \"pull\"\nhint: ob help lists them\n",
         ),
         (
             vec!["operation", "example", "list"],
