@@ -706,6 +706,18 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));
     assert!(documents.contains("and the others cannot read it\n(exit 2)."));
+    // What ob does past its limit on schemas, and with a file that changed
+    // while it ran (round nine, D5).
+    let prose = documents.replace('\n', " ");
+    for said in [
+        "ob follows the references of a document of up to 100,000 schemas and subschemas; a \
+         larger one is still validated and shown, and what needs its references says so and \
+         stops.",
+        "They refuse a file that changed after ob read it (exit 3), so an edit made while they \
+         run is kept; the same command run again starts from the file as it is now.",
+    ] {
+        assert!(prose.contains(said), "{said}");
+    }
     assert_eq!(run_in(path, &["validate", "big.obi.json", "-q"]).0, Some(4));
     for args in [
         vec!["show", "big.obi.json"],
