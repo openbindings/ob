@@ -212,13 +212,17 @@ fn check_document(
     ))?;
     // Every warning follows the result line (S2): the kind check's first,
     // as its clause leads the summary, then the examples' and the external
-    // schemas'.
-    if let Some(checks) = &checks {
-        checks.warn(output)?;
-    }
-    // --examples lists every value, so only the plain check counts those
-    // that fail and warns of them; with --examples the count is not taken,
-    // which is not the same as 0 (choice 72).
+    // schemas'. Without --kinds, the kind data warning takes its place.
+    // --kinds and --examples list every entry and value, so only the plain
+    // check counts those that fail and warns of them; with the option the
+    // count is not taken, which is not the same as 0 (choices 72, 74).
+    let failing_kind_data = match &checks {
+        Some(checks) => {
+            checks.warn(output)?;
+            None
+        }
+        None => warn_about_kind_data(argument, &document, &loaded, output)?,
+    };
     let failing = match &listed {
         None => warn_about_examples(argument, &document, output)?,
         Some(_) => None,
@@ -233,6 +237,9 @@ fn check_document(
         ));
         if let Some(failing) = failing {
             entry.push(("failingExampleValues", Json::Number(failing)));
+        }
+        if let Some(failing) = failing_kind_data {
+            entry.push(("failingKindData", Json::Number(failing)));
         }
         if let Some(checks) = checks {
             entry.push(("kinds", Json::Array(checks.rows)));
@@ -396,6 +403,27 @@ fn warn_about_external_schemas(
         "hint",
         &format!("ob bundle {} embeds {pronoun}", operand(argument, "<obi>")),
     )
+}
+
+/// The number of sources and bindings whose data fails the check of a kind
+/// this ob supports built in, after one warning when there are any (choice
+/// 74): the check --kinds makes, asking no delegate and fetching nothing.
+/// Like the examples warning, it changes neither the result nor the exit
+/// status, and -q, which prints neither, checks nothing.
+fn warn_about_kind_data(
+    argument: &str,
+    doc: &ConformantDocument,
+    loaded: &Loaded,
+    output: &Output,
+) -> io::Result<Option<usize>> {
+    if output.quiet {
+        return Ok(None);
+    }
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    if let Some(warning) = checks.failing(argument) {
+        output.note("warning", &warning)?;
+    }
+    Ok(Some(checks.failed()))
 }
 
 /// The number of example values whose outcome is `fails`, after one warning

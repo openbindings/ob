@@ -1467,6 +1467,34 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     );
 }
 
+/// A document whose source of the built-in kind embeds its OpenAPI document,
+/// with one binding for each target given: one the document lacks
+/// satisfies the kind's schema and fails its check.
+fn embedded(targets: &[&str]) -> serde_json::Value {
+    let artifact = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Notes", "version": "1"},
+        "paths": {"/notes": {"get": {"responses": {"200": {"description": "The notes"}}}}}
+    });
+    let bindings: serde_json::Map<_, _> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, target)| {
+            (
+                format!("list.{i}"),
+                serde_json::json!({"operation": "list", "source": "api",
+                    "data": {"target": target}}),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"list": {}},
+        "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": artifact}}},
+        "bindings": bindings
+    })
+}
+
 // ---- Did-you-mean inside findings (choice 74)
 
 /// One finding of each rule a did-you-mean follows, each name one edit from
@@ -1573,6 +1601,84 @@ fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
     let findings = json["documents"][0]["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 4, "{findings:?}");
     assert!(findings.iter().all(|f| f.get("suggestion").is_none()), "{findings:?}");
+}
+
+// ---- Plain validate's kind data warning (choice 74)
+
+#[test]
+fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
+    let dir = Dir::new();
+    let mut document = embedded(&["#/paths/~1notes/get", "#/paths/~1nowhere/get"]);
+    dir.write("one", serde_json::to_string_pretty(&document).unwrap());
+    // The result, the exit status and the findings are unchanged; the
+    // warning follows the result line, as the examples warning does.
+    assert_eq!(
+        dir.console(&["validate", "one"]),
+        (
+            "one: conformant (OpenBindings 0.2.0, revision c1419c9)\nwarning: the data of 1 binding fails its kind's check; ob validate one --kinds lists it\n".to_owned(),
+            0
+        )
+    );
+    let entry = dir.run(&["validate", "one", "-F", "json"]).json()["documents"][0].clone();
+    assert_eq!(entry["failingKindData"], 1, "{entry}");
+    assert!(entry.get("kinds").is_none(), "{entry}");
+    let quiet = dir.run(&["validate", "one", "-q"]);
+    assert_eq!((quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()), (0, "", ""));
+    // Sources and bindings are counted apart, then together.
+    document["sources"]["api"]["data"]["extra"] = serde_json::json!(1);
+    document["bindings"]["list.0"]["data"] = serde_json::json!({});
+    dir.write("many", serde_json::to_string_pretty(&document).unwrap());
+    let run = dir.run(&["validate", "many"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            0,
+            "warning: the data of 1 source and 1 binding fails their kinds' checks; ob validate many --kinds lists them\n"
+        )
+    );
+    let entry = dir.run(&["validate", "many", "-F", "json"]).json()["documents"][0].clone();
+    assert_eq!(entry["failingKindData"], 2, "{entry}");
+    document["sources"]["api"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extra");
+    document["bindings"]["list.1"]["data"] = serde_json::json!({});
+    dir.write("bindings", serde_json::to_string_pretty(&document).unwrap());
+    let run = dir.run(&["validate", "bindings"]);
+    assert_eq!(
+        run.stderr,
+        "warning: the data of 2 bindings fails their kinds' checks; ob validate bindings --kinds lists them\n"
+    );
+    // With --kinds the entries are listed instead, and the count is not
+    // taken; with --examples it still is.
+    let listed = dir.run(&["validate", "bindings", "--kinds", "-F", "json"]);
+    assert!(listed.json()["documents"][0].get("failingKindData").is_none());
+    assert!(!listed.stderr.contains("the data of"), "{}", listed.stderr);
+    let examples = dir.run(&["validate", "bindings", "--examples", "-F", "json"]);
+    assert_eq!(examples.json()["documents"][0]["failingKindData"], 2);
+    // A document read from standard input is named by its placeholder.
+    let stdin = dir.run_with(&["validate", "-"], document.to_string().as_bytes());
+    assert_eq!(
+        stdin.stderr,
+        "warning: the data of 2 bindings fails their kinds' checks; ob validate <obi> --kinds lists them\n"
+    );
+    // A document that does not conform has no count.
+    let draft = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
+    assert!(draft.json()["documents"][0].get("failingKindData").is_none());
+}
+
+#[test]
+fn plain_validate_repeats_none_of_the_kinds_warnings() {
+    let dir = Dir::new();
+    // tasks.obi.json's MCP source has a kind this ob does not support built
+    // in, and its HTTP bindings' targets cannot be checked: --kinds says
+    // both, plain validate neither, and counts no failure.
+    let kinds = dir.run(&["validate", "tasks.obi.json", "--kinds"]);
+    assert!(kinds.stdout.contains("no verdict (kind-unsupported)"), "{}", kinds.stdout);
+    assert!(kinds.stderr.contains("was not checked"), "{}", kinds.stderr);
+    let plain = dir.run(&["validate", "tasks.obi.json", "-F", "json"]);
+    assert_eq!((plain.code, plain.stderr.as_str()), (0, ""));
+    assert_eq!(plain.json()["documents"][0]["failingKindData"], 0);
 }
 
 // ---- Reading documents and values
@@ -1820,6 +1926,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             "document",
             "externalSchemas",
             "failingExampleValues",
+            "failingKindData",
             "findings",
             "findingsTruncated",
             "rules",

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ob validate report, format version 1",
-  "description": "The report of ob validate: one entry per document, in the order given, even for one. A document check gives each document's conclusion, rule evidence and findings, and once it conforms its external schemas, its failing example count and, as asked, its kind data and example results; a check of values gives each value's result; a document that could not be read or was refused is not-checked, with the error.",
+  "description": "The report of ob validate: one entry per document, in the order given, even for one. A document check gives each document's conclusion, rule evidence and findings, and once it conforms its external schemas, its counts of failing example values and kind data and, as asked, its kind data and example results; a check of values gives each value's result; a document that could not be read or was refused is not-checked, with the error.",
   "type": "object",
   "properties": {
     "formatVersion": {
@@ -124,6 +124,11 @@
           "type": "integer",
           "minimum": 0
         },
+        "failingKindData": {
+          "description": "Once the document conforms, without --kinds: the number of sources and bindings whose data fails the check of a kind ob supports built in. No delegate is asked and nothing is fetched, so 0 does not mean every entry was checked.",
+          "type": "integer",
+          "minimum": 0
+        },
         "kinds": {
           "description": "With --kinds, once the document conforms: one result per source and binding, in document order.",
           "type": "array",
@@ -163,6 +168,7 @@
         "properties": {
           "externalSchemas": false,
           "failingExampleValues": false,
+          "failingKindData": false,
           "kinds": false,
           "examples": false
         }
