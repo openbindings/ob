@@ -54,11 +54,13 @@ pub(crate) enum Unasked {
     Executes(&'static str, String),
     /// No answer within the deadline.
     Late,
-    /// The built-in kind carrying the call got no complete response: the
-    /// delegate could not be reached.
-    Unreached(Failure),
     /// The call to the operation failed with this code, from the kind
-    /// carrying it or from the delegate.
+    /// carrying it or from the delegate. The kind's own words say how: a
+    /// connection never made, or an exchange that ended before an answer,
+    /// as when the delegate's process exits mid-call. ob reaches a
+    /// delegate only through built-in kinds whose calls execute nothing,
+    /// so it never runs the delegate's process, and no exit status or
+    /// signal is known to add.
     Failed(&'static str, Failure),
     /// The answer is not what the operation returns, or ob cannot use it.
     Malformed(Unfit),
@@ -204,10 +206,6 @@ pub(crate) struct Failure {
     code: String,
     message: Option<String>,
 }
-/// The built-in OpenAPI kind's code for a request that returned no complete
-/// response, such as a refused connection. Only built-in kinds carry a
-/// descriptor query, so this is the one code that says nothing answered.
-const NO_RESPONSE: &str = "example.openapi.http";
 impl Failure {
     fn new(error: &InvocationError) -> Self {
         Self {
@@ -231,20 +229,11 @@ impl std::fmt::Display for Failure {
 }
 impl Unasked {
     fn failed(op: &'static str, error: &InvocationError) -> Self {
-        let failure = Failure::new(error);
-        if failure.code == NO_RESPONSE {
-            Self::Unreached(failure)
-        } else {
-            Self::Failed(op, failure)
-        }
+        Self::Failed(op, Failure::new(error))
     }
-    /// The warning about registration `id`: it could not be reached, or it
-    /// could not be asked, and why.
+    /// The warning about registration `id`: it could not be asked, and why.
     pub(crate) fn warning(&self, id: &str) -> String {
-        match self {
-            Self::Unreached(failure) => format!("delegate {id} could not be reached{failure}"),
-            cause => format!("delegate {id} could not be asked: {cause}"),
-        }
+        format!("delegate {id} could not be asked: {self}")
     }
 }
 impl std::fmt::Display for Unasked {
@@ -267,7 +256,6 @@ impl std::fmt::Display for Unasked {
                 visible(kind)
             ),
             Self::Late => write!(f, "it did not answer within {} seconds", DEADLINE.as_secs()),
-            Self::Unreached(failure) => write!(f, "it could not be reached{failure}"),
             Self::Failed(op, failure) => write!(f, "its {op} call failed{failure}"),
             Self::Malformed(unfit) => unfit.fmt(f),
         }

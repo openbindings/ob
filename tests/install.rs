@@ -1667,6 +1667,65 @@ fn a_malformed_preflight_answer_names_where_it_fails() {
     );
 }
 
+/// A delegate that takes the call and exits before answering was reached:
+/// the warning relays the carrying kind's words for the broken exchange,
+/// never "could not be reached" (e2e7-ci F4). One nothing listens for
+/// keeps the words for a connection never made.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    // Read each request whole, then close the connection unanswered, as a
+    // process that exits mid-call does.
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+        }
+    });
+    let mut doc: Value = serde_json::from_str(PULL).unwrap();
+    let listing = "openbindings.kind-descriptor.listKinds";
+    for to in [origin.as_str(), CLOSED] {
+        bound(
+            &mut doc,
+            to,
+            &[
+                (listing, "listKinds"),
+                ("openbindings.kind-descriptor.describeKind", "describeKind"),
+                ("openbindings.source-puller.pullSource", "pullSource"),
+            ],
+        );
+        let s = Install::new();
+        assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
+        let out = s.call(&["kind"], 0);
+        let at = to.trim_start_matches("http://");
+        let words = if to == CLOSED {
+            format!(
+                "Could not connect to {at}, so the request was not sent. (example.openapi.unreachable)"
+            )
+        } else {
+            format!(
+                "The exchange with {at} failed before a response arrived. (example.openapi.http)"
+            )
+        };
+        assert_eq!(
+            text(&out.stderr),
+            format!(
+                "warning: delegate d_0001 could not be asked: its {listing} call failed: {words}\n"
+            )
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {

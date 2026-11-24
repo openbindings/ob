@@ -1010,17 +1010,21 @@ fn every_could_not_be_asked_warning_says_why() {
                 bound("d_0002", Some("hang")),
                 bound("d_0003", Some("fail")),
                 bound("d_0005", Some("down")),
-                bound("d_0006", Some("status"))
+                bound("d_0006", Some("status")),
+                bound("d_0007", Some("exited"))
             ]
         ),
-        // Nothing answered a delegate that is down; one that answered
-        // unusably is relayed in the carrying kind's own words (S4).
+        // A delegate nothing reached, one that answered unusably and one
+        // whose process exited mid-call are each relayed in the carrying
+        // kind's own words (S4); the last is never said to be unreachable
+        // (e2e7-ci F4).
         format!(
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
              warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0005 could not be reached: The HTTP request did not return a complete usable response. (example.openapi.http)\n\
-             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n"
+             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)\n\
+             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n\
+             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (example.openapi.http)\n"
         )
     );
     let executing = Local {
