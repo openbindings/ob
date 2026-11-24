@@ -788,6 +788,23 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
         hint(r),
         "ob source add doc p --kind private@1 --data <data> --context @FILE\n"
     );
+    // Every option given is kept, the report's format too.
+    let r = s.cmd(&[
+        "add",
+        "doc",
+        "p",
+        "--kind",
+        "private@1",
+        "--data",
+        "@data.json",
+        "--dry-run",
+        "-F",
+        "json",
+    ]);
+    assert_eq!(
+        hint(r),
+        "ob source add doc p --kind private@1 --data @data.json --dry-run -F json --context @FILE\n"
+    );
     // The copied command, with a file for @FILE, adds the source.
     let words: Vec<&str> = copied.trim_end().split(' ').collect();
     assert_eq!(&words[..2], ["ob", "source"]);
@@ -2289,7 +2306,8 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
         let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(0);
         assert!(
             r.stderr.contains("  current      bindings/kept\n")
-                && r.stderr.contains("\nno change; 1 proposal left as it is;"),
+                && r.stderr.contains("\nno change; 1 proposal left as it is;")
+                && r.stderr.contains("; 1 unassessed entry left as it was"),
             "{}",
             r.stderr
         );

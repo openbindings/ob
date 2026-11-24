@@ -288,7 +288,7 @@ async fn describe(
         } else {
             writeln!(out, "{}\n\nSupports   none", visible(kind))?;
         }
-        if let Some(close) = suggest(registry, kind) {
+        if let Some(close) = crate::names::closest_kind(kind, registry.iter().map(|p| p.kind())) {
             crate::output::diagnostic(
                 err,
                 "hint",
@@ -297,34 +297,6 @@ async fn describe(
         }
         Ok(Status::No)
     }
-}
-
-/// A supported kind close to `kind`, which nothing supports, for a
-/// did-you-mean: the same kind in another case or at another version, its
-/// name without the namespace or version (`openapi` for `example.openapi@1`),
-/// or a near spelling ([crate::names::closest]). Kinds are still compared
-/// whole: a suggestion is never used in place of the kind given.
-fn suggest<'r>(registry: &'r Registry, kind: &str) -> Option<&'r str> {
-    let unversioned = |k: &str| k.rsplit_once('@').map_or(k, |(name, _)| name).to_owned();
-    let typed = kind.to_ascii_lowercase();
-    let supported: Vec<(&str, String)> = registry
-        .iter()
-        .map(|provider| (provider.kind(), provider.kind().to_ascii_lowercase()))
-        .collect();
-    let same = |k: &str| {
-        let name = unversioned(k);
-        let short = name.rsplit_once('.').map_or(name.as_str(), |(_, s)| s);
-        let short_versioned = k.rsplit_once('.').map_or(k, |(_, s)| s);
-        typed == k || unversioned(&typed) == name || typed == short || typed == short_versioned
-    };
-    supported
-        .iter()
-        .find(|(_, k)| same(k))
-        .or_else(|| {
-            let close = crate::names::closest(&typed, supported.iter().map(|(_, k)| k.as_str()))?;
-            supported.iter().find(|(_, k)| k == close)
-        })
-        .map(|(kind, _)| *kind)
 }
 
 /// What ob adds to a provider's description: whose it is, whether it is a

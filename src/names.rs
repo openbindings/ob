@@ -49,6 +49,59 @@ pub(crate) fn closest<'a>(
     best.map(|(_, c)| c).or(suffixed.flatten())
 }
 
+/// The kind among `kinds` to suggest for `typed`, which none of them is: the
+/// same kind in another case or at another version; the only one whose name,
+/// without its namespace and version, is the typed one's (`openapi` for
+/// `example.openapi@1`); or a near spelling, within a third of that short
+/// name in edits, since the namespace and the version a kind shares with
+/// others say nothing of which kind is meant (`com.acme.rest@1` is not
+/// `com.acme.soap@1`). Kinds are still compared whole: a suggestion is never
+/// used in place of the kind given.
+pub(crate) fn closest_kind<'a>(
+    typed: &str,
+    kinds: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    fn unversioned(kind: &str) -> &str {
+        kind.rsplit_once('@').map_or(kind, |(name, _)| name)
+    }
+    fn short(kind: &str) -> &str {
+        let name = unversioned(kind);
+        name.rsplit_once('.').map_or(name, |(_, short)| short)
+    }
+    let typed = typed.to_ascii_lowercase();
+    let kinds: Vec<(&str, String)> = kinds
+        .into_iter()
+        .map(|kind| (kind, kind.to_ascii_lowercase()))
+        .collect();
+    let same = kinds
+        .iter()
+        .find(|(_, k)| *k == typed || unversioned(k) == unversioned(&typed));
+    if let Some((kind, _)) = same {
+        return Some(kind);
+    }
+    // A registry lists a kind once for each provider of it.
+    let mut named = kinds
+        .iter()
+        .filter(|(_, k)| short(k) == unversioned(&typed))
+        .map(|(kind, _)| *kind);
+    if let Some(first) = named.next()
+        && named.all(|kind| kind == first)
+    {
+        return Some(first);
+    }
+    kinds
+        .iter()
+        .map(|(kind, k)| {
+            let allowed = (short(k).chars().count() / 3).max(1);
+            (distance(&typed, k), allowed, k.chars().count(), *kind)
+        })
+        .filter(|(edits, allowed, length, _)| {
+            edits <= allowed && *edits < (*length).max(typed.chars().count())
+        })
+        .min_by_key(|(edits, ..)| *edits)
+        .map(|(.., kind)| kind)
+}
+
 /// The optimal string alignment distance between two names, in characters:
 /// insertions, deletions, substitutions, and transpositions of adjacent
 /// characters (`frist` is one edit from `first`), as git and clap count a
@@ -307,6 +360,33 @@ mod tests {
         assert_eq!(closest("ab", ["cd", "ac"]), Some("ac"));
         assert_eq!(closest("ab", ["ba"]), Some("ba"));
         assert_eq!(closest("xyz", ["abc"]), None);
+    }
+
+    #[test]
+    fn a_kind_is_suggested_by_its_own_name() {
+        let kinds = [
+            "example.openapi@1",
+            "com.acme.soap@1",
+            "q1",
+            "example.openapi@1",
+        ];
+        let closest = |typed| closest_kind(typed, kinds);
+        assert_eq!(closest("EXAMPLE.OPENAPI@1"), Some("example.openapi@1"));
+        assert_eq!(closest("example.openapi@2"), Some("example.openapi@1"));
+        assert_eq!(closest("example.openapi"), Some("example.openapi@1"));
+        assert_eq!(closest("openapi"), Some("example.openapi@1"));
+        assert_eq!(closest("Openapi@1"), Some("example.openapi@1"));
+        assert_eq!(closest("example.opnapi@1"), Some("example.openapi@1"));
+        assert_eq!(closest("example.opnepi@1"), Some("example.openapi@1"));
+        assert_eq!(closest("com.acme.sopa@1"), Some("com.acme.soap@1"));
+        assert_eq!(closest("q2"), Some("q1"));
+        // Only the namespace and the version are alike, or nothing is (D3).
+        assert_eq!(closest("com.acme.rest@1"), None);
+        assert_eq!(closest("example.grpc@1"), None);
+        assert_eq!(closest("xy"), None);
+        assert_eq!(closest("x"), None);
+        // Two kinds have that name: neither is the one meant.
+        assert_eq!(closest_kind("rest", ["a.rest@1", "b.rest@1"]), None);
     }
 
     #[test]

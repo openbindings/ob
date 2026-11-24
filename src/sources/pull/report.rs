@@ -502,7 +502,14 @@ impl Totals {
             found.extend(unmatched.into_iter().chain(unassessed).chain(conflicts));
         } else {
             left.extend(unmatched.map(|u| format!("{u} left")));
-            left.extend(unassessed.map(|u| format!("{u} left as they were")));
+            left.extend(unassessed.map(|u| {
+                let were = if self.unassessed == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                };
+                format!("{u} left as {were}")
+            }));
             left.extend(conflicts.map(|c| format!("{c} left out")));
         }
         let additions = counts_text(self.added);

@@ -240,10 +240,19 @@ fn part(pointer: &str) -> Option<String> {
     Some(format!("{}/{}", parts.next()?, parts.next()?))
 }
 pub(super) fn references(doc: &Document) -> Result<Vec<(String, String)>> {
-    let ReferenceReport::Complete { references } = doc.references() else {
-        return Err(Error::refuse(
-            "could not determine all schema references needed by the selection",
-        ));
+    let references = match doc.references() {
+        ReferenceReport::Complete { references } => references,
+        ReferenceReport::Incomplete { limitation, .. } => {
+            return Err(Error::refuse(
+                crate::schema::reference_limit(
+                    &limitation,
+                    "ob cannot follow every schema reference the pull needs, and nothing was written",
+                )
+                .unwrap_or_else(|| {
+                    "could not determine all schema references needed by the selection".to_owned()
+                }),
+            ));
+        }
     };
     Ok(references
         .into_iter()
