@@ -2834,6 +2834,73 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
         "",
         "error: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.local --input 1 --preflight checks it through source local\n",
     );
+    // A binding through the same source keeps the context and the
+    // confirmation; one through another source gets neither, and every other
+    // option is kept as given (panel g9, S1).
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"example.openapi@1"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unreachable"},"echo.api2":{"operation":"echo","source":"api","data":"unreachable"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+    )
+    .unwrap();
+    d.run(
+        &[
+            "invoke", "two", "echo", "--binding", "echo.api", "--context", "@ctx.json", "--input",
+            "1", "--timeout", "1m30s", "--frames", "--yes",
+        ],
+        "",
+    )
+    .exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
+        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input 1 --context @ctx.json --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input 1 --frames --timeout 1m30s calls it through source local\n",
+    );
+}
+/// A hint that gives the call again with a binding chosen keeps every other
+/// option, so a preflight never becomes a call (STYLE S6; panel g9, S1). A
+/// selection refusal keeps the context and the confirmation; a hint through
+/// a source the command did not name leaves both out, since they were given
+/// for the source it named.
+#[test]
+fn a_hint_that_gives_the_call_again_keeps_its_options() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"fixture-key"}"#).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    doc["bindings"]["createTask.http2"] = doc["bindings"]["createTask.http"].clone();
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    let hints = |operation: &str, extra: &[&str]| -> Vec<String> {
+        let mut args = vec![operation, "--input", r#"{"title":"Plan"}"#];
+        args.extend(["--context", "@ctx.json", "--timeout", "1s", "--yes"]);
+        args.extend(extra);
+        let run = d.invoke(&args);
+        run.err
+            .lines()
+            .filter_map(|line| line.strip_prefix("hint: ob invoke tasks.obi.json "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let input = r#"--input '{"title":"Plan"}'"#;
+    // No binding named, and several through the source named.
+    for named in [&[][..], &["--binding", "httpApi"]] {
+        assert_eq!(
+            hints("createTask", &[named, &["--preflight"]].concat()),
+            ["createTask.http", "createTask.http2"].map(|binding| format!(
+                "createTask --binding {binding} {input} --context @ctx.json --yes --preflight --timeout 1s"
+            )),
+        );
+    }
+    // A binding this ob cannot invoke: the call goes through another source.
+    assert_eq!(
+        hints("createTask", &["--binding", "createTask.mcp", "--frames"]),
+        ["createTask.http", "createTask.http2"]
+            .map(|binding| format!("createTask --binding {binding} {input} --frames --timeout 1s")),
+    );
+    // Another operation's binding: the operation's own, through the same source.
+    assert_eq!(
+        hints("createTask", &["--binding", "listTasks.http"]),
+        ["createTask.http", "createTask.http2"].map(|binding| format!(
+            "createTask --binding {binding} {input} --context @ctx.json --yes --timeout 1s"
+        )),
+    );
 }
 /// ob context set replaces the stored object, so a hint that sends a call
 /// with stored context there names the members to keep (consumer F3, C8).

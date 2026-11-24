@@ -27,6 +27,7 @@ struct Options<'a> {
     frames: bool,
     preflight: bool,
     yes: bool,
+    timeout: Option<&'a str>,
 }
 impl<'a> Options<'a> {
     fn new(m: &'a ArgMatches) -> Self {
@@ -46,6 +47,7 @@ impl<'a> Options<'a> {
             frames: m.get_flag("frames"),
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
+            timeout: m.get_one::<String>("timeout").map(String::as_str),
         }
     }
     fn command(&self, binding: Option<&str>) -> String {
@@ -59,11 +61,40 @@ impl<'a> Options<'a> {
         }
         cmd
     }
-    /// The call again through `binding`, with the same input arguments.
-    fn retry(&self, binding: &str) -> String {
-        let mut cmd = self.command(Some(binding));
+    /// The call again through `binding`, with every other option as given, so
+    /// a hint never turns a preflight into a call (STYLE S6).
+    fn retry(&self, binding: &Binding) -> String {
+        self.again(binding, true)
+    }
+    /// The call again after one that named or used `sources`: through another
+    /// source it leaves out --context, which could hand a credential to a
+    /// service it was not given for, and --yes, which confirmed another call.
+    fn retry_after<'b>(
+        &self,
+        binding: &Binding,
+        mut sources: impl Iterator<Item = &'b str>,
+    ) -> String {
+        self.again(binding, sources.any(|s| s == binding.source_key()))
+    }
+    fn again(&self, binding: &Binding, same_source: bool) -> String {
+        let mut cmd = self.command(Some(binding.key()));
         for input in &self.inputs {
             cmd.push_str(&format!(" --input {}", text::shell(input)));
+        }
+        if let Some(context) = self.context.filter(|_| same_source) {
+            cmd.push_str(&format!(" --context {}", text::shell(context)));
+        }
+        for (given, flag) in [
+            (self.yes && same_source, " --yes"),
+            (self.frames, " --frames"),
+            (self.preflight, " --preflight"),
+        ] {
+            if given {
+                cmd.push_str(flag);
+            }
+        }
+        if let Some(timeout) = self.timeout {
+            cmd.push_str(&format!(" --timeout {}", text::shell(timeout)));
         }
         cmd
     }
@@ -106,8 +137,8 @@ pub(super) fn run(
     kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
 ) -> Result<u8> {
     let opts = Options::new(m);
-    let duration = m
-        .get_one::<String>("timeout")
+    let duration = opts
+        .timeout
         .map(|v| {
             match crate::syntax::duration_nanos(v) {
                 Ok(n) if n > 0 => Ok(Duration::from_nanos(n as u64)),
@@ -441,7 +472,7 @@ fn named_bindings(registry: &Registry, op: &Operation, opts: &Options<'_>) -> Re
                 );
                 let through: Vec<Binding> = through.into_iter().cloned().collect();
                 err.details = binding_rows(registry, &through);
-                err.hints = through.iter().map(|b| opts.retry(b.key())).collect();
+                err.hints = through.iter().map(|b| opts.retry(b)).collect();
                 return Err(err);
             }
             _ => named.push(name.clone()),
@@ -483,7 +514,7 @@ fn selection_error(
             if all.is_empty() {
                 err.message.push_str(&format!("; {key} has no bindings"));
             } else {
-                err.hints = next_calls(registry, &all, opts);
+                err.hints = next_calls(registry, op, &all, opts, named);
             }
             return err;
         }
@@ -556,7 +587,7 @@ fn selection_error(
         let mut err = Error::new(NO_BINDING, code, message);
         err.details = details;
         if !all.is_empty() {
-            err.hints = next_calls(registry, &all, opts);
+            err.hints = next_calls(registry, op, &all, opts, named);
         }
         return err;
     }
@@ -573,17 +604,27 @@ fn selection_error(
         ),
     );
     err.details = binding_rows(registry, &candidates);
-    err.hints = candidates.iter().map(|b| opts.retry(b.key())).collect();
+    err.hints = candidates.iter().map(|b| opts.retry(b)).collect();
     err
 }
 /// The next step after naming no binding this ob can invoke: the call
 /// again through each of the operation's bindings it can invoke (STYLE S6),
 /// or, with none, ob kind, which lists what it can.
-fn next_calls(registry: &Registry, all: &[Binding], opts: &Options<'_>) -> Vec<String> {
+fn next_calls(
+    registry: &Registry,
+    op: &Operation,
+    all: &[Binding],
+    opts: &Options<'_>,
+    named: &[String],
+) -> Vec<String> {
+    let named: Vec<_> = named
+        .iter()
+        .filter_map(|name| op.document().binding(name))
+        .collect();
     let calls: Vec<_> = all
         .iter()
         .filter(|b| registry.can_invoke(b.source().kind()))
-        .map(|b| opts.retry(b.key()))
+        .map(|b| opts.retry_after(b, named.iter().map(Binding::source_key)))
         .collect();
     if calls.is_empty() {
         vec!["ob kind shows the kinds this ob supports, and for what".into()]
@@ -639,23 +680,25 @@ impl Call<'_> {
     /// A binding that could not reach its service sent nothing, so the same
     /// command through each of the operation's other bindings ob can invoke
     /// is a safe next try, for a call and --preflight alike (the invoke
-    /// page's Errors).
+    /// page's Errors), once it leaves out what was given for this source.
     fn other_bindings(&self, mut err: Error, op: &Operation, registry: &Registry) -> Error {
         if !unreachable(&self.binding, &err.code) {
             return err;
         }
-        let (flag, verb) = match self.opts.preflight {
-            true => (" --preflight", "checks"),
-            false => ("", "calls"),
+        let verb = if self.opts.preflight {
+            "checks"
+        } else {
+            "calls"
         };
+        let used = self.binding.source_key();
         err.hints.extend(
             ordered_bindings(op)
                 .iter()
                 .filter(|b| b.key() != self.binding.key() && registry.can_invoke(b.source().kind()))
                 .map(|b| {
                     format!(
-                        "{}{flag} {verb} it through source {}",
-                        self.opts.retry(b.key()),
+                        "{} {verb} it through source {}",
+                        self.opts.retry_after(b, std::iter::once(used)),
                         text::visible(b.source_key())
                     )
                 }),
