@@ -1,12 +1,12 @@
 use super::{
     Result,
-    bridge::{Delegate, Unasked},
+    bridge::{Delegate, Unasked, warning},
     store::{Registration, Store},
     table,
 };
 use crate::{
     json::Json,
-    kinds::{Provider, Registry},
+    kinds::{Cause, Provider, Registry},
 };
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::INVOKE_BINDING;
@@ -25,7 +25,7 @@ struct Observation {
 struct Registrations {
     rows: Vec<Registration>,
     warnings: Vec<String>,
-    unreadable: Vec<(String, String)>,
+    unreadable: Vec<(String, Cause)>,
 }
 fn registrations(filter: Option<&str>) -> Result<Registrations> {
     let store = Store::read()?;
@@ -39,7 +39,7 @@ fn registrations(filter: Option<&str>) -> Result<Registrations> {
         let row = match store.listed(&id, &mut found.warnings) {
             Some(Ok(row)) => row,
             Some(Err(why)) => {
-                found.unreadable.push((id, why));
+                found.unreadable.push((id, Cause::new(why, None)));
                 continue;
             }
             None => continue,
@@ -179,8 +179,9 @@ pub(super) async fn assemble(
     for row in rows {
         let o = observe(builtins.clone(), row).await;
         if let Err(cause) = &o.kinds {
-            warnings.push(cause.warning(&o.row.id));
-            registry.unavailable(o.row.id.clone(), cause.to_string());
+            let cause = cause.cause();
+            warnings.push(warning(&o.row.id, &cause));
+            registry.unavailable(o.row.id.clone(), cause);
         }
         o.register(&mut registry, &mut budget)?;
     }
@@ -189,13 +190,13 @@ pub(super) async fn assemble(
 
 /// One provider ob considers for a job on a kind: built-in support, or a
 /// delegate registered for the job, with its effective preference and
-/// whether it supports the kind (unknown for one that could not be asked).
+/// whether it supports the kind, or why it could not be asked.
 struct Candidate {
     provider: String,
     name: Option<String>,
     preference: String,
     rank: Decimal,
-    supported: Option<bool>,
+    supported: std::result::Result<bool, Cause>,
 }
 impl Candidate {
     fn builtin(registry: &Registry, job: &str, kind: &str) -> Self {
@@ -204,15 +205,16 @@ impl Candidate {
             name: None,
             preference: "0".into(),
             rank: Decimal::parse("0"),
-            supported: Some(built_in(registry, job, kind)),
+            supported: Ok(built_in(registry, job, kind)),
         }
     }
     fn delegate(o: &Observation, job: &str, kind: &str) -> Self {
-        let supported = o.kinds.as_ref().ok().map(|items| {
-            items
+        let supported = match &o.kinds {
+            Ok(items) => Ok(items
                 .iter()
-                .any(|k| k.kind().as_str() == Some(kind) && supports(k, job))
-        });
+                .any(|k| k.kind().as_str() == Some(kind) && supports(k, job))),
+            Err(unasked) => Err(unasked.cause()),
+        };
         let preference = preference(&o.row, job).to_owned();
         Self {
             name: Some(o.row.name()),
@@ -240,15 +242,28 @@ impl Candidate {
                 ),
             ),
         ];
-        match self.supported {
-            Some(yes) => fields.push(("supported", Json::Bool(yes))),
-            None => fields.extend([
-                ("answered", Json::Bool(false)),
-                ("reason", Json::string("delegate-unavailable")),
-            ]),
+        match &self.supported {
+            Ok(yes) => fields.push(("supported", Json::Bool(*yes))),
+            Err(cause) => {
+                fields.push(("answered", Json::Bool(false)));
+                fields.extend(unavailable(cause));
+            }
         }
         Json::Object(fields)
     }
+}
+/// What ob kind's report says of a delegate that could not be asked, after
+/// its ID: the members of an entry of unasked, and of a candidate that did
+/// not answer.
+pub(crate) fn unavailable(cause: &Cause) -> Vec<(&'static str, Json)> {
+    let mut fields = vec![
+        ("reason", Json::string("delegate-unavailable")),
+        ("message", Json::string(cause.message())),
+    ];
+    if let Some(code) = cause.code() {
+        fields.push(("code", Json::string(code)));
+    }
+    fields
 }
 /// The part of the job's rule (ob delegate --help) that decided.
 #[derive(Clone, Copy)]
@@ -312,12 +327,12 @@ impl Choice {
         let mut eligible = candidates
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.supported == Some(true));
+            .filter(|(_, c)| matches!(c.supported, Ok(true)));
         let winner = eligible
             .next()
             .map(|(i, c)| (i, Reason::new(c, eligible.next().map(|(_, c)| c))));
         Self {
-            unasked: unread || candidates.iter().any(|c| c.supported.is_none()),
+            unasked: unread || candidates.iter().any(|c| c.supported.is_err()),
             job,
             candidates,
             winner,
@@ -329,7 +344,7 @@ impl Choice {
         self.winner.is_some_and(|(index, _)| {
             self.candidates[..index]
                 .iter()
-                .any(|c| c.provider == id && c.supported.is_none())
+                .any(|c| c.provider == id && c.supported.is_err())
         })
     }
     /// The job's row: the job, the provider ob would use, and why.
@@ -406,7 +421,7 @@ pub(super) async fn survey_rows(
     for row in rows {
         let o = observe(shared.clone(), row).await;
         if let Err(cause) = &o.kinds {
-            registry.unavailable(o.row.id.clone(), cause.to_string());
+            registry.unavailable(o.row.id.clone(), cause.cause());
         }
         o.register(&mut registry, &mut budget)?;
         observations.push(o);
@@ -428,7 +443,7 @@ pub(super) async fn survey_rows(
         .iter()
         .filter_map(|o| {
             let cause = o.kinds.as_ref().err()?;
-            let mut warning = cause.warning(&o.row.id);
+            let mut warning = warning(&o.row.id, &cause.cause());
             if choices.iter().any(|c| c.passed_over(&o.row.id)) {
                 warning.push_str("; it might have ranked above the provider chosen");
             }

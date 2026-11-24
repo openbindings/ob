@@ -1000,23 +1000,29 @@ fn commands_explain_their_actual_behavior_in_help() {
         let short = d.run(&[command, "-h"], "");
         assert!(!long.out().contains("COMMAND SURFACE ONLY"));
         assert!(short.out().len() < long.out().len());
-        assert!(short.out().contains("Exit status:"));
+        // The summary points to the exit statuses; the page lists them
+        // (choice 76).
+        assert!(!short.out().contains("Exit status:"));
+        assert!(short.out().ends_with("\n\n  See 'ob help exit-codes'.\n"));
         assert!(long.out().contains(&format!("Usage: ob {command} ")));
         assert_eq!(long.stdout, d.run(&["help", command], "").stdout);
         assert!(!long.out().contains("PREVIEW"));
         // The drafted text (rv-docs m5): show's statuses distinguish an
         // origin that publishes nothing from a URL that does not exist.
-        for page in [long.out(), short.out()] {
-            match command {
-                "show" => assert!(
-                    page.contains("no OBI is published at the origin given\n")
-                        && page.contains("a file or URL\n       that does not exist")
-                ),
-                "fmt" | "bundle" => {
+        match command {
+            "show" => assert!(
+                long.out()
+                    .contains("no OBI is published at the origin given\n")
+                    && long
+                        .out()
+                        .contains("a file or URL\n       that does not exist")
+            ),
+            "fmt" | "bundle" => {
+                for page in [long.out(), short.out()] {
                     assert!(page.contains("--dry-run            Write nothing; print the change"))
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
 }

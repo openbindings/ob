@@ -60,11 +60,18 @@
               },
               "reason": {
                 "const": "delegate-unavailable"
+              },
+              "message": {
+                "$ref": "#/$defs/cause"
+              },
+              "code": {
+                "$ref": "#/$defs/code"
               }
             },
             "required": [
               "delegate",
-              "reason"
+              "reason",
+              "message"
             ]
           }
         }
@@ -293,6 +300,16 @@
         ]
       }
     },
+    "cause": {
+      "description": "Why the delegate could not be asked: ob's sentence, with any words it relays.",
+      "type": "string",
+      "minLength": 1
+    },
+    "code": {
+      "description": "The code of the call that failed, an open string, where the failure has one.",
+      "type": "string",
+      "minLength": 1
+    },
     "candidate": {
       "type": "object",
       "properties": {
@@ -311,6 +328,12 @@
         },
         "reason": {
           "const": "delegate-unavailable"
+        },
+        "message": {
+          "$ref": "#/$defs/cause"
+        },
+        "code": {
+          "$ref": "#/$defs/code"
         }
       },
       "required": [
@@ -325,11 +348,25 @@
         },
         {
           "required": [
-            "answered",
-            "reason"
+            "answered"
           ]
         }
-      ]
+      ],
+      "dependentRequired": {
+        "answered": [
+          "reason",
+          "message"
+        ],
+        "reason": [
+          "answered"
+        ],
+        "message": [
+          "answered"
+        ],
+        "code": [
+          "answered"
+        ]
+      }
     }
   }
 }

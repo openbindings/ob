@@ -27,12 +27,15 @@ value.
 -F json is for programs. Each report is one JSON object with a
 formatVersion. Within a format version, fields are only added; read the
 fields you need and ignore the rest. Fields use the specification's and
-interfaces' words. Absent, null, false and 0 stay distinct. Values copied
-from a document keep their exact spelling; numbers are never rounded. JSON
-carries every fact the text shows. The exit status is the run's answer
-(ob help exit-codes): a validate entry's conclusion is whether the
-document meets the rules, whatever examples, values or kind data fail
-beside it.
+interfaces' words. Absent, null, false and 0 stay distinct. Values
+copied from a document keep their exact spelling; numbers are never
+rounded. JSON carries every fact the text shows: each report's warnings
+array holds every warning: line the run printed, its message and,
+indented below it in text, its details. hint: lines, progress lines and
+questions are not facts of the result and stay text. The exit status is
+the run's answer (ob help exit-codes): a validate entry's conclusion is
+whether the document meets the rules, whatever examples, values or kind
+data fail beside it.
 
 Some commands print a value rather than a report, whatever -F says:
 

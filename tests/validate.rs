@@ -2186,12 +2186,12 @@ fn help_prints_the_drafted_page() {
     let help = dir.run(&["validate", "--help"]).stdout;
     assert_eq!(help, PAGE);
     assert_eq!(dir.run(&["help", "validate"]).stdout, help);
-    // -h prints the page's summary cut: usage, first paragraph, options,
-    // examples and exit status.
+    // -h prints the page's summary cut: usage, first paragraph, arguments,
+    // options, examples and the pointer that ends the exit table (choice 76).
     let lines: Vec<_> = PAGE.lines().collect();
     let first = 4 + lines[4..].iter().position(|l| l.is_empty()).unwrap();
     let mut cut = lines[..first].join("\n");
-    for heading in ["Options:", "Examples:", "Exit status:"] {
+    for heading in ["Arguments:", "Options:", "Examples:"] {
         let start = lines.iter().position(|l| *l == heading).unwrap();
         let end = lines[start + 1..]
             .iter()
@@ -2200,6 +2200,7 @@ fn help_prints_the_drafted_page() {
         cut.push_str("\n\n");
         cut.push_str(lines[start..end].join("\n").trim_end());
     }
+    cut.push_str("\n\n  See 'ob help exit-codes'.");
     // The summary's help row points to the full page (choice 42).
     let cut = cut.replace(
         "Print help (see a summary with '-h')",

@@ -11,7 +11,7 @@ With no argument, print ob's root help, as ob --help does.
 
 'ob <command> --help' prints the same full page, and 'ob <command> -h'
 a summary cut from it: its usage, its first paragraph, its commands on a
-group's page, its options, examples and exit status. 'ob help <command>
+group's page, its arguments, options and examples. 'ob help <command>
 -h' prints that summary too.
 
 Arguments:

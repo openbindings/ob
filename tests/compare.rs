@@ -443,12 +443,13 @@ fn syntax_selection_help_and_remedy_quoting() {
     ));
     assert!(r["operations"][0].get("remedies").is_none());
 }
-/// The cut -h prints: usage, first paragraph, options, examples, exit status.
+/// The cut -h prints: usage, first paragraph, arguments, options, examples
+/// and the pointer that ends the exit table.
 fn summary_cut(page: &str) -> String {
     let lines: Vec<_> = page.lines().collect();
     let first = 4 + lines[4..].iter().position(|l| l.is_empty()).unwrap();
     let mut cut = lines[..first].join("\n");
-    for heading in ["Options:", "Examples:", "Exit status:"] {
+    for heading in ["Arguments:", "Options:", "Examples:"] {
         let start = lines.iter().position(|l| *l == heading).unwrap();
         let end = lines[start + 1..]
             .iter()
@@ -457,6 +458,7 @@ fn summary_cut(page: &str) -> String {
         cut.push_str("\n\n");
         cut.push_str(lines[start..end].join("\n").trim_end());
     }
+    cut.push_str("\n\n  See 'ob help exit-codes'.");
     // The summary's help row points to the full page (choice 42).
     cut.replace(
         "Print help (see a summary with '-h')",

@@ -352,9 +352,23 @@ fn duration_syntax_is_exact_and_bounded() {
     }
 }
 
-/// Every `-h` is the cut of its full page (choice 42): the summary's help
-/// row points to `--help`, it has no Arguments, it ends with one newline,
-/// and it keeps the page's own lines in the page's order.
+/// A page's section under `heading`, through its last line, where it has one.
+fn section<'a>(page: &'a str, heading: &str) -> Option<&'a str> {
+    let start = page.find(&format!("\n{heading}\n"))? + 1;
+    let rest = &page[start + heading.len() + 1..];
+    let end = rest
+        .match_indices("\n")
+        .map(|(i, _)| i + 1)
+        .find(|&i| !rest[i..].starts_with([' ', '\n']))
+        .unwrap_or(rest.len());
+    Some(page[start..start + heading.len() + 1 + end].trim_end())
+}
+
+/// Every `-h` is the cut of its full page (choices 42 and 76): the
+/// summary's help row points to `--help`, it ends with one newline, and it
+/// keeps the page's own lines in the page's order: the sections STYLE S14
+/// names, whole, and in place of an exit table the line pointing to
+/// ob help exit-codes, which ends the summary as it ends the page.
 #[test]
 fn every_summary_is_the_cut_of_its_full_page() {
     fn walk(command: &Command, path: &str, count: &mut usize) {
@@ -371,7 +385,27 @@ fn every_summary_is_the_cut_of_its_full_page() {
                     && !short.contains("see a summary with '-h'"),
                 "{path}: {short}"
             );
-            assert!(!short.contains("\nArguments:"), "{path}");
+            assert!(!short.contains("Exit status:"), "{path}: {short}");
+            const POINTER: &str = "  See 'ob help exit-codes'.\n";
+            let table = section(&page, "Exit status:");
+            assert!(
+                table.is_none_or(|table| format!("{table}\n").ends_with(POINTER)),
+                "{path}: {table:?}"
+            );
+            let cut = match table {
+                Some(_) => short.strip_suffix(&format!("\n{POINTER}")),
+                None => Some(short.as_str()),
+            }
+            .unwrap_or_else(|| panic!("{path}: {short}"));
+            assert!(!cut.contains(POINTER), "{path}: {short}");
+            for heading in ["Commands:", "Arguments:", "Options:", "Examples:"] {
+                assert_eq!(
+                    section(cut, heading).map(str::to_owned),
+                    section(&page, heading)
+                        .map(|s| s.replace("see a summary with '-h'", "see more with '--help'")),
+                    "{path} {heading}"
+                );
+            }
             assert!(short.ends_with('\n') && !short.ends_with("\n\n"), "{path}");
             assert!(short.len() < page.len(), "{path}");
             let full: Vec<&str> = page.lines().collect();

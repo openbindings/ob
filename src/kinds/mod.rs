@@ -41,7 +41,33 @@ pub use provider::{
 pub struct Registry {
     providers: Vec<Provider>,
     /// Each delegate that could not be asked, and why.
-    unasked: Vec<(String, String)>,
+    unasked: Vec<(String, Cause)>,
+}
+
+/// Why a delegate could not be asked: ob's sentence, any words it relays
+/// included, controls escaped, and the code of the call that failed, where
+/// one did. A line prints the code after the sentence.
+#[derive(Clone, Debug)]
+pub struct Cause {
+    message: String,
+    code: Option<String>,
+}
+
+impl Cause {
+    pub fn new(message: impl Into<String>, code: Option<String>) -> Self {
+        Self {
+            message: message.into(),
+            code,
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
 }
 
 pub fn registry() -> Registry {
@@ -66,8 +92,8 @@ impl Registry {
         self.providers.push(provider);
     }
 
-    /// Record that `delegate` could not be asked, and why, in ob's words.
-    pub fn unavailable(&mut self, delegate: String, cause: String) {
+    /// Record that `delegate` could not be asked, and why.
+    pub fn unavailable(&mut self, delegate: String, cause: Cause) {
         if !self.unasked.iter().any(|(id, _)| *id == delegate) {
             self.unasked.push((delegate, cause));
         }
@@ -79,8 +105,8 @@ impl Registry {
     }
 
     /// Why each of [Registry::unasked] could not be asked, in its order.
-    pub fn causes(&self) -> Vec<&str> {
-        self.unasked.iter().map(|(_, why)| why.as_str()).collect()
+    pub fn causes(&self) -> Vec<&Cause> {
+        self.unasked.iter().map(|(_, cause)| cause).collect()
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Provider> {

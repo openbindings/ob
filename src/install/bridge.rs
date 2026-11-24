@@ -1,7 +1,7 @@
 //! Invoke a delegate's own operations through bindings in the retained OBI.
 //! Only built-ins bootstrap these calls. A registration never selects its own
 //! transport, and caller/stored context is never copied into a delegate request.
-use crate::kinds::{Carrier, Provider, ProviderError, Registry};
+use crate::kinds::{Carrier, Cause, Provider, ProviderError, Registry};
 use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
@@ -215,29 +215,21 @@ impl Failure {
                 .and_then(|data| data.view().as_str().map(str::to_owned)),
         }
     }
-}
-/// The relayed text keeps the kind's words after a colon, before its code
-/// (S4), controls escaped.
-impl std::fmt::Display for Failure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use crate::text::visible;
-        if let Some(message) = &self.message {
-            write!(f, ": {}", visible(message))?;
+    /// The kind's words, kept after a colon where it gave any (S4),
+    /// controls escaped.
+    fn words(&self) -> String {
+        match &self.message {
+            Some(message) => format!(": {}", crate::text::visible(message)),
+            None => String::new(),
         }
-        write!(f, " ({})", visible(&self.code))
     }
 }
 impl Unasked {
     fn failed(op: &'static str, error: &InvocationError) -> Self {
         Self::Failed(op, Failure::new(error))
     }
-    /// The warning about registration `id`: it could not be asked, and why.
-    pub(crate) fn warning(&self, id: &str) -> String {
-        format!("delegate {id} could not be asked: {self}")
-    }
-}
-impl Unasked {
-    /// Why, `subject` naming the operation ob could not call: `its <op>` in
+    /// Why, as ob's sentence without the code of a call that failed,
+    /// `subject` naming the operation ob could not call: `its <op>` in
     /// a warning about the delegate, or the operation as delegate add's
     /// refusal names it. The causes found without calling the delegate
     /// read with either; the others name their operation themselves.
@@ -257,60 +249,84 @@ impl Unasked {
                 visible(kind)
             ),
             Self::Late => format!("it did not answer within {} seconds", DEADLINE.as_secs()),
-            Self::Failed(op, failure) => format!("its {op} call failed{failure}"),
+            Self::Failed(op, failure) => format!("its {op} call failed{}", failure.words()),
             Self::Malformed(unfit) => unfit.to_string(),
         }
     }
-}
-impl std::fmt::Display for Unasked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    /// Why, as a line about the delegate and ob kind's report give it: the
+    /// sentence, and the code of a call that failed.
+    pub(crate) fn cause(&self) -> Cause {
         let subject = match self {
             Self::NoBinding(op) | Self::Ambiguous(op) | Self::Executes(op, _) => {
                 format!("its {op}")
             }
             _ => String::new(),
         };
-        f.write_str(&self.why(&subject))
+        let code = match self {
+            Self::Failed(_, failure) => Some(failure.code.clone()),
+            _ => None,
+        };
+        Cause::new(self.why(&subject), code)
+    }
+}
+impl std::fmt::Display for Unasked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&said(&self.cause()))
+    }
+}
+/// A cause as a line gives it, its code in a final parenthesis (S4).
+pub(crate) fn said(cause: &Cause) -> String {
+    crate::output::error_line(cause.message(), cause.code().unwrap_or_default())
+}
+/// The warning about registration `id`: it could not be asked, and why.
+pub(crate) fn warning(id: &str, cause: &Cause) -> String {
+    format!(
+        "delegate {} could not be asked: {}",
+        crate::text::visible(id),
+        said(cause)
+    )
+}
+
+/// Why a delegate's answer to its `op` query did not reach ob: the call's
+/// failure as the binding carrying it reported it (S4), its deadline, or an
+/// answer that is not what `op` returns. ob cancels the query only at that
+/// deadline, so a cancelled call is a late one.
+pub(crate) fn unanswered(op: &'static str, error: &KindError<std::io::Error>) -> Unasked {
+    match error {
+        KindError::Provider(e) => match (unfit(e), crate::kinds::invocation_error(e)) {
+            (Some(unfit), _) => Unasked::Malformed(unfit.clone()),
+            (None, Some(e)) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
+            (None, Some(e)) => Unasked::failed(op, e),
+            (None, None) => Unasked::Malformed(Unfit::unusable(
+                op,
+                format!(
+                    "is not what the operation returns: {}",
+                    crate::text::visible(&e.to_string())
+                ),
+            )),
+        },
+        KindError::KindMismatch => {
+            Unasked::Malformed(Unfit::unusable(op, "describes another kind"))
+        }
+        KindError::LimitExceeded(resource) => Unasked::Malformed(Unfit::over(op, resource)),
+        _ => Unasked::Late,
     }
 }
 
 /// ob's error for `kind`, which delegate `id` could not describe, and the
-/// hint that shows the registration: the describeKind call's failure as
-/// the binding carrying it reported it (S4), its deadline, or an answer
-/// that is not a description of the kind. ob cancels the query only at
-/// that deadline, so a cancelled call is a late one.
+/// hint that shows the registration.
 pub(crate) fn undescribed(
     id: &str,
     kind: &str,
     error: &KindError<std::io::Error>,
 ) -> (String, String) {
     use crate::text::visible;
-    let cause = match error {
-        KindError::Provider(e) => match (unfit(e), crate::kinds::invocation_error(e)) {
-            (Some(unfit), _) => Unasked::Malformed(unfit.clone()),
-            (None, Some(e)) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
-            (None, Some(e)) => Unasked::failed(DESCRIBE_KIND, e),
-            (None, None) => Unasked::Malformed(Unfit::unusable(
-                DESCRIBE_KIND,
-                format!(
-                    "is not what the operation returns: {}",
-                    visible(&e.to_string())
-                ),
-            )),
-        },
-        KindError::KindMismatch => {
-            Unasked::Malformed(Unfit::unusable(DESCRIBE_KIND, "describes another kind"))
-        }
-        KindError::LimitExceeded(resource) => {
-            Unasked::Malformed(Unfit::over(DESCRIBE_KIND, resource))
-        }
-        _ => Unasked::Late,
-    };
     (
         format!(
-            "could not describe {} through delegate {}: {cause}",
+            "could not describe {} through delegate {}: {}",
             visible(kind),
-            visible(id)
+            visible(id),
+            unanswered(DESCRIBE_KIND, error)
         ),
         registration_hint(id),
     )
