@@ -102,6 +102,20 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if on(m, "kinds") && (input || output) {
                 return usage("--kinds does not combine with --input or --output");
             }
+            // --at selects the OBI a document check checks (choice 74).
+            let at = values(m, "at");
+            if !at.is_empty() && (input || output) {
+                return usage("--at does not combine with --input or --output");
+            }
+            if let Some(bad) = at
+                .iter()
+                .find(|p| p.parse::<openbindings::Pointer>().is_err())
+            {
+                return Err(format!(
+                    "--at takes a JSON Pointer, such as /left, not {}",
+                    crate::json::quoted(bad)
+                ));
+            }
         }
         Compat => {
             if present(m, "dependency") && (present(m, "operation") || present(m, "check-as")) {

@@ -37,6 +37,9 @@
           "description": "The argument as given.",
           "type": "string"
         },
+        "at": {
+          "$ref": "#/$defs/at"
+        },
         "specification": {
           "description": "The OpenBindings release and revision the check applies.",
           "type": "object",
@@ -213,6 +216,9 @@
         "document": {
           "type": "string"
         },
+        "at": {
+          "$ref": "#/$defs/at"
+        },
         "conclusion": {
           "const": "not-checked"
         },
@@ -240,6 +246,10 @@
         "error"
       ],
       "additionalProperties": false
+    },
+    "at": {
+      "description": "With --at: the JSON Pointer, as given, that selected the OBI checked in the document; one entry per document and pointer.",
+      "type": "string"
     },
     "evidence": {
       "enum": [

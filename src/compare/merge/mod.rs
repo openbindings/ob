@@ -731,6 +731,7 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
         name: obi::name(path).into(),
         text: doc.as_bytes().into(),
         validation,
+        within: None,
     };
     // Both documents conform, so any rule the result does not meet is one
     // the merge broke: the guard's sentence (STYLE S4), without a code.

@@ -141,7 +141,7 @@ impl Checks {
                             // Satisfies, as far as the kind could check: one
                             // warning per source names what it left unchecked.
                             let node = at(unchecked.at);
-                            let place = Place::new(&loaded.text, &node.location());
+                            let place = loaded.place(&node.location());
                             let pointer =
                                 place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                             warnings.push((
@@ -151,7 +151,10 @@ impl Checks {
                                     &text::visible(source),
                                 ),
                             ));
-                            let pulls = provider.is_some_and(|p| p.puller().is_some());
+                            // ob source pull reads a whole document, so an
+                            // OBI inside a file gets no command (choice 74).
+                            let pulls = loaded.within.is_none()
+                                && provider.is_some_and(|p| p.puller().is_some());
                             match unread.iter_mut().find(|u| u.source == *source) {
                                 Some(group) => group.bindings.push((key.to_owned(), pointer)),
                                 None => unread.push(Unread {
@@ -175,7 +178,7 @@ impl Checks {
                             // mapping may change.
                             let warning = format!(
                                 "{}: {}; ob kind {} shows the input mapping",
-                                text::name(&loaded.name),
+                                loaded.shown(),
                                 mismatch.sentence(&format!("binding {key}'s target")),
                                 text::shell(&kind)
                             );
@@ -217,7 +220,7 @@ impl Checks {
                 };
                 // The finding shape (R7), so every --kinds line locates its
                 // entry: no verdict in prose, its reason in parentheses.
-                let at = Place::new(&loaded.text, &entry.location());
+                let at = loaded.place(&entry.location());
                 let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                 output.line(&format!(
                     "{}:{}:{}: {kind}: {part} data: no verdict ({reason}): {message} (at {pointer})",
@@ -242,7 +245,9 @@ impl Checks {
             }
         }
         for group in unread {
-            checks.warnings.push(group.warning(argument, &loaded.name));
+            checks
+                .warnings
+                .push(group.warning(argument, &loaded.shown()));
         }
         Ok(checks)
     }
@@ -327,9 +332,10 @@ impl Unread {
 
 /// The warning, without its prefix, that what the kind reads in the data
 /// of `bindings` was not checked against their source `source` in document
-/// `argument`, named `name`, with the command that checks it when the kind
-/// supports pull (S5): pull --check reads the source and reports each
-/// binding it does not match. The document is named in the subject, as a
+/// `argument`, which text names `name` ([`Loaded::shown`]), with the
+/// command that checks it when the kind supports pull (S5): pull --check
+/// reads the source and reports each binding it does not match. The
+/// document is named in the subject, as a
 /// warning names what it is about first (S5).
 pub(crate) fn unchecked_binding(
     argument: &str,
@@ -339,7 +345,6 @@ pub(crate) fn unchecked_binding(
     unchecked: &Unchecked,
     pulls: bool,
 ) -> String {
-    let name = text::name(name);
     let (subject, pronoun) = match bindings {
         [one] => (
             format!(
@@ -386,7 +391,7 @@ fn located(loaded: &Loaded, warnings: Vec<(JsonRef<'_>, String)>) -> Json {
         warnings
             .into_iter()
             .map(|(node, message)| {
-                let at = Place::new(&loaded.text, &node.location());
+                let at = loaded.place(&node.location());
                 Json::Object(vec![
                     ("location", location(&at)),
                     ("message", Json::string(message)),
@@ -405,7 +410,7 @@ fn report_problems(
 ) -> io::Result<Json> {
     let mut rows = Vec::new();
     for (node, message) in issues {
-        let at = Place::new(&loaded.text, &node.location());
+        let at = loaded.place(&node.location());
         let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         output.line(&format!(
             "{}:{}:{}: {kind}: {part} data: {message} (at {pointer})",
