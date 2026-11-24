@@ -282,26 +282,26 @@ What pull writes, and what it leaves to you:
     an alias identifies an operation the document has, by its key or an
     alias, is bound to that operation when their input and output schemas
     are equal (reused); otherwise it is left out as a conflict: its row
-    names the entry it meets, and a hint the remedy (applying the proposal
-    that writes that entry, after which the run pulls again and adds it; a
-    binding written in your editor; or another key).
-    --add applies only the addition it names, by its added binding's key,
-    with or without bindings/ (createTask.http or
-    bindings/createTask.http), with the operation and schemas it needs,
+    names the entry it meets and which schemas differ, and a hint the
+    remedy: the proposal that writes that entry, after which the run pulls
+    again and adds it; or, in your editor, schemas made equal, or another
+    key for an operation that is not the source's. --add applies only the
+    addition it names, by its added binding's key, with or without
+    bindings/ (createTask.http), with the operation and schemas it needs,
     and lists the rest as what a pull would add; it takes one <key>. A
     schema the source offers only for a proposal comes with that proposal.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
-    differently, or, for a kind that may refresh its own source data,
-    the source entry. A proposal carries only what the kind owns (a
-    binding's data, an operation's input or output schema, a schema, the
-    source's data), never your description, preference or idempotent
-    claim, and the kind's judgment: breaking, dangerous or non-breaking.
-    --apply=<entry> applies the named one, as the report labels it:
+    differently, or, for a kind that may refresh its own source data, the
+    source entry. A proposal carries only what the kind owns (a binding's
+    data, an operation's input or output schema, a schema, the source's
+    data), never your description, preference or idempotent claim, and the
+    kind's judgment: breaking, dangerous or non-breaking. --apply=<entry>
+    applies the named one, as the report labels it:
     bindings/completeTask.http, schemas/Task, sources/httpApi. --apply
-    applies every proposal but a breaking one on an operation that other
-    bindings realize or dependencies consume, through its input or
-    output or a schema they reach, as its row says (createTask is also
+    applies every proposal but a breaking or dangerous one on an operation
+    that other bindings realize or dependencies consume, through its input
+    or output or a schema they reach, as its row says (createTask is also
     realized by createTask.mcp; affected, in JSON); only --apply=<entry>
     applies that one, and warns about them. An applied schema keeps your
     annotations, the keywords ob compat ignores (title, description,
@@ -322,19 +322,19 @@ What pull writes, and what it leaves to you:
 (exhaustive), left nothing out as unsupported and judged every existing
 entry; otherwise the pull is refused (exit 3), naming what was missing.
 
-The report goes to standard error in every mode, -F json and --check
-included, in one shape: a line per source (its kind, whether it was read
-in full, exhaustive, and if not, why, and the delegate that pulled it,
-if one did), a row per entry, and one closing line, such as no change; 1
-conflict left out, or added 1 operation; applied 2 proposals (1
-breaking). A proposal's row says in one line what changed, then the
-kind's judgment and, when ob compat's profile finds the operation as
-proposed incompatible with the operation as it is (not with any shared
+The report has one shape and goes to standard error, or with --check in
+text, whose result it is, to standard output: a line per source (its kind,
+whether it was read in full, exhaustive, and if not, why, and the delegate
+that pulled it, if one did), a row per entry, and one closing line, such
+as no change; 1 conflict left out, or added 1 operation; applied 2
+proposals (1 breaking). A proposal's row says in one line what changed,
+then the kind's judgment and, when ob compat's profile finds the operation
+as proposed incompatible with the operation as it is (not with any shared
 contract), that verdict too: (proposal, breaking; compat: incompatible
 with the current getPet); its applied row keeps both. The report lists
 what the source offers that pull did not represent (omitted), with the
-reason: a conflict, in its row, or, in a warning after the closing line,
-a rule of the kind, invalid in the source, or not supported by this ob's
+reason: a conflict, in its row, or, in a warning after the closing line, a
+rule of the kind, invalid in the source, or not supported by this ob's
 implementation of the kind. Pulling again changes nothing.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
@@ -348,7 +348,8 @@ source data the document holds, so for an embedded source it compares
 with that copy; to catch the API drifting, re-add the source first, as
 the last example and a passing --check's hint do (ob source add --help
 compares a kind's forms). --dry-run writes nothing and prints the
-unified diff of what a pull would apply; its rows say would apply.
+unified diff of what a pull would apply; its rows and closing line say
+would (would add 1 operation).
 
 A kind may need context to read a source, such as a token: ob uses what is
 stored for the source's exact entry, or --context for this run in place of
@@ -363,14 +364,13 @@ ob kind <kind> says the pull does; --yes answers for a script.
 Pull relies on what the document means, so it refuses a document that is
 non-conformant or whose conformance is undetermined (exit 3), and never
 writes a result that violates a rule. Like every command that changes a
-document, it changes <obi> in place, or filters - to standard output
-(see 'ob help documents').
-With -F json, the report holds the patch applied and, per source, the
-kind's report exactly as returned (added, existing, omitted, exhaustive,
-limitation) and ob's members: provider (built-in or a delegate's ID),
-appliedProposals, pruned, affected, contested, compatibility,
-reportAfterApply (the pull made again after --apply), droppedAnnotations
-and skipped; with --check, there is no patch.
+document, it changes <obi> in place, or filters - to standard output (see
+'ob help documents'). With -F json, the report holds the patch applied
+and, per source, the kind's report exactly as returned (added, existing,
+omitted, exhaustive, limitation) and ob's members: provider (built-in or a
+delegate's ID), appliedProposals, pruned, affected, contested,
+compatibility, reportAfterApply (the pull made again after --apply),
+droppedAnnotations and skipped; with --check, there is no patch.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
@@ -417,7 +417,8 @@ Examples:
   # In CI: re-add an embedded source from its description, then check
   ob source add - httpApi --kind example.openapi@1 --replace \
       --data '{"fetch":"https://api.example.com/openapi.json"}' \
-      < tasks.obi.json | ob source pull - httpApi --check
+      < tasks.obi.json > fresh.obi.json &&
+    ob source pull fresh.obi.json httpApi --check
 
 Exit status:
   0    pulled: additions applied, and the proposals and removals asked

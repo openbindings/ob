@@ -22,10 +22,10 @@ const PAGE_INVOKE: &str = r####"Call an operation
 Usage: ob invoke [options] <obi> <operation>
 
 Call an operation, named by its key or one of its aliases, through one of
-its bindings: ob sends each --input value and prints each output value,
-as one line of JSON, as it arrives. --preflight calls nothing and prints
-what the binding knows it will ask for. Given no operation, or a name
-close to none of its operations, ob lists them.
+its bindings: ob sends each --input value and prints each output value, as
+one line of JSON, as it arrives. --preflight calls nothing and prints what
+the binding knows it will ask for. Given no operation, or a name close to
+none of its operations, ob lists them, marking any with no binding.
 
 The document must conform (ob help documents). One value and a stream
 work the same way, in and out; the call finishes when the binding does.
@@ -337,8 +337,9 @@ Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
-  # From a secret in the environment, at a terminal or in a script
-  jq -n '{accessToken: env.TASKS_TOKEN}' \
+  # From a secret in the environment; when it is not set, jq fails and
+  # nothing is stored
+  jq -n '{accessToken: (env.TASKS_TOKEN // error("TASKS_TOKEN is not set"))}' \
       | ob context set tasks.obi.json httpApi -
 
   # From a file a CI job provides

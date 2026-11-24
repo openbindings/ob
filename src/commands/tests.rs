@@ -659,7 +659,8 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(page_text(&["kind"]).contains("(executes nothing on this machine)"));
     let pull = page_text(&["source", "pull"]);
     assert!(pull.contains("left out as a conflict"));
-    assert!(pull.contains("ob source pull - httpApi --check"));
+    // The CI example checks the re-added copy in a second step (item 47).
+    assert!(pull.contains("ob source pull fresh.obi.json httpApi --check"));
     assert!(!pull.contains("headed as --check heads its report"));
     assert!(page_text(&["source", "add"]).contains("did-you-mean"));
 }

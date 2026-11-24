@@ -24,7 +24,8 @@ pub(super) struct ProposalEdit {
     /// Each operation the proposal changes, through its input or output or a
     /// schema they reach, with the other parts that rely on it.
     pub affected: Vec<Affected>,
-    pub breaking: bool,
+    /// The kind's class for the change, as the report labels it.
+    pub change: Option<Change>,
     pub contested: BTreeSet<String>,
     /// What the proposal changes, in one line, for an entry the kind gives
     /// no message.
@@ -84,7 +85,7 @@ impl ProposalEdit {
             writes: vec![],
             uses: vec![],
             affected: vec![],
-            breaking: entry.change() == Some(Change::Breaking),
+            change: entry.change(),
             contested: BTreeSet::new(),
             carries: String::new(),
             compatibility: vec![],
@@ -292,10 +293,26 @@ impl ProposalEdit {
             .map(|j| j.operation.as_str())
             .collect()
     }
+    pub fn breaking(&self) -> bool {
+        self.change == Some(Change::Breaking)
+    }
+    /// The class a plain --apply leaves the proposal for, when it changes an
+    /// operation other parts rely on: breaking, or dangerous, the Source
+    /// Puller's class for a change a caller may fail on, and for one the
+    /// kind cannot classify (choice 59, revised in choice 74). Only
+    /// --apply=<entry> applies such a proposal.
+    pub fn held(&self) -> Option<&'static str> {
+        match self.change {
+            Some(class @ (Change::Breaking | Change::Dangerous)) if self.shared() => {
+                Some(class.as_str())
+            }
+            _ => None,
+        }
+    }
     pub fn selected(&self, flags: &[&str]) -> bool {
         self.contested.is_empty()
             && (flags.contains(&self.label.as_str())
-                || flags.contains(&"") && !(self.breaking && self.shared()))
+                || flags.contains(&"") && self.held().is_none())
     }
     /// The writes with the author's annotations carried into each proposed
     /// schema, and those it has no place for. Annotations are what the
@@ -720,7 +737,7 @@ mod tests {
                 dependencies: vec![],
                 slots: vec!["input".into()],
             }],
-            breaking: true,
+            change: Some(Change::Breaking),
             contested: BTreeSet::new(),
             carries: String::new(),
             compatibility: vec![],

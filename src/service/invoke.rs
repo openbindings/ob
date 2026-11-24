@@ -155,10 +155,9 @@ async fn call(
     let proof = proof?;
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
-        let keys = operation_keys(&proof);
         // What there is to call, then the command that calls one.
-        listing(&mut e, obi::name(opts.doc), opts.doc, &keys);
-        if !keys.is_empty() {
+        listing(&mut e, obi::name(opts.doc), opts.doc, &proof);
+        if !operation_keys(&proof).is_empty() {
             e.hints.push(format!(
                 "ob invoke {} <operation> calls one of them",
                 copyable(opts.doc)
@@ -173,7 +172,7 @@ async fn call(
         };
         // With no close match, the error lists what there is to call.
         if e.hints.is_empty() {
-            listing(&mut e, "it", opts.doc, &operation_keys(&proof));
+            listing(&mut e, "it", opts.doc, &proof);
         }
         e
     })?;
@@ -208,16 +207,22 @@ fn ordered_bindings(op: &Operation) -> Vec<Binding> {
 }
 /// The operations an error lists, in the one form every name that identifies
 /// nothing takes (ob help documents, Names; crate::names): what `holder`
-/// has, then each key on a detail line. A close name was already offered,
-/// by key or alias, so none is looked for here.
-fn listing(e: &mut Error, holder: &str, doc: &str, keys: &[&str]) {
+/// has, then each key on a detail line, marking each operation no binding
+/// realizes, which no call can reach (item 49). A close name was already
+/// offered, by key or alias, so none is looked for here.
+fn listing(e: &mut Error, holder: &str, doc: &str, proof: &ConformantDocument) {
+    let unbound = |key: &str| {
+        proof
+            .operation(key)
+            .is_none_or(|op| op.bindings().is_empty())
+    };
     let fallback = crate::names::There {
         holder,
         noun: ("operation", "operations"),
-        names: keys,
+        names: &operation_keys(proof),
         list: Some(format!("ob show {}", copyable(doc))),
     }
-    .fallback();
+    .fallback_marked(|key| unbound(key).then_some("no binding"));
     e.message.push_str(&fallback.clause);
     e.details.extend(fallback.details);
     e.hints.extend(fallback.hint);
@@ -1170,11 +1175,12 @@ mod tests {
         for (doc, details, message) in [
             (
                 &path,
+                // Item 49: an operation no binding realizes is marked.
                 vec![
                     "createTask",
                     "listTasks",
                     "completeTask",
-                    "notifications.send",
+                    "notifications.send (no binding)",
                 ],
                 format!(
                     "ob invoke needs <operation>; {} has 4 operations",

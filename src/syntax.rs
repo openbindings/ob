@@ -25,6 +25,18 @@ fn values<'a>(m: &'a ArgMatches, name: &str) -> Vec<&'a str> {
 fn input_reference(value: &str) -> bool {
     value == "-" || value.strip_prefix('@').is_some_and(|path| !path.is_empty())
 }
+/// A context value, which may hold a secret, comes only from `-` or `@FILE`
+/// (R9, R10): any other word given as `label` is refused, and the hint says
+/// how to read a file without repeating the word, which may be the secret
+/// itself (item 32).
+fn context_reference(label: &str, value: Option<&str>) -> Result<(), String> {
+    match value {
+        Some(value) if !input_reference(value) => Err(format!(
+            "{label} takes @FILE or -; context values stay off the command line\nhint: to read a file, put @ before its path"
+        )),
+        _ => Ok(()),
+    }
+}
 
 /// Commands that change a document: `-F json` needs `--dry-run` when the
 /// document is read from standard input, since standard output then carries
@@ -73,12 +85,8 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             "-F json needs --dry-run when <obi> is -: standard output carries the document",
         );
     }
-    if matches!(id, SourceAdd | SourcePull)
-        && values(m, "context")
-            .first()
-            .is_some_and(|v| !input_reference(v))
-    {
-        return usage("--context takes @FILE or -; context values stay off the command line");
+    if matches!(id, SourceAdd | SourcePull) {
+        context_reference("--context", values(m, "context").first().copied())?;
     }
     match id {
         Validate => {
@@ -185,24 +193,12 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             {
                 return usage("--timeout takes a positive duration, such as 30s");
             }
-            if let Some(value) = values(m, "context").first()
-                && !input_reference(value)
-            {
-                return usage(
-                    "--context takes @FILE or -; context values stay off the command line",
-                );
-            }
+            context_reference("--context", values(m, "context").first().copied())?;
             if on(m, "frames") && on(m, "preflight") {
                 return usage("--preflight calls nothing, so it does not combine with --frames");
             }
         }
-        ContextSet => {
-            if let Some(value) = values(m, "value").first()
-                && !input_reference(value)
-            {
-                return usage("<value> takes @FILE or -; context values stay off the command line");
-            }
-        }
+        ContextSet => context_reference("<value>", values(m, "value").first().copied())?,
         _ => {}
     }
     Ok(())

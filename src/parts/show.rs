@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 /// The maps a part is named in, with the noun for one of their parts
 /// (spine, R4).
-const MAPS: [(&str, &str); 5] = [
+pub(super) const MAPS: [(&str, &str); 5] = [
     ("operations", "operation"),
     ("bindings", "binding"),
     ("sources", "source"),
@@ -27,6 +27,15 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool) -> Result<()> {
         name.to_owned()
     };
     if map == "schemas" {
+        // A key that names no schema of a readable map is refused as a
+        // missing key of any map is, with what it may have meant.
+        if parts
+            .root()
+            .get("schemas")
+            .is_none_or(|m| m.members().is_some())
+        {
+            parts.entry(map, &key, noun, form)?;
+        }
         return Ok(crate::schema::show(parts.loaded, &key, json)?);
     }
     let v = parts.entry(map, &key, noun, form)?;
@@ -93,14 +102,14 @@ fn unknown_map(parts: &Parts<'_>, part: &str, map: &str) -> String {
         quoted(part),
         text::visible(&parts.loaded.name)
     );
-    if let Some(close) = crate::names::closest(map, MAPS.map(|(m, _)| m)) {
-        let rest = &part[map.len()..];
-        write!(
-            message,
-            "\nhint: did you mean {}?",
-            text::visible(&format!("{close}{rest}"))
-        )
-        .expect("String");
+    // A reference spelling (`#/schemas/Task`) means the part it starts
+    // with; otherwise the map may be misspelled (`schema/Task`).
+    let meant = parts.meant(part).or_else(|| {
+        crate::names::closest(map, MAPS.map(|(m, _)| m))
+            .map(|close| format!("{close}{}", &part[map.len()..]))
+    });
+    if let Some(meant) = meant {
+        write!(message, "\nhint: did you mean {}?", text::visible(&meant)).expect("String");
     }
     message
 }

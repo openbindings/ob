@@ -50,6 +50,19 @@ impl Mode {
     }
 }
 
+/// Where the report's lines go: for --check in text, standard output, since
+/// they are the check's result (item 30); otherwise standard error, where
+/// every edit's summary goes, so standard output carries what an edit's
+/// does: the diff of a dry run, the JSON report, or the document filtered
+/// from standard input.
+pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
+    if flag(m, "check") && one(m, "format") != "json" {
+        io.out()
+    } else {
+        io.err()
+    }
+}
+
 /// The report, in the same text in every mode: for each source a line with
 /// its key, its kind and how it was read (or why it was skipped), then a row
 /// for each entry; and the one line that closes it. Returns the JSON
@@ -90,7 +103,11 @@ pub(super) fn render(
                 ("skipped", Json::string(*reason)),
                 ("message", Json::string(&e.message)),
             ]);
-            writeln!(io.err(), "{key:<width$}   {kind}   skipped: {}", e.message)?;
+            writeln!(
+                report(io, m),
+                "{key:<width$}   {kind}   skipped: {}",
+                e.message
+            )?;
             totals.skipped += 1;
             if matches!(*reason, "context-required" | "delegate-unavailable") {
                 for hint in &e.hints {
@@ -107,12 +124,16 @@ pub(super) fn render(
                 _ => String::new(),
             };
             writeln!(
-                io.err(),
+                report(io, m),
                 "{key:<width$}   {kind}   {}{through}",
                 completeness(p)
             )?;
             for (status, detail) in entries {
-                writeln!(io.err(), "  {status:<labels$}{}", text::visible(detail))?;
+                writeln!(
+                    report(io, m),
+                    "  {status:<labels$}{}",
+                    text::visible(detail)
+                )?;
             }
             totals.add(p, mode);
             warnings(&mut notes, row, p, m);
@@ -121,7 +142,7 @@ pub(super) fn render(
         sources.push(Json::Object(fields));
     }
     if rows.is_empty() {
-        writeln!(io.err(), "no sources to pull")?;
+        writeln!(report(io, m), "no sources to pull")?;
     }
     steps.write(&mut notes, m);
     let summary = if rows.is_empty() {
@@ -267,9 +288,10 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
         // An item left out as a conflict is drift as a stale entry is, so it
         // has its row with them, before what is current.
         if status == ExistingStatus::Current {
-            for loss in latest(p).omitted().into_iter().flatten() {
+            let omitted = latest(p).omitted().into_iter().flatten();
+            for (loss, differs) in omitted.zip(&p.differs) {
                 if loss.status() == OmittedStatus::Conflict {
-                    rows.push(("conflict", omission(&loss)));
+                    rows.push(("conflict", omission(&loss, differs)));
                 }
             }
         }
@@ -409,7 +431,7 @@ impl Totals {
         self.breaking += p
             .proposals
             .iter()
-            .filter(|q| q.breaking && p.applied.contains(&q.label))
+            .filter(|q| q.breaking() && p.applied.contains(&q.label))
             .count();
         self.pruned += p.pruned.len();
         self.left += p.proposals.len() - p.applied.len();
@@ -515,14 +537,16 @@ impl Totals {
 
 /// The next steps a run leaves, each one hint with its whole command
 /// (STYLE S6), for every source it applies to: the additions a pull would
-/// apply, each breaking proposal a plain --apply leaves, the other
-/// proposals left, the unmatched bindings left, and, after a --check that
-/// found nothing, what it compared.
+/// apply, each breaking or dangerous proposal a plain --apply leaves, the
+/// other proposals left, the unmatched bindings left, and, after a --check
+/// that found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
     additions: Vec<String>,
     proposals: Vec<String>,
-    breaking: Vec<(String, String, Vec<String>)>,
+    /// Each proposal a plain --apply leaves: the source, the entry, the
+    /// kind's class and the operations other parts rely on.
+    held: Vec<(String, String, &'static str, Vec<String>)>,
     prune: Vec<String>,
     compared: Vec<String>,
 }
@@ -543,20 +567,25 @@ impl Steps {
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
         }
-        // A plain --apply leaves a breaking proposal on an operation other
-        // parts rely on (draft choice 59); each gets its own --apply=<entry>,
-        // and the hint for --apply then speaks of the other proposals.
+        // A plain --apply leaves a breaking or dangerous proposal on an
+        // operation other parts rely on (choices 59 and 74); each gets its
+        // own --apply=<entry>, and the hint for --apply then speaks of the
+        // other proposals.
         let mut left = false;
         for item in &p.proposals {
             if p.applied.contains(&item.label) || !item.contested.is_empty() {
                 continue;
             }
-            let shared: Vec<_> = item.affected.iter().filter(|a| a.shared()).collect();
-            if item.breaking && !shared.is_empty() {
-                self.breaking.push((
+            if let Some(class) = item.held() {
+                self.held.push((
                     key.clone(),
                     item.label.clone(),
-                    shared.iter().map(|a| a.operation.clone()).collect(),
+                    class,
+                    item.affected
+                        .iter()
+                        .filter(|a| a.shared())
+                        .map(|a| a.operation.clone())
+                        .collect(),
                 ));
             } else {
                 left = true;
@@ -576,7 +605,9 @@ impl Steps {
         // follows the service or holds a copy is the kind's to say, and the
         // Kind Descriptor says it only in words, so the route is a purpose
         // the reader takes or leaves. ob reads no URL from the data, so
-        // <data> stands for it.
+        // <data> stands for it. The copy is checked in a second step, after
+        // &&, as the pull page's last example checks it (item 47): a pipe
+        // would hand the check an empty document when the re-add fails.
         if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
@@ -590,7 +621,7 @@ impl Steps {
             }
             let doc = hint_document(one(m, "obi"));
             self.compared.push(format!(
-                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
+                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} > <copy> && ob source pull <copy> {key} --check",
                 text::shell(&row.kind)
             ));
         }
@@ -611,10 +642,10 @@ impl Steps {
                 command(&self.additions, "")
             ));
         }
-        let held = !self.breaking.is_empty();
-        for (key, label, operations) in self.breaking {
+        let held = !self.held.is_empty();
+        for (key, label, class, operations) in self.held {
             notes.hint(format!(
-                "{} applies this breaking change to {}",
+                "{} applies this {class} change to {}",
                 command(&[key], &format!("--apply={label}")),
                 operations.join(", ")
             ));
@@ -746,8 +777,9 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
     }
 }
 /// A conflict's row: the item, what the document holds that it meets and
-/// through what, then the kind's message and rule.
-fn omission(loss: &openbindings_source_pull::OmittedEntry) -> String {
+/// through what, and which of an operation's schemas differ (item 27),
+/// then the kind's message and rule.
+fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> String {
     let item = loss.item().map(word);
     let mut what = item.clone().unwrap_or_default();
     if let Some(existing) = loss.existing().map(word)
@@ -764,6 +796,11 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry) -> String {
         what.push_str(" through ");
         what.push_str(&through.join(", "));
     }
+    match differs {
+        [] => {}
+        [slot] => what.push_str(&format!(" ({slot} schema differs)")),
+        slots => what.push_str(&format!(" ({} schemas differ)", slots.join(" and "))),
+    }
     format!("{what}: {}{}", word(loss.message()), rule(loss))
 }
 fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
@@ -771,12 +808,16 @@ fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
         .map(|r| format!(" ({})", word(r)))
         .unwrap_or_default()
 }
-/// The remedy for a conflict. When a proposal of the same pull writes what
-/// the item conflicts with, applying it lets the pull add the item, in the
-/// same run. An operation already under the item's name gets a binding
-/// written in the editor (draft, ob source pull and J16), its data in the
-/// form the kind's binding-data schema gives. A schema with no proposal is
-/// the author's to change; the report's offered member shows the source's.
+/// The remedy for a conflict, as the pull page lists them (item 27). When a
+/// proposal of the same pull writes what the item conflicts with, applying
+/// it lets the pull add the item, in the same run. An operation the item's
+/// identifiers identify is the author's to settle in the editor: the same
+/// operation takes the source's schemas, and the pull then reuses it; one
+/// that is not the source's takes another key. A binding written by hand is
+/// never offered, since it would claim a realization the schemas contradict
+/// (§5.3). Otherwise what the item meets, a schema, another operation's
+/// schema or an identifier's place, is the author's to change. Either way
+/// the report's offered member shows the source's, as offered.
 fn conflict_remedy(
     notes: &mut Notes,
     row: &Row,
@@ -799,20 +840,16 @@ fn conflict_remedy(
         return;
     }
     let existing = loss.existing().map(word).unwrap_or_default();
-    if let Some(operation) = existing.strip_prefix("operations/").map(|rest| {
-        rest.strip_suffix("/input")
-            .or_else(|| rest.strip_suffix("/output"))
-            .unwrap_or(rest)
-    }) {
-        notes.hint(format!(
-            "write a binding of {} through {} in your editor, its data as ob kind {} gives it; ob validate --kinds checks it",
-            text::visible(operation),
-            text::visible(&row.key),
-            text::shell(&row.kind),
-        ));
-    } else {
-        notes.hint(format!(
-            "ob source pull {doc} {key} --check -F json shows the schema the source offers, as offered"
-        ));
+    let operation = existing
+        .strip_prefix("operations/")
+        .is_some_and(|key| !key.contains('/'));
+    if operation {
+        notes.hint(
+            "if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key".into(),
+        );
     }
+    notes.hint(format!(
+        "ob source pull {doc} {key} --check -F json shows the {} the source offers, as offered",
+        if operation { "schemas" } else { "schema" }
+    ));
 }

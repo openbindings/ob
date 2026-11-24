@@ -499,7 +499,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     // proposal is the remedy.
     let r = s.ob(&["source", "pull", "c.json", "--check"]).code(1);
     assert!(
-        r.stderr.contains("\n  conflict    operations/searchTasks with schemas/Task: ")
+        r.stdout.contains("\n  conflict    operations/searchTasks with schemas/Task: ")
             && !r.stderr.contains("warning: httpApi: conflict")
             && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs, then adds it\n"),
         "{}",
@@ -573,6 +573,49 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
 }
 
 #[test]
+fn a_conflict_over_an_operation_says_which_schemas_differ_and_offers_no_hand_binding() {
+    // e2e7-newcomer F10 (item 27): an operation written by hand under the
+    // key the source offers, with another input. The row says which schema
+    // differs, and the hint gives the editor's remedies, never a binding
+    // written by hand, which would claim a realization the schemas
+    // contradict (spec section 5.3).
+    let s = Session::new();
+    s.put_json(
+        "n.json",
+        &json!({"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{
+            "completeTask":{"input":{"type":"object","properties":{"taskId":{"type":"string"}}}}}}),
+    );
+    let data = format!("{{\"artifact\":{V1}}}");
+    s.ob_in(
+        &[
+            "source",
+            "add",
+            "n.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "-",
+        ],
+        &data,
+    )
+    .code(0);
+    let r = s.ob(&["source", "pull", "n.json", "httpApi"]).code(0);
+    assert!(
+        r.stderr.contains("\n  conflict    operations/completeTask (input schema differs): ")
+            && r.stderr.contains("\nhint: if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key\nhint: ob source pull n.json httpApi --check -F json shows the schemas the source offers, as offered\n")
+            && !r.stderr.contains("write a binding"),
+        "{}",
+        r.stderr
+    );
+    assert!(
+        s.json("n.json")["bindings"]
+            .get("completeTask.httpApi")
+            .is_none()
+    );
+}
+
+#[test]
 fn a_check_that_finds_nothing_says_what_it_compared() {
     let s = Session::new();
     embedded(&s, "e.json", V1);
@@ -582,12 +625,15 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     // pipeline that checks a newer description (e2e3-provider F2,
     // e2e3-contracts F9). ob reads no URL from the kind's data, so the
     // pipeline holds a placeholder for it.
+    // The report is the check's result, on standard output (item 30), and
+    // the pipeline checks the re-added copy in a second step (item 47).
     let r = s.ob(&["source", "pull", "e.json", "--check"]).code(0);
     assert!(
-        r.stderr
-            .contains("\nfound nothing stale, unmatched or in conflict\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json | ob source pull - httpApi --check\n"),
-        "{}",
+        r.stdout
+            .ends_with("\nfound nothing stale, unmatched or in conflict\n")
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json > <copy> && ob source pull <copy> httpApi --check\n"),
+        "{}\n{}",
+        r.stdout,
         r.stderr
     );
     // The form's title is quoted as its name, never a capitalized phrase

@@ -47,6 +47,9 @@ struct Pulled {
     holds_data: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
+    /// For each entry the latest report omits, in its order, which of an
+    /// operation's schemas a conflict over the operation offers differently.
+    differs: Vec<Vec<&'static str>>,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
 /// the kind wrote it.
@@ -173,10 +176,9 @@ pub(super) fn run(
     apply(&mut rows, &mut plan, &original, m, &mut result)?;
     repull(&mut rows, &mut plan, registry, m, &rt, &mut remaining)?;
     // Buffer text until validation and publication succeed. The report is
-    // the same text in every mode and with -F json, on standard error, as
-    // every edit's summary is (STYLE S1, S7); standard output carries what
-    // an edit's does: the diff of a dry run, the JSON report, or the
-    // document filtered from standard input.
+    // the same text in every mode and with -F json, on standard error as
+    // every edit's summary is, or for --check in text on standard output
+    // (report::report).
     let mut rendered = Output::default();
     let (fields, mut notes, summary) = report::render(&rows, m, &mut rendered)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
@@ -195,7 +197,7 @@ pub(super) fn run(
         }
         io.append(rendered);
         if !summary.is_empty() {
-            crate::output::summary(&mut io.err(), &summary)?;
+            crate::output::summary(&mut report::report(io, m), &summary)?;
         }
     } else {
         result.fields.push(("sources", fields));
@@ -242,6 +244,7 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
     if flag(m, "prune") && !report.is_complete() {
         return Err(incomplete(key, &report));
     }
+    let differs = differing(&report, full.document());
     let additions = Additions::select(&result, full.document(), m)?;
     let proposals: Vec<_> = report
         .existing()
@@ -266,10 +269,52 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
         form,
         holds_data,
         after: None,
+        differs,
         applied: vec![],
         dropped: vec![],
         pruned: vec![],
     })
+}
+/// For each entry `report` omits, in its order, which schemas of the
+/// operation a conflict meets (`existing`, `operations/<key>`) the item
+/// offers differently, `input`, `output` or both, so the conflict's row
+/// says what differs. ob judges as the Source Puller judges an entry
+/// unchanged: the comparison profile's identity, each reference spelled the
+/// same on both sides a leaf, whose target the report accounts for apart.
+/// Both read in `full`, the document with the pull's additions, where the
+/// item's references resolve. A side ob cannot show identical differs.
+fn differing(report: &PullReport, full: &Document) -> Vec<Vec<&'static str>> {
+    use openbindings_schema_comparison as profile;
+    let context = profile::ComparisonContext::new(full.value().clone());
+    let schema = |value: Option<JsonRef<'_>>| value.map(|v| context.schema(v.to_owned()));
+    report
+        .omitted()
+        .into_iter()
+        .flatten()
+        .map(|o| {
+            let existing = o.existing().map(word);
+            let operation = existing
+                .as_deref()
+                .and_then(|label| label.strip_prefix("operations/"))
+                .filter(|key| o.status() == OmittedStatus::Conflict && !key.contains('/'))
+                .and_then(|key| full.value().at(&format!("/operations/{}", segment(key))));
+            let (Some(operation), Some(offered)) = (operation, o.offered()) else {
+                return vec![];
+            };
+            ["input", "output"]
+                .into_iter()
+                .filter(|slot| {
+                    let identical = profile::identical_with_references(
+                        schema(operation.get(slot)).as_ref(),
+                        schema(offered.get(slot)).as_ref(),
+                        &|_| true,
+                        &profile::ComparisonLimits::default(),
+                    );
+                    !matches!(identical, Ok(true))
+                })
+                .collect()
+        })
+        .collect()
 }
 /// The label of what a conflict touches, as a pointer: `schemas/<key>`,
 /// `operations/<key>` or `operations/<key>/input|output`.
@@ -343,10 +388,9 @@ fn repull(
         reserve(remaining, observed.result.value().value().text().len())?;
         let mut additions = Additions::after_apply(&observed.result, observed.full.document(), m)?;
         additions.apply(plan)?;
-        p.after = Some(After {
-            report: observed.result.report(),
-            additions,
-        });
+        let report = observed.result.report();
+        p.differs = differing(&report, observed.full.document());
+        p.after = Some(After { report, additions });
     }
     Ok(())
 }
@@ -759,11 +803,30 @@ fn apply(
             names: &offered,
             list: None,
         };
-        return Err(unknown(
+        // --apply takes any entry, and a bare name names an operation (R4).
+        let parts: Vec<_> = offered
+            .iter()
+            .filter_map(|entry| entry.split_once('/'))
+            .map(|(map, key)| crate::names::Part {
+                map,
+                key,
+                operation: (map == "bindings")
+                    .then(|| {
+                        plan.doc
+                            .value()
+                            .at(&format!("{}/operation", label(map, key)))
+                    })
+                    .flatten()
+                    .and_then(JsonRef::as_str),
+            })
+            .collect();
+        return Err(Error::usage(crate::names::unknown_part(
             &format!("no proposal named {}", json::quoted(s)),
             s,
+            "operations",
+            &parts,
             &there,
-        ));
+        )));
     }
     for row in rows {
         let Some(p) = &mut row.pulled else { continue };

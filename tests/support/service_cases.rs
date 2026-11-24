@@ -2156,20 +2156,48 @@ fn an_unreadable_context_object_names_its_argument() {
     assert!(!d.path("config/contexts").exists());
 }
 /// A name that identifies no operation and is close to none: the names
-/// there are what can be called, so the error lists them.
+/// there are what can be called, so the error lists them, marking one no
+/// binding realizes (item 49).
 #[test]
 fn an_unknown_operation_lists_the_operations_there_are() {
     let d = Dir::new();
     d.invoke(&["addNote"]).exact(
         2,
         "",
-        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+        "error: no operation named \"addNote\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send (no binding)\n",
     );
     d.invoke(&["listTask"]).exact(
         2,
         "",
         "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
     );
+}
+/// Item 32: a context value given as a word, neither - nor @FILE, keeps
+/// its error, and the hint says how to read a file without repeating the
+/// word, which may be the secret itself (R10).
+#[test]
+fn a_context_word_without_an_at_sign_says_how_to_read_a_file() {
+    let d = Dir::new();
+    fs::write(d.path("ctx.json"), r#"{"apiKey":"k"}"#).unwrap();
+    let hint = "hint: to read a file, put @ before its path\n";
+    for word in ["ctx.json", r#"{"apiKey":"s3cret-word"}"#] {
+        d.invoke(&["listTasks", "--context", word]).exact(
+            2,
+            "",
+            &format!(
+                "error: --context takes @FILE or -; context values stay off the command line\n{hint}"
+            ),
+        );
+        d.run(&["context", "set", "tasks.obi.json", "httpApi", word], "")
+            .exact(
+                2,
+                "",
+                &format!(
+                    "error: <value> takes @FILE or -; context values stay off the command line\n{hint}"
+                ),
+            );
+    }
+    assert!(d.stored("tasks.obi.json", "httpApi").is_none());
 }
 #[test]
 fn context_given_for_a_delegate_binding_is_named_as_unused() {

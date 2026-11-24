@@ -181,17 +181,21 @@ const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target m
 fn j11_check_drift() {
     let s = Session::new();
     s.put("tasks.obi.json", SAMPLE);
-    // The report is on standard error in every mode, as an edit's summary
-    // is, closed by one line that counts what the check found; each next
-    // step is its own hint with its whole command (e2e2: one shape, one
-    // stream, one wording).
+    // The report has one shape in every mode, closed by one line that
+    // counts what the check found; each next step is its own hint with its
+    // whole command (e2e2: one shape, one wording). A check's text report
+    // is its result, so it is on standard output, and its hints stay on
+    // standard error (item 30).
     let r = s.cmd(&["pull", "tasks.obi.json", "--check"]).code(1);
-    assert_eq!(r.stdout, "");
+    assert_eq!(
+        r.stdout,
+        format!(
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\n"
+        )
+    );
     assert_eq!(
         r.stderr,
-        format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
-        )
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     let r = s
         .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
@@ -402,10 +406,11 @@ fn draft_shape_version_and_name_failures() {
 #[test]
 fn grammar_stdin_and_filters() {
     let s = Session::new();
+    // A check's text report is its result, on standard output (item 30).
     let r = s.stdin(&["pull", "-", "--check"], EMPTY).code(0);
     assert_eq!(
         (r.stdout.as_str(), r.stderr.as_str()),
-        ("", "no sources to pull\n")
+        ("no sources to pull\n", "")
     );
 
     for args in [
@@ -423,6 +428,25 @@ fn grammar_stdin_and_filters() {
     ] {
         let r = s.cmd(&args).code(2);
         assert!(!r.stderr.contains("secret-val"));
+    }
+    // Item 32: a context word without @ keeps its error, and the hint says
+    // how to read a file without repeating the word.
+    for args in [
+        vec!["pull", "doc", "--context", "ctx.json"],
+        vec![
+            "add",
+            "doc",
+            "t",
+            "--kind",
+            "test@1",
+            "--context",
+            "ctx.json",
+        ],
+    ] {
+        assert_eq!(
+            s.cmd(&args).code(2).stderr,
+            "error: --context takes @FILE or -; context values stay off the command line\nhint: to read a file, put @ before its path\n"
+        );
     }
     let check = s
         .stdin(&["pull", "-", "--check", "-F", "json"], EMPTY)
@@ -947,8 +971,9 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     assert_eq!(named.stderr, format!("error: {head} {why}\n{hint}"));
     assert_eq!(s.text("doc"), original);
     let bare = s.cmd(&["pull", "doc", "--check"]).code(4);
+    assert_eq!(bare.stderr, "");
     assert_eq!(
-        bare.stderr,
+        bare.stdout,
         format!(
             "d   delegate@1   skipped: {head} {why}\nfound nothing stale, unmatched or in conflict; 1 source skipped\n"
         )
@@ -1402,8 +1427,13 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item\n"
     ));
     assert_eq!(s.text("doc"), before);
-    // Pulled alone, a's proposals apply, with a warning for each operation they change.
+    // Pulled alone, a's dangerous schema proposal on an operation others
+    // rely on is held back by --apply (choice 74) and applied when named,
+    // with a warning for each operation it changes.
     let r = s.cmd(&["pull", "doc", "a", "--apply"]).code(0);
+    assert!(r.stderr.ends_with("\nhint: ob source pull doc a --apply=schemas/Item applies this dangerous change to op\n"), "{}", r.stderr);
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    let r = s.cmd(&["pull", "doc", "a", "--apply=schemas/Item"]).code(0);
     assert!(r.stderr.contains("warning: the proposal for schemas/Item changed op's input, which bx, bz also realize and d consumes; check that it still does\n"), "{}", r.stderr);
     assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
     // A source that adds an entry in the run stands behind it too. z is
@@ -1447,7 +1477,7 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         "bindings":{"ba":{"source":"a","operation":"op"},"bz":{"source":"z","operation":"op"}}});
     s.put("doc", &agreeing.to_string());
     let j = s
-        .cmd(&["pull", "doc", "--apply", "-F", "json"])
+        .cmd(&["pull", "doc", "--apply=schemas/Item", "-F", "json"])
         .code(0)
         .json();
     assert_eq!(j["sources"][0]["contested"], json!([]));
@@ -1740,6 +1770,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     );
 }
 
+const CONFLICT_HINTS: &str = "hint: if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key\nhint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n";
 #[test]
 fn report_lines_name_entries_and_say_what_is_left() {
     let s = Session::new();
@@ -1756,19 +1787,28 @@ fn report_lines_name_entries_and_say_what_is_left() {
     );
     let report = json!({"added":[],"exhaustive":true,
         "existing":[{"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"}],
-        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"type":"string"},"reasonCode":"c","message":"different contract"}]});
+        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":{"type":"string"}},"reasonCode":"c","message":"different contract"}]});
     s.put_result(report, json!({}));
     assert_eq!(
         s.cmd(&["pull", "doc", "s"]).code(0).stderr,
         // A conflict is a row, as the help says, and its remedy a next
         // step (e2e3-provider C3). It is counted, never "nothing to add"
-        // (e2e2-contracts).
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nno change; 1 unmatched binding left; 1 conflict left out\nhint: write a binding of op through s in your editor, its data as ob kind test@1 gives it; ob validate --kinds checks it\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        // (e2e2-contracts). The row says which schemas differ, and the
+        // remedies are the editor's, never a binding written by hand
+        // (item 27).
+        format!(
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+        )
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
-        r.stderr,
-        "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op: different contract\nfound 1 unmatched binding and 1 conflict\nhint: write a binding of op through s in your editor, its data as ob kind test@1 gives it; ob validate --kinds checks it\nhint: ob source pull doc s --prune removes the unmatched bindings\n"
+        (r.stdout.as_str(), r.stderr),
+        (
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n",
+            format!(
+                "{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+            )
+        )
     );
 }
 #[test]
@@ -1778,10 +1818,17 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
     let s = Session::new();
     let report = json!({"added":[],"exhaustive":true,
         "existing":[{"binding":"b","status":"current"}],
-        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"type":"string"},"reasonCode":"c","message":"The source offers different input or output schemas under an existing name."}]});
+        "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":{"type":"string"},"output":{"type":"string"}},"reasonCode":"c","message":"The source offers different input or output schemas under an existing name."}]});
     s.put_result(report, json!({}));
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    assert!(r.stderr.contains("\nfound 1 conflict\n"), "{}", r.stderr);
+    assert!(r.stdout.ends_with("\nfound 1 conflict\n"), "{}", r.stdout);
+    assert!(
+        r.stdout.contains(
+            "\n  conflict    operations/op (input and output schemas differ): The source offers"
+        ),
+        "{}",
+        r.stdout
+    );
     let j = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
         .code(1)
@@ -2034,6 +2081,29 @@ fn add_and_apply_take_the_labels_the_report_shows() {
             .stderr,
         "error: no proposal named \"bindings/existin\"\nhint: did you mean bindings/existing?\n"
     );
+    // Item 5: a name for another part is suggested, never taken: the
+    // proposal for a bare binding key, for a reference spelling, and for
+    // the one binding of the operation named.
+    for typed in ["existing", "#/bindings/existing", "bindings/old"] {
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", &format!("--apply={typed}")])
+                .code(2)
+                .stderr,
+            format!(
+                "error: no proposal named {}\nhint: did you mean bindings/existing?\n",
+                serde_json::to_string(typed).unwrap()
+            )
+        );
+    }
+    s.put("doc", &doc);
+    for (typed, hint) in [("new", "b"), ("bindings/new", "bindings/b")] {
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", "--add", typed]).code(2).stderr,
+            format!("error: no added binding named \"new\"\nhint: did you mean {hint}?\n")
+        );
+    }
+    assert_eq!(s.text("doc"), doc);
+    s.put("doc", &proposal_only_doc().to_string());
     // e2e2-newcomer: with nothing close, the error lists the proposals there
     // are, as ob invoke lists operations; and the sources, for a source.
     // Round five (e2e4-newcomer C-c): the error says what its list is.
@@ -2130,9 +2200,13 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     // hints say exactly that.
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(
-        r.stderr.ends_with("found 2 stale entries\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"),
+        r.stdout.ends_with("\nfound 2 stale entries\n"),
         "{}",
-        r.stderr
+        r.stdout
+    );
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     // With nothing else relying on op, --apply applies the breaking
     // proposal, and the row and the closing line still say it was breaking.
@@ -2140,15 +2214,53 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     d["bindings"].as_object_mut().unwrap().remove("x");
     s.put("doc", &d.to_string());
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    assert!(
-        r.stderr
-            .ends_with("hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"),
-        "{}",
-        r.stderr
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
         "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (breaking)\n  applied     bindings/c: new binding data  (non-breaking)\napplied 2 proposals (1 breaking)\n"
+    );
+    assert_eq!(s.doc()["operations"]["op"]["input"], false);
+}
+
+#[test]
+fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
+    // Item 49 (choice 59 revised in choice 74): a dangerous change, the
+    // Source Puller's class for one a caller may fail on and for one a kind
+    // cannot classify, is held back as a breaking one is.
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"dangerous","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":true},"op2":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"op"},"c":{"source":"s","operation":"op2"},"x":{"source":"z","operation":"op"}},
+        "dependencies":{"calls":{"operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/c: new binding data  (non-breaking)\n  stale       bindings/b: op's input: replaces the schema  (proposal, dangerous; op is also realized by x; op is consumed by calls)\napplied 1 proposal; 1 proposal left as it is\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to op\n"
+    );
+    assert_eq!(s.doc()["operations"]["op"]["input"], true);
+    let r = s.cmd(&["pull", "doc", "s", "--apply", "-F", "json", "--dry-run"]);
+    let report = r.code(0).json();
+    assert_eq!(
+        report["sources"][0]["affected"],
+        json!([{"entry":"bindings/b","operation":"op","bindings":["x"],"dependencies":["calls"]}])
+    );
+    assert_eq!(
+        report["sources"][0]["appliedProposals"],
+        json!(["bindings/c"])
+    );
+    // Named, it is applied, with the warning naming what relies on op.
+    let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
@@ -2167,9 +2279,14 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
     let r = s
         .stdin(&["pull", "-", "s", "--check"], &s.text("doc"))
         .code(0);
+    // The report is the check's result, on standard output (item 30); the
+    // hint checks the re-added copy in a second step (item 47).
     assert_eq!(
-        r.stderr,
-        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
+        (r.stdout.as_str(), r.stderr.as_str()),
+        (
+            "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\n",
+            "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> > <copy> && ob source pull <copy> s --check\n"
+        )
     );
 }
 

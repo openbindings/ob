@@ -261,6 +261,73 @@ fn ambiguous_names_missing_parts_and_suggestions_in_the_form_typed() {
     );
     assert_eq!(w.read("tasks.obi.json"), SAMPLE);
 }
+/// Item 5 (choice 74; ob help documents, Names): a name that names no part
+/// but names another exactly gets that part as a did-you-mean, never taken
+/// as given: a part of another map, a reference spelling or a pointer below
+/// a part, and an operation's one binding for its key.
+#[test]
+fn a_name_for_another_part_is_suggested_and_never_taken() {
+    let w = Work::new();
+    for (part, error, hint) in [
+        ("Task", "no operation named \"Task\"", "schemas/Task"),
+        (
+            "httpApi",
+            "no operation named \"httpApi\"",
+            "sources/httpApi",
+        ),
+        (
+            "createTask.http",
+            "no operation named \"createTask.http\"",
+            "bindings/createTask.http",
+        ),
+        (
+            "#/schemas/Task",
+            "no part named \"#/schemas/Task\"",
+            "schemas/Task",
+        ),
+        (
+            "/schemas/Task",
+            "no part named \"/schemas/Task\"",
+            "schemas/Task",
+        ),
+        (
+            "schemas/Task/properties/title",
+            "no schema named \"Task/properties/title\"",
+            "schemas/Task",
+        ),
+        (
+            "operations/createTask/input",
+            "no operation named \"createTask/input\"",
+            "operations/createTask",
+        ),
+        (
+            "bindings/completeTask",
+            "no binding named \"completeTask\"",
+            "bindings/completeTask.http",
+        ),
+    ] {
+        let out = w.run(&["show", "tasks.obi.json", part]);
+        status(&out, 2);
+        assert!(stdout(&out).is_empty());
+        assert!(
+            stderr(&out).starts_with(&format!("error: {error} in tasks.obi.json"))
+                && stderr(&out).ends_with(&format!("\nhint: did you mean {hint}?\n")),
+            "{part}: {}",
+            stderr(&out)
+        );
+    }
+    // createTask has two bindings, so neither is suggested: the error lists
+    // the bindings there are.
+    let out = w.run(&["show", "tasks.obi.json", "bindings/createTask"]);
+    status(&out, 2);
+    assert!(
+        stderr(&out).starts_with(
+            "error: no binding named \"createTask\" in tasks.obi.json; it has 4 bindings\n"
+        ),
+        "{}",
+        stderr(&out)
+    );
+}
 #[test]
 fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
     let w = Work::new();
