@@ -1,5 +1,5 @@
-use super::{Problem, Result, refused, trouble};
-use crate::{compare::Side, exit::Status, text::visible};
+use super::{Problem, Result, bridge::Delegate, refused, trouble};
+use crate::{compare::Side, exit::Status, kinds::Registry, text::visible};
 use openbindings::{ConformantDocument, validate_document};
 use std::collections::BTreeMap;
 
@@ -32,83 +32,60 @@ fn named(document: &ConformantDocument, accepted: &str) -> String {
     }
 }
 
-/// Refuse a delegate ob could not call for `job`: no binding of each of
-/// `operations`, the job's operation or listKinds, which choosing a
-/// delegate needs, uses a kind ob invokes built in, and ob reaches a
-/// delegate through no other (ob delegate --help). One operation is the
-/// error's sentence; two are each a detail line under it.
-pub(super) fn uncallable(document: &ConformantDocument, job: &str, operations: &[&str]) -> Problem {
-    let built_in = "uses a kind this ob invokes built in; nothing was registered";
-    let (message, details) = match operations {
-        [operation] => (
-            format!(
-                "cannot register for {job}: no binding of {} {built_in}",
-                named(document, operation)
-            ),
-            Vec::new(),
-        ),
-        many => (
-            format!(
-                "cannot register for {job}: {} operations have no binding that {built_in}",
-                many.len()
-            ),
-            many.iter().map(|op| named(document, op)).collect(),
-        ),
-    };
-    let mut problem = Problem::new(Status::Refused, "ERR_DELEGATE", message);
-    problem.details = details;
-    problem
-}
-
-/// Refuse a delegate ob could never call for `job`: one whose operation that
-/// exchanges a stream of frames (Binding Invoker's invokeBinding: an open
-/// frame, then input frames and a close) is bound only through kinds ob
-/// knows carry one value each way per call, so even a call with no input
-/// is two values too many for them. A binding through a kind ob cannot
-/// judge, such as another delegate's, is not refused here; [uncallable]
-/// refuses an operation with no binding ob could call it through at all.
-/// Registering calls nothing: this reads the OBI and ob's own built-in
-/// support.
-pub(super) fn carriage(document: &ConformantDocument, job: &str) -> Result<()> {
+/// Refuse a delegate ob could not call for `job`: one where the job's
+/// operation, or listKinds, which choosing a delegate needs, has no binding
+/// ob would call it through, as every later call selects one
+/// ([Delegate::route]): none of a kind ob invokes built in, two that
+/// nothing chooses between, or one whose kind's calls execute; or, for
+/// invokeBinding, which exchanges a stream of frames (an open frame, then
+/// input frames and a close), a binding whose built-in kind carries one
+/// value each way per call, so even a call with no input is two values too
+/// many for it (choice 74). Registering calls nothing: this reads the OBI
+/// and ob's own built-in support. One operation's reason is the error's
+/// sentence; two are each a detail line under it.
+pub(super) async fn callable(
+    delegate: &Delegate,
+    builtins: &Registry,
+    document: &ConformantDocument,
+    job: &str,
+) -> Result<()> {
     use openbindings_invocation::INVOKE_BINDING;
-    if job != "invoke" {
-        return Ok(());
-    }
-    let Some(operation) = document.resolve_operation(INVOKE_BINDING) else {
-        return Ok(());
-    };
-    let builtins = crate::kinds::registry();
-    let bindings = operation.bindings();
-    if bindings.is_empty()
-        || !bindings
-            .iter()
-            .all(|b| builtins.carries_one_value(b.source().kind()))
-    {
-        return Ok(());
-    }
-    let named = named(document, INVOKE_BINDING);
-    let keys = bindings
-        .iter()
-        .map(|b| visible(b.key()).into_owned())
-        .collect::<Vec<_>>();
-    let mut kinds: Vec<String> = Vec::new();
-    for b in &bindings {
-        let kind = visible(b.source().kind()).into_owned();
-        if !kinds.contains(&kind) {
-            kinds.push(kind);
+    let mut reasons = Vec::new();
+    for op in [operation(job), openbindings_kind_description::LIST_KINDS] {
+        let subject = named(document, op);
+        match delegate.route(op).await {
+            Err(cause) => reasons.push(cause.why(&subject)),
+            Ok(binding)
+                if op == INVOKE_BINDING && builtins.carries_one_value(binding.source().kind()) =>
+            {
+                reasons.push(format!(
+                    "{subject} exchanges a stream of frames, but the binding ob would call it \
+                     through, {}, uses {}, which carries one value each way per call",
+                    visible(binding.key()),
+                    visible(binding.source().kind())
+                ));
+            }
+            Ok(_) => (),
         }
     }
-    let (binding, verb, carries) = match (keys.len(), kinds.len()) {
-        (1, _) => ("binding", "uses", "carries"),
-        (_, 1) => ("bindings", "use", "carries"),
-        _ => ("bindings", "use", "carry"),
+    let (message, details) = match reasons.as_slice() {
+        [] => return Ok(()),
+        [reason] => (format!("cannot register for {job}: {reason}"), Vec::new()),
+        many => (
+            format!(
+                "cannot register for {job}: {} operations have no binding ob would call them through",
+                many.len()
+            ),
+            reasons,
+        ),
     };
-    Err(refused(format!(
-        "cannot register for invoke: {named} exchanges a stream of frames, but its {binding} {} \
-         {verb} {}, which {carries} one value each way per call",
-        and(&keys),
-        and(&kinds)
-    )))
+    let mut problem = Problem::new(
+        Status::Refused,
+        "ERR_DELEGATE",
+        format!("{message}; nothing was registered"),
+    );
+    problem.details = details;
+    Err(problem)
 }
 fn and(names: &[String]) -> String {
     crate::text::series(names, "and")

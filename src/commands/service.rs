@@ -631,11 +631,13 @@ carries one value each way per call, so an HTTP API it describes can serve
 every operation of the pull job, and the Kind Descriptor and
 preflightBinding operations of the invoke job, but not invokeBinding,
 which exchanges a stream of frames. ob delegate add refuses a registration
-ob could not use for a job: one where neither the job's operation
-(pullSource, invokeBinding) nor listKinds, which ob asks to choose a
-delegate, has a binding of a kind ob invokes built in, or whose
-invokeBinding is bound only through kinds that carry one value per call;
-it warns when describeKind has none. A command asks only the delegates it
+ob could not call for a job: one where the job's operation (pullSource,
+invokeBinding) or listKinds, which ob asks to choose a delegate, has no
+binding ob would call it through, as a call chooses one: none of a kind
+ob invokes built in, two that nothing chooses between, or, for
+invokeBinding, none that carries a stream of frames. No kind built into
+this ob carries one, so it registers no invoke delegate yet. It warns when
+describeKind has no such binding. A command asks only the delegates it
 needs: ob invoke asks the ones registered for invoke, ob source pull the
 ones registered for pull, and commands that need a kind's descriptor
 (ob kind, ob source add, ob validate --kinds) ask both. Each question has
@@ -770,13 +772,13 @@ operations correspond to one of the job's accepted interfaces
 claim: it is refused only when an accepted interface's operation key
 identifies no operation of the OBI, or a comparison establishes that two
 contracts are incompatible, or when ob could not call the delegate for the
-job: no binding of the job's operation, or of listKinds, has a kind
-ob invokes built in, or, for invoke, invokeBinding, which exchanges a
-stream of frames, is bound only through kinds ob knows carry one value
-each way per call (ob delegate --help). A comparison that cannot decide
-does not refuse; ob reports it in a warning. A refusal names each missing
-key and each difference, in ob compat's words. Every job requested is
-admitted, or nothing is registered. Registering calls nothing.
+job: the job's operation, or listKinds, has no binding ob would call it
+through, as ob delegate --help says (for invoke, no kind built into this
+ob carries invokeBinding's stream of frames, so an invoke registration is
+refused). A comparison that cannot decide does not refuse; ob reports it
+in a warning. A refusal names each missing key and each difference, in
+ob compat's words. Every job requested is admitted, or nothing is
+registered. Registering calls nothing.
 
 On success ob prints the ID it assigned to the registration. ob keeps
 the registration, with its copy, under its per-user config directory,
@@ -810,15 +812,15 @@ Options:
   -h, --help                       Print help (see a summary with '-h')
 
 Examples:
-  # A gRPC invoker, a delegate that provides a kind such as
+  # A protobuf puller, a delegate that provides a kind such as
   # example.grpc@1, preferred to built-in support
-  ob delegate add grpc-invoker.obi.json --job invoke --preference invoke=10
+  ob delegate add proto-puller.obi.json --job pull --preference pull=10
 
-  # A tool a service publishes, for both jobs
-  ob delegate add https://tools.example.com --job pull --job invoke
+  # A tool a service publishes, served over HTTP
+  ob delegate add https://tools.example.com --job pull
 
   # A last resort, used only where nothing else supports the kind
-  ob delegate add slow-grpc.obi.json --job invoke --preference invoke=-0.5
+  ob delegate add slow-puller.obi.json --job pull --preference pull=-0.5
 
 Exit status:
   0    registered
@@ -831,10 +833,9 @@ Exit status:
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an
        accepted interface of a requested job, or ob could not call it
-       for one (ERR_DELEGATE): no binding of the job's operation, or of
-       listKinds, has a kind ob invokes built in, or, for invoke, it
-       binds invokeBinding only through kinds that carry one value per
-       call
+       for one (ERR_DELEGATE): the job's operation, or listKinds, has no
+       binding ob would call it through, which for invoke is every
+       registration this ob is given
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_delegate_remove() -> Command {

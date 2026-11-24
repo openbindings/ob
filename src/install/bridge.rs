@@ -236,29 +236,41 @@ impl Unasked {
         format!("delegate {id} could not be asked: {self}")
     }
 }
-impl std::fmt::Display for Unasked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Unasked {
+    /// Why, `subject` naming the operation ob could not call: `its <op>` in
+    /// a warning about the delegate, or the operation as delegate add's
+    /// refusal names it. The causes found without calling the delegate
+    /// read with either; the others name their operation themselves.
+    pub(crate) fn why(&self, subject: &str) -> String {
         use crate::text::visible;
         match self {
-            Self::NoBinding(op) => write!(
-                f,
-                "no binding of its {op} uses a kind this ob invokes built in"
-            ),
-            Self::Ambiguous(op) => write!(
-                f,
-                "more than one binding of its {op} uses a kind this ob invokes built in, \
+            Self::NoBinding(_) => {
+                format!("no binding of {subject} uses a kind this ob invokes built in")
+            }
+            Self::Ambiguous(_) => format!(
+                "more than one binding of {subject} uses a kind this ob invokes built in, \
                  and nothing chooses between them"
             ),
-            Self::Executes(op, kind) => write!(
-                f,
-                "its {op} binding uses {}, whose calls execute, and ob runs nothing \
+            Self::Executes(_, kind) => format!(
+                "{subject} is bound through {}, whose calls execute, and ob runs nothing \
                  to ask a delegate",
                 visible(kind)
             ),
-            Self::Late => write!(f, "it did not answer within {} seconds", DEADLINE.as_secs()),
-            Self::Failed(op, failure) => write!(f, "its {op} call failed{failure}"),
-            Self::Malformed(unfit) => unfit.fmt(f),
+            Self::Late => format!("it did not answer within {} seconds", DEADLINE.as_secs()),
+            Self::Failed(op, failure) => format!("its {op} call failed{failure}"),
+            Self::Malformed(unfit) => unfit.to_string(),
         }
+    }
+}
+impl std::fmt::Display for Unasked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let subject = match self {
+            Self::NoBinding(op) | Self::Ambiguous(op) | Self::Executes(op, _) => {
+                format!("its {op}")
+            }
+            _ => String::new(),
+        };
+        f.write_str(&self.why(&subject))
     }
 }
 
@@ -406,28 +418,35 @@ impl Delegate {
             invoker: Rc::new(invoker),
         }
     }
-    /// Why ob cannot call this delegate's descriptor operation `op`, found
-    /// without calling the delegate: the binding the SDK would select for
-    /// it, and whether the built-in kind carrying that call executes.
-    pub(crate) async fn unreachable(&self, op: &'static str) -> Option<Unasked> {
+    /// The binding ob would call this delegate's operation `op` through, as
+    /// every call to it selects one, found without calling the delegate:
+    /// the binding the SDK selects among those of a kind ob invokes built
+    /// in, provided the built-in kind carrying it executes nothing; or why
+    /// there is none.
+    pub(crate) async fn route(&self, op: &'static str) -> Result<openbindings::Binding, Unasked> {
         let binding = match self
             .invoker
             .select(&self.interface, &self.request(op).address)
         {
             Ok(binding) => binding,
             Err(e) if e.code() == "ERR_BINDING_SELECTION_REQUIRED" => {
-                return Some(Unasked::Ambiguous(op));
+                return Err(Unasked::Ambiguous(op));
             }
-            Err(_) => return Some(Unasked::NoBinding(op)),
+            Err(_) => return Err(Unasked::NoBinding(op)),
         };
-        let source = binding.source();
-        let kind = source.kind();
-        let Some(provider) = self.host.builtin(kind) else {
-            return Some(Unasked::NoBinding(op));
+        let kind = binding.source().kind().to_owned();
+        let Some(provider) = self.host.builtin(&kind) else {
+            return Err(Unasked::NoBinding(op));
         };
-        Host::executes(provider, kind, CancellationToken::new())
-            .await
-            .then(|| Unasked::Executes(op, kind.to_owned()))
+        if Host::executes(provider, &kind, CancellationToken::new()).await {
+            return Err(Unasked::Executes(op, kind));
+        }
+        Ok(binding)
+    }
+    /// Why ob cannot call this delegate's operation `op`, found without
+    /// calling the delegate ([Delegate::route]).
+    pub(crate) async fn unreachable(&self, op: &'static str) -> Option<Unasked> {
+        self.route(op).await.err()
     }
     /// Ask which kinds this delegate supports, within the deadline.
     pub(crate) async fn ask(&self) -> Result<Vec<KindSummary>, Unasked> {

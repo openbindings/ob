@@ -1403,17 +1403,25 @@ fn bound_through_openapi(contract: &str) -> Value {
     doc
 }
 
+/// An invoke registration needs a binding of invokeBinding that ob would
+/// call it through, as a call selects one, and that carries a stream of
+/// frames. No kind built into this ob carries one, so it registers no
+/// invoke delegate at all (choice 74).
 #[test]
 fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     let s = Install::new();
-    let refusal = "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding \
-         exchanges a stream of frames, but its binding openbindings.binding-invoker.invokeBinding \
-         uses example.openapi@1, which carries one value each way per call\n";
+    let frames = "openbindings.binding-invoker.invokeBinding exchanges a stream of frames, \
+         but the binding ob would call it through";
+    let one_value = "uses example.openapi@1, which carries one value each way per call; \
+         nothing was registered (ERR_DELEGATE)";
+    let refusal = format!(
+        "error: cannot register for invoke: {frames}, openbindings.binding-invoker.invokeBinding, \
+         {one_value}\n{REACH}"
+    );
     // Refused before anything is written, with no correspondence hint.
-    let one_value = bound_through_openapi(INVOKE).to_string();
     let refused = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
-        one_value.as_bytes(),
+        bound_through_openapi(INVOKE).to_string().as_bytes(),
         3,
     );
     assert_eq!(text(&refused.stderr), refusal);
@@ -1422,7 +1430,21 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         s.json(&["delegate", "list"]),
         json!({"formatVersion":1,"delegates":[]})
     );
-    // An alias names the operation by its key, then the accepted key.
+    // A one-value built-in binding beside one only a delegate might carry:
+    // a call would choose the built-in one, which cannot carry the frames.
+    let mut mixed = bound_through_openapi(INVOKE);
+    mixed["sources"]["frames"] = json!({"kind": "example.frames@1"});
+    mixed["bindings"]["framed"] =
+        json!({"operation": "openbindings.binding-invoker.invokeBinding", "source": "frames"});
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        mixed.to_string().as_bytes(),
+        3,
+    );
+    assert_eq!(text(&refused.stderr), refusal);
+    // Two built-in bindings that nothing chooses between: no call could
+    // choose one. An alias names the operation by its key, then the
+    // accepted key.
     let mut aliased = bound_through_openapi(INVOKE);
     let ops = aliased["operations"].as_object_mut().unwrap();
     let mut op = ops
@@ -1441,9 +1463,11 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     );
     assert_eq!(
         text(&refused.stderr),
-        "error: cannot register for invoke: invoke (openbindings.binding-invoker.invokeBinding) \
-         exchanges a stream of frames, but its bindings openbindings.binding-invoker.invokeBinding \
-         and second use example.openapi@1, which carries one value each way per call\n"
+        format!(
+            "error: cannot register for invoke: more than one binding of invoke \
+             (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
     );
     // Pull takes and returns one value per operation: the same route serves it.
     let combined_doc = {
@@ -1468,9 +1492,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     );
     assert_eq!(text(&both.stderr), refusal);
     // Nor can a kind ob does not invoke built in carry them: ob reaches a
-    // delegate through no other (choice 74), so this ob, whose one
-    // built-in kind carries one value per call, registers no delegate for
-    // invoke at all.
+    // delegate through no other.
     let elsewhere = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
         framed_elsewhere().to_string().as_bytes(),
@@ -1975,15 +1997,18 @@ fn an_unnamed_registration_is_summarized_by_its_id() {
 
 /// delegate add refuses a job ob could not call the delegate for: one
 /// whose operation, or listKinds, which choosing a delegate needs, has no
-/// binding of a kind ob invokes built in, the only route ob reaches a
-/// delegate by (choice 74; e2e7-newcomer F3, e2e7-ci step 5). Each such
-/// operation is named, and nothing is registered.
+/// binding ob would call it through, as every later call selects one: none
+/// of a kind ob invokes built in, the only route ob reaches a delegate by,
+/// or two that nothing chooses between (choice 74; e2e7-newcomer F3,
+/// e2e7-ci step 5). Each operation's reason is given, and nothing is
+/// registered.
 #[test]
 fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     let s = Install::new();
     let none = json!({"formatVersion":1,"delegates":[]});
     let pull = "openbindings.source-puller.pullSource";
     let list = "openbindings.kind-descriptor.listKinds";
+    let built_in = "uses a kind this ob invokes built in";
     let refusal = |doc: &str, job: &str| {
         let out = s.input(&["delegate", "add", "-", "--job", job], doc.as_bytes(), 3);
         assert!(out.stdout.is_empty());
@@ -1993,16 +2018,18 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     assert_eq!(
         refusal(PULL, "pull"),
         format!(
-            "error: cannot register for pull: 2 operations have no binding that uses a kind \
-             this ob invokes built in; nothing was registered (ERR_DELEGATE)\n  {pull}\n  {list}\n{REACH}"
+            "error: cannot register for pull: 2 operations have no binding ob would call them \
+             through; nothing was registered (ERR_DELEGATE)\n  \
+             no binding of {pull} {built_in}\n  no binding of {list} {built_in}\n{REACH}"
         )
     );
     assert_eq!(
         refusal(INVOKE, "invoke"),
         format!(
-            "error: cannot register for invoke: 2 operations have no binding that uses a kind \
-             this ob invokes built in; nothing was registered (ERR_DELEGATE)\n  \
-             openbindings.binding-invoker.invokeBinding\n  {list}\n{REACH}"
+            "error: cannot register for invoke: 2 operations have no binding ob would call them \
+             through; nothing was registered (ERR_DELEGATE)\n  \
+             no binding of openbindings.binding-invoker.invokeBinding {built_in}\n  \
+             no binding of {list} {built_in}\n{REACH}"
         )
     );
     // pullSource bound through a kind only a delegate might support, its
@@ -2017,18 +2044,39 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     assert_eq!(
         refusal(&elsewhere.to_string(), "pull"),
         format!(
-            "error: cannot register for pull: no binding of pullText ({pull}) uses a kind \
-             this ob invokes built in; nothing was registered (ERR_DELEGATE)\n{REACH}"
+            "error: cannot register for pull: no binding of pullText ({pull}) {built_in}; \
+             nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
+    );
+    // A listKinds with two built-in bindings that nothing chooses between:
+    // no call could ask the delegate which kinds it supports.
+    let mut twice: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let bindings = twice["bindings"].as_object_mut().unwrap();
+    let again = bindings["listKinds.http"].clone();
+    bindings.insert("listKinds.again".into(), again);
+    assert_eq!(
+        refusal(&twice.to_string(), "pull"),
+        format!(
+            "error: cannot register for pull: more than one binding of {list} {built_in}, \
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
+    );
+    // Both reasons, one detail line each.
+    let bindings = twice["bindings"].as_object_mut().unwrap();
+    bindings.remove("pullSource.http");
+    assert_eq!(
+        refusal(&twice.to_string(), "pull"),
+        format!(
+            "error: cannot register for pull: 2 operations have no binding ob would call them \
+             through; nothing was registered (ERR_DELEGATE)\n  no binding of {pull} {built_in}\n  \
+             more than one binding of {list} {built_in}, and nothing chooses between them\n{REACH}"
         )
     );
     assert_eq!(s.json(&["delegate", "list"]), none);
-    // describeKind keeps its warning; a listKinds ob could call but for a
-    // choice between bindings keeps its own.
+    // describeKind keeps its warning.
     let mut warned: Value = serde_json::from_str(&callable(PULL)).unwrap();
     let bindings = warned["bindings"].as_object_mut().unwrap();
     bindings.remove("describeKind.http");
-    let again = bindings["listKinds.http"].clone();
-    bindings.insert("listKinds.again".into(), again);
     let added = s.input(
         &["delegate", "add", "-", "--job", "pull"],
         warned.to_string().as_bytes(),
@@ -2038,10 +2086,8 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
         text(&added.stderr),
         format!(
             "added registration d_0001 (Source Puller with Kind Descriptor)\n\
-             warning: ob cannot ask this delegate which kinds it supports: more than one binding \
-             of its {list} uses a kind this ob invokes built in, and nothing chooses between them\n\
              warning: ob cannot ask this delegate to describe a kind: no binding of its \
-             openbindings.kind-descriptor.describeKind uses a kind this ob invokes built in\n{REACH}"
+             openbindings.kind-descriptor.describeKind {built_in}\n{REACH}"
         )
     );
     let fine = s.input(
@@ -2491,39 +2537,42 @@ fn the_reach_hint_says_what_the_delegate_pages_say() {
 }
 
 /// The delegate pages say what delegate add refuses and warns of: a job
-/// ob could not call the delegate for, through the job's operation or
-/// listKinds, and an invokeBinding bound only through one-value kinds;
-/// a warning when describeKind has no binding (choice 74). The group's
+/// whose operation or listKinds has no binding ob would call it through,
+/// as a call chooses one, which for invoke is every registration this ob
+/// is given; a warning when describeKind has none (choice 74). The group's
 /// sentence has one subject, ob delegate add (e2e6-newcomer C15).
 #[test]
 fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
     let s = Install::new();
-    let page = |args: &[&str]| text(&s.call(args, 0).stdout).replace('\n', " ");
+    let page = |args: &[&str]| {
+        text(&s.call(args, 0).stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let group = page(&["delegate", "--help"]);
-    assert!(
-        group.contains(
-            "ob delegate add refuses a registration ob could not use for a job: one where \
-             neither the job's operation (pullSource, invokeBinding) nor listKinds, which ob \
-             asks to choose a delegate, has a binding of a kind ob invokes built in, or whose \
-             invokeBinding is bound only through kinds that carry one value per call; it warns \
-             when describeKind has none."
-        ),
-        "{group}"
-    );
+    for said in [
+        "ob delegate add refuses a registration ob could not call for a job: one where the \
+         job's operation (pullSource, invokeBinding) or listKinds, which ob asks to choose a \
+         delegate, has no binding ob would call it through, as a call chooses one: none of a \
+         kind ob invokes built in, two that nothing chooses between, or, for invokeBinding, \
+         none that carries a stream of frames.",
+        "No kind built into this ob carries one, so it registers no invoke delegate yet. It \
+         warns when describeKind has no such binding.",
+    ] {
+        assert!(group.contains(said), "{said}");
+    }
     let add = page(&["delegate", "add", "--help"]);
     for said in [
-        "or when ob could not call the delegate for the job: no binding of the job's \
-         operation, or of listKinds, has a kind ob invokes built in,",
-        "or ob could not call it for one (ERR_DELEGATE)",
+        "or when ob could not call the delegate for the job: the job's operation, or \
+         listKinds, has no binding ob would call it through,",
+        "or ob could not call it for one (ERR_DELEGATE): the job's operation, or listKinds, \
+         has no binding ob would call it through, which for invoke is every registration \
+         this ob is given",
     ] {
-        assert!(
-            add.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .contains(said),
-            "{said}"
-        );
+        assert!(add.contains(said), "{said}");
     }
+    assert!(!add.contains("--job invoke"), "{add}");
 }
 
 /// The delegate page names each job's operation keys, which are the keys

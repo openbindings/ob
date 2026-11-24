@@ -1,17 +1,18 @@
 use super::{
     Answer, Problem, Result,
-    bridge::{Delegate, Unasked},
+    bridge::Delegate,
     job, jobs, read,
     store::{Registration, Settings, Store},
     trouble,
 };
 use crate::{
     json::{Json, quoted},
+    kinds::Registry,
     text::visible,
 };
 use clap::ArgMatches;
 use openbindings::{ConformantDocument, JsonValue};
-use openbindings_kind_description::{DESCRIBE_KIND, LIST_KINDS};
+use openbindings_kind_description::DESCRIBE_KIND;
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -110,7 +111,6 @@ fn admit(
     let mut warnings = Vec::new();
     for j in jobs_to_check {
         warnings.extend(jobs::admit(&row.document, (delegate, given), &j)?);
-        jobs::carriage(&row.document, &j)?;
     }
     Ok(warnings)
 }
@@ -120,40 +120,33 @@ fn admit(
 const UNREACHABLE: &str = "registering calls nothing; ob reaches a delegate only through \
 bindings of a kind it invokes built in, which ob kind lists";
 
-/// Refuse, calling nothing, a job ob could not call this delegate for: one
-/// where the job's operation, or listKinds, which choosing a delegate
-/// needs, has no binding of a kind ob invokes built in (choice 74). Then
-/// warn when ob could never ask it about kinds all the same: each of
-/// listKinds and describeKind needs a binding that a built-in kind whose
-/// calls do not execute can carry.
+/// Refuse, calling nothing, a job ob could not call this delegate for, by
+/// ob's own built-in support (choice 74). Then warn when ob could never ask
+/// it to describe a kind all the same.
 fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Result<Vec<String>> {
-    let delegate = Delegate::new(
-        String::new(),
-        document.clone(),
-        Rc::new(crate::kinds::registry()),
-    );
+    reach(document, jobs, Rc::new(crate::kinds::registry()))
+}
+/// [reachability] with `builtins` as ob's built-in support: each job by
+/// [jobs::callable], then a warning when describeKind has no binding ob
+/// would call it through, for any reason a call would find.
+pub(super) fn reach(
+    document: &ConformantDocument,
+    jobs: &BTreeSet<String>,
+    builtins: Rc<Registry>,
+) -> Result<Vec<String>> {
+    let delegate = Delegate::new(String::new(), document.clone(), builtins.clone());
     super::runtime()?.block_on(async {
         for job in jobs {
-            let mut unbound = Vec::new();
-            for op in [jobs::operation(job), LIST_KINDS] {
-                if let Some(Unasked::NoBinding(_)) = delegate.unreachable(op).await {
-                    unbound.push(op);
-                }
-            }
-            if !unbound.is_empty() {
-                return Err(jobs::uncallable(document, job, &unbound).hint(UNREACHABLE.into()));
-            }
+            jobs::callable(&delegate, &builtins, document, job)
+                .await
+                .map_err(|refusal| refusal.hint(UNREACHABLE.into()))?;
         }
-        let mut warnings = Vec::new();
-        for (op, question) in [
-            (LIST_KINDS, "which kinds it supports"),
-            (DESCRIBE_KIND, "to describe a kind"),
-        ] {
-            if let Some(cause) = delegate.unreachable(op).await {
-                warnings.push(format!("ob cannot ask this delegate {question}: {cause}"));
-            }
-        }
-        Ok(warnings)
+        Ok(delegate
+            .unreachable(DESCRIBE_KIND)
+            .await
+            .map(|cause| format!("ob cannot ask this delegate to describe a kind: {cause}"))
+            .into_iter()
+            .collect())
     })
 }
 fn warn(answer: Answer, admission: Vec<String>, reachability: Vec<String>) -> Answer {
