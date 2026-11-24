@@ -209,11 +209,12 @@ fn j17_copy_and_claim_preview_preserve_bytes() {
         stdout(&out),
         include_str!("fixtures/compare/j17-checked.txt")
     );
-    // The copy has no binding yet: the row notes it, and one hint names
-    // the step (choice 73).
+    // The copy has no binding yet: the row notes it (choice 73), and the
+    // hints name a pull, then the editor (choice 74).
     assert_eq!(
         stderr(&out),
-        "hint: write a binding for acme.tasks.deleteTask in your editor; ob help obi shows the smallest binding\n"
+        "hint: ob source pull tasks.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for acme.tasks.deleteTask in your editor; ob help obi shows the smallest binding\n"
     );
     assert_eq!(stderr(&f.run(&cmd, 0)), "no change\n");
 }
@@ -746,9 +747,10 @@ fn operations_no_published_name_identifies_are_listed_apart() {
 }
 
 /// In a document with bindings, an operation with none is one it does not
-/// serve: the row says so with the operation as its subject, and one hint
-/// names the step, whatever the number of rows. Verdict and exit status
-/// stay; JSON keeps unbound.
+/// serve: the row says so with the operation as its subject, and the hints
+/// name the two ways to bind it, a pull, which binds what a source offers
+/// under one of its names, then the editor, each once whatever the number
+/// of rows (choice 74). Verdict and exit status stay; JSON keeps unbound.
 #[test]
 fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     let f = Files::notes();
@@ -765,12 +767,22 @@ fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     assert!(!stdout(&out).contains("getNote has no binding"));
     assert_eq!(
         stderr(&out),
-        "hint: write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
+        "hint: ob source pull svc.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
     assert_eq!(r["operations"][1]["unbound"], true);
     assert!(f.run(&[&cmd[..], &["-q"]].concat(), 0).stderr.is_empty());
-    // Two unbound rows, one hint.
+    // A document on standard input is pulled as its placeholder (STYLE S6).
+    let out = f.stdin(&["compat", "-", "old.obi.json"], NOTES_SVC, 0);
+    assert!(
+        stderr(&out).starts_with(
+            "hint: ob source pull <obi> binds it when a source offers it under one of its names\n"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    // Two unbound rows, one hint each.
     let mut a = doc(json!({"x":{},"y":{},"z":{}}));
     a["sources"] = json!({"s":{"kind":"k"}});
     a["bindings"] = json!({"x.s":{"operation":"x","source":"s"}});
@@ -779,7 +791,8 @@ fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     assert_eq!(stdout(&out).matches(" has no binding in a\n").count(), 2);
     assert_eq!(
         stderr(&out),
-        "hint: write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n"
+        "hint: ob source pull a binds each operation that has none when a source offers it under one of its names\n\
+         hint: or write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n"
     );
     // A document with no bindings serves nothing yet: no note, no hint.
     let out = f.run(&["compat", "new.obi.json", "old.obi.json"], 0);
@@ -1613,6 +1626,16 @@ fn http_origin_discovery_and_direct_document_urls() {
         }
         server_thread.join().unwrap();
     }
+    // A pull cannot change a document read from a URL (R1), so an
+    // operation with no binding is given the editor's hint alone.
+    let (url, server_thread) = server("/svc", 200, NOTES_SVC.into());
+    f.write("old.obi.json", NOTES_OLD);
+    let out = f.run(&["compat", &format!("{url}/svc"), "old.obi.json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
+    );
+    server_thread.join().unwrap();
 }
 
 #[test]

@@ -398,7 +398,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     for hint in undecided_hints(args, (&provided, &required), &entries, dep.is_some()) {
         writeln!(err, "hint: {hint}")?;
     }
-    if let Some(hint) = binding_hint(&entries) {
+    for hint in binding_hints(args, &entries) {
         writeln!(err, "hint: {hint}")?;
     }
     Ok(status)
@@ -418,17 +418,35 @@ fn unserved(entries: &[Entry]) -> Vec<&str> {
         .collect()
 }
 
-/// The next step for the operations a document with bindings does not
-/// serve: one hint, however many rows note one (STYLE S6), since writing a
-/// binding is the same step for each.
-fn binding_hint(entries: &[Entry]) -> Option<String> {
-    let unserved = unserved(entries);
-    let step = match unserved.as_slice() {
-        [] => return None,
-        [one] => format!("write a binding for {} in your editor", text::visible(one)),
-        _ => "write a binding in your editor for each operation that has none".into(),
+/// The two ways to bind the operations a document with bindings does not
+/// serve, each hint once however many rows note one (STYLE S6), since the
+/// step is the same for each (choice 74). A pull binds an operation a source
+/// offers to the document's operation whose key or alias identifies it with
+/// equal schemas (the pull's "reused"), so it comes first; a document with
+/// bindings always has a source (OBI-07). A pull changes the document, which
+/// a URL cannot be (R1), so a URL is given the editor alone.
+fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
+    let (pull, editor) = match unserved(entries).as_slice() {
+        [] => return vec![],
+        [one] => (
+            "binds it when a source offers it under one of its names".to_owned(),
+            format!("write a binding for {} in your editor", text::visible(one)),
+        ),
+        _ => (
+            "binds each operation that has none when a source offers it under one of its names"
+                .into(),
+            "write a binding in your editor for each operation that has none".into(),
+        ),
     };
-    Some(format!("{step}; ob help obi shows the smallest binding"))
+    let editor = format!("{editor}; ob help obi shows the smallest binding");
+    let obi = arg(args, "obi");
+    if obi::is_url(obi) {
+        return vec![editor];
+    }
+    vec![
+        format!("ob source pull {} {pull}", validate::operand(obi, "<obi>")),
+        format!("or {editor}"),
+    ]
 }
 
 /// The two ways to serve the missing operations, as their remedies give
