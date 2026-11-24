@@ -73,6 +73,7 @@ pub(crate) fn root() -> Command {
     commands.push(help);
     value_hints(
         Command::new("ob")
+            .bin_name("ob")
             .disable_help_subcommand(true)
             .version(version())
             .about("Work with OpenBindings interface documents")
