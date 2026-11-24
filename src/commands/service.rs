@@ -625,23 +625,25 @@ ob source add; where several providers carry a kind,
 ob consults the descriptor of the one it would pull the kind with, or,
 where nothing pulls it, invoke it with.
 
-ob reaches a delegate by calling the operations its OBI declares,
-through bindings of a kind ob invokes built in. The built-in
-example.openapi@1 carries one value each way per call, so an HTTP API it
-describes can serve every operation of the pull job, and the Kind
-Descriptor and preflightBinding operations of the invoke job, but not
-invokeBinding, which exchanges a stream of frames: ob delegate add
-refuses an invoke registration whose invokeBinding is bound only through
-kinds that carry one value per call, and warns when ob could never ask a
-delegate which kinds it supports. A command asks only the delegates it
+ob reaches a delegate by calling the operations its OBI declares, through
+bindings of a kind ob invokes built in. The built-in example.openapi@1
+carries one value each way per call, so an HTTP API it describes can serve
+every operation of the pull job, and the Kind Descriptor and
+preflightBinding operations of the invoke job, but not invokeBinding,
+which exchanges a stream of frames. ob delegate add refuses a registration
+ob could not use for a job: one where neither the job's operation
+(pullSource, invokeBinding) nor listKinds, which ob asks to choose a
+delegate, has a binding of a kind ob invokes built in, or whose
+invokeBinding is bound only through kinds that carry one value per call;
+it warns when describeKind has none. A command asks only the delegates it
 needs: ob invoke asks the ones registered for invoke, ob source pull the
 ones registered for pull, and commands that need a kind's descriptor
-(ob kind, ob source add, ob validate --kinds) ask both. Each question
-has 5 seconds: a delegate that has not answered by then is skipped as
-could not be asked, with a warning naming the cause, and ob goes on
-without it. An answer that is not what its operation returns is named by
-where it fails that operation's output schema, as ob validate names a
-failing value.
+(ob kind, ob source add, ob validate --kinds) ask both. Each question has
+5 seconds: a delegate that has not answered by then is skipped as could
+not be asked, with a warning naming the cause, and ob goes on without it.
+An answer that is not what its operation returns is named by where it
+fails that operation's output schema, as ob validate names a failing
+value.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
 per-user config directory. OB_CONFIG_DIR points ob at another directory
@@ -767,13 +769,14 @@ operations correspond to one of the job's accepted interfaces
 (ob delegate --help). Admission proceeds on the delegate's correspondence
 claim: it is refused only when an accepted interface's operation key
 identifies no operation of the OBI, or a comparison establishes that two
-contracts are incompatible, or, for invoke, when the OBI binds
-invokeBinding, which exchanges a stream of frames, only through kinds
-ob knows carry one value each way per call (ob delegate --help). A
-comparison that cannot decide does not refuse; ob reports it in a warning.
-A refusal names each missing key and each difference, in ob compat's
-words. Every job requested is admitted, or nothing is registered.
-Registering calls nothing.
+contracts are incompatible, or when ob could not call the delegate for the
+job: no binding of the job's operation, or of listKinds, has a kind
+ob invokes built in, or, for invoke, invokeBinding, which exchanges a
+stream of frames, is bound only through kinds ob knows carry one value
+each way per call (ob delegate --help). A comparison that cannot decide
+does not refuse; ob reports it in a warning. A refusal names each missing
+key and each difference, in ob compat's words. Every job requested is
+admitted, or nothing is registered. Registering calls nothing.
 
 On success ob prints the ID it assigned to the registration. ob keeps
 the registration, with its copy, under its per-user config directory,
@@ -827,8 +830,11 @@ Exit status:
        line (ERR_UNSUPPORTED_VERSION), does not conform
        (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined
        (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an
-       accepted interface of a requested job; or, for invoke, it binds
-       invokeBinding only through kinds that carry one value per call
+       accepted interface of a requested job, or ob could not call it
+       for one (ERR_DELEGATE): no binding of the job's operation, or of
+       listKinds, has a kind ob invokes built in, or, for invoke, it
+       binds invokeBinding only through kinds that carry one value per
+       call
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_delegate_remove() -> Command {

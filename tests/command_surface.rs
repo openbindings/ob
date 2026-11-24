@@ -564,9 +564,22 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     for said in [
         "A command that stops with an error: line prints no result, in text or\nin JSON",
         "with -F json one for each document it\ncould not check, carrying the error",
-        "Otherwise,\nwith -F json, standard output is exactly one JSON value.",
-        "the root of a document or value as /, where JSON\ngives the pointer \"\"",
-        "Text numbers the values of a run from 1 (input 1,\ninput 2); JSON gives their index from 0.",
+        "Otherwise, with -F json, standard output is exactly one JSON\nvalue.",
+        "the root of a document or value as /, where JSON gives the\npointer \"\"",
+        "Text numbers the values of a run from 1 (input 1, input 2);\nJSON gives their index from 0.",
+    ] {
+        assert!(output.contains(said), "{said}");
+    }
+    // What the topic says of --preflight, of whose root a pointer counts
+    // from, and of source pull's report (choice 74).
+    let output = output.replace('\n', " ");
+    for said in [
+        "ob invoke --preflight prints its answer before the error that gives its exit status.",
+        "A finding's pointer is within the document (with ob validate --at, within the file), \
+         and a value problem's within the value, while an example value's line, column and \
+         offset give its place in the document.",
+        "and ob source pull's report, which is its summary, except with --check in text, \
+         where it is its result.",
     ] {
         assert!(output.contains(said), "{said}");
     }

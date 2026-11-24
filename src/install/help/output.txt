@@ -1,12 +1,14 @@
 Output
 
-Results go to standard output: a report, a table, a document, a value
-or a diff. error:, warning: and hint: lines go to standard error, and
-so do the one-line summary a change prints (formatted tasks.obi.json,
-no change), progress lines such as fetching <uri>, and questions asked
-at a terminal. Redirecting standard error (2>/dev/null) keeps only the
-result. A hint: line names a next step, such as a command to run or a
-name you may have meant; it is advice, never a requirement.
+Results go to standard output: a report, a table, a document, a value or
+a diff. error:, warning: and hint: lines go to standard error, and so do
+the one-line summary a change prints (formatted tasks.obi.json, no
+change), progress lines such as fetching <uri>, questions asked at a
+terminal, and ob source pull's report, which is its summary, except with
+--check in text, where it is its result. Redirecting standard error
+(2>/dev/null) keeps only the result. A hint: line names a next step,
+such as a command to run or a name you may have meant; it is advice,
+never a requirement.
 
 A command that stops with an error: line prints no result, in text or
 in JSON, so a script checks the exit status before it reads standard
@@ -16,8 +18,10 @@ for each document it checked, and with -F json one for each document it
 could not check, carrying the error (its code and message); ob fmt
 --check and --dry-run print their list or diffs for the files they
 judged, and with -F json an entry for each document, as validate does.
-ob invoke keeps the output values printed before the error. Otherwise,
-with -F json, standard output is exactly one JSON value.
+ob invoke keeps the output values printed before the error, and
+ob invoke --preflight prints its answer before the error that gives its
+exit status. Otherwise, with -F json, standard output is exactly one JSON
+value.
 
 -F text (the default) is for people and may change between versions.
 
@@ -36,10 +40,13 @@ Some commands print a value rather than a report, whatever -F says:
   ob init -             the new document
 
 Locations in JSON: pointer (a JSON Pointer), line and column (from 1; the
-column counts characters), and offset (bytes, from 0). Text shows a
-pointer after at, and the root of a document or value as /, where JSON
-gives the pointer "". Text numbers the values of a run from 1 (input 1,
-input 2); JSON gives their index from 0.
+column counts characters), and offset (bytes, from 0). A finding's
+pointer is within the document (with ob validate --at, within the file),
+and a value problem's within the value, while an example value's line,
+column and offset give its place in the document. Text shows a pointer
+after at, and the root of a document or value as /, where JSON gives the
+pointer "". Text numbers the values of a run from 1 (input 1, input 2);
+JSON gives their index from 0.
 
 The reports of the commands that change a document hold the RFC 6902
 patch the change would apply (with --dry-run) or applied, and the

@@ -2490,20 +2490,40 @@ fn the_reach_hint_says_what_the_delegate_pages_say() {
     assert!(!REACH.contains("execut") && !group.contains("without executing"));
 }
 
-/// The delegate page's sentence has one subject, ob delegate add, so both
-/// its verbs agree with it (e2e6-newcomer C15).
+/// The delegate pages say what delegate add refuses and warns of: a job
+/// ob could not call the delegate for, through the job's operation or
+/// listKinds, and an invokeBinding bound only through one-value kinds;
+/// a warning when describeKind has no binding (choice 74). The group's
+/// sentence has one subject, ob delegate add (e2e6-newcomer C15).
 #[test]
 fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
     let s = Install::new();
-    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
+    let page = |args: &[&str]| text(&s.call(args, 0).stdout).replace('\n', " ");
+    let group = page(&["delegate", "--help"]);
     assert!(
-        page.contains(
-            "ob delegate add refuses an invoke registration whose invokeBinding is bound only \
-             through kinds that carry one value per call, and warns when ob could never ask a \
-             delegate which kinds it supports."
+        group.contains(
+            "ob delegate add refuses a registration ob could not use for a job: one where \
+             neither the job's operation (pullSource, invokeBinding) nor listKinds, which ob \
+             asks to choose a delegate, has a binding of a kind ob invokes built in, or whose \
+             invokeBinding is bound only through kinds that carry one value per call; it warns \
+             when describeKind has none."
         ),
-        "{page}"
+        "{group}"
     );
+    let add = page(&["delegate", "add", "--help"]);
+    for said in [
+        "or when ob could not call the delegate for the job: no binding of the job's \
+         operation, or of listKinds, has a kind ob invokes built in,",
+        "or ob could not call it for one (ERR_DELEGATE)",
+    ] {
+        assert!(
+            add.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(said),
+            "{said}"
+        );
+    }
 }
 
 /// The delegate page names each job's operation keys, which are the keys
