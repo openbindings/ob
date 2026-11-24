@@ -14,13 +14,16 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     if let Some(url) = paths.iter().find(|path| obi::is_url(path)) {
         return Err(url_refusal(url, m.get_flag("canonical")));
     }
-    let mut report = (arg(m, "format") == "json").then(json::Documents::default);
+    // With --check, -q answers through the exit status alone: no list, diff,
+    // report or hint, and an error's line and details (R11, STYLE S11).
+    let quiet = m.get_flag("quiet");
+    let mut report = (arg(m, "format") == "json" && !quiet).then(json::Documents::default);
+    let shown = !quiet && report.is_none();
     let several = paths.len() > 1;
     let mut result = Status::Done;
     let mut listed = false;
     for path in paths {
-        let done =
-            storage::read(path).and_then(|loaded| one(path, loaded, several, m, report.is_some()));
+        let done = storage::read(path).and_then(|loaded| one(path, loaded, several, m, shown));
         let status = match done {
             Ok(done) => {
                 listed |= done.listed;
@@ -44,7 +47,13 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
             Err(Error::Output(e)) => return Err(Error::Output(e)),
             Err(failure) => {
                 let failed = Failed::of(failure);
-                crate::output::diagnostic(&mut io::stderr().lock(), "error", &failed.printed)?;
+                let mut err = io::stderr().lock();
+                crate::output::diagnostic(&mut err, "error", &failed.text)?;
+                if !quiet {
+                    for hint in &failed.hints {
+                        crate::output::diagnostic(&mut err, "hint", hint)?;
+                    }
+                }
                 if let Some(report) = &mut report {
                     report.entry(failed.json(path))?;
                 }
@@ -67,13 +76,15 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     Ok(result)
 }
 
-/// A document fmt could not format: its error's whole text, and for the JSON
-/// entry its sentence and, where it has one, its code.
+/// A document fmt could not format: its error's line with its details, its
+/// hints, and for the JSON entry its sentence and, where it has one, its
+/// code.
 struct Failed {
     status: Status,
     code: &'static str,
     message: String,
-    printed: String,
+    text: String,
+    hints: Vec<String>,
 }
 impl Failed {
     fn of(failure: Error) -> Self {
@@ -81,14 +92,16 @@ impl Failed {
             Error::Problem(problem) => Self {
                 status: problem.status,
                 code: problem.code,
-                printed: problem.printed(),
+                text: problem.text(),
                 message: problem.message,
+                hints: problem.hints,
             },
             Error::Command(status, message) => Self {
                 status,
                 code: "",
                 message: message.lines().next().unwrap_or_default().to_owned(),
-                printed: message,
+                text: message,
+                hints: Vec::new(),
             },
             Error::Output(_) => unreachable!("an output error ends the run"),
         }
@@ -135,8 +148,15 @@ fn url_refusal(path: &str, canonical: bool) -> Error {
     }
 }
 
-/// Format the document read from `path`.
-fn one(path: &str, loaded: obi::Loaded, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
+/// Format the document read from `path`; `shown`, with the change as text, a
+/// diff or a listed name.
+fn one(
+    path: &str,
+    loaded: obi::Loaded,
+    several: bool,
+    m: &ArgMatches,
+    shown: bool,
+) -> Result<Done> {
     let writing = !m.get_flag("canonical") && !m.get_flag("check") && !m.get_flag("dry-run");
     let doc = loaded
         .validation
@@ -167,8 +187,8 @@ fn one(path: &str, loaded: obi::Loaded, several: bool, m: &ArgMatches, json: boo
     let changed = changes.any();
     let dry = m.get_flag("dry-run");
     let check = m.get_flag("check");
-    let listed = changed && check && !dry && !json;
-    if changed && dry && !json {
+    let listed = changed && check && !dry && shown;
+    if changed && dry && shown {
         storage::diff(&loaded.name, before, &after)?;
     } else if listed {
         // One file a line, its name escaped as validate escapes it, so a
@@ -288,16 +308,20 @@ mod tests {
             } else {
                 fs::write(&file, SAVED).unwrap();
             }
-            let Err(failure) = one(path, loaded, false, &m, false) else {
+            let Err(failure) = one(path, loaded, false, &m, true) else {
                 panic!("fmt published over a save made while it ran");
             };
             let failed = Failed::of(failure);
             assert_eq!(failed.status, Status::Refused);
             assert_eq!(
-                failed.printed,
+                failed.text,
                 format!(
-                    "{path} changed after ob read it; nothing was written (ERR_DOCUMENT_CHANGED)\nhint: run the same command again to start from the file as it is now"
+                    "{path} changed after ob read it; nothing was written (ERR_DOCUMENT_CHANGED)"
                 )
+            );
+            assert_eq!(
+                failed.hints,
+                ["run the same command again to start from the file as it is now"]
             );
             // The JSON entry carries the code apart (choice 76).
             let mut entry = Vec::new();

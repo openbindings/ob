@@ -1398,6 +1398,69 @@ fn edits_write_newlines_in_strings_as_short_escapes() {
     assert!(!doc.contains("\\u000a"), "{doc}");
 }
 
+/// ob fmt --check -q answers through the exit status: no list, diff, report
+/// or hint, with -F json and --dry-run too, and an error's line alone,
+/// without its hint (R11; choice 76). It is --check's: alone, it would hide
+/// what fmt wrote.
+#[test]
+fn fmt_check_quiet_prints_nothing_and_answers_through_the_exit_status() {
+    let d = Dir::new();
+    d.put("packed.obi.json", PACKED);
+    for quiet in ["-q", "--quiet"] {
+        let check = ["fmt", "--check", quiet];
+        for more in [
+            &[][..],
+            &["--dry-run"],
+            &["-F", "json"],
+            &["--dry-run", "-F", "json"],
+        ] {
+            let args = |files: &[&'static str]| [&check[..], more, files].concat();
+            d.run(&args(&["tasks.obi.json"]), "").expect(0, "", "");
+            d.run(&args(&["tasks.obi.json", "packed.obi.json"]), "")
+                .expect(1, "", "");
+            d.run(&args(&["-"]), PACKED).expect(1, "", "");
+            d.run(&args(&["packed.obi.json", "missing.json"]), "")
+                .expect(
+                    2,
+                    "",
+                    "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+                );
+        }
+    }
+    assert_eq!(d.get("packed.obi.json"), PACKED);
+    // The line and its details, not the hint it has without -q.
+    d.put("package.json", r#"{"name":"not an OBI"}"#);
+    d.put("list.json", "[]");
+    let files = ["package.json", "list.json", "packed.obi.json"];
+    let errors = "error: package.json declares no OpenBindings version (OBI-03), so ob does not format it (ERR_DOCUMENT_NON_CONFORMANT)\n\
+         error: cannot read list.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  \
+         list.json:1:1: OBI-02: the document must be an object (at /)\n  \
+         list.json:1:1: OBI-03: the document has no field \"openbindings\", which declares its version (at /)\n";
+    d.run(&[&["fmt", "--check", "-q"], &files[..]].concat(), "")
+        .expect(2, "", errors);
+    let loud = d.run(&[&["fmt", "--check"], &files[..]].concat(), "");
+    loud.code(2);
+    assert_eq!(loud.out(), "packed.obi.json\n");
+    let without_hints: String = loud
+        .err()
+        .lines()
+        .filter(|line| !line.starts_with("hint: "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(without_hints, errors);
+    assert_eq!(loud.err().matches("\nhint: ").count(), 3, "{}", loud.err());
+
+    for more in [&[][..], &["--dry-run"], &["-F", "json"], &["--canonical"]] {
+        d.run(&[&["fmt", "-q"], more, &["packed.obi.json"]].concat(), "")
+            .expect(
+                2,
+                "",
+                "error: ob fmt takes -q only with --check\nhint: ob fmt --help shows the syntax\n",
+            );
+    }
+    assert_eq!(d.get("packed.obi.json"), PACKED);
+}
+
 /// What an edit writes into a document on one line goes on that line, with
 /// no whitespace of its own, and every other byte stays, so a file of
 /// one-line documents stays one; its fields keep ob's order. ob fmt alone

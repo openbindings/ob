@@ -981,6 +981,13 @@ pub(super) fn cmd_fmt() -> Command {
         "check",
         "Change nothing; exit 1 if any file would change",
     ))
+    .arg(
+        boolean(
+            "quiet",
+            "With --check, print nothing; answer through the exit status",
+        )
+        .short('q'),
+    )
     .arg(boolean(
         "canonical",
         "Print the RFC 8785 form of one document",
@@ -1034,27 +1041,29 @@ the order they had. Map entries (operations, sources, bindings and the
 other maps) keep their order, and so do the members of schemas, data and
 every other value.
 
-ob init writes two spaces, with objects and arrays on one line where they
-fit. The other commands that change a document (ob merge, ob bundle,
-ob source add and ob source pull) do not reformat it: they lay out only
-what they insert, in its whitespace as above, and keep every other byte
-(see 'ob help documents'). ob fmt is what makes a whole document
-consistent and puts its fields in ob's order.
+ob init writes two spaces, with objects and arrays on one line where
+they fit. The other commands that change a document (ob merge, ob
+bundle, ob source add and ob source pull) do not reformat it: they lay
+out only what they insert, in its whitespace as above, or into a
+document on one line, on that line, and keep every other byte (see 'ob
+help documents'). ob fmt is what makes a whole document consistent and
+puts its fields in ob's order.
 
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
 
---check changes nothing: it prints the name of each file that would change,
-with a hint that --dry-run shows each change, and exits 1 if any would.
+--check changes nothing: it prints the name of each file that would
+change, with a hint that --dry-run shows each change, and exits 1 if any
+would; -q prints none of it, and answers through the exit status.
 --dry-run writes nothing and prints each change as a unified diff.
-Together, --check --dry-run prints the diffs and exits 1 if any file would
-change, as black --check --diff does. Without --check, a summary on
-standard error says what happened to each document, as every change does:
-formatted <document> and what changed, as in formatted tasks.obi.json
-(field order), (whitespace) or (field order and whitespace); or no change
-(no change to <document> when several are given). --dry-run says would
-format. Give - as <obi> to format standard input to standard output; at
-most one <obi> may be -.
+Together, --check --dry-run prints the diffs and exits 1 if any file
+would change, as black --check --diff does. Without --check, a summary
+on standard error says what happened to each document, as every change
+does: formatted <document> and what changed, as in formatted
+tasks.obi.json (field order), (whitespace) or (field order and
+whitespace); or no change (no change to <document> when several are
+given). --dry-run says would format. Give - as <obi> to format standard
+input to standard output; at most one <obi> may be -.
 
 -F json prints, in place of the names or diffs, one report whose documents
 array holds an entry for each document, in the order given, as
@@ -1088,6 +1097,8 @@ Arguments:
 
 Options:
       --check              Change nothing; exit 1 if any file would change
+  -q, --quiet              With --check, print nothing; answer through the
+                           exit status
       --canonical          Print the RFC 8785 form of one document
       --dry-run            Write nothing; print the change
   -F, --format <format>    Output format: text, or json for a report of
