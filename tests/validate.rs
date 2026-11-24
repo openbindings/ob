@@ -1563,6 +1563,24 @@ const TYPOS: &str = r##"{
 }
 "##;
 
+/// Round nine (D3): one edit turns any name of one character into any other,
+/// so Z, the schema that holds the reference, says nothing of Q.
+#[test]
+fn a_name_with_nothing_in_common_is_not_suggested() {
+    let dir = Dir::new();
+    dir.write(
+        "dym.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"$ref":"#/schemas/Z"}}},"schemas":{"Z":{"$ref":"#/schemas/Q"}}}"##,
+    );
+    assert_eq!(
+        dir.console(&["validate", "dym.obi.json"]),
+        (
+            "dym.obi.json:1:100: OBI-12: \"#/schemas/Q\" identifies no schema (at /schemas/Z/$ref)\ndym.obi.json: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)\n".to_owned(),
+            1
+        )
+    );
+}
+
 #[test]
 fn a_finding_whose_name_is_close_asks_did_you_mean() {
     let dir = Dir::new();

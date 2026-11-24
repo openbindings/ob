@@ -7,11 +7,12 @@ mod edit;
 mod guard;
 mod inventory;
 pub(crate) mod resource;
+pub(crate) use inventory::reached;
 
 use crate::{exit::Status, findings, json::quoted, network, obi, text};
 use clap::ArgMatches;
 use obi::Loaded;
-use openbindings::{Document, Evidence, JsonMember};
+use openbindings::{Document, Evidence, JsonMember, Reference, ReferenceReport};
 use std::io::{self, IsTerminal, Write};
 
 #[derive(Debug)]
@@ -124,6 +125,31 @@ pub(crate) fn reference_limit(
             limitation.code
         )
     })
+}
+
+/// What an incomplete reference report stops, for a command that reads
+/// every reference of the document.
+fn references_unread(limitation: &openbindings::ReferenceRefusal) -> String {
+    reference_limit(limitation, "ob cannot inspect every schema reference").unwrap_or_else(|| {
+        format!(
+            "cannot inspect every schema reference: {} ({})",
+            limitation.message, limitation.code
+        )
+    })
+}
+
+/// The references of the document that are known, for a view that shows
+/// them, and the warning it gives where they are not all of them: a view
+/// shows what it can of a document it can read (R3), and says what stops
+/// the rest in the words of a command that needs them all (STYLE S4).
+pub(crate) fn known_references(doc: &Document) -> (Vec<Reference>, Option<String>) {
+    match doc.references() {
+        ReferenceReport::Complete { references } => (references, None),
+        ReferenceReport::Incomplete {
+            retained,
+            limitation,
+        } => (retained, Some(references_unread(&limitation))),
+    }
 }
 
 /// `ob bundle` (choice 64).

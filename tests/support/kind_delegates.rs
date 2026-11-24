@@ -290,3 +290,27 @@ fn descriptions_wrap_by_one_rule_that_reproduces_j27() {
         "the bridge reads the configuration from the file the source data names,\nso it starts\n"
     );
 }
+
+/// The did-you-mean of a kind nothing supports: another case or version, the
+/// name without its namespace or version, or a near spelling by the test
+/// every name is suggested by. Two edits make any name of two characters of
+/// any other, so they alone say nothing of what was meant (D3).
+#[test]
+fn a_supported_kind_is_suggested_when_one_is_close() {
+    let mut reg = kinds::registry();
+    add(&mut reg, "q1", "d_0001", 0, None, false);
+    for (typed, meant) in [
+        ("EXAMPLE.OPENAPI@1", Some("example.openapi@1")),
+        ("example.openapi@2", Some("example.openapi@1")),
+        ("openapi@1", Some("example.openapi@1")),
+        ("Openapi", Some("example.openapi@1")),
+        ("EXAMPLE.OPNAPI@1", Some("example.openapi@1")),
+        ("Q1", Some("q1")),
+        ("q2", Some("q1")),
+        ("xy", None),
+        ("x", None),
+        ("example.grpc@1", None),
+    ] {
+        assert_eq!(suggest(&reg, typed), meant, "{typed}");
+    }
+}

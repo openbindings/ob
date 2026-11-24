@@ -6,12 +6,25 @@ use openbindings_schema_comparison::{ComparisonContext, ComparisonLimits, identi
 
 struct Inventory(BTreeMap<String, Reference>);
 impl Inventory {
-    fn new(doc: &Document) -> Result<Self> {
+    /// The inventory of `doc`, which the merge calls `name`. A limit does not
+    /// say which of the documents reached it, so its refusal names the one.
+    fn new(doc: &Document, name: &str) -> Result<Self> {
         match doc.references() {
-            ReferenceReport::Incomplete { limitation, .. } => Err(refused(format!(
-                "cannot establish which schemas the merge reaches: {} ({})",
-                limitation.message, limitation.code
-            ))),
+            ReferenceReport::Incomplete { limitation, .. } => Err(refused(
+                crate::schema::reference_limit(
+                    &limitation,
+                    &format!(
+                        "ob cannot establish which schemas of {} the merge reaches",
+                        text::visible(name)
+                    ),
+                )
+                .unwrap_or_else(|| {
+                    format!(
+                        "cannot establish which schemas the merge reaches: {} ({})",
+                        limitation.message, limitation.code
+                    )
+                }),
+            )),
             ReferenceReport::Complete { references } => Ok(Self(
                 references
                     .into_iter()
@@ -77,7 +90,7 @@ fn part(pointer: &str) -> Option<(&str, String)> {
     ))
 }
 pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
-    let source = Inventory::new(merge.from.doc.document())?;
+    let source = Inventory::new(merge.from.doc.document(), &merge.from.name)?;
     let needed = source.reached(e.copied.keys().map(|k| entry("operations", k)), true);
     let mut replacements = BTreeSet::new();
     // Each schema the two documents hold differently, with no side chosen,
@@ -148,7 +161,7 @@ fn users(
     e: &Edits,
     schemas: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Vec<String>>> {
-    let inventory = Inventory::new(merge.ours.doc.document())?;
+    let inventory = Inventory::new(merge.ours.doc.document(), &merge.ours.name)?;
     let mut users = BTreeMap::<String, Vec<String>>::new();
     for op in merge.ours.doc.operations() {
         if e.selected.contains(op.key()) {
@@ -217,8 +230,8 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Res
     Ok(())
 }
 pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()> {
-    let from = Inventory::new(merge.from.doc.document())?;
-    let result = Inventory::new(doc)?;
+    let from = Inventory::new(merge.from.doc.document(), &merge.from.name)?;
+    let result = Inventory::new(doc, "the merged document")?;
     let before = merge.from.context.document();
     let after = ComparisonContext::new(doc.value().clone());
     let mut todo: Vec<_> = e

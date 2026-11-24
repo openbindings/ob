@@ -61,24 +61,15 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
         ));
         let refs = Inventory::read(&change.doc).unwrap();
         assert_eq!(refs.uris, Vec::<String>::new());
+        let (references, _) = crate::schema::known_references(&change.doc);
+        let into_date: Vec<_> = references
+            .iter()
+            .filter(|r| crate::schema::reached(r).as_deref() == Some("date"))
+            .map(|r| (r.location.pointer.as_str(), r.spelling.as_deref()))
+            .collect();
         assert_eq!(
-            refs.named("date")
-                .next()
-                .unwrap()
-                .reference
-                .location
-                .pointer
-                .as_str(),
-            Some("/schemas/Task/properties/dueDate/$ref")
-        );
-        assert_eq!(
-            refs.named("date")
-                .next()
-                .unwrap()
-                .reference
-                .spelling
-                .as_deref(),
-            Some(DATE)
+            into_date,
+            [(Some("/schemas/Task/properties/dueDate/$ref"), Some(DATE))]
         );
         let noop = plan(&change.doc, "tasks.obi.json", &[], |_| {
             panic!("unexpected GET")

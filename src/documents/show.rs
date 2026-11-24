@@ -1,7 +1,5 @@
 use super::*;
-use openbindings::{
-    Conformance, ConformantDocument, JsonRef, ReferenceReport, ReferenceResolution,
-};
+use openbindings::{Conformance, ConformantDocument, JsonRef};
 use std::collections::HashMap;
 
 pub(super) fn run(m: &ArgMatches) -> Result<Status> {
@@ -27,7 +25,12 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     } else if raw {
         io::stdout().lock().write_all(&input.text)?;
     } else {
-        overview(&input, doc, &mut io::stdout().lock())?;
+        let proof = input.validation.conformant();
+        let links = Links::new(doc, proof.as_ref());
+        if let Some(warning) = &links.uncounted {
+            crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
+        }
+        overview(&input, doc, &links, &mut io::stdout().lock())?;
     }
     if let Some(route) = openapi_hint(&input, path) {
         crate::output::diagnostic(&mut io::stderr().lock(), "hint", route)?;
@@ -103,7 +106,8 @@ struct Links<'a> {
     consumers: HashMap<String, Vec<&'a str>>,
     source_counts: HashMap<String, usize>,
     references: HashMap<String, usize>,
-    incomplete: bool,
+    /// Why the references counted are not all the document's.
+    uncounted: Option<String>,
 }
 impl<'a> Links<'a> {
     fn new(doc: &'a Document, proof: Option<&ConformantDocument>) -> Self {
@@ -140,28 +144,11 @@ impl<'a> Links<'a> {
                 links.consumers.entry(op).or_default().push(key);
             }
         }
-        if root.get("schemas").is_some() {
-            let refs = match doc.references() {
-                ReferenceReport::Complete { references } => references,
-                ReferenceReport::Incomplete { retained, .. } => {
-                    links.incomplete = true;
-                    retained
-                }
-            };
-            for r in refs {
-                if let ReferenceResolution::Located { target, .. } = r.resolution
-                    && target.retrieval_uri.is_none()
-                    && let Some(path) = target
-                        .pointer
-                        .as_str()
-                        .and_then(|s| s.strip_prefix("/schemas/"))
-                    && let Some(key) = path.split('/').next()
-                {
-                    *links
-                        .references
-                        .entry(key.replace("~1", "/").replace("~0", "~"))
-                        .or_default() += 1;
-                }
+        if members(root, "schemas").any(|(_, v)| schema_shape(v)) {
+            let (references, uncounted) = crate::schema::known_references(doc);
+            links.uncounted = uncounted;
+            for key in references.iter().filter_map(crate::schema::reached) {
+                *links.references.entry(key).or_default() += 1;
             }
         }
         links
@@ -187,7 +174,7 @@ impl<'a> Links<'a> {
     }
 }
 
-fn overview(input: &Loaded, doc: &Document, out: &mut impl Write) -> Result<()> {
+fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Write) -> Result<()> {
     let root = doc.value().view();
     let mut title =
         vec![metadata(input, root, "name").unwrap_or_else(|| "Unnamed interface".into())];
@@ -207,8 +194,6 @@ fn overview(input: &Loaded, doc: &Document, out: &mut impl Write) -> Result<()> 
             .unwrap_or_else(|| unreadable(input, v));
         writeln!(out, "{text}")?;
     }
-    let proof = input.validation.conformant();
-    let links = Links::new(doc, proof.as_ref());
     let malformed = malformed_entries(input, doc);
     for (map, heading) in [
         ("operations", "Operations"),
@@ -231,7 +216,7 @@ fn overview(input: &Loaded, doc: &Document, out: &mut impl Write) -> Result<()> 
                 if let Some(&bad) = malformed.get(map).and_then(|entries| entries.get(key)) {
                     return vec![label(key), unreadable(input, bad)];
                 }
-                match row(map, key, m.value, &links) {
+                match row(map, key, m.value, links) {
                     Ok(row) => row,
                     Err(bad) => vec![label(key), unreadable(input, bad)],
                 }
@@ -276,6 +261,11 @@ fn malformed_entries<'a>(
     entries
 }
 
+/// Whether a schema's row can be read: an object, or a boolean schema.
+fn schema_shape(v: JsonRef<'_>) -> bool {
+    matches!(v.kind(), JsonKind::Object | JsonKind::Boolean)
+}
+
 type Field<'a, T> = std::result::Result<T, JsonRef<'a>>;
 fn string<'a>(entry: JsonRef<'a>, field: &str) -> Field<'a, String> {
     let v = entry.get(field).ok_or(entry)?;
@@ -294,12 +284,15 @@ fn strings<'a>(entry: JsonRef<'a>, field: &str) -> Field<'a, Option<String>> {
 fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a, Vec<String>> {
     let mut cells = vec![label(key)];
     if map == "schemas" {
-        if !matches!(v.kind(), JsonKind::Object | JsonKind::Boolean) {
+        if !schema_shape(v) {
             return Err(v);
         }
         let n = links.references.get(key).copied().unwrap_or(0);
-        let prefix = if links.incomplete { "at least " } else { "" };
-        cells.push(format!("{prefix}{}", count(n, "reference")));
+        cells.push(match (&links.uncounted, n) {
+            (None, _) => count(n, "reference"),
+            (Some(_), 0) => "references not counted".to_owned(),
+            (Some(_), _) => format!("at least {}", count(n, "reference")),
+        });
         return Ok(cells);
     }
     if v.kind() != JsonKind::Object {

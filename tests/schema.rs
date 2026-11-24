@@ -1037,12 +1037,14 @@ fn schema_show_prints_a_schema_as_show_views_print_values() {
 /// limit on schema nodes reads in ob's words, with the limit, that the
 /// document is not at fault and what still works, never the SDK's API
 /// names or a limit the user "configured"; the reason and detail codes
-/// stay. Each listing fails with nothing on standard output (STYLE S1).
+/// stay. Round nine (D2): a view shows the rest of the document and warns in
+/// the same words (R3), and merge and invoke refuse in them, each with its
+/// own status and code.
 #[test]
 fn schemas_past_a_limit_say_so_in_obs_words() {
     let properties: Vec<String> = (0..100_001).map(|n| format!("\"p{n}\":{{}}")).collect();
     let doc = format!(
-        r##"{{"openbindings":"0.2.0","operations":{{"get":{{"output":{{"$ref":"#/schemas/S"}}}}}},"schemas":{{"S":{{"properties":{{{}}}}}}}}}"##,
+        r##"{{"openbindings":"0.2.0","operations":{{"get":{{"output":{{"$ref":"#/schemas/S"}}}}}},"schemas":{{"S":{{"properties":{{{}}}}},"T":{{"type":"string"}}}}}}"##,
         properties.join(",")
     );
     let dir = dir();
@@ -1096,9 +1098,66 @@ fn schemas_past_a_limit_say_so_in_obs_words() {
     let refused =
         format!("{reached} (schema-nodes), so ob cannot inspect every schema reference; {after}");
     assert_eq!(
-        run(&["show", "wide.obi.json", "schemas/S"], 2),
-        (String::new(), format!("error: {refused}\n"))
+        run(&["show", "wide.obi.json"], 0),
+        (
+            "Unnamed interface, declares OpenBindings 0.2.0\n\nOperations\n  get   neither realized nor consumed\n\nSchemas\n  S   references not counted\n  T   references not counted\n".to_owned(),
+            format!("warning: {refused}\n")
+        )
     );
+    assert_eq!(
+        run(&["show", "wide.obi.json", "schemas/T"], 0),
+        (
+            "T\n\nReferenced at   not known\n\n{\"type\":\"string\"}\n".to_owned(),
+            format!("warning: {refused}\n")
+        )
+    );
+    // Neither prints a count, so neither has anything to warn of.
+    assert_eq!(
+        run(&["show", "wide.obi.json", "get"], 0).1,
+        String::new(),
+        "an operation's view"
+    );
+    assert_eq!(
+        run(&["show", "wide.obi.json", "schemas/T", "-F", "json"], 0),
+        ("{\"type\":\"string\"}\n".to_owned(), String::new())
+    );
+    assert_eq!(
+        run(&["invoke", "wide.obi.json", "get"], 3),
+        (
+            String::new(),
+            format!(
+                "error: {reached} (schema-nodes), so ob cannot inspect the schema references of get, and nothing was sent; {after} (ERR_SCHEMA_UNRESOLVED)\n"
+            )
+        )
+    );
+    // The document that reached the limit is the one merged from, or the one
+    // the merge would write.
+    for (name, text) in [
+        (
+            "empty.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{}}"#,
+        ),
+        (
+            "more.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{"more":{}}}"#,
+        ),
+    ] {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    for (into, from, named) in [
+        ("empty.obi.json", "wide.obi.json", "wide.obi.json"),
+        ("wide.obi.json", "more.obi.json", "the merged document"),
+    ] {
+        assert_eq!(
+            run(&["merge", into, from], 3),
+            (
+                String::new(),
+                format!(
+                    "error: {reached} (schema-nodes), so ob cannot establish which schemas of {named} the merge reaches; {after}\n"
+                )
+            )
+        );
+    }
     // ob bundle reads every reference before it writes anything.
     assert_eq!(
         run(&["bundle", "wide.obi.json"], 2),
@@ -1108,4 +1167,47 @@ fn schemas_past_a_limit_say_so_in_obs_words() {
         fs::read_to_string(dir.path().join("wide.obi.json")).unwrap(),
         doc
     );
+}
+
+/// Round nine (D2): where the references known are some of them, the views
+/// show those, and say that they may not be all.
+#[test]
+fn references_past_the_report_limit_are_shown_as_far_as_they_are_known() {
+    // A reference's pointer is text to report: five of these pass 8 MiB.
+    let long = "p".repeat(2_000_000);
+    let properties: Vec<String> = (0..5)
+        .map(|n| format!(r##""{n}{long}":{{"$ref":"#/schemas/T"}}"##))
+        .collect();
+    let doc = format!(
+        r##"{{"openbindings":"0.2.0","operations":{{}},"schemas":{{"T":{{"type":"string"}},"U":{{"type":"string"}},"S":{{"properties":{{{}}}}}}}}}"##,
+        properties.join(",")
+    );
+    let warning = "warning: the document's schema references take more than 8 MiB of text to report, ob's fixed limit (reference-report-bytes), so ob cannot inspect every schema reference; the document is not at fault, and ob validate still checks its conformance\n";
+    let (out, err) = run(&["show", "-"], &doc, 0);
+    let (_, schemas) = out.split_once("\nSchemas\n").unwrap();
+    let known = schemas
+        .strip_prefix("  T   at least ")
+        .and_then(|rest| rest.split_once(" references\n"))
+        .unwrap();
+    assert_eq!(
+        known.1,
+        "  U   references not counted\n  S   references not counted\n"
+    );
+    let known: usize = known.0.parse().unwrap();
+    assert!((2..5).contains(&known), "{known}");
+    assert_eq!(err, warning);
+
+    let (out, err) = run(&["show", "-", "schemas/T"], &doc, 0);
+    let (rows, schema) = out
+        .strip_prefix("T\n\nReferenced at   ")
+        .and_then(|rest| rest.split_once("\n\n"))
+        .unwrap();
+    let expected: Vec<String> = (0..known)
+        .map(|n| format!("/schemas/S/properties/{n}{long}/$ref"))
+        .chain(["others not known".to_owned()])
+        .collect();
+    let rows: Vec<&str> = rows.lines().map(str::trim_start).collect();
+    assert!(rows == expected, "the references known, in document order");
+    assert_eq!(schema, "{\"type\":\"string\"}\n");
+    assert_eq!(err, warning);
 }

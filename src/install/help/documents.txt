@@ -40,7 +40,9 @@ to the SDK's default admission limits, 32 MiB (33,554,432 bytes),
 further. ob validate finds a larger document's conformance
 undetermined (exit 4); a command that needs a conformant document stops
 as it does for any undetermined one, and the others cannot read it
-(exit 2).
+(exit 2). Within those limits, ob follows the references of a document
+of up to 100,000 schemas and subschemas; a larger one is still validated
+and shown, and what needs its references says so and stops.
 
 Stored context lives in the OS keychain where there is one, otherwise in
 files under ob's per-user config directory, readable only by you. That
@@ -68,17 +70,19 @@ a file that declares no OpenBindings version, such as a package.json
 (exit 3): ob changes OBIs only, and ob init writes a new one. A draft
 that declares a version may break any other rule and still be changed.
 They warn, without refusing, when they make an example fail that passed
-before, or add one that fails. They never replace a read-only file in
-place (exit 2); --force on ob init does. All but ob init take --dry-run
-and -F json: --dry-run prints the change instead of writing it, a
-unified diff, or with -F json a report holding the RFC 6902 patch. An
-applied change prints nothing on standard output in text; with -F json
-it prints that report after writing, holding the patch it applied, and
-refuses -F json when it reads - (exit 2), since standard output then
-carries the document. ob fmt's report holds no patch, since formatting
-changes no value. Each also prints a one-line summary of what changed on
-standard error, or no change; with --dry-run, of what would change
-(would add operation acme.tasks.deleteTask).
+before, or add one that fails. They refuse a file that changed after ob
+read it (exit 3), so an edit made while they run is kept; the same
+command run again starts from the file as it is now. They never replace
+a read-only file in place (exit 2); --force on ob init does. All but ob
+init take --dry-run and -F json: --dry-run prints the change instead of
+writing it, a unified diff, or with -F json a report holding the RFC
+6902 patch. An applied change prints nothing on standard output in text;
+with -F json it prints that report after writing, holding the patch it
+applied, and refuses -F json when it reads - (exit 2), since standard
+output then carries the document. ob fmt's report holds no patch, since
+formatting changes no value. Each also prints a one-line summary of what
+changed on standard error, or no change; with --dry-run, of what would
+change (would add operation acme.tasks.deleteTask).
 
 Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).

@@ -443,13 +443,13 @@ fn select<'a>(
     let names = providers.iter().map(|p| p.kind()).collect::<Vec<_>>();
     Ok(providers[prompt::choose(&names, "Choose a kind:")?])
 }
-/// The one kind a typed kind most likely means: one within two edits, or
-/// the only one whose name, without its version and any dotted prefix, is
+/// The one kind a typed kind most likely means: the closest (crate::names),
+/// or the only one whose name, without its version and any dotted prefix, is
 /// what was typed (`openapi` for `example.openapi@1`).
 fn similar_kind<'a>(typed: &str, kinds: &[&'a str]) -> Option<&'a str> {
     let bare = |k: &str| k.split('@').next().unwrap_or(k).to_owned();
     let name = |k: &str| bare(k).rsplit('.').next().unwrap_or_default().to_owned();
-    closest(typed, kinds.iter().copied()).or_else(|| {
+    crate::names::closest(typed, kinds.iter().copied()).or_else(|| {
         let typed = bare(typed);
         let mut found = kinds
             .iter()
@@ -536,5 +536,22 @@ fn checked(
                 )));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::similar_kind;
+
+    #[test]
+    fn a_kind_is_suggested_by_the_test_every_name_is() {
+        let similar = |typed| similar_kind(typed, &["example.openapi@1", "q1"]);
+        assert_eq!(similar("example.opnapi@1"), Some("example.openapi@1"));
+        assert_eq!(similar("example.openapi@2"), Some("example.openapi@1"));
+        assert_eq!(similar("openapi"), Some("example.openapi@1"));
+        assert_eq!(similar("q2"), Some("q1"));
+        // Two edits make any name of two characters of any other (D3).
+        assert_eq!(similar("xy"), None);
+        assert_eq!(similar("x"), None);
     }
 }

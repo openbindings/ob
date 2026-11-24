@@ -14,10 +14,19 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
             return Err(Error::new(
                 3,
                 "ERR_SCHEMA_UNRESOLVED",
-                format!(
-                    "cannot inspect schema references ({}); nothing was sent",
-                    limitation.code
-                ),
+                crate::schema::reference_limit(
+                    &limitation,
+                    &format!(
+                        "ob cannot inspect the schema references of {}, and nothing was sent",
+                        text::visible(op.key())
+                    ),
+                )
+                .unwrap_or_else(|| {
+                    format!(
+                        "cannot inspect schema references ({}); nothing was sent",
+                        limitation.code
+                    )
+                }),
             ));
         }
     };

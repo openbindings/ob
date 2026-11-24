@@ -38,6 +38,7 @@ mod values;
 use clap::error::ErrorKind;
 use command_id::CommandId;
 use std::{
+    borrow::Cow,
     io::{self, Write},
     process::ExitCode,
 };
@@ -174,6 +175,10 @@ const REMOVED: &[(&str, &str)] = &[
         "list",
         "ob show <obi> shows the document; ob show <obi> <part> shows one part",
     ),
+    (
+        "pull",
+        "ob source pull <obi> pulls what its sources offer into the document",
+    ),
     ("call", "ob invoke <obi> <operation> calls an operation"),
     (
         "fetch",
@@ -265,7 +270,7 @@ fn run() -> io::Result<u8> {
         .skip(1)
         .map(|arg| arg.to_string_lossy())
         .collect();
-    if let Some((path, hint)) = removed_command(&words) {
+    if let Some((path, hint)) = fixed_hint(&words) {
         let mut err = io::stderr().lock();
         output::diagnostic(&mut err, "error", format_args!("ob has no {path} command"))?;
         output::diagnostic(&mut err, "hint", hint)?;
@@ -407,18 +412,29 @@ fn is_negative_json(value: &str) -> bool {
         && openbindings::JsonValue::parse(value).is_ok()
 }
 
-/// A removed command typed as the leading words of the command line.
-fn removed_command(args: &[std::borrow::Cow<'_, str>]) -> Option<(&'static str, &'static str)> {
-    REMOVED.iter().copied().find(|(path, _)| {
+/// Leading words of the command line that name no command and have a fixed
+/// hint: a command the surface removed or never had, or a help topic typed
+/// as a command, whose hint names it.
+fn fixed_hint<'a>(args: &'a [Cow<'_, str>]) -> Option<(&'a str, Cow<'static, str>)> {
+    let removed = REMOVED.iter().find(|(path, _)| {
         let words: Vec<_> = path.split(' ').collect();
         args.len() >= words.len() && args.iter().zip(&words).all(|(a, w)| a == w)
-    })
+    });
+    if let Some(&(path, hint)) = removed {
+        return Some((path, hint.into()));
+    }
+    let topic = args.first()?;
+    commands::topic(topic)?;
+    Some((
+        topic,
+        format!("ob help {topic} prints that help topic").into(),
+    ))
 }
 
 /// `-h` prints the summary cut from the command's page (usage, first
 /// paragraph, commands, options, examples, exit status); `--help` and
 /// `ob help <command>` print the whole page.
-fn short_help(root: &clap::Command, args: &[std::borrow::Cow<'_, str>]) -> Option<String> {
+fn short_help(root: &clap::Command, args: &[Cow<'_, str>]) -> Option<String> {
     if !args.iter().take_while(|s| *s != "--").any(|s| s == "-h") {
         return None;
     }

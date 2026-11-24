@@ -209,6 +209,29 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["call", "tasks.obi.json", "createTask"],
             "ob invoke <obi> <operation> calls an operation",
         ),
+        // Round nine (D4): a pull typed without its group, and a help topic
+        // typed as a command, whose hint names the topic typed.
+        (
+            vec!["pull", "tasks.obi.json"],
+            "ob source pull <obi> pulls what its sources offer into the document",
+        ),
+        (vec!["obi"], "ob help obi prints that help topic"),
+        (
+            vec!["documents"],
+            "ob help documents prints that help topic",
+        ),
+        (
+            vec!["exit-codes"],
+            "ob help exit-codes prints that help topic",
+        ),
+        (
+            vec!["output", "--help"],
+            "ob help output prints that help topic",
+        ),
+        (
+            vec!["interfaces"],
+            "ob help interfaces prints that help topic",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -393,6 +416,12 @@ fn usage_errors_are_obs_own_lines() {
         (
             vec!["help", "nope"],
             "error: ob help has no topic or command named \"nope\"\nhint: ob help lists them\n",
+        ),
+        // The command table's rows are for commands: ob help takes the name
+        // of a page, and pull is the name of none.
+        (
+            vec!["help", "pull"],
+            "error: ob help has no topic or command named \"pull\"\nhint: ob help lists them\n",
         ),
         (
             vec!["operation", "example", "list"],
@@ -677,6 +706,18 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));
     assert!(documents.contains("and the others cannot read it\n(exit 2)."));
+    // What ob does past its limit on schemas, and with a file that changed
+    // while it ran (round nine, D5).
+    let prose = documents.replace('\n', " ");
+    for said in [
+        "ob follows the references of a document of up to 100,000 schemas and subschemas; a \
+         larger one is still validated and shown, and what needs its references says so and \
+         stops.",
+        "They refuse a file that changed after ob read it (exit 3), so an edit made while they \
+         run is kept; the same command run again starts from the file as it is now.",
+    ] {
+        assert!(prose.contains(said), "{said}");
+    }
     assert_eq!(run_in(path, &["validate", "big.obi.json", "-q"]).0, Some(4));
     for args in [
         vec!["show", "big.obi.json"],
