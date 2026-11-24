@@ -429,6 +429,17 @@ fn grammar_stdin_and_filters() {
         let r = s.cmd(&args).code(2);
         assert!(!r.stderr.contains("secret-val"));
     }
+    // Item 32: a context word without @ keeps its error, and the hint says
+    // how to read a file without repeating the word.
+    for args in [
+        vec!["pull", "doc", "--context", "ctx.json"],
+        vec!["add", "doc", "t", "--kind", "test@1", "--context", "ctx.json"],
+    ] {
+        assert_eq!(
+            s.cmd(&args).code(2).stderr,
+            "error: --context takes @FILE or -; context values stay off the command line\nhint: to read a file, put @ before its path\n"
+        );
+    }
     let check = s
         .stdin(&["pull", "-", "--check", "-F", "json"], EMPTY)
         .code(0);
