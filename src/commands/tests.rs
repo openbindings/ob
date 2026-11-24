@@ -509,22 +509,17 @@ fn invoke_parses_without_an_operation() {
     syntax::validate(id, &matches, &command).unwrap();
 }
 
-/// validate's page shows its result line and explains the revision in it
-/// (e2e2-newcomer), with the release and revision this build applies.
+/// validate's page shows its result line and says what the release and
+/// revision in it are (e2e2-newcomer), those this build applies.
 #[test]
 fn validate_page_explains_the_revision_this_build_applies() {
     let page = page_text(&["validate"]);
     let line = format!(
-        "  tasks.obi.json: conformant (OpenBindings {}, revision {})",
+        "the specification ob\nchecked it against, such as:\n\n  tasks.obi.json: conformant (OpenBindings {}, revision {})",
         openbindings::APPLIED_SPEC_RELEASE,
         &openbindings::APPLIED_SPEC_REVISION[..7]
     );
     let at = page.find(&line).unwrap_or_else(|| panic!("{line}"));
-    let after = &page[at..];
-    assert!(after.contains(&format!(
-        "{} the\nrevision of its text that this ob applies",
-        &openbindings::APPLIED_SPEC_REVISION[..7]
-    )));
     // The first mention of the result line is where it is explained.
     assert!(!page[..at].contains("revision"), "{}", &page[..at]);
 }
