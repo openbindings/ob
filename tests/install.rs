@@ -1931,9 +1931,10 @@ fn a_call_a_delegates_own_binding_cannot_carry_names_that_binding() {
     let s = seeded(&doc);
     s.file(
         "echo.obi.json",
-        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
+        r#"{"openbindings":"0.2.0","operations":{"echo":{"input":{"type":"string"}}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
     );
     let out = s.call(&["invoke", "echo.obi.json", "echo"], 3);
+    // The refusal is of the delegate's input, so no hint shows echo's.
     assert_eq!(
         text(&out.stderr),
         "using binding echo.e\n\

@@ -29,6 +29,12 @@ pub(super) fn providers() -> Vec<Provider> {
         // registration an earlier ob wrote, which this ob's delegate add
         // refuses (choice 74), so it stands for no session.
         ("invoke@1", "d_invoke", false),
+        // Kinds whose descriptor gives schemas of both data: built in, a
+        // delegate's, and one whose schemas reach another document, so no
+        // data gets a verdict.
+        ("typed@1", "built-in", true),
+        ("typed@2", "d_typed", true),
+        ("typed@3", "built-in", true),
     ]
     .map(|(kind, origin, pulls)| {
         let roles = std::rc::Rc::new(Roles(kind, origin));
@@ -115,6 +121,16 @@ impl KindDescriptor for Roles {
             } else {
                 json!(true)
             };
+        }
+        if self.0 == "typed@3" {
+            let elsewhere = json!({"$ref":"https://schemas.test/data.json"});
+            doc["sourceData"] = elsewhere.clone();
+            doc["bindingData"] = elsewhere;
+        } else if self.0.starts_with("typed@") {
+            let text = json!({"type":"string"});
+            doc["sourceData"] = json!({"type":"object","properties":{"path":text}});
+            doc["bindingData"] =
+                json!({"type":"object","properties":{"col":text},"required":["col"]});
         }
         doc["supports"] = json!(supports);
         ready(

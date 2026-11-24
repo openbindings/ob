@@ -206,6 +206,9 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
     let installed = |kinds: Option<&[String]>| {
         let job = (id == CommandId::SourcePull).then_some("pull");
         match kinds {
+            Some(kinds) if flag(m, "quiet") => {
+                crate::installed_kinds::quiet_registry_for_kinds(job, kinds)
+            }
             Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds),
             None if id == CommandId::SourcePull => crate::installed_kinds::registry_for("pull"),
             None => crate::installed_kinds::registry(),
@@ -227,7 +230,9 @@ pub(crate) fn execute(
         Err(e) => {
             io.discard_out();
             let _ = crate::output::diagnostic(&mut io.err(), "error", e.text());
-            for h in e.hints {
+            // -q keeps the error line, which is no answer, and its details,
+            // and no hint, as validate's does (STYLE S11).
+            for h in e.hints.into_iter().filter(|_| !flag(m, "quiet")) {
                 let _ = crate::output::diagnostic(&mut io.err(), "hint", h);
             }
             e.status
@@ -355,6 +360,17 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
         .and_then(|v| v.get(key))
         .ok_or_else(|| {
             let name = text::visible(obi::name(one(m, "obi")));
+            let message = format!("no source named {} in {name}", json::quoted(key));
+            // --apply takes an entry only after =, so one typed as the next
+            // word is read as a source's key, which holds no / (OBI-04).
+            let entry = key
+                .split_once('/')
+                .is_some_and(|(map, _)| matches!(map, "bindings" | "schemas" | "sources"));
+            if entry && many(m, "apply").contains(&"") {
+                let option = format!("--apply={key}");
+                return Error::usage(message)
+                    .hint(format!("did you mean {}?", text::shell(&option)));
+            }
             let keys: Vec<_> = entries(doc.value().view(), "sources")
                 .map(|(k, _)| k)
                 .collect();
@@ -365,23 +381,27 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
                 names: &keys,
                 list: Some(list),
             };
-            unknown(
-                &format!("no source named {} in {name}", json::quoted(key)),
-                key,
-                &there,
-            )
+            unknown(&message, key, &there)
         })
 }
 /// A name that identifies nothing, in the form every such name takes
 /// (crate::names): a did-you-mean when one name there is close; otherwise
 /// how many there are and each of them.
 fn unknown(message: &str, name: &str, there: &crate::names::There<'_>) -> Error {
-    Error::usage(crate::names::unknown(
+    unnamed(crate::names::unknown(
         message,
         name,
         there.names.iter().copied(),
         there,
     ))
+}
+/// The error crate::names composed, its hint apart from the error's lines,
+/// as every error keeps them.
+fn unnamed(composed: String) -> Error {
+    match composed.split_once("\nhint: ") {
+        Some((message, hint)) => Error::usage(message).hint(hint),
+        None => Error::usage(composed),
+    }
 }
 fn segment(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")

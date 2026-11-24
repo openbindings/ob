@@ -18,6 +18,17 @@ pub(crate) fn registry_for_kinds(
 ) -> Result<kinds::Registry, Problem> {
     installed(job, Some(wanted))
 }
+/// [registry_for_kinds] for a run that prints no warnings (-q, R11): a
+/// delegate that cannot be asked is skipped without one.
+pub(crate) fn quiet_registry_for_kinds(
+    job: Option<&'static str>,
+    wanted: &[String],
+) -> Result<kinds::Registry, Problem> {
+    let builtin = kinds::registry();
+    install::runtime()?
+        .block_on(install::resolve::installed(builtin, job, Some(wanted)))
+        .map(|(registry, _warnings)| registry)
+}
 /// The registry for one job and the kinds a command consults, for a
 /// command already running asynchronously: ob invoke asks its delegates
 /// under the call's deadline.

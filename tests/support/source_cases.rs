@@ -1158,6 +1158,79 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     assert_eq!(s.text("doc"), original);
 }
 
+/// R11, choice 76: a check with -q prints nothing on either stream and
+/// answers through the exit status; an error keeps its line and details,
+/// since it is no answer, without its hint; and without --check there is
+/// no question whose answer the status would be, so -q is refused.
+#[test]
+fn a_quiet_check_answers_through_the_exit_status() {
+    let s = Session::new();
+    let check = |status: i32, args: &[&str], stderr: &str| {
+        for format in [&[][..], &["-F", "json"]] {
+            let r = s
+                .cmd(&[&["pull", "doc", "--check", "-q"], args, format].concat())
+                .code(status);
+            assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", stderr));
+        }
+    };
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    check(0, &[], "");
+    check(
+        2,
+        &["nosuch"],
+        "error: no source named \"nosuch\" in doc; it has 1 source\n  s\n",
+    );
+    // The did-you-mean is a hint, and -q prints none.
+    check(2, &["ss"], "error: no source named \"ss\" in doc\n");
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}}]}),
+        json!({}),
+    );
+    check(1, &[], "");
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read"}]}),
+        json!({}),
+    );
+    check(4, &[], "");
+    // A skipped source, and one whose pull executes, which nothing confirms.
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"e":{"kind":"empty@1"},"x":{"kind":"exec@1","data":null}}})
+            .to_string(),
+    );
+    check(4, &[], "");
+    check(4, &["--yes"], "");
+    check(0, &["x", "--yes"], "");
+    check(3, &["x"], "error: execution was not confirmed\n");
+    let before = s.text("doc");
+    for args in [&[][..], &["--dry-run"], &["--apply"], &["--check=false"]] {
+        let r = s.cmd(&[&["pull", "doc", "-q"], args].concat()).code(2);
+        assert_eq!(
+            (r.stdout.as_str(), r.stderr.as_str()),
+            (
+                "",
+                "error: ob source pull takes -q only with --check\nhint: ob source pull --help shows the syntax\n"
+            )
+        );
+    }
+    assert_eq!(s.text("doc"), before);
+}
+/// -q answers nothing for the user: a pull that executes still asks, saying
+/// what it runs, and so does one that needs context; nothing else prints.
+#[cfg(unix)]
+#[test]
+fn a_quiet_check_still_asks_what_it_must() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"e":{"kind":"exec@1","data":null},"p":{"kind":"private@1","data":null}}})
+            .to_string(),
+    );
+    terminal(&s, "quiet");
+}
 #[test]
 fn fixtures_expose_only_the_registered_sdk_roles() {
     let r = kinds::registry();
@@ -2267,6 +2340,31 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
         "error: no source named \"nosuch\" in doc; it has 1 source\n  s\n"
     );
+    // A bare --apply takes no word, so the entry typed after it is read as a
+    // source, which no entry can name; any other word is a source's name.
+    for entry in ["schemas/Task", "bindings/existing", "sources/s"] {
+        for args in [&[][..], &["s"]] {
+            let r = s.cmd(&[&["pull", "doc"], args, &["--apply", entry]].concat());
+            assert_eq!(
+                r.code(2).stderr,
+                format!(
+                    "error: no source named \"{entry}\" in doc\nhint: did you mean --apply={entry}?\n"
+                )
+            );
+        }
+    }
+    for args in [
+        &["--apply", "operations/old"][..],
+        &["--apply=schemas/Task", "schemas/Task"],
+        &["schemas/Task"],
+    ] {
+        let r = s.cmd(&[&["pull", "doc"], args].concat()).code(2);
+        assert!(
+            r.stderr.ends_with(" in doc; it has 1 source\n  s\n"),
+            "{}",
+            r.stderr
+        );
+    }
     s.put("doc", EMPTY);
     assert_eq!(
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
@@ -2349,6 +2447,162 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
             .collect::<Vec<_>>(),
         ["b", "drift", "gone", "kept", "unread"]
     );
+}
+
+/// R5, choice 76: an --apply=<entry> the report finds current is already
+/// true, a binding, a schema or the source entry, as a repeated --add is.
+/// Any other name that names no proposal names nothing, an entry of the
+/// document the report does not list included.
+#[test]
+fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
+    let s = Session::new();
+    let mut doc = proposal_only_doc();
+    doc["schemas"] = json!({"Kept":{},"Local":{}});
+    doc["bindings"]["kept"] = json!({"source":"s","operation":"old"});
+    doc["bindings"]["gone"] = json!({"source":"s","operation":"old"});
+    let result = &mut doc["sources"]["s"]["data"]["result"];
+    result["additions"] = json!({"schemas":{"Only":{"type":"integer"}}});
+    result["report"]["added"] = json!([]);
+    let existing = result["report"]["existing"].as_array_mut().unwrap();
+    existing.extend([
+        json!({"binding":"kept","status":"current"}),
+        json!({"schema":"Kept","status":"current"}),
+        json!({"source":"s","status":"current"}),
+        json!({"binding":"gone","status":"unmatched","reasonCode":"gone","message":"target removed"}),
+    ]);
+    let text = doc.to_string();
+    s.put("doc", &text);
+    for entry in ["bindings/kept", "schemas/Kept", "sources/s"] {
+        let apply = format!("--apply={entry}");
+        let r = s.cmd(&["pull", "doc", "s", &apply]).code(0);
+        assert!(
+            r.stderr.contains(&format!("  current     {entry}\n"))
+                && r.stderr.contains("\nno change; 1 proposal left as it is;"),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(s.text("doc"), text);
+        let j = s
+            .cmd(&["pull", "doc", "s", &apply, "-F", "json"])
+            .code(0)
+            .json();
+        assert_eq!(
+            (&j["change"], &j["sources"][0]["appliedProposals"]),
+            (&json!("no-change"), &json!([]))
+        );
+    }
+    for (name, stderr) in [
+        (
+            "schemas/Local",
+            "; the pull has 1 proposal\n  bindings/existing\n",
+        ),
+        (
+            "bindings/gone",
+            "; the pull has 1 proposal\n  bindings/existing\n",
+        ),
+        (
+            "bindings/existin",
+            "\nhint: did you mean bindings/existing?\n",
+        ),
+    ] {
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", &format!("--apply={name}")])
+                .code(2)
+                .stderr,
+            format!("error: no proposal named \"{name}\"{stderr}")
+        );
+    }
+    assert_eq!(s.text("doc"), text);
+    // Beside one, a proposal is still applied.
+    let apply = [
+        "pull",
+        "doc",
+        "s",
+        "--apply=bindings/kept",
+        "--apply=bindings/existing",
+    ];
+    let r = s.cmd(&apply).code(0);
+    assert!(
+        r.stderr.contains("\nadded 1 schema; applied 1 proposal;"),
+        "{}",
+        r.stderr
+    );
+}
+
+/// Choice 76: data a pull writes that its kind's own schema rejects, an
+/// added binding's, an applied proposal's or the source entry's, gets a
+/// warning with each problem where the written document holds it, for a
+/// built-in kind and a delegate's alike, and the exit status stays. A kind
+/// that gives no schema, or one that gives no verdict, says nothing.
+#[test]
+fn a_pull_warns_of_data_its_kinds_schema_rejects() {
+    let s = Session::new();
+    let doc = |kind: &str| {
+        let additions = json!({"operations":{"a":{},"b":{},"c":{}},"bindings":{"a.s":{"operation":"a","source":"s","data":{}},"b.s":{"operation":"b","source":"s","data":{"col":"b"}},"c.s":{"operation":"c","source":"s"}}});
+        let report = json!({"exhaustive":true,"added":[{"binding":"a.s","operation":"a"},{"binding":"b.s","operation":"b"},{"binding":"c.s","operation":"c"}],"existing":[
+            {"binding":"held.s","status":"current"},
+            {"binding":"old.s","status":"stale","change":"non-breaking","proposal":{"data":{"col":5}}},
+            {"source":"s","status":"stale","change":"non-breaking","proposal":{"data":{"path":6}}}]});
+        json!({"openbindings":"0.2.0","operations":{"old":{}},"sources":{"s":{"kind":kind,"data":{"path":"p","result":{"additions":additions,"report":report}}}},"bindings":{"held.s":{"operation":"old","source":"s","data":{"col":7}},"old.s":{"operation":"old","source":"s","data":{"col":"o"}}}})
+    };
+    for kind in ["typed@1", "typed@2"] {
+        let put = || s.put("doc", &format!("{:#}\n", doc(kind)));
+        let warnings = |verb: &str, located: bool| {
+            let text = s.text("doc");
+            let at = |member: &str, value: &str, message: &str, pointer: &str| {
+                if !located {
+                    return format!("  {message} (at {pointer})\n");
+                }
+                let (line, column) = text
+                    .lines()
+                    .enumerate()
+                    .find_map(|(n, l)| {
+                        Some((
+                            n + 1,
+                            l.find(&format!("{member}{value}"))? + member.len() + 1,
+                        ))
+                    })
+                    .unwrap();
+                format!("  doc:{line}:{column}: {message} (at {pointer})\n")
+            };
+            [
+                format!("warning: bindings/old.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                at("\"col\": ",
+                    "5", "5 is not a string", "/bindings/old.s/data/col"),
+                format!("warning: sources/s: the pull {verb} source data that fails {kind}'s schema\n"),
+                at("\"path\": ",
+                    "6", "6 is not a string", "/sources/s/data/path"),
+                format!("warning: bindings/a.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                at("\"data\": ",
+                    "{}", "required property \"col\" is missing", "/bindings/a.s/data"),
+            ]
+            .concat()
+        };
+        put();
+        let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+        assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+        // Only what the run writes: without --apply, the added binding's.
+        let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
+        assert_eq!(r.stderr.matches("warning: ").count(), 1, "{}", r.stderr);
+        let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+        assert!(
+            r.stderr.ends_with(&warnings("would write", false)),
+            "{}",
+            r.stderr
+        );
+        for format in [&[][..], &["-F", "json"]] {
+            put();
+            let r = s
+                .cmd(&[&["pull", "doc", "s", "--apply"], format].concat())
+                .code(0);
+            assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
+        }
+    }
+    for kind in ["typed@3", "test@1"] {
+        s.put("doc", &doc(kind).to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+    }
 }
 
 #[test]

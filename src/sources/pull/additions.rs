@@ -110,7 +110,7 @@ impl Additions {
                 .into_iter()
                 .find(|typed| typed.strip_prefix("bindings/").unwrap_or(typed) == *key)
                 .unwrap_or(key);
-            return Err(Error::usage(crate::names::unknown_part(
+            return Err(unnamed(crate::names::unknown_part(
                 &format!("no added binding named {}", json::quoted(key)),
                 typed,
                 "bindings",
@@ -199,6 +199,13 @@ impl Additions {
         }
         plan.ensure_maps(maps)?;
         plan.batch(changes)
+    }
+    /// The bindings this pull wrote, as labels, in the order it wrote them.
+    pub fn bindings(&self) -> impl Iterator<Item = &str> {
+        self.values
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .filter(|k| k.starts_with("bindings/") && self.written.contains(*k))
     }
     /// The schemas this pull wrote, as labels, in the kind's order; for a
     /// check, which writes nothing, the ones a pull would write.

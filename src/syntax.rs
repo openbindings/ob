@@ -180,6 +180,10 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         SourcePull => {
+            // Only a check's answer is its exit status (R11).
+            if on(m, "quiet") && !on(m, "check") {
+                return usage("ob source pull takes -q only with --check");
+            }
             if present(m, "add") && values(m, "key").len() != 1 {
                 return usage("--add requires exactly one source key");
             }
@@ -838,15 +842,19 @@ fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word:
 }
 
 /// An option the command does not take: a mistyped option gets the one it
-/// is close to, `--json` gets `-F json`, and a word that looks like a file
+/// is close to, `--json` gets `-F json`, a format for ob invoke, whose output
+/// is JSON already, gets `--frames`, and a word that looks like a file
 /// name gets the two ways to name a file that starts with `-`.
 fn unknown_option(path: &str, leaf: &Command, typed: &str) -> Usage {
     let shown = crate::text::visible(typed);
     let message = format!("{path} takes no {shown} option");
     let has_format = leaf.get_arguments().any(|a| a.get_long() == Some("format"));
     let longs: Vec<&str> = leaf.get_arguments().filter_map(|a| a.get_long()).collect();
+    let format = matches!(typed.split('=').next(), Some("-F" | "--format"));
     let hint = if typed == "--json" && has_format {
         "did you mean -F json?".to_owned()
+    } else if format && CommandId::from_path(path) == Some(CommandId::Invoke) {
+        "ob invoke prints JSON values; --frames prints every frame of the call".to_owned()
     } else if let Some(name) = typed
         .strip_prefix("--")
         .and_then(|name| close(name.split('=').next().unwrap_or(name), &longs))

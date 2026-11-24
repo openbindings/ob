@@ -17,6 +17,9 @@ elif mode == "one":
     # A menu with one choice says Enter takes it, and Enter does.
     args = ["add", "doc", "one", "--kind", "split@1"]
     answers = [("Choose a form: [1]", "")]
+elif mode == "quiet":
+    args = ["pull", "doc", "--check", "-q"]
+    answers = [("Run it? [y/N]", "y"), ("token:", "test-secret")]
 elif mode == "race":
     args = ["add", "doc", "api", "--kind", "test@1", "--data", "null"]
     answers = [("Replace source api? [y/N]", "y")]
@@ -64,6 +67,17 @@ try:
             raise AssertionError("the prompt printed the raw source-data schema")
     if mode == "context" and b"writeOnly" in seen:
         raise AssertionError("the context prompt printed the raw challenge schema")
+    if mode == "quiet":
+        # The questions, each with what it asks about, and nothing more.
+        said = [line.strip() for line in seen.replace(b"\r\n", b"\n").split(b"\n") if line.strip()]
+        said = [line for line in said if not line.startswith(b"running ")]
+        if said != [
+            b"Read the test description.",
+            b"Run it? [y/N] y",
+            b"private@1 asks for context for source p: A credential is needed.",
+            b"token:",
+        ]:
+            raise AssertionError(f"-q printed more or less than its questions: {said}")
     # The file as given, what was not done, the code (choice 76) and the way
     # on (e2e6-ci F7).
     if mode == "race" and (
