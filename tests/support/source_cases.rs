@@ -197,9 +197,16 @@ fn j11_check_drift() {
         r.stderr,
         "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
     );
+    // With -F json, the JSON report is the result, in the text report's
+    // place, and standard error keeps only the hints (STYLE S1: -F json
+    // changes standard output only).
     let r = s
         .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
         .code(1);
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
+    );
     let j = r.json();
     assert!(j.get("patch").is_none());
     assert_eq!(j["applied"], false);
@@ -770,12 +777,13 @@ fn a_pull_names_its_provider() {
     let sources = &r.json()["sources"];
     assert_eq!(sources[0]["provider"], "d_test");
     assert_eq!(sources[1]["provider"], "built-in");
+    let r = s.cmd(&["pull", "doc", "--check"]).code(0);
     assert!(
-        r.stderr.starts_with(
+        r.stdout.starts_with(
             "d   delegate@1   read in full, through delegate d_test\nt   test@1   read in full\n"
         ),
         "{}",
-        r.stderr
+        r.stdout
     );
 }
 #[test]

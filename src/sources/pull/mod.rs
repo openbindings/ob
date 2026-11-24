@@ -176,9 +176,11 @@ pub(super) fn run(
     apply(&mut rows, &mut plan, &original, m, &mut result)?;
     repull(&mut rows, &mut plan, registry, m, &rt, &mut remaining)?;
     // Buffer text until validation and publication succeed. The report is
-    // the same text in every mode and with -F json, on standard error as
-    // every edit's summary is, or for --check in text on standard output
-    // (report::report).
+    // the same text in every mode, on standard error as every edit's
+    // summary is, or for --check, whose result it is, on standard output
+    // (report::report), where -F json prints the JSON report in its place:
+    // -F json changes standard output only, so the warnings and hints stay
+    // on standard error (STYLE S1).
     let mut rendered = Output::default();
     let (fields, mut notes, summary) = report::render(&rows, m, &mut rendered)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
@@ -194,10 +196,11 @@ pub(super) fn run(
                     ("sources", fields),
                 ]),
             )?;
-        }
-        io.append(rendered);
-        if !summary.is_empty() {
-            crate::output::summary(&mut report::report(io, m), &summary)?;
+        } else {
+            io.append(rendered);
+            if !summary.is_empty() {
+                crate::output::summary(&mut report::report(io, m), &summary)?;
+            }
         }
     } else {
         result.fields.push(("sources", fields));
