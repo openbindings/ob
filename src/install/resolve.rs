@@ -20,11 +20,12 @@ struct Observation {
     kinds: std::result::Result<Vec<KindSummary>, Unasked>,
 }
 /// The readable registrations for a job, or for any job, with a warning
-/// for each record skipped and the IDs of those that could not be read.
+/// for each record skipped and the IDs of those that could not be read,
+/// each with why.
 struct Registrations {
     rows: Vec<Registration>,
     warnings: Vec<String>,
-    unreadable: Vec<String>,
+    unreadable: Vec<(String, String)>,
 }
 fn registrations(filter: Option<&str>) -> Result<Registrations> {
     let store = Store::read()?;
@@ -35,9 +36,13 @@ fn registrations(filter: Option<&str>) -> Result<Registrations> {
     };
     let mut budget = super::SnapshotBudget::default();
     for id in store.scan(&mut found.warnings)? {
-        let Some(row) = store.listed(&id, &mut found.warnings) else {
-            found.unreadable.push(id);
-            continue;
+        let row = match store.listed(&id, &mut found.warnings) {
+            Some(Ok(row)) => row,
+            Some(Err(why)) => {
+                found.unreadable.push((id, why));
+                continue;
+            }
+            None => continue,
         };
         if filter.is_none_or(|j| row.settings.jobs.contains(j)) {
             budget.charge(row.document.document().retained_bytes() + row.metadata_bytes())?;
@@ -156,8 +161,8 @@ pub(crate) async fn installed(
     let (mut registry, warnings) = assemble(builtins, found.rows).await?;
     // A record ob cannot read might have supported a kind: like a delegate
     // that cannot be asked, it leaves no verdict where it might have.
-    for id in found.unreadable {
-        registry.unavailable(id);
+    for (id, why) in found.unreadable {
+        registry.unavailable(id, why);
     }
     Ok((
         registry,
@@ -175,7 +180,7 @@ pub(super) async fn assemble(
         let o = observe(builtins.clone(), row).await;
         if let Err(cause) = &o.kinds {
             warnings.push(cause.warning(&o.row.id));
-            registry.unavailable(o.row.id.clone());
+            registry.unavailable(o.row.id.clone(), cause.to_string());
         }
         o.register(&mut registry, &mut budget)?;
     }
@@ -344,8 +349,8 @@ pub(crate) async fn survey(
 ) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
     let found = registrations(None)?;
     let (mut registry, choices, warnings) = survey_rows(builtins, found.rows, kind).await?;
-    for id in found.unreadable {
-        registry.unavailable(id);
+    for (id, why) in found.unreadable {
+        registry.unavailable(id, why);
     }
     Ok((
         registry,
@@ -364,8 +369,8 @@ pub(super) async fn survey_rows(
     let mut observations = Vec::new();
     for row in rows {
         let o = observe(shared.clone(), row).await;
-        if o.kinds.is_err() {
-            registry.unavailable(o.row.id.clone());
+        if let Err(cause) = &o.kinds {
+            registry.unavailable(o.row.id.clone(), cause.to_string());
         }
         o.register(&mut registry, &mut budget)?;
         observations.push(o);

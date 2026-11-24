@@ -144,7 +144,7 @@ async fn the_list_adds_what_each_delegate_advertises_in_registration_order() {
 async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     let mut reg = kinds::registry();
     add(&mut reg, "example.offline", "d_down", 3, None, true);
-    reg.unavailable("d_other".into());
+    reg.unavailable("d_other".into(), "it did not answer".into());
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
         list(&reg, true, &mut out, &mut err).await.unwrap(),
@@ -170,6 +170,11 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
         Status::NoVerdict
     );
     assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "error: could not establish support for unknown: delegate d_other could not be asked, it did not answer\n\
+         hint: ob delegate list shows the registrations\n"
+    );
 }
 
 #[tokio::test]
@@ -207,7 +212,7 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     );
     assert!(out.is_empty());
     assert!(String::from_utf8(err).unwrap().contains("d_failed"));
-    reg.unavailable("d_failed".into());
+    reg.unavailable("d_failed".into(), "it did not answer".into());
     assert_eq!(
         describe(&reg, &[], k, true, &mut out, &mut Vec::new())
             .await

@@ -292,6 +292,65 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
     assert!(none.stdout.is_empty());
 }
 
+/// ob kind <kind> over delegates that could not be asked, where nothing
+/// known supports the kind: no report, and an error that names each of them
+/// and why, in the bridge's own words, with the command that shows the
+/// registrations (choice 75). It has no code of ob's.
+#[test]
+fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
+    let closed = "its openbindings.kind-descriptor.listKinds call failed: Could not connect to \
+         127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)";
+    let unbound = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob \
+         invokes built in";
+    let refused = |s: &Install, warnings: &str, who: &str| {
+        for args in [
+            vec!["kind", "example.grpc@1"],
+            vec!["kind", "example.grpc@1", "-F", "json"],
+        ] {
+            let none = s.call(&args, 4);
+            assert!(none.stdout.is_empty(), "{args:?}");
+            assert_eq!(
+                text(&none.stderr),
+                format!(
+                    "{warnings}error: could not establish support for example.grpc@1: {who}\n\
+                     hint: ob delegate list shows the registrations\n"
+                ),
+                "{args:?}"
+            );
+        }
+    };
+    let s = Install::new();
+    let first = s.seed("pull", &callable(PULL));
+    let one = format!("warning: delegate {first} could not be asked: {closed}\n");
+    refused(
+        &s,
+        &one,
+        &format!("delegate {first} could not be asked, {closed}"),
+    );
+    let second = s.seed("invoke", INVOKE);
+    let two = format!("{one}warning: delegate {second} could not be asked: {unbound}\n");
+    refused(
+        &s,
+        &two,
+        &format!("delegates {first} and {second} could not be asked, {closed}; {unbound}"),
+    );
+    // A record ob cannot read is a delegate it could not ask, for why the
+    // record could not be read, which its warning gives too.
+    let third = s.seed("pull", &callable(PULL));
+    let damaged = s.0.join(format!("config/delegates/{third}.obi"));
+    fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
+    let record = format!("{} is not a valid registration record", damaged.display());
+    refused(
+        &s,
+        &format!(
+            "warning: skipped registration {third}: {record}; ob delegate remove {third} removes it\n{two}"
+        ),
+        &format!(
+            "delegates {first}, {second} and {third} could not be asked, {closed}; {unbound}; {record}"
+        ),
+    );
+}
+
 #[test]
 fn describe_is_gone_and_the_version_has_one_line() {
     let s = Install::new();

@@ -213,7 +213,7 @@ pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let store = Store::update()?;
     let label = store
         .listed(id, &mut Vec::new())
-        .and_then(|row| row.titled());
+        .and_then(|row| row.ok()?.titled());
     let removed = store.remove(id)?;
     let id = visible(id);
     let summary = match (removed, label) {
@@ -292,7 +292,7 @@ pub(super) fn list(json: bool) -> Result<Answer> {
     ]];
     let mut warnings = Vec::new();
     for id in store.scan(&mut warnings)? {
-        let Some(row) = store.listed(&id, &mut warnings) else {
+        let Some(Ok(row)) = store.listed(&id, &mut warnings) else {
             continue;
         };
         budget.charge(row.metadata_bytes())?;
