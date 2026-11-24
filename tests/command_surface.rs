@@ -628,11 +628,17 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
          offset give its place in the document.",
         "and ob source pull's report, which is its summary, except with --check, where it \
          is its result.",
+        // Every warning is in the report; what only the text shows is no
+        // fact of the result (choice 76).
+        "JSON carries every fact the text shows: each report's warnings array holds every \
+         warning: line the run printed, its message and, indented below it in text, its \
+         details. hint: lines, progress lines and questions are not facts of the result and \
+         stay text.",
         // The exit status is the run's answer, and an entry's conclusion is
         // conformance and nothing more (choice 75).
-        "JSON carries every fact the text shows. The exit status is the run's answer (ob help \
-         exit-codes): a validate entry's conclusion is whether the document meets the rules, \
-         whatever examples, values or kind data fail beside it.",
+        "The exit status is the run's answer (ob help exit-codes): a validate entry's \
+         conclusion is whether the document meets the rules, whatever examples, values or kind \
+         data fail beside it.",
     ] {
         assert!(output.contains(said), "{said}");
     }
@@ -710,15 +716,17 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, documents, _) = run_in(path, &["help", "documents"]);
     assert!(!documents.contains("and other commands refuse it"));
     assert!(documents.contains("and the others cannot read it\n(exit 2)."));
-    // What ob does past its limit on schemas, and with a file that changed
-    // while it ran (round nine, D5).
+    // What ob does past its limit on schemas, with a document on one line,
+    // and with a file that changed while it ran (round nine, D5; choice 76).
     let prose = documents.replace('\n', " ");
     for said in [
         "ob follows the references of a document of up to 100,000 schemas and subschemas; a \
          larger one is still validated and shown, and what needs its references says so and \
          stops.",
-        "They refuse a file that changed after ob read it (exit 3), so an edit made while they \
-         run is kept; the same command run again starts from the file as it is now.",
+        "into a document on one line they insert on that line",
+        "They refuse a file that changed after ob read it (exit 3, ERR_DOCUMENT_CHANGED), so an \
+         edit made while they run is kept; the same command run again starts from the file as \
+         it is now.",
     ] {
         assert!(prose.contains(said), "{said}");
     }
