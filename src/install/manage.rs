@@ -128,7 +128,9 @@ fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Resul
 }
 /// [reachability] with `builtins` as ob's built-in support: each job by
 /// [jobs::callable], then a warning when describeKind has no binding ob
-/// would call it through, for any reason a call would find.
+/// would call it through, for any reason a call would find. A refusal
+/// carries the hint on how ob reaches a delegate only when a route failed;
+/// a binding that cannot carry frames has no next step (S6).
 pub(super) fn reach(
     document: &ConformantDocument,
     jobs: &BTreeSet<String>,
@@ -139,7 +141,13 @@ pub(super) fn reach(
         for job in jobs {
             jobs::callable(&delegate, &builtins, document, job)
                 .await
-                .map_err(|refusal| refusal.hint(UNREACHABLE.into()))?;
+                .map_err(|jobs::Uncallable { refusal, unrouted }| {
+                    if unrouted {
+                        refusal.hint(UNREACHABLE.into())
+                    } else {
+                        refusal
+                    }
+                })?;
         }
         Ok(delegate
             .unreachable(DESCRIBE_KIND)

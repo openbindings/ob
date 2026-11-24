@@ -1074,6 +1074,13 @@ fn registration_refuses_a_job_whose_only_route_executes() {
              openbindings.kind-descriptor.listKinds {ran}"
         )
     );
+    // A route whose calls execute is a route failure, so the refusal says
+    // how ob reaches a delegate.
+    assert!(
+        matches!(refusal.hints.as_slice(), [hint] if hint.starts_with("registering calls nothing; ")),
+        "{:?}",
+        refusal.hints
+    );
     assert_eq!(calls.get(), 0, "a registration called the delegate");
     let Ok(warnings) = manage::reach(
         &document,

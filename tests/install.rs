@@ -1414,9 +1414,11 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
          but the binding ob would call it through";
     let one_value = "uses example.openapi@1, which carries one value each way per call; \
          nothing was registered (ERR_DELEGATE)";
+    // The binding already uses a kind ob invokes built in, and none carries
+    // frames, so no step follows: no hint (S6).
     let refusal = format!(
         "error: cannot register for invoke: {frames}, openbindings.binding-invoker.invokeBinding, \
-         {one_value}\n{REACH}"
+         {one_value}\n"
     );
     // Refused before anything is written, with no correspondence hint.
     let refused = s.input(
@@ -1442,6 +1444,27 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         3,
     );
     assert_eq!(text(&refused.stderr), refusal);
+    // Beside a route failure, listKinds with no binding, the hint on how
+    // ob reaches a delegate names that one's next step.
+    let mut unlisted = bound_through_openapi(INVOKE);
+    unlisted["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("openbindings.kind-descriptor.listKinds");
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        unlisted.to_string().as_bytes(),
+        3,
+    );
+    let stderr = text(&refused.stderr);
+    assert!(stderr.contains(&format!("\n  {frames}, ")), "{stderr}");
+    assert!(
+        stderr.contains(
+            "\n  no binding of openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.ends_with(&format!("\n{REACH}")), "{stderr}");
     // Two built-in bindings that nothing chooses between: no call could
     // choose one. An alias names the operation by its key, then the
     // accepted key.
@@ -2369,7 +2392,17 @@ fn completion_offers_only_what_each_word_can_be() {
         }
         s.file("ob.bash", bash);
         let mut calls = String::from("source ob.bash\ncd comp\n");
-        let files = "a.obi.json ctx.json sub";
+        // bash 3 marks a directory itself; bash 4 and later have readline
+        // mark it (bash_completion_inserts_file_names_as_typed).
+        let version = Command::new("bash")
+            .args(["-c", "echo ${BASH_VERSINFO[0]}"])
+            .output()
+            .unwrap();
+        let files = if text(&version.stdout).trim().parse::<u32>().unwrap() >= 4 {
+            "a.obi.json ctx.json sub"
+        } else {
+            "a.obi.json ctx.json sub/"
+        };
         for (line, expected) in [
             ("ob show ''", files),
             ("ob show x.json ''", ""),
@@ -2475,6 +2508,140 @@ fn completion_offers_only_what_each_word_can_be() {
             "{}",
             shown[5]
         );
+    }
+}
+
+/// bash completes a file name as the word the user would have typed:
+/// quoted for the shell, or for inside a quote the word opened, a leading
+/// ~ left to expand, and a directory ending in /. bash 4 and later have
+/// readline do it (compopt -o filenames); bash 3.2, macOS's /bin/bash, has
+/// no compopt, so the script does (e2e8-ci F11). After an @ the script
+/// quotes the name on every bash. Run on each bash installed.
+#[test]
+fn bash_completion_inserts_file_names_as_typed() {
+    let s = Install::new();
+    let mut shells = Vec::new();
+    for path in [
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/usr/local/bin/bash",
+        "/opt/homebrew/bin/bash",
+    ] {
+        if let Ok(real) = fs::canonicalize(path)
+            && !shells.contains(&real)
+        {
+            shells.push(real);
+        }
+    }
+    s.file("ob.bash", text(&s.call(&["completion", "bash"], 0).stdout));
+    let dir = s.0.join("odd");
+    fs::create_dir_all(dir.join("a dir")).unwrap();
+    for name in ["with space.obi.json", "it's.obi.json", "q\"d$x.json"] {
+        fs::write(dir.join(name), "{}").unwrap();
+    }
+    // What _ob replies, sorted, for each line's last word.
+    s.file(
+        "replies.bash",
+        r#"source ob.bash
+cd odd
+replies() {
+    COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); COMPREPLY=()
+    _ob ob "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}" 2>/dev/null
+    printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
+    echo --
+}
+replies ob show ''
+replies ob invoke x.json op --context @
+"#,
+    );
+    // Each name as a word of the shell, sorted.
+    let names = [
+        r"a\ dir/",
+        r"it\'s.obi.json",
+        r#"q\"d\$x.json"#,
+        r"with\ space.obi.json",
+    ];
+    let home = format!("{}/with space.obi.json", dir.to_str().unwrap());
+    let typed = [
+        ("ob show wi", vec!["show", "with space.obi.json"]),
+        ("ob show it", vec!["show", "it's.obi.json"]),
+        ("ob show q", vec!["show", "q\"d$x.json"]),
+        ("ob show a", vec!["show", "a dir/"]),
+        ("ob show with\\ s", vec!["show", "with space.obi.json"]),
+        ("ob show 'it", vec!["show", "it's.obi.json"]),
+        ("ob show \"q", vec!["show", "q\"d$x.json"]),
+        ("ob show 'a", vec!["show", "a dir/"]),
+        // HOME is the folder: the ~ is left to expand.
+        ("ob show ~/wi", vec!["show", &home]),
+        (
+            "ob invoke x.json op --context @wi",
+            vec![
+                "invoke",
+                "x.json",
+                "op",
+                "--context",
+                "@with space.obi.json",
+            ],
+        ),
+        (
+            "ob invoke x.json op --context @a",
+            vec!["invoke", "x.json", "op", "--context", "@a dir/"],
+        ),
+        (
+            "ob invoke x.json op --input @it",
+            vec!["invoke", "x.json", "op", "--input", "@it's.obi.json"],
+        ),
+    ];
+    for shell in &shells {
+        let version = Command::new(shell)
+            .args(["-c", "echo ${BASH_VERSINFO[0]}"])
+            .output()
+            .unwrap();
+        let modern = text(&version.stdout).trim().parse::<u32>().unwrap() >= 4;
+        let run = Command::new(shell)
+            .current_dir(&s.0)
+            .arg("replies.bash")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", text(&run.stderr));
+        // bash 4 and later reply with the names as they are, for readline
+        // to quote; bash 3 replies with the words themselves.
+        let plain = if modern {
+            "a dir\nit's.obi.json\nq\"d$x.json\nwith space.obi.json\n".to_owned()
+        } else {
+            names.map(|n| format!("{n}\n")).concat()
+        };
+        let at = names.map(|n| format!("@{n}\n")).concat();
+        assert_eq!(
+            text(&run.stdout),
+            format!("{plain}--\n{at}--\n"),
+            "{}",
+            shell.display()
+        );
+        // A real interactive bash, pressing Tab, then Enter.
+        if cfg!(unix) && Command::new("python3").arg("--version").output().is_ok() {
+            let run = Command::new("python3")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/support/completion_bash.py"
+                ))
+                .arg(shell)
+                .arg(s.0.join("ob.bash"))
+                .arg(&dir)
+                .args(typed.iter().map(|(line, _)| line))
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{}", text(&run.stderr));
+            let received: Vec<Option<Vec<String>>> = serde_json::from_slice(&run.stdout).unwrap();
+            for ((line, expected), got) in typed.iter().zip(received) {
+                assert_eq!(
+                    got,
+                    Some(expected.iter().map(|w| w.to_string()).collect()),
+                    "{}: {line}",
+                    shell.display()
+                );
+            }
+        }
     }
 }
 
