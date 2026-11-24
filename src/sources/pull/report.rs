@@ -156,12 +156,19 @@ fn details(p: &Pulled) -> edit::Fields {
     let mut compatibility = Vec::new();
     for item in &p.proposals {
         for a in &item.affected {
-            affected.push(Json::Object(vec![
+            let mut fields = vec![
                 ("entry", Json::string(&item.label)),
                 ("operation", Json::string(&a.operation)),
                 ("bindings", strings(&a.bindings)),
                 ("dependencies", strings(&a.dependencies)),
-            ]));
+            ];
+            if !a.aliases.is_empty() {
+                fields.push(("aliases", strings(&a.aliases)));
+            }
+            if a.unbound.is_some() {
+                fields.push(("bound", Json::Bool(false)));
+            }
+            affected.push(Json::Object(fields));
         }
         if !item.contested.is_empty() {
             contested.push(Json::Object(vec![
@@ -359,13 +366,11 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!("  (proposal, {judged}"));
-        for a in proposal
-            .iter()
-            .flat_map(|p| &p.affected)
-            .filter(|a| a.shared())
-        {
-            detail.push_str("; ");
-            detail.push_str(&a.note());
+        for (a, reasons) in proposal.iter().flat_map(|p| p.shared()) {
+            for reason in reasons {
+                detail.push_str("; ");
+                detail.push_str(&reason.note(&a.operation));
+            }
         }
         detail.push(')');
     }
@@ -407,8 +412,10 @@ fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String
 struct Totals {
     added: [usize; 3],
     applied: usize,
-    /// Applied proposals the kind judges breaking.
+    /// Applied proposals the kind judges breaking, and those it judges
+    /// dangerous.
     breaking: usize,
+    dangerous: usize,
     pruned: usize,
     /// Proposals not applied.
     left: usize,
@@ -426,11 +433,15 @@ impl Totals {
             *total += n;
         }
         self.applied += p.applied.len();
-        self.breaking += p
-            .proposals
-            .iter()
-            .filter(|q| q.breaking() && p.applied.contains(&q.label))
-            .count();
+        for q in &p.proposals {
+            if p.applied.contains(&q.label) {
+                match q.change {
+                    Some(Change::Breaking) => self.breaking += 1,
+                    Some(Change::Dangerous) => self.dangerous += 1,
+                    _ => {}
+                }
+            }
+        }
         self.pruned += p.pruned.len();
         self.left += p.proposals.len() - p.applied.len();
         for e in p.report.existing().into_iter().flatten() {
@@ -510,8 +521,14 @@ impl Totals {
                 if self.applied > 0 {
                     let mut applied =
                         format!("{} {}", tense.verb(APPLY), count(self.applied, "proposal"));
-                    if self.breaking > 0 {
-                        applied.push_str(&format!(" ({} breaking)", self.breaking));
+                    let classes: Vec<_> =
+                        [(self.breaking, "breaking"), (self.dangerous, "dangerous")]
+                            .into_iter()
+                            .filter(|(n, _)| *n > 0)
+                            .map(|(n, class)| format!("{n} {class}"))
+                            .collect();
+                    if !classes.is_empty() {
+                        applied.push_str(&format!(" ({})", classes.join(", ")));
                     }
                     parts.push(applied);
                 }
@@ -545,7 +562,7 @@ struct Steps {
     additions: Vec<String>,
     proposals: Vec<String>,
     /// Each proposal a plain --apply leaves: the source, the entry, the
-    /// kind's class and the operations other parts rely on.
+    /// kind's class and the operations others rely on.
     held: Vec<(String, String, &'static str, Vec<String>)>,
     prune: Vec<String>,
     compared: Vec<String>,
@@ -568,7 +585,7 @@ impl Steps {
             self.additions.push(key.clone());
         }
         // A plain --apply leaves a breaking or dangerous proposal on an
-        // operation other parts rely on (choices 59 and 74); each gets its
+        // operation others rely on (choices 59, 74 and 75); each gets its
         // own --apply=<entry>, and the hint for --apply then speaks of the
         // other proposals.
         let mut left = false;
@@ -581,11 +598,7 @@ impl Steps {
                     key.clone(),
                     item.label.clone(),
                     class,
-                    item.affected
-                        .iter()
-                        .filter(|a| a.shared())
-                        .map(|a| a.operation.clone())
-                        .collect(),
+                    item.shared().map(|(a, _)| a.operation.clone()).collect(),
                 ));
             } else {
                 left = true;
@@ -707,15 +720,19 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
             conflict_remedy(notes, row, p, &loss, m);
             continue;
         }
-        let what = match loss.item().map(word) {
-            Some(item) => format!("{} {item}", loss.status().as_str()),
-            None => loss.status().as_str().to_owned(),
-        };
+        // The rule comes before the message: a final parenthesis would hold
+        // only a code (STYLE S4).
+        let mut what = loss.status().as_str().to_owned();
+        if let Some(item) = loss.item() {
+            what.push_str(&format!(" {}", word(item)));
+        }
+        if let Some(rule) = loss.rule() {
+            what.push_str(&format!(" under {}", word(rule)));
+        }
         notes.warn(format!(
-            "{key}: {}: {}{}",
+            "{key}: {}: {}",
             text::visible(&what),
-            text::visible(&word(loss.message())),
-            text::visible(&rule(&loss))
+            text::visible(&word(loss.message()))
         ));
     }
     for (report, _) in added(p) {
@@ -747,24 +764,13 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
             continue;
         }
         let verb = if dry { "would change" } else { "changed" };
-        for a in item.affected.iter().filter(|a| a.shared()) {
-            let mut effects = Vec::new();
-            let agree = |list: &[String], one: &str, many: &str| match list.len() {
-                1 => format!("{} {one}", list[0]),
-                _ => format!("{} {many}", list.join(", ")),
-            };
-            if !a.bindings.is_empty() {
-                effects.push(agree(&a.bindings, "also realizes", "also realize"));
-            }
-            if !a.dependencies.is_empty() {
-                effects.push(agree(&a.dependencies, "consumes", "consume"));
-            }
+        for (a, reasons) in item.shared() {
             notes.warn(format!(
-                "the proposal for {} {verb} {}'s {}, which {}; check that it still does",
+                "the proposal for {} {verb} {}'s {}, {}",
                 item.label,
                 a.operation,
                 a.slots.join(" and "),
-                effects.join(" and ")
+                Reliance::warning(&reasons, &a.operation)
             ));
         }
     }
@@ -803,12 +809,11 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> 
         [slot] => what.push_str(&format!(" ({slot} schema differs)")),
         slots => what.push_str(&format!(" ({} schemas differ)", slots.join(" and "))),
     }
-    format!("{what}: {}{}", word(loss.message()), rule(loss))
-}
-fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
-    loss.rule()
+    let rule = loss
+        .rule()
         .map(|r| format!(" ({})", word(r)))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    format!("{what}: {}{rule}", word(loss.message()))
 }
 /// The remedy for a conflict, as the pull page lists them (item 27). When a
 /// proposal of the same pull writes what the item conflicts with, applying

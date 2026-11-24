@@ -22,7 +22,7 @@ pub(super) struct ProposalEdit {
     pub writes: Vec<edit::Change>,
     pub uses: Vec<String>,
     /// Each operation the proposal changes, through its input or output or a
-    /// schema they reach, with the other parts that rely on it.
+    /// schema they reach, with what relies on it.
     pub affected: Vec<Affected>,
     /// The kind's class for the change, as the report labels it.
     pub change: Option<Change>,
@@ -40,33 +40,113 @@ pub(super) struct Judged {
     pub checked_as: Vec<&'static str>,
     pub verdict: profile::Verdict,
 }
+/// An operation a proposal changes, with what relies on it.
 pub(super) struct Affected {
     pub operation: String,
     pub bindings: Vec<String>,
     pub dependencies: Vec<String>,
+    pub aliases: Vec<String>,
+    /// The pulled source, when no binding through it realizes the operation.
+    pub unbound: Option<String>,
     pub slots: Vec<String>,
 }
 impl Affected {
-    pub fn shared(&self) -> bool {
-        !self.bindings.is_empty() || !self.dependencies.is_empty()
+    fn new(operation: impl Into<String>, slots: Vec<String>) -> Self {
+        Self {
+            operation: operation.into(),
+            bindings: vec![],
+            dependencies: vec![],
+            aliases: vec![],
+            unbound: None,
+            slots,
+        }
     }
-    pub fn note(&self) -> String {
-        let mut effects = Vec::new();
+    /// Each reason the operation counts as shared.
+    fn reliance(&self) -> Vec<Reliance<'_>> {
+        let mut reasons = Vec::new();
         if !self.bindings.is_empty() {
-            effects.push(format!(
-                "{} is also realized by {}",
-                self.operation,
-                self.bindings.join(", ")
-            ));
+            reasons.push(Reliance::Realized(&self.bindings));
         }
         if !self.dependencies.is_empty() {
-            effects.push(format!(
-                "{} is consumed by {}",
-                self.operation,
-                self.dependencies.join(", ")
-            ));
+            reasons.push(Reliance::Consumed(&self.dependencies));
         }
-        effects.join("; ")
+        if !self.aliases.is_empty() {
+            reasons.push(Reliance::Named(&self.aliases));
+        }
+        reasons.extend(self.unbound.as_deref().map(Reliance::Unbound));
+        reasons
+    }
+}
+/// Why an operation a proposal changes counts as shared (choice 59, revised
+/// in choice 75), as a proposal's row and the warning of an applied one say.
+pub(super) enum Reliance<'a> {
+    /// Other bindings realize it.
+    Realized(&'a [String]),
+    /// Dependencies consume it.
+    Consumed(&'a [String]),
+    /// It carries aliases, each a name others may know it by.
+    Named(&'a [String]),
+    /// No binding through the pulled source, this one, realizes it, so the
+    /// source does not speak for it.
+    Unbound(&'a str),
+}
+impl Reliance<'_> {
+    /// Whether the reason names other parts of the document that use the
+    /// operation, which the report names beside a proposal of any class
+    /// (choice 59; J11). The other reasons are why --apply leaves a breaking
+    /// or dangerous proposal, and are given for one.
+    fn uses(&self) -> bool {
+        matches!(self, Self::Realized(_) | Self::Consumed(_))
+    }
+    /// The row's words, a sentence about the operation.
+    pub fn note(&self, operation: &str) -> String {
+        match self {
+            Self::Realized(keys) => {
+                format!("{operation} is also realized by {}", keys.join(", "))
+            }
+            Self::Consumed(keys) => format!("{operation} is consumed by {}", keys.join(", ")),
+            Self::Named(aliases) => {
+                format!("{operation} carries the alias {}", aliases.join(", "))
+            }
+            Self::Unbound(source) => format!("{operation} has no binding through {source}"),
+        }
+    }
+    /// The warning's words, after "which".
+    fn clause(&self) -> String {
+        let agree = |list: &[String], one: &str, many: &str| {
+            format!(
+                "{} {}",
+                list.join(", "),
+                if list.len() == 1 { one } else { many }
+            )
+        };
+        match self {
+            Self::Realized(keys) => agree(keys, "also realizes", "also realize"),
+            Self::Consumed(keys) => agree(keys, "consumes", "consume"),
+            Self::Named(aliases) => format!(
+                "the {} {}",
+                if aliases.len() == 1 {
+                    "alias"
+                } else {
+                    "aliases"
+                },
+                agree(aliases, "names", "name")
+            ),
+            Self::Unbound(source) => format!("no binding through {source} realizes"),
+        }
+    }
+    /// What an applied proposal's warning says of these reasons: what relies
+    /// on the operation, then what to check, whether what uses it still does,
+    /// and otherwise whether the change is right for an operation that is
+    /// not the source's alone.
+    pub fn warning(reasons: &[Self], operation: &str) -> String {
+        let clauses: Vec<_> = reasons.iter().map(Self::clause).collect();
+        let check = if reasons.iter().all(Self::uses) {
+            "it still does".to_owned()
+        } else {
+            format!("the change is right for {operation}")
+        };
+        format!("which {}; check that {check}", edit::series(&clauses))
     }
 }
 /// An author's annotation that applying a proposal could not keep: the
@@ -152,12 +232,7 @@ impl ProposalEdit {
                 p.carries = carries.join("; ");
                 p.uses = b.uses().into_iter().flatten().map(word).collect();
                 if !slots.is_empty() {
-                    p.affected.push(Affected {
-                        operation: operation.into(),
-                        bindings: vec![],
-                        dependencies: vec![],
-                        slots,
-                    });
+                    p.affected.push(Affected::new(operation, slots));
                 }
             }
         }
@@ -166,50 +241,73 @@ impl ProposalEdit {
     /// Name what relies on each operation the proposal changes. A schema
     /// proposal changes every operation whose input or output reaches the
     /// schema; its own source's bindings are its view, so they are not named.
+    /// `binds` is each operation the source's additions in this run bind,
+    /// which a check counts as the pull it stands for would.
     pub fn find_affected(
         &mut self,
         doc: &Document,
         reach: &Reach,
         source: &str,
+        binds: &BTreeSet<String>,
         remaining: &mut usize,
     ) -> Result<()> {
         if let Some(schema) = self.label.strip_prefix("schemas/") {
             for (operation, slots) in reach.operations(schema) {
-                self.affected.push(Affected {
-                    operation,
-                    bindings: vec![],
-                    dependencies: vec![],
-                    slots,
-                });
+                self.affected.push(Affected::new(operation, slots));
             }
         }
         let own = self.label.strip_prefix("bindings/");
         for a in &mut self.affected {
-            for (map, list) in [
-                ("bindings", &mut a.bindings),
-                ("dependencies", &mut a.dependencies),
-            ] {
-                for key in names(doc, map, "operation", &a.operation) {
-                    if map == "bindings"
-                        && (Some(key) == own
-                            || own.is_none()
-                                && doc
-                                    .value()
-                                    .at(&format!("{}/source", label("bindings", key)))
-                                    .and_then(JsonRef::as_str)
-                                    == Some(source))
-                    {
-                        continue;
-                    }
-                    reserve(remaining, size_of::<String>() + key.len())?;
-                    list.push(key.to_owned());
+            let mut named = |list: &mut Vec<String>, name: &str| -> Result<()> {
+                reserve(remaining, size_of::<String>() + name.len())?;
+                list.push(name.to_owned());
+                Ok(())
+            };
+            let mut bound = binds.contains(&a.operation);
+            for key in names(doc, "bindings", "operation", &a.operation) {
+                let through = doc
+                    .value()
+                    .at(&format!("{}/source", label("bindings", key)))
+                    .and_then(JsonRef::as_str)
+                    == Some(source);
+                bound |= through;
+                if Some(key) != own && !(own.is_none() && through) {
+                    named(&mut a.bindings, key)?;
                 }
+            }
+            for key in names(doc, "dependencies", "operation", &a.operation) {
+                named(&mut a.dependencies, key)?;
+            }
+            let aliases = doc
+                .value()
+                .at(&format!("{}/aliases", label("operations", &a.operation)))
+                .and_then(JsonRef::elements);
+            for alias in aliases.into_iter().flatten().filter_map(JsonRef::as_str) {
+                named(&mut a.aliases, alias)?;
+            }
+            if !bound {
+                reserve(remaining, source.len())?;
+                a.unbound = Some(source.to_owned());
             }
         }
         Ok(())
     }
-    pub fn shared(&self) -> bool {
-        self.affected.iter().any(Affected::shared)
+    /// Whether the kind judges that a caller may fail, the classes a plain
+    /// --apply leaves on a shared operation.
+    fn may_fail(&self) -> bool {
+        matches!(self.change, Some(Change::Breaking | Change::Dangerous))
+    }
+    /// Each operation the proposal changes that others rely on, with the
+    /// reasons its row and its warning give.
+    pub fn shared(&self) -> impl Iterator<Item = (&Affected, Vec<Reliance<'_>>)> {
+        self.affected
+            .iter()
+            .map(|a| {
+                let mut reasons = a.reliance();
+                reasons.retain(|r| self.may_fail() || r.uses());
+                (a, reasons)
+            })
+            .filter(|(_, reasons)| !reasons.is_empty())
     }
     /// Compare each operation the proposal changes, after it against
     /// before it, under the comparison profile, checked as the document
@@ -293,21 +391,16 @@ impl ProposalEdit {
             .map(|j| j.operation.as_str())
             .collect()
     }
-    pub fn breaking(&self) -> bool {
-        self.change == Some(Change::Breaking)
-    }
     /// The class a plain --apply leaves the proposal for, when it changes an
-    /// operation other parts rely on: breaking, or dangerous, the Source
-    /// Puller's class for a change a caller may fail on, and for one the
-    /// kind cannot classify (choice 59, revised in choice 74). Only
+    /// operation others rely on: breaking, or dangerous, the Source Puller's
+    /// class for a change a caller may fail on, and for one the kind cannot
+    /// classify (choice 59, revised in choices 74 and 75). Only
     /// --apply=<entry> applies such a proposal.
     pub fn held(&self) -> Option<&'static str> {
-        match self.change {
-            Some(class @ (Change::Breaking | Change::Dangerous)) if self.shared() => {
-                Some(class.as_str())
-            }
-            _ => None,
-        }
+        let shared = self.shared().next().is_some();
+        self.change
+            .filter(|_| shared && self.may_fail())
+            .map(|class| class.as_str())
     }
     pub fn selected(&self, flags: &[&str]) -> bool {
         self.contested.is_empty()
@@ -597,6 +690,17 @@ impl Vouched {
         }
     }
 }
+/// The operations that the additions of the run bind through the source.
+pub(super) fn binds(pull: &Pulled) -> impl Iterator<Item = String> {
+    pull.report
+        .added()
+        .filter(|a| {
+            pull.additions
+                .chosen
+                .contains(&format!("bindings/{}", word(a.binding())))
+        })
+        .map(|a| word(a.operation()))
+}
 fn vouched(pull: &Pulled, doc: &Document) -> Vouched {
     let mut v = Vouched::default();
     for e in pull.report.existing().into_iter().flatten() {
@@ -622,15 +726,7 @@ fn vouched(pull: &Pulled, doc: &Document) -> Vouched {
             _ => {}
         }
     }
-    for a in pull.report.added() {
-        if pull
-            .additions
-            .chosen
-            .contains(&format!("bindings/{}", word(a.binding())))
-        {
-            v.operations.insert(word(a.operation()));
-        }
-    }
+    v.operations.extend(binds(pull));
     let added: Vec<_> = pull
         .additions
         .chosen
@@ -731,12 +827,7 @@ mod tests {
             label: "bindings/a".into(),
             writes: vec![],
             uses: vec![],
-            affected: vec![Affected {
-                operation: "op".into(),
-                bindings: vec![],
-                dependencies: vec![],
-                slots: vec!["input".into()],
-            }],
+            affected: vec![Affected::new("op", vec!["input".into()])],
             change: Some(Change::Breaking),
             contested: BTreeSet::new(),
             carries: String::new(),
@@ -745,7 +836,7 @@ mod tests {
         let mut budget = size_of::<String>() + 1;
         let reach = Reach(HashMap::new());
         let error = proposal
-            .find_affected(&doc, &reach, "s", &mut budget)
+            .find_affected(&doc, &reach, "s", &BTreeSet::new(), &mut budget)
             .unwrap_err();
         assert_eq!(budget, 0);
         assert!(error.message.contains("combined pull report"));

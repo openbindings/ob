@@ -307,7 +307,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     let r = s.cmd(&["pull", file, "httpApi"]).code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"
+        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"
     );
     let j = s
         .cmd(&["pull", file, "httpApi", "-F", "json"])
@@ -350,10 +350,11 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         ])
         .code(3);
     // J13: this ob supports example.mcp@1 for nothing, so the add refuses
-    // it and points to ob kind (J27).
+    // it and gives the way that needs no check, which ob cannot make there
+    // either (choice 75, item 42).
     assert_eq!(
         r.stderr,
-        "error: this ob supports no kind named \"example.mcp@1\"; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
+        "error: this ob supports no kind named \"example.mcp@1\"; nothing was written\nhint: write the entry in your editor, unchecked; this ob cannot check its data\n"
     );
     // Written in the editor as tasks.obi.json's mcpServer is, the source is
     // one the pull refuses when it is named, in the add's words for the
@@ -369,7 +370,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
         (r.stdout.as_str(), r.stderr.as_str()),
         (
             "",
-            "error: this ob does not support example.mcp@1 for pull; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
+            "error: this ob does not support example.mcp@1 for pull; nothing was written\nhint: ob kind shows the kinds this ob supports, and for what\n"
         )
     );
     assert_eq!(s.text(file), before);
@@ -1808,7 +1809,7 @@ fn a_kind_named_without_its_prefix_or_version_is_suggested() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: this ob supports no kind named \"unheard.of@9\"; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
+        "error: this ob supports no kind named \"unheard.of@9\"; nothing was written\nhint: write the entry in your editor, unchecked; this ob cannot check its data\n"
     );
 }
 #[test]
@@ -2355,9 +2356,231 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
+}
+
+/// Choice 75 (item 43): an omitted item's warning gives the rule, when it has
+/// one, before the kind's message, since a final parenthesis holds a code.
+#[test]
+fn an_omitted_items_warning_gives_the_rule_before_the_message() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}],"omitted":[
+            {"status":"excluded","item":"operations/hook","rule":"test@1 section 3","reasonCode":"e","message":"Hooks are not callable."},
+            {"status":"excluded","rule":"test@1 section 4","reasonCode":"e","message":"Links are not callable."},
+            {"status":"invalid","item":"schemas/S","reasonCode":"i","message":"S is malformed."},
+            {"status":"implementation-unsupported","reasonCode":"u","message":"A protocol is not supported."}]}),
+        json!({}),
+    );
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  current     bindings/b\nno change\nwarning: s: excluded operations/hook under test@1 section 3: Hooks are not callable.\nwarning: s: excluded under test@1 section 4: Links are not callable.\nwarning: s: invalid schemas/S: S is malformed.\nwarning: s: implementation-unsupported: A protocol is not supported.\n"
+    );
+}
+
+/// Choice 75: the closing line counts the dangerous proposals applied beside
+/// the breaking ones, and says neither where there is none.
+#[test]
+fn the_closing_line_counts_the_breaking_and_dangerous_proposals_applied() {
+    let s = Session::new();
+    for (classes, line) in [
+        (
+            ["breaking", "dangerous"],
+            "applied 2 proposals (1 breaking, 1 dangerous)",
+        ),
+        (
+            ["dangerous", "dangerous"],
+            "applied 2 proposals (2 dangerous)",
+        ),
+        (
+            ["non-breaking", "dangerous"],
+            "applied 2 proposals (1 dangerous)",
+        ),
+        (["non-breaking", "non-breaking"], "applied 2 proposals"),
+    ] {
+        let existing: Vec<_> = ["b", "c"]
+            .iter()
+            .zip(classes)
+            .map(|(key, class)| json!({"binding":key,"status":"stale","change":class,"proposal":{"data":{"t":1}}}))
+            .collect();
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":existing}),
+            json!({}),
+        );
+        let mut d = s.doc();
+        d["bindings"]["c"] = json!({"source":"s","operation":"op"});
+        s.put("doc", &d.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+        assert!(
+            r.stderr
+                .ends_with(&format!("\nwould {}\n", line.replace("applied", "apply"))),
+            "{}",
+            r.stderr
+        );
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert!(r.stderr.ends_with(&format!("\n{line}\n")), "{}", r.stderr);
+    }
+}
+
+/// Item 14 of choice 75 (choice 59 revised; e2e8-newcomer F4): an alias is a
+/// name others may know the operation by, so a dangerous or breaking
+/// proposal on it waits for --apply=<entry>, and the row says which alias.
+#[test]
+fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_that_carries_an_alias() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"dangerous","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"output":{"type":"string"}}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"createNote":{"input":true,"aliases":["acme.notes.createNote"]}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"createNote"},"c":{"source":"s","operation":"createNote"}}});
+    s.put("doc", &doc.to_string());
+    // The non-breaking proposal on the same operation is applied, and its
+    // warning names the other binding alone: its row would too (J11, whose
+    // createTask carries an alias).
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/c: declares createNote's output  (non-breaking)\n  stale       bindings/b: createNote's input: replaces the schema  (proposal, dangerous; createNote is also realized by c; createNote carries the alias acme.notes.createNote)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/c changed createNote's output, which b also realizes; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to createNote\n"
+    );
+    assert_eq!(s.doc()["operations"]["createNote"]["input"], true);
+    let mut doc: Value = doc;
+    doc["operations"]["createNote"]["aliases"] =
+        json!(["acme.notes.createNote", "acme.notes.other"]);
+    doc["bindings"].as_object_mut().unwrap().remove("c");
+    doc["sources"]["s"]["data"]["result"]["report"]["existing"] =
+        json!([{"binding":"b","status":"stale","change":"breaking","proposal":{"input":false}}]);
+    s.put("doc", &doc.to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
+        .code(0);
+    assert!(
+        r.stderr.contains(
+            "  (proposal, breaking; createNote carries the alias acme.notes.createNote, acme.notes.other)\nno change; 1 proposal left as it is\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let j = r.json();
+    assert_eq!(
+        j["sources"][0]["affected"],
+        json!([{"entry":"bindings/b","operation":"createNote","bindings":[],"dependencies":[],"aliases":["acme.notes.createNote","acme.notes.other"]}])
+    );
+    assert_eq!(j["sources"][0]["appliedProposals"], json!([]));
+    // Named, it is applied, with a warning.
+    let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/b: createNote's input: replaces the schema  (breaking)\napplied 1 proposal (1 breaking)\nwarning: the proposal for bindings/b changed createNote's input, which the aliases acme.notes.createNote, acme.notes.other name; check that the change is right for createNote\n"
+    );
+    assert_eq!(s.doc()["operations"]["createNote"]["input"], false);
+}
+
+/// Item 14 of choice 75 (e2e8-contracts F2): an operation the source
+/// realizes through no binding, such as one merged from a shared contract,
+/// is not the source's to change, so a dangerous proposal on a schema it
+/// reaches waits for --apply=<entry>, and the row says so.
+#[test]
+fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_bind() {
+    let s = Session::new();
+    let result = |change: &str| {
+        json!({"additions":{},"report":{"added":[],"exhaustive":true,"existing":[
+        {"schema":"Token","status":"stale","change":change,"proposal":{"schema":{"type":"object"}}},
+        {"binding":"b","status":"current"}]}})
+    };
+    let doc = |change: &str| {
+        json!({"openbindings":"0.2.0",
+        "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}},"signIn":{"output":{"$ref":"#/schemas/Token"}}},
+        "schemas":{"Token":{"type":"string"}},
+        "sources":{"httpApi":{"kind":"test@1","data":{"result":result(change)}}},
+        "bindings":{"b":{"source":"httpApi","operation":"signIn"}}})
+    };
+    s.put("doc", &doc("dangerous").to_string());
+    let r = s
+        .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "httpApi   test@1   read in full\n  stale       schemas/Token: type string becomes object  (proposal, dangerous; compat: incompatible with the current exchange and signIn; exchange has no binding through httpApi)\n  current     bindings/b\nno change; 1 proposal left as it is\nhint: ob source pull doc httpApi --apply=schemas/Token applies this dangerous change to exchange\n"
+    );
+    assert_eq!(
+        r.json()["sources"][0]["affected"],
+        json!([
+            {"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[],"bound":false},
+            {"entry":"schemas/Token","operation":"signIn","bindings":[],"dependencies":[]}])
+    );
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"string"}));
+    // Each reason the operation counts as shared is in the row, and in the
+    // warning once the proposal is applied by name.
+    let mut shared = doc("dangerous");
+    shared["operations"]["exchange"]["aliases"] = json!(["acme.auth.exchange"]);
+    shared["sources"]["z"] = json!({"kind":"other@1"});
+    shared["bindings"]["x"] = json!({"source":"z","operation":"exchange"});
+    shared["dependencies"] = json!({"calls":{"operation":"exchange"}});
+    s.put("doc", &shared.to_string());
+    let r = s.cmd(&["pull", "doc", "httpApi", "--check"]).code(1);
+    assert!(
+        r.stdout.contains("; exchange is also realized by x; exchange is consumed by calls; exchange carries the alias acme.auth.exchange; exchange has no binding through httpApi)\n"),
+        "{}",
+        r.stdout
+    );
+    let r = s
+        .cmd(&["pull", "doc", "httpApi", "--apply=schemas/Token"])
+        .code(0);
+    assert!(
+        r.stderr.ends_with("\nwarning: the proposal for schemas/Token changed exchange's output, which x also realizes, calls consumes, the alias acme.auth.exchange names and no binding through httpApi realizes; check that the change is right for exchange\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
+    // A non-breaking proposal is applied, as it is on any operation, though
+    // the JSON still says the source does not bind exchange.
+    s.put("doc", &doc("non-breaking").to_string());
+    let r = s
+        .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "httpApi   test@1   read in full\n  applied     schemas/Token: type string becomes object  (non-breaking; compat: incompatible with the current exchange and signIn)\n  current     bindings/b\napplied 1 proposal\n"
+    );
+    assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
+}
+
+/// A binding this pull adds through the source realizes the operation, so it
+/// is bound: in a check as in the pull the check stands for.
+#[test]
+fn an_operation_the_pull_binds_is_bound_in_a_check_too() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}}},
+        "schemas":{"Token":{"type":"string"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{
+            "additions":{"bindings":{"exchange.s":{"source":"s","operation":"exchange"}}},
+            "report":{"added":[{"binding":"exchange.s","operation":"exchange","reused":true}],"exhaustive":true,"existing":[
+                {"schema":"Token","status":"stale","change":"dangerous","proposal":{"schema":{"type":"object"}}}]}}}}}});
+    s.put("doc", &doc.to_string());
+    let affected =
+        json!([{"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[]}]);
+    let r = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1);
+    assert_eq!(r.json()["sources"][0]["affected"], affected);
+    assert!(
+        r.stderr.ends_with(
+            "hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(r.json()["sources"][0]["affected"], affected);
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
 }
 
 #[test]

@@ -13,7 +13,7 @@ mod describe;
 mod proposal;
 mod report;
 use additions::Additions;
-use proposal::{Dropped, ProposalEdit, Reach};
+use proposal::{Dropped, ProposalEdit, Reach, Reliance};
 
 fn word(s: JsonStringRef<'_>) -> String {
     s.as_str()
@@ -216,8 +216,9 @@ pub(super) fn run(
         let Some(pull) = row.pulled.as_mut() else {
             continue;
         };
+        let binds = proposal::binds(pull).collect();
         for p in &mut pull.proposals {
-            p.find_affected(&plan.doc, &reach, &row.key, &mut remaining)?;
+            p.find_affected(&plan.doc, &reach, &row.key, &binds, &mut remaining)?;
             p.judge(&plan.doc);
         }
     }
@@ -731,7 +732,7 @@ fn unsupported(registry: &Registry, kind: &str) -> Skip {
             format!("this ob does not support {kind_text} for pull"),
             "; nothing was written",
         )
-        .hint("ob kind shows the kinds it supports, and for what");
+        .hint(SHOWS_KINDS);
     }
     let ids: Vec<String> = unasked
         .iter()

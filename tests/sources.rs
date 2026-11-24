@@ -446,7 +446,7 @@ fn pulling_two_sources_that_share_a_schema_converges() {
     );
     assert_eq!(
         admin["affected"],
-        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[]}])
+        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[],"bound":false}])
     );
 }
 
@@ -523,7 +523,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
         r.stderr
             .contains("  applied     schemas/Task: adds property dueDate  (dangerous)\n")
             && r.stderr.contains(
-                "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal\n"
+                "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal (1 dangerous)\n"
             ),
         "{}",
         r.stderr
@@ -542,7 +542,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"),
+        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
         "{}",
         r.stderr
     );
@@ -718,6 +718,25 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     assert!(
         r.stderr.contains(
             "error: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked, so nothing was written\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    // An add cannot say it cannot check the kind's data either, so it keeps
+    // the hint that shows what this ob supports (choice 75, item 42).
+    let r = s
+        .ob(&[
+            "source",
+            "add",
+            "t.json",
+            "more",
+            "--kind",
+            "example.text@1",
+        ])
+        .code(3);
+    assert!(
+        r.stderr.ends_with(
+            "\nerror: this ob supports no kind named \"example.text@1\"; nothing was written\nhint: ob kind shows the kinds this ob supports, and for what\n"
         ),
         "{}",
         r.stderr

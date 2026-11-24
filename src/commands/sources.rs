@@ -153,11 +153,12 @@ pull adds those, and a hint gives that command. Add needs this ob to
 support the kind for check, built in or through a delegate: the descriptor
 ob consults for the kind (ob kind <kind>) must support it; ob kind lists
 what each kind supports. A kind this ob supports only otherwise, such as
-for invoke, is refused, and the hint says to write the entry in your
-editor, unchecked (ob validate --kinds checks its data later where it
-can). The kind built into this ob,
-example.openapi@1, is a preview: how its operations take input, report
-error responses and use credentials may change.
+for invoke, or for nothing, is refused, and the hint says to write the
+entry in your editor, unchecked (ob validate --kinds checks the data of a
+kind ob can ask about, and gives another no verdict); a kind's name close
+to one this ob supports keeps its did-you-mean. The kind built into this
+ob, example.openapi@1, is a preview: how its operations take input,
+report error responses and use credentials may change.
 
 Like every command that changes a document, it changes <obi> in place, or
 filters - to standard output, keeps the bytes it does not change, refuses
@@ -295,20 +296,20 @@ What pull writes, and what it leaves to you:
     source entry. A proposal carries only what the kind owns (a binding's
     data, an operation's input or output schema, a schema, the source's
     data), never your description, preference or idempotent claim, and the
-    kind's judgment: breaking, dangerous or non-breaking. --apply=<entry>
-    applies the named one, as the report labels it:
-    bindings/completeTask.http, schemas/Task, sources/httpApi. --apply
-    applies every proposal but a breaking or dangerous one on an operation
-    that other bindings realize or dependencies consume, through its input
-    or output or a schema they reach, as its row says (createTask is also
-    realized by createTask.mcp; affected, in JSON); only --apply=<entry>
-    applies that one, and warns about them. An applied schema keeps your
-    annotations, the keywords ob compat ignores (title, description,
-    examples, default, deprecated, readOnly, writeOnly, format,
-    discriminator, $comment, $schema, x- extensions), wherever it still
-    has a schema at that place, and warns about each it has no place for
-    unless it carries the same itself, as a renamed property does. A
-    proposal another source of the same run disagrees with is contested
+    kind's judgment: breaking (a caller that satisfied the old input or
+    relied on the old output may fail), dangerous (a caller may fail
+    depending on how it was written, or the kind cannot classify the
+    change) or non-breaking (no caller is affected). --apply=<entry>
+    applies the named one. --apply applies every proposal but a breaking
+    or dangerous one on an operation others rely on, through its input or
+    output or a schema they reach: other bindings realize it, dependencies
+    consume it, an alias names it, or no binding through this source
+    realizes it, as its row says (affected, in JSON). Only --apply=<entry>
+    applies that one, and warns of it. An applied schema keeps your
+    annotations (title, description, examples and the rest ob compat
+    ignores) wherever it has a place for them, and warns of each it has no
+    place for unless it carries the same itself, as a renamed property
+    does. A proposal another source of the same run disputes is contested
     and not applied; a pull of one source with --apply=<entry> chooses.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
@@ -326,16 +327,16 @@ whose result it is, to standard output (with -F json, the JSON report
 takes its place): a line per source (its kind, whether it was read in
 full, exhaustive, and if not, why, and the delegate that pulled it, if one
 did), a row per entry, and one closing line, such as no change; 1 conflict
-left out, or added 1 operation; applied 2 proposals (1 breaking). A
-proposal's row says in one line what changed, then the kind's judgment
-and, when ob compat's profile finds the operation as proposed incompatible
-with the operation as it is (not with any shared contract), that verdict
-too: (proposal, breaking; compat: incompatible with the current getPet);
-its applied row keeps both. The report lists what the source offers that
-pull did not represent (omitted), with the reason: a conflict, in its row,
-or, in a warning after the closing line, a rule of the kind, invalid in
-the source, or not supported by this ob's implementation of the kind.
-Pulling again changes nothing.
+left out, or added 1 operation; applied 2 proposals (1 breaking, 1
+dangerous). A proposal's row says in one line what changed, then the
+kind's judgment and, when ob compat's profile finds the operation as
+proposed incompatible with the operation as it is (not with any shared
+contract), that verdict too: (proposal, breaking; compat: incompatible
+with the current getPet); its applied row keeps both. The report lists
+what the source offers that pull did not represent (omitted), with the
+reason: a conflict, in its row, or, in a warning after the closing line, a
+rule of the kind, invalid in the source, or not supported by this ob's
+implementation of the kind. Pulling again changes nothing.
 
 --check writes nothing: it runs the pull and exits 1 when anything is
 stale or unmatched, or an item is left out as a conflict, and its closing
