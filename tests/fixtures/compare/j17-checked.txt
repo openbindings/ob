@@ -10,4 +10,4 @@ acme.tasks.deleteTask   acme.tasks.deleteTask   key             realized, consum
 
 not in acme-tasks.obi.json: completeTask, notifications.send
 
-verdict: incompatible (2 compatible, 1 incompatible)
+verdict: incompatible (2 compatible, 1 incompatible; 1 has no binding)

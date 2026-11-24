@@ -404,15 +404,25 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     Ok(status)
 }
 
+/// The identified operations a document with bindings does not serve, each
+/// once, in the rows' order, although several published names may identify
+/// one: the rows note them, the verdict line counts them (choice 74) and the
+/// hints name the step.
+fn unserved(entries: &[Entry]) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    entries
+        .iter()
+        .filter(|e| e.unserved)
+        .filter_map(|e| e.row.provided.as_deref())
+        .filter(|key| seen.insert(*key))
+        .collect()
+}
+
 /// The next step for the operations a document with bindings does not
 /// serve: one hint, however many rows note one (STYLE S6), since writing a
 /// binding is the same step for each.
 fn binding_hint(entries: &[Entry]) -> Option<String> {
-    let unserved: Vec<&str> = entries
-        .iter()
-        .filter(|e| e.unserved)
-        .filter_map(|e| e.row.provided.as_deref())
-        .collect();
+    let unserved = unserved(entries);
     let step = match unserved.as_slice() {
         [] => return None,
         [one] => format!("write a binding for {} in your editor", text::visible(one)),
@@ -638,10 +648,17 @@ fn show(
     } else {
         counts.join(", ")
     };
+    // The operations the rows note as having no binding, after the counts:
+    // a binding is a declaration, so the verdict stays (choice 74).
+    let unbound = match unserved(entries).len() {
+        0 => String::new(),
+        1 => "; 1 has no binding".into(),
+        n => format!("; {n} have no binding"),
+    };
     // With --dependency the answer decides, so it is the one result line;
     // each row still shows its own verdict (and JSON keeps the summary).
     if dep.is_none() {
-        writeln!(out, "\nverdict: {} ({count})", name(verdict))?;
+        writeln!(out, "\nverdict: {} ({count}{unbound})", name(verdict))?;
     }
     if let Some(d) = dep {
         writeln!(out)?;

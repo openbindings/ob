@@ -787,6 +787,57 @@ fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     assert!(out.stderr.is_empty());
 }
 
+/// In a document with bindings, the verdict line counts the identified
+/// operations that have none, each once, after the profile's counts, which
+/// with the exit status stay the profile's (choice 74). A document with no
+/// bindings at all, such as a contract beside its next version, prints no
+/// count, and with --dependency the answer line replaces the verdict line.
+#[test]
+fn the_verdict_line_counts_the_operations_with_no_binding() {
+    let f = Files::sample();
+    let merge = [
+        "merge",
+        "tasks.obi.json",
+        "acme-tasks.obi.json",
+        "--operation",
+        DELETE,
+        "--no-bindings",
+    ];
+    f.run(&merge, 0);
+    let out = f.run(&["compat", "tasks.obi.json", "acme-tasks.obi.json"], 1);
+    assert!(
+        stdout(&out).ends_with(
+            "\nverdict: incompatible (2 compatible, 1 incompatible; 1 has no binding)\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    // x carries the names of p and q, so two rows note it and it counts once.
+    let mut a = doc(json!({"x":{"aliases":["p","q"]},"y":{},"z":{},"w":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    f.two(a, doc(json!({"p":{},"q":{},"y":{},"z":{}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    assert_eq!(stdout(&out).matches("  x has no binding in a\n").count(), 2);
+    assert!(
+        stdout(&out).ends_with("\nverdict: compatible (4 compatible; 3 have no binding)\n"),
+        "{}",
+        stdout(&out)
+    );
+    f.two(doc(json!({"p":{},"q":{}})), doc(json!({"p":{},"q":{}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    assert!(stdout(&out).ends_with("\nverdict: compatible (2 compatible)\n"));
+    let mut a = doc(json!({"x":{},"w":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    let mut b = doc(json!({"x":{}}));
+    b["dependencies"] = json!({"d":{"operation":"x"}});
+    f.two(a, b);
+    let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
+    assert!(!stdout(&out).contains("verdict:"), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("have no binding"));
+}
+
 #[test]
 fn merge_transitive_schema_closure_ignores_opaque_data_and_unused_maps() {
     let f = Files::new();
