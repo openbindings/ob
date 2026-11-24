@@ -284,12 +284,13 @@ What pull writes, and what it leaves to you:
     are equal (reused); otherwise it is left out as a conflict: its row
     names the entry it meets and which schemas differ, and a hint the
     remedy: the proposal that writes that entry, after which the run pulls
-    again and adds it; or, in your editor, schemas made equal, or another
-    key for an operation that is not the source's. --add applies only the
-    addition it names, by its added binding's key, with or without
-    bindings/ (createTask.http), with the operation and schemas it needs,
-    and lists the rest as what a pull would add; it takes one <key>. A
-    schema the source offers only for a proposal comes with that proposal.
+    again and adds it, or names the next entry it meets; or, in your
+    editor, schemas made equal, or another key for an operation that is
+    not the source's. --add applies only the addition it names, by its
+    added binding's key, with or without bindings/ (createTask.http), with
+    the operation and schemas it needs, and lists the rest as what a pull
+    would add; it takes one <key>. A schema the source offers only for a
+    proposal comes with that proposal.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
@@ -348,9 +349,8 @@ in the run outranks no verdict. --check compares the bindings with the
 source data the document holds, so for an embedded source it compares
 with that copy; to catch the API drifting, re-add the source first, as
 the last example and a passing --check's hint do (ob source add --help
-compares a kind's forms). --dry-run writes nothing and prints the
-unified diff of what a pull would apply; its rows and closing line say
-would (would add 1 operation).
+compares a kind's forms). --dry-run writes nothing and prints the unified
+diff of what a pull would apply; its rows and closing line say would.
 
 A kind may need context to read a source, such as a token: ob uses what is
 stored for the source's exact entry, or --context for this run in place of

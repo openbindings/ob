@@ -817,7 +817,8 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> 
 }
 /// The remedy for a conflict, as the pull page lists them (item 27). When a
 /// proposal of the same pull writes what the item conflicts with, applying
-/// it lets the pull add the item, in the same run. An operation the item's
+/// it lets the same run pull again, which adds the item or names the next
+/// entry it meets: the conflict names one. An operation the item's
 /// identifiers identify is the author's to settle in the editor: the same
 /// operation takes the source's schemas, and the pull then reuses it; one
 /// that is not the source's takes another key. A binding written by hand is
@@ -839,7 +840,7 @@ fn conflict_remedy(
     if let Some(proposal) = proposal {
         if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
             notes.hint(format!(
-                "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then adds it",
+                "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then pulls again",
                 proposal.label,
                 text::visible(&item)
             ));
