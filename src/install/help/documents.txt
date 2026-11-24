@@ -77,16 +77,20 @@ it prints that report after writing, holding the patch it applied, and
 refuses -F json when it reads - (exit 2), since standard output then
 carries the document. ob fmt's report holds no patch, since formatting
 changes no value. Each also prints a one-line summary of what changed on
-standard error, or no change.
+standard error, or no change; with --dry-run, of what would change
+(would add operation acme.tasks.deleteTask).
 
 Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).
 
 Names: a name that identifies no part of the document gets a did-you-mean
-when one is close: a typo, or the last dotted segments of one key alone,
-such as get for openbindings.document-store.get. Otherwise the error says
-how many of that part the document has and lists their keys, up to 20,
-or points to ob show.
+when one is close: a typo; the last dotted segments of one key alone,
+such as get for openbindings.document-store.get; a part of another map,
+such as schemas/Token for Token or #/schemas/Token; or the one binding of
+an operation, such as createTask.httpApi for createTask where a binding is
+named. ob suggests these and never takes them as given. Otherwise the
+error says how many of that part the document has and lists their keys,
+up to 20, or points to ob show.
 
 Conformance: commands that display a document answer from any document they
 can read and warn when it does not conform. Commands that rely on what a
