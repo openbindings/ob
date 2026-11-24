@@ -343,9 +343,9 @@ fn run() -> io::Result<u8> {
     let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
     let warnings = output::Warnings::new(quiet == Some(&true));
     let status = dispatch(id, &path, leaf, &warnings);
-    // A run that stopped before it printed the warnings it took, such as at
-    // a closed standard output, prints them here, so none is ever unsaid.
-    warnings.print(&mut io::stderr().lock())?;
+    // A run that stopped before it printed a warning it took, such as at a
+    // closed standard output, prints it here.
+    let _ = warnings.print(&mut io::stderr().lock());
     status
 }
 

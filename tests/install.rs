@@ -730,6 +730,35 @@ fn delegate_add_reports_every_warning_it_prints() {
     );
 }
 
+/// Choice 76: and the warning of the discovery read that gave it the OBI.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn delegate_add_reports_the_warning_of_its_discovery_read() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let body = callable(PULL);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        write!(stream,"HTTP/1.1 200 Test\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let s = Install::new();
+    let args = ["delegate", "add", &origin, "--job", "pull", "-F", "json"];
+    let out = s.call(&args, 0);
+    server.join().unwrap();
+    assert_eq!(
+        warnings::check(&out.stdout, &out.stderr),
+        [format!(
+            "{origin}/.well-known/openbindings served the OBI as text/plain; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json"
+        )]
+    );
+}
+
 /// Choice 76: every report of a command that reads the registrations carries
 /// what it printed of them: a file that is no record, a record ob cannot
 /// read and a delegate ob cannot ask. The harness checks the entries.

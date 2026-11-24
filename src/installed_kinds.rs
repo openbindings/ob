@@ -40,9 +40,9 @@ pub(crate) fn survey(
     kind: &str,
     warnings: &Warnings,
 ) -> Result<(kinds::Registry, Vec<install::resolve::Choice>), Problem> {
-    let (registry, jobs, unasked) =
+    let (registry, jobs, found) =
         install::runtime()?.block_on(install::resolve::survey(kinds::registry(), kind))?;
-    for warning in unasked {
+    for warning in found {
         warnings.warn(warning);
     }
     Ok((registry, jobs))
@@ -75,8 +75,8 @@ async fn asked(
     wanted: Option<&[String]>,
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    let (registry, unasked) = install::resolve::installed(kinds::registry(), job, wanted).await?;
-    for warning in unasked {
+    let (registry, found) = install::resolve::installed(kinds::registry(), job, wanted).await?;
+    for warning in found {
         warnings.warn(warning);
     }
     Ok(registry)

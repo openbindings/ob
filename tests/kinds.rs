@@ -897,7 +897,21 @@ fn versioned_reports_and_both_published_data_schemas_validate_real_values() {
     let schema = include_str!("../schemas/reports/1/kind.json");
     for report in [&listing, &descriptor, &none] {
         assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
+        // Every report ends with its run's warnings (choice 76).
+        let mut without: Value = serde_json::from_str(report.text()).unwrap();
+        without.as_object_mut().unwrap().remove("warnings").unwrap();
+        assert!(!schema_accepts(
+            JsonValue::parse(schema).unwrap(),
+            &value(&without)
+        ));
     }
+    // A listing marks a preview kind, and no other.
+    let mut unmarked: Value = serde_json::from_str(listing.text()).unwrap();
+    unmarked["kinds"][0]["preview"] = json!(false);
+    assert!(!schema_accepts(
+        JsonValue::parse(schema).unwrap(),
+        &value(&unmarked)
+    ));
     let source = descriptor.get("sourceData").unwrap().to_owned();
     let binding = descriptor.get("bindingData").unwrap().to_owned();
     for d in [
