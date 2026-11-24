@@ -55,6 +55,8 @@ impl Schemas {
 #[derive(Default)]
 pub(super) struct Checks {
     failed: usize,
+    /// Of the entries that failed, the sources.
+    failed_sources: usize,
     unchecked: usize,
     pub(super) rows: Vec<Json>,
     /// The warnings, without their prefix, held for after the document's
@@ -63,13 +65,38 @@ pub(super) struct Checks {
 }
 
 impl Checks {
-    /// Checks each entry's data, printing its findings as it goes; its
-    /// warnings wait for [`Checks::warn`].
+    /// --kinds: checks each entry's data with what `registry` provides,
+    /// printing its findings as it goes; its warnings wait for
+    /// [`Checks::warn`].
     pub(super) fn run(
         argument: &str,
         doc: &ConformantDocument,
         loaded: &Loaded,
         output: &Output,
+        registry: &Registry,
+    ) -> io::Result<Self> {
+        Self::check(argument, doc, loaded, Some(output), registry)
+    }
+
+    /// Plain validate (choice 74): the same check of each entry whose kind
+    /// this ob supports built in, asking no delegate, which reads only the
+    /// document, so nothing is fetched. It prints nothing, not even the
+    /// warnings --kinds gives: it counts what fails, for
+    /// [`Checks::failing`].
+    pub(super) fn built_in(
+        argument: &str,
+        doc: &ConformantDocument,
+        loaded: &Loaded,
+    ) -> io::Result<Self> {
+        Self::check(argument, doc, loaded, None, &crate::kinds::registry())
+    }
+
+    /// The check, listing each result on `listing` when given.
+    fn check(
+        argument: &str,
+        doc: &ConformantDocument,
+        loaded: &Loaded,
+        listing: Option<&Output>,
         registry: &Registry,
     ) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -133,10 +160,14 @@ impl Checks {
                             let at = pointer.parse::<openbindings::Pointer>().ok();
                             at.and_then(|at| data.at_pointer(&at)).unwrap_or(data)
                         };
+                        // Only --kinds warns of what the kind left unchecked
+                        // or of an input no call can take; the plain check
+                        // counts what fails.
                         if let BindingCheck::Problem(problem) = check {
                             issues.push((at(problem.at), problem.message));
-                        } else if let (BindingCheck::NotChecked(unchecked), Some((source, _))) =
-                            (check, &source_data)
+                        } else if listing.is_some()
+                            && let (BindingCheck::NotChecked(unchecked), Some((source, _))) =
+                                (check, &source_data)
                         {
                             // Satisfies, as far as the kind could check: one
                             // warning per source names what it left unchecked.
@@ -164,15 +195,17 @@ impl Checks {
                                     bindings: vec![(key.to_owned(), pointer)],
                                 }),
                             }
-                        } else if let Some(mismatch) = source_data.and_then(|(_, source)| {
-                            let operation = entry.get("operation")?.as_str()?;
-                            provider?.input_mismatch(
-                                source.as_ref(),
-                                &data.to_owned(),
-                                doc.document().value().view(),
-                                operation,
-                            )
-                        }) {
+                        } else if listing.is_some()
+                            && let Some(mismatch) = source_data.and_then(|(_, source)| {
+                                let operation = entry.get("operation")?.as_str()?;
+                                provider?.input_mismatch(
+                                    source.as_ref(),
+                                    &data.to_owned(),
+                                    doc.document().value().view(),
+                                    operation,
+                                )
+                            })
+                        {
                             // No call can succeed, but the data satisfies
                             // the kind: a warning, as the kind's input
                             // mapping may change.
@@ -220,12 +253,14 @@ impl Checks {
                 };
                 // The finding shape (R7), so every --kinds line locates its
                 // entry: no verdict in prose, its reason in parentheses.
-                let at = loaded.place(&entry.location());
-                let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-                output.line(&format!(
-                    "{}:{}:{}: {kind}: {part} data: no verdict ({reason}): {message} (at {pointer})",
-                    text::name(&loaded.name), at.line, at.column
-                ))?;
+                if let Some(output) = listing {
+                    let at = loaded.place(&entry.location());
+                    let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+                    output.line(&format!(
+                        "{}:{}:{}: {kind}: {part} data: no verdict ({reason}): {message} (at {pointer})",
+                        text::name(&loaded.name), at.line, at.column
+                    ))?;
+                }
                 fields.push(("outcome", Json::string("no-verdict")));
                 fields.push(("reason", Json::string(reason)));
                 fields.push(("message", Json::string(message)));
@@ -236,11 +271,16 @@ impl Checks {
                 }
             } else {
                 checks.failed += 1;
-                let problems = report_problems(loaded, output, part, &kind, issues)?;
-                fields.push(("outcome", Json::string("fails")));
-                fields.push(("problems", problems));
+                if part == "source" {
+                    checks.failed_sources += 1;
+                }
+                if let Some(output) = listing {
+                    let problems = report_problems(loaded, output, part, &kind, issues)?;
+                    fields.push(("outcome", Json::string("fails")));
+                    fields.push(("problems", problems));
+                }
             }
-            if output.report.is_some() {
+            if listing.is_some_and(|output| output.report.is_some()) {
                 checks.rows.push(Json::Object(fields));
             }
         }
@@ -260,6 +300,39 @@ impl Checks {
         Ok(())
     }
 
+    /// The number of sources and bindings whose data failed.
+    pub(super) fn failed(&self) -> usize {
+        self.failed
+    }
+
+    /// Plain validate's warning, without its prefix, in the examples
+    /// warning's form (choice 72, S5): the sources and bindings whose data
+    /// fails, and the command that lists them, given as the validate command
+    /// for this entry (with its `--at`). None when nothing fails.
+    pub(super) fn failing(&self, validate: &str) -> Option<String> {
+        let count = |n: usize, noun: &str| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+        let subject = match (self.failed_sources, self.failed - self.failed_sources) {
+            (0, 0) => return None,
+            (sources, 0) => count(sources, "source"),
+            (0, bindings) => count(bindings, "binding"),
+            (sources, bindings) => {
+                format!(
+                    "{} and {}",
+                    count(sources, "source"),
+                    count(bindings, "binding")
+                )
+            }
+        };
+        let (check, pronoun) = if self.failed == 1 {
+            ("its kind's check", "it")
+        } else {
+            ("their kinds' checks", "them")
+        };
+        Some(format!(
+            "the data of {subject} fails {check}; {validate} --kinds lists {pronoun}"
+        ))
+    }
+
     pub(super) fn status(&self) -> Status {
         if self.failed > 0 {
             Status::No
@@ -277,11 +350,13 @@ impl Checks {
             if bindings == 1 { "" } else { "s" }
         );
         // The count leads its own clause, so "N of" never reads as N of the
-        // sources alone (STYLE S7).
+        // sources alone (STYLE S7). An entry fails its kind's check, the
+        // schema or a rule beyond it, such as a target the source's
+        // document must hold (choice 74).
         let failures = match self.failed {
             0 => None,
-            1 => Some(format!("of {subjects}, 1 fails its kind's schema")),
-            n => Some(format!("of {subjects}, {n} fail their kinds' schemas")),
+            1 => Some(format!("of {subjects}, 1 fails its kind's check")),
+            n => Some(format!("of {subjects}, {n} fail their kinds' checks")),
         };
         match (failures, self.unchecked) {
             (Some(failed), 0) => failed,

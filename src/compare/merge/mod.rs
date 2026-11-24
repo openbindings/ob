@@ -761,8 +761,8 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
     let shown = findings::shown(&loaded);
     for (line, hint) in findings::lines(&shown, &loaded.name) {
         error.push_str(&format!("\n  {line}"));
-        if let Some(h) = hint {
-            error.push_str(&format!("\nhint: {}", h.message));
+        if let Some(hint) = hint {
+            error.push_str(&format!("\nhint: {hint}"));
         }
     }
     Err(refused(error))

@@ -30,38 +30,8 @@ impl Role {
     }
     fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::Root => &[
-                "openbindings",
-                "name",
-                "version",
-                "description",
-                "operations",
-                "sources",
-                "bindings",
-                "dependencies",
-                "schemas",
-            ],
-            Self::Entry("operations") => &[
-                "description",
-                "deprecated",
-                "tags",
-                "aliases",
-                "input",
-                "output",
-                "examples",
-            ],
-            Self::Entry("sources") => &["kind", "data", "description"],
-            Self::Entry("bindings") => &[
-                "operation",
-                "source",
-                "data",
-                "idempotent",
-                "preference",
-                "description",
-                "deprecated",
-            ],
-            Self::Entry("dependencies") => &["operation", "kinds", "description"],
-            Self::Entry("examples") => &["description", "input", "output"],
+            Self::Root => crate::findings::fields(None),
+            Self::Entry(map) => crate::findings::fields(Some(map)),
             _ => &[],
         }
     }

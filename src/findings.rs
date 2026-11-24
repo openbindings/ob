@@ -1,8 +1,14 @@
 //! Document findings as ob prints them (spine, R7): in document order, located
 //! by line and character column, in the document's words where the SDK's
-//! structured facts give them, and with the alias hint for OBI-06 and OBI-08.
+//! structured facts give them, and with the alias hint for OBI-06 and OBI-08
+//! or the did-you-mean of a finding that names something close to what
+//! exists (choice 74).
 use crate::{json::quoted, obi::Loaded, text};
-use openbindings::{Document, Finding, Pointer, SourceLocation, ValueProblemDetails};
+use openbindings::{
+    Document, Edit, Evidence, Finding, JsonKind, JsonValue, Pointer, SourceLocation,
+    ValueProblemDetails,
+};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 /// A location as ob shows it: the SDK's pointer, line and byte offset, with
 /// the column counted in characters of the text the location refers to.
@@ -122,6 +128,8 @@ pub(crate) struct Shown<'a> {
     pub(crate) place: Option<Place>,
     pub(crate) message: String,
     pub(crate) hint: Option<AliasHint>,
+    /// The did-you-mean, for a finding the alias hint does not explain.
+    pub(crate) suggestion: Option<Suggestion>,
 }
 
 pub(crate) struct AliasHint {
@@ -129,7 +137,40 @@ pub(crate) struct AliasHint {
     pub(crate) message: String,
 }
 
+/// The did-you-mean of a finding whose name is close, by R4's test
+/// (crate::names::closest), to a name that would meet its rule (choice 74).
+pub(crate) struct Suggestion {
+    /// The name suggested, as JSON `suggestion` carries it: a field, an
+    /// operation or source key, or a reference to a schema the document
+    /// contains.
+    pub(crate) name: String,
+    pub(crate) message: String,
+    /// The map and the key the finding names that the document lacks, such
+    /// as `("schemas", "Tsak")`; none for a field.
+    pub(crate) lacks: Option<(&'static str, String)>,
+}
+
+impl Suggestion {
+    fn new(name: &str, lacks: Option<(&'static str, &str)>) -> Self {
+        Self {
+            name: name.to_owned(),
+            message: format!("did you mean {}?", text::visible(name)),
+            lacks: lacks.map(|(map, key)| (map, key.to_owned())),
+        }
+    }
+}
+
 impl Shown<'_> {
+    /// The hint that follows the finding: the alias hint where it applies
+    /// (R3), otherwise the did-you-mean.
+    pub(crate) fn hint_message(&self) -> Option<&str> {
+        match (&self.hint, &self.suggestion) {
+            (Some(hint), _) => Some(&hint.message),
+            (None, Some(suggestion)) => Some(&suggestion.message),
+            (None, None) => None,
+        }
+    }
+
     /// `<document>:<line>:<column>: <rule>: <message> (at <pointer>)`.
     pub(crate) fn line(&self, document: &str) -> String {
         self.line_for(document, self.finding.rule, &self.message)
@@ -170,7 +211,7 @@ pub(crate) fn runs<'a>(shown: &'a [Shown<'a>]) -> impl Iterator<Item = &'a [Show
                 || (a.finding.rule == b.finding.rule
                     && required(a).is_some()
                     && required(b).is_some()))
-            && a.hint.as_ref().map(|h| &h.message) == b.hint.as_ref().map(|h| &h.message)
+            && a.hint_message() == b.hint_message()
             && match (&a.place, &b.place) {
                 (Some(x), Some(y)) => x.offset == y.offset && x.pointer == y.pointer,
                 (None, None) => true,
@@ -211,16 +252,13 @@ pub(crate) fn run_message<'a>(run: &'a [Shown<'a>]) -> std::borrow::Cow<'a, str>
 /// The lines for a document's findings, with the hint each carries: one line
 /// for each run, naming each of its rules once, `OBI-01 to OBI-14` for
 /// consecutive rules.
-pub(crate) fn lines<'a>(
-    shown: &'a [Shown<'a>],
-    document: &str,
-) -> Vec<(String, Option<&'a AliasHint>)> {
+pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, Option<&'a str>)> {
     runs(shown)
         .map(|run| {
             let mut rules: Vec<&str> = run.iter().map(|s| s.finding.rule).collect();
             rules.dedup();
             let line = run[0].line_for(document, &rule_list(&rules), &run_message(run));
-            (line, run[0].hint.as_ref())
+            (line, run[0].hint_message())
         })
         .collect()
 }
@@ -268,7 +306,7 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
         )
     });
     let mut columns = text::Columns::default();
-    findings
+    let mut shown: Vec<_> = findings
         .into_iter()
         .map(|finding| Shown {
             finding,
@@ -282,8 +320,194 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
                 .or_else(|| (finding.rule == "OBI-02").then(|| fixed_schema(finding, &[], None)))
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
+            suggestion: None,
         })
-        .collect()
+        .collect();
+    if let Some(document) = document {
+        suggest(&mut shown, document);
+    }
+    shown
+}
+
+/// The did-you-mean of each finding the alias hint does not explain (choice
+/// 74). A suggested reference is kept only where the SDK, judging the
+/// document with every suggested reference in its place, finds that it
+/// identifies a schema the document contains (OBI-12): what a reference
+/// identifies rests on the document's schemas and their identifiers, never
+/// on another reference, so one judgement serves them all.
+fn suggest(shown: &mut [Shown<'_>], document: &Document) {
+    let mut references = Vec::new();
+    for (index, item) in shown.iter_mut().enumerate() {
+        if item.hint.is_some() {
+            continue;
+        }
+        item.suggestion = suggestion(item.finding, document);
+        if item.suggestion.is_some() && item.finding.rule == "OBI-12" {
+            references.push(index);
+        }
+    }
+    if references.is_empty() {
+        return;
+    }
+    let edits: Option<Vec<Edit>> = references
+        .iter()
+        .map(|&index| {
+            let item = &shown[index];
+            let at = item.finding.location.as_ref()?.pointer.as_ref()?;
+            let name = &item.suggestion.as_ref()?.name;
+            Some(Edit::set_at(at, JsonValue::string(name).ok()?))
+        })
+        .collect();
+    let judged = edits
+        .and_then(|edits| document.edit(&edits).ok())
+        .and_then(|edited| edited.validate().ok());
+    let report = judged.as_ref().map(|validation| validation.report());
+    // A judgement that stopped short says nothing of the findings it left out.
+    let report = report.filter(|report| {
+        !report.findings_truncated || report.evidence.get("OBI-12") == Some(&Evidence::Met)
+    });
+    for index in references {
+        let at = shown[index]
+            .finding
+            .location
+            .as_ref()
+            .and_then(|l| l.pointer.as_ref());
+        let resolves = report.is_some_and(|report| {
+            !report.findings.iter().any(|finding| {
+                finding.rule == "OBI-12"
+                    && finding.location.as_ref().and_then(|l| l.pointer.as_ref()) == at
+            })
+        });
+        if !resolves {
+            shown[index].suggestion = None;
+        }
+    }
+}
+
+/// The one name close to the name a finding names that would meet its rule:
+/// for an OBI-02 field, a field the specification defines for that object
+/// and the object does not have; for OBI-06 and OBI-08, an operation key; for
+/// OBI-07, a source key; for OBI-12, a reference of the same form to a
+/// schema the document contains, which [suggest] confirms.
+fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
+    let pointer = finding.location.as_ref()?.pointer.as_ref()?;
+    let root = document.value().view();
+    let named = |map: &'static str| {
+        let name = root.at_pointer(pointer)?.as_str()?;
+        let keys = crate::names::keys(root, map);
+        let close = crate::names::closest(name, keys.iter().copied())?;
+        Some(Suggestion::new(close, Some((map, name))))
+    };
+    match (finding.rule, finding.code, finding.keyword) {
+        ("OBI-02", _, Some("additionalProperties")) => {
+            let at = segments(pointer)?;
+            let (field, parent) = at.split_last()?;
+            let fields = fields(defined(parent)?);
+            let object = parent.iter().try_fold(root, |value, key| value.get(key))?;
+            let absent = fields.iter().copied().filter(|f| object.get(f).is_none());
+            Some(Suggestion::new(crate::names::closest(field, absent)?, None))
+        }
+        ("OBI-06" | "OBI-08", "unknown-operation", _) => named("operations"),
+        ("OBI-07", "unknown-source", _) => named("sources"),
+        ("OBI-12", "reference-target", _) => schema_suggestion(root, pointer),
+        _ => None,
+    }
+}
+
+/// For a reference to a named schema the document lacks, `#/schemas/<name>`
+/// and any pointer below it, the same reference to the closest name among
+/// the document's schemas where it reaches a schema-shaped value, an object
+/// or a boolean, such as #/schemas/Task for #/schemas/Tsak.
+fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Option<Suggestion> {
+    let reference = root.at_pointer(pointer)?.as_str()?;
+    let fragment = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
+        .decode_utf8()
+        .ok()?;
+    let inside = fragment.strip_prefix("/schemas/")?;
+    let (token, rest) = inside
+        .find('/')
+        .map_or((inside, ""), |i| inside.split_at(i));
+    let name = token.replace("~1", "/").replace("~0", "~");
+    let schemas = root.get("schemas")?;
+    if schemas.get(&name).is_some() {
+        return None;
+    }
+    let reaches = |key: &str| {
+        format!("/schemas/{}{rest}", escape(key))
+            .parse::<Pointer>()
+            .ok()
+            .and_then(|at| root.at_pointer(&at))
+            .is_some_and(|v| matches!(v.kind(), JsonKind::Object | JsonKind::Boolean))
+    };
+    let keys = schemas
+        .members()?
+        .filter_map(|m| m.name.as_str())
+        .filter(|key| reaches(key));
+    let key = crate::names::closest(&name, keys)?;
+    Some(Suggestion::new(
+        &schema_reference(key, rest),
+        Some(("schemas", &name)),
+    ))
+}
+
+const FRAGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'~')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'-');
+
+/// The same-document reference to the named schema, then `rest` of a
+/// pointer inside it.
+fn schema_reference(name: &str, rest: &str) -> String {
+    // Escape the JSON Pointer token before URI encoding its fragment (§7.3).
+    let pointer = format!("/schemas/{}{rest}", escape(name));
+    format!("#{}", utf8_percent_encode(&pointer, FRAGMENT))
+}
+
+fn escape(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+/// The fields the specification defines for each object of the document
+/// model (§5's tables), by the map that holds it, none for the root: the
+/// fields a did-you-mean chooses among, in ob's field order (choice 54).
+pub(crate) fn fields(map: Option<&str>) -> &'static [&'static str] {
+    match map {
+        None => &[
+            "openbindings",
+            "name",
+            "version",
+            "description",
+            "operations",
+            "sources",
+            "bindings",
+            "dependencies",
+            "schemas",
+        ],
+        Some("operations") => &[
+            "description",
+            "deprecated",
+            "tags",
+            "aliases",
+            "input",
+            "output",
+            "examples",
+        ],
+        Some("sources") => &["kind", "data", "description"],
+        Some("bindings") => &[
+            "operation",
+            "source",
+            "data",
+            "idempotent",
+            "preference",
+            "description",
+            "deprecated",
+        ],
+        Some("dependencies") => &["operation", "kinds", "description"],
+        Some("examples") => &["description", "input", "output"],
+        Some(_) => &[],
+    }
 }
 
 /// A text the SDK could not admit as JSON. A syntax error says first, in
@@ -548,17 +772,27 @@ pub(crate) fn segments(pointer: &Pointer) -> Option<Vec<String>> {
 
 /// The part of the document a pointer names, in the specification's words.
 fn part(at: &[String]) -> Option<&'static str> {
+    Some(match defined(at)? {
+        None => "the document",
+        Some("operations") => "an operation",
+        Some("sources") => "a source",
+        Some("bindings") => "a binding",
+        Some("dependencies") => "a dependency",
+        Some(_) => "an example",
+    })
+}
+
+/// Which object of the document model a pointer names, as [fields] takes
+/// it: the root, or an entry of the map named.
+fn defined(at: &[String]) -> Option<Option<&'static str>> {
     match at {
-        [] => Some("the document"),
-        [map, _] => match map.as_str() {
-            "operations" => Some("an operation"),
-            "sources" => Some("a source"),
-            "bindings" => Some("a binding"),
-            "dependencies" => Some("a dependency"),
-            _ => None,
-        },
+        [] => Some(None),
+        [map, _] => ["operations", "sources", "bindings", "dependencies"]
+            .into_iter()
+            .find(|m| m == map)
+            .map(Some),
         [operations, _, examples, _] if operations == "operations" && examples == "examples" => {
-            Some("an example")
+            Some(Some("examples"))
         }
         _ => None,
     }

@@ -105,12 +105,28 @@ impl Run {
 
 // ---- The sessions, byte for byte
 
+/// J5 at a terminal. Choice 74 adds the did-you-mean after each finding
+/// whose name is close to one that exists, which the session predates.
 const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: "summary" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)
 draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
+hint: did you mean #/schemas/Task?
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
 draft.obi.json:27:20: OBI-06: "createTsk" is not a key in operations (at /bindings/createTask.http/operation)
+hint: did you mean createTask?
 draft.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, revision c1419c9)
 "##;
+
+/// J5's standard output: its findings and result, the hints apart.
+fn draft_stdout() -> String {
+    DRAFT_TEXT
+        .lines()
+        .filter(|line| !line.starts_with("hint: "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// J5's standard error: the hints.
+const DRAFT_HINTS: &str = "hint: did you mean #/schemas/Task?\nhint: did you mean createTask?\n";
 
 const DRAFT_JSON: &str = r##"{
   "formatVersion": 1,
@@ -148,7 +164,8 @@ const DRAFT_JSON: &str = r##"{
           "status": "violated",
           "code": "reference-target",
           "location": { "pointer": "/operations/createTask/output/$ref", "line": 12, "column": 27, "offset": 297 },
-          "message": "\"#/schemas/Tasks\" identifies no schema"
+          "message": "\"#/schemas/Tasks\" identifies no schema",
+          "suggestion": "#/schemas/Task"
         },
         {
           "rule": "OBI-02",
@@ -162,7 +179,8 @@ const DRAFT_JSON: &str = r##"{
           "status": "violated",
           "code": "unknown-operation",
           "location": { "pointer": "/bindings/createTask.http/operation", "line": 27, "column": 20, "offset": 624 },
-          "message": "\"createTsk\" is not a key in operations"
+          "message": "\"createTsk\" is not a key in operations",
+          "suggestion": "createTask"
         }
       ],
       "findingsTruncated": false
@@ -191,7 +209,7 @@ fn session_j5_checks_documents_with_locations() {
     );
     assert_eq!(
         dir.console(&["validate", "draft.obi.json", "-F", "json"]),
-        (DRAFT_JSON.to_owned(), 1)
+        (format!("{DRAFT_HINTS}{DRAFT_JSON}"), 1)
     );
     // --examples adds to the document check (choice 67): a draft gets its
     // findings and result, which says what was not checked, and exits 1.
@@ -1219,12 +1237,34 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
             "json",
         ])
         .json();
-    assert_eq!(
-        json["documents"][0]["error"],
-        serde_json::json!({
-            "code": "ERR_UNKNOWN_OPERATION",
-            "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
-        })
+    // The Operation Invoker's code, as ob invoke gives it: validate
+    // resolves an operation as that interface does (choice 74).
+    let expected = serde_json::json!({
+        "code": "ERR_OPERATION_NOT_FOUND",
+        "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
+    });
+    assert_eq!(json["documents"][0]["error"], expected);
+    let values = dir
+        .run(&[
+            "validate",
+            "tasks.obi.json",
+            "--operation",
+            "zzzz",
+            "--input",
+            "{}",
+            "-F",
+            "json",
+        ])
+        .json();
+    assert_eq!(values["documents"][0]["error"], expected);
+    // ob help interfaces names the code for this failure, and ob has no
+    // code of its own for it.
+    let topic = dir.run(&["help", "interfaces"]).stdout;
+    assert!(
+        topic.contains(
+            "An operation\nob validate --operation names that the document lacks is the Operation\nInvoker's ERR_OPERATION_NOT_FOUND, as in ob invoke."
+        ) && !topic.contains("ERR_UNKNOWN_OPERATION"),
+        "{topic}"
     );
 }
 
@@ -1377,12 +1417,12 @@ fn kinds_on_a_draft_keeps_its_findings_and_skips_the_kind_data() {
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         run.stdout,
-        DRAFT_TEXT.replace(
+        draft_stdout().replace(
             "4 findings (OpenBindings",
             "4 findings; kind data not checked (OpenBindings"
         )
     );
-    assert_eq!(run.stderr, "");
+    assert_eq!(run.stderr, DRAFT_HINTS);
     let run = dir.run(&["validate", "draft.obi.json", "--kinds", "-F", "json"]);
     assert_eq!(run.code, 1);
     let plain = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
@@ -1432,11 +1472,13 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     assert!(loc["line"].as_u64().unwrap() > 1);
     // The result counts the failures of the sources and bindings checked,
     // never "1 of 1 source" (STYLE S7).
+    // An entry fails its kind's check, its schema or a rule beyond it, such
+    // as a target the embedded document must hold (choice 74).
     let run = dir.run(&["validate", "builtin", "--kinds"]);
     let result = run.stdout.lines().last().unwrap();
     assert_eq!(
         result,
-        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's schema (OpenBindings 0.2.0, revision c1419c9)"
+        "builtin: conformant; of 1 source and 3 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)"
     );
     for binding in contract["bindings"].as_object_mut().unwrap().values_mut() {
         binding["data"] = serde_json::json!({});
@@ -1445,8 +1487,264 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     let run = dir.run(&["validate", "builtin", "--kinds"]);
     assert_eq!(
         run.stdout.lines().last().unwrap(),
-        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' schemas (OpenBindings 0.2.0, revision c1419c9)"
+        "builtin: conformant; of 1 source and 3 bindings, 3 fail their kinds' checks (OpenBindings 0.2.0, revision c1419c9)"
     );
+}
+
+/// A document whose source of the built-in kind embeds its OpenAPI document,
+/// with one binding for each target given: one the document lacks
+/// satisfies the kind's schema and fails its check.
+fn embedded(targets: &[&str]) -> serde_json::Value {
+    let artifact = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Notes", "version": "1"},
+        "paths": {"/notes": {"get": {"responses": {"200": {"description": "The notes"}}}}}
+    });
+    let bindings: serde_json::Map<_, _> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, target)| {
+            (
+                format!("list.{i}"),
+                serde_json::json!({"operation": "list", "source": "api",
+                    "data": {"target": target}}),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"list": {}},
+        "sources": {"api": {"kind": "example.openapi@1", "data": {"artifact": artifact}}},
+        "bindings": bindings
+    })
+}
+
+#[test]
+fn a_target_the_embedded_document_lacks_fails_the_kinds_check() {
+    let dir = Dir::new();
+    let document = embedded(&["#/paths/~1notes/get", "#/paths/~1nowhere/get"]);
+    dir.write("target", serde_json::to_string_pretty(&document).unwrap());
+    let run = dir.run(&["validate", "target", "--kinds"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout.lines().collect::<Vec<_>>(),
+        [
+            "target:12:19: example.openapi@1: binding data: the embedded OpenAPI document has no path /nowhere (at /bindings/list.1/data/target)",
+            "target: conformant; of 1 source and 2 bindings, 1 fails its kind's check (OpenBindings 0.2.0, revision c1419c9)",
+        ]
+    );
+}
+
+// ---- Did-you-mean inside findings (choice 74)
+
+/// One finding of each rule a did-you-mean follows, each name one edit from
+/// a name that would meet the rule.
+const TYPOS: &str = r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "getTask": {
+      "aliases": ["acme.getTask"],
+      "output": {"$ref": "#/schemas/Tsak"},
+      "exmaples": {}
+    },
+    "listTasks": {"output": {"$ref": "#/schemas/Tsak/properties/id"}}
+  },
+  "sources": {"httpApi": {"kind": "example.echo@1"}},
+  "bindings": {
+    "getTask.http": {"operation": "getTsak", "source": "httpAPI"},
+    "listTasks.http": {"operation": "acme.getTask", "source": "httpApi"}
+  },
+  "dependencies": {"reader": {"operation": "listTask"}},
+  "schemas": {"Task": {"type": "object", "properties": {"id": {"type": "string"}}}}
+}
+"##;
+
+#[test]
+fn a_finding_whose_name_is_close_asks_did_you_mean() {
+    let dir = Dir::new();
+    dir.write("typos.obi.json", TYPOS);
+    let (text, code) = dir.console(&["validate", "typos.obi.json"]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        text,
+        r##"typos.obi.json:6:26: OBI-12: "#/schemas/Tsak" identifies no schema (at /operations/getTask/output/$ref)
+hint: did you mean #/schemas/Task?
+typos.obi.json:7:7: OBI-02: "exmaples" is not a field OpenBindings defines for an operation (at /operations/getTask/exmaples)
+hint: did you mean examples?
+typos.obi.json:9:38: OBI-12: "#/schemas/Tsak/properties/id" identifies no schema (at /operations/listTasks/output/$ref)
+hint: did you mean #/schemas/Task/properties/id?
+typos.obi.json:13:35: OBI-06: "getTsak" is not a key in operations (at /bindings/getTask.http/operation)
+hint: did you mean getTask?
+typos.obi.json:13:56: OBI-07: "httpAPI" is not a key in sources (at /bindings/getTask.http/source)
+hint: did you mean httpApi?
+typos.obi.json:14:37: OBI-06: "acme.getTask" is not a key in operations (at /bindings/listTasks.http/operation)
+hint: acme.getTask is an alias of getTask; bindings name operations by key
+typos.obi.json:16:44: OBI-08: "listTask" is not a key in operations (at /dependencies/reader/operation)
+hint: did you mean listTasks?
+typos.obi.json: non-conformant, 7 findings (OpenBindings 0.2.0, revision c1419c9)
+"##
+    );
+    let json = dir
+        .run(&["validate", "typos.obi.json", "-F", "json"])
+        .json();
+    let hinted: Vec<_> = json["documents"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let member = |name: &str| {
+                f.get(name)
+                    .and_then(|v| v.as_str())
+                    .map(|v| format!("{name} {v}"))
+            };
+            format!(
+                "{} {}",
+                f["rule"].as_str().unwrap(),
+                member("suggestion")
+                    .or_else(|| member("operation"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    // The alias hint's operation and a did-you-mean's suggestion never meet
+    // on one finding.
+    assert_eq!(
+        hinted,
+        [
+            "OBI-12 suggestion #/schemas/Task",
+            "OBI-02 suggestion examples",
+            "OBI-12 suggestion #/schemas/Task/properties/id",
+            "OBI-06 suggestion getTask",
+            "OBI-07 suggestion httpApi",
+            "OBI-06 operation getTask",
+            "OBI-08 suggestion listTasks",
+        ]
+    );
+}
+
+/// A suggestion is only ever a name that would meet the rule: never a field
+/// the object already has, and never a reference the specification would
+/// still find identifies no schema the document contains, as the SDK judges
+/// it with the suggestion in place.
+#[test]
+fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
+    let dir = Dir::new();
+    dir.write(
+        "near.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {"input": {"$ref": "#/schemas/Tsak/properties"}, "examples": {}, "exmaples": {}},
+    "b": {"input": {"$id": "https://example.com/b.json", "properties": {"x": {"$ref": "#/schemas/Tsak"}}}},
+    "c": {"input": {"$ref": "#/schemas/Tsak/required"}}
+  },
+  "schemas": {"Task": {"type": "object", "properties": {}, "required": []}}
+}
+"##,
+    );
+    let run = dir.run(&["validate", "near.obi.json"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "", "{}", run.stdout);
+    let json = dir.run(&["validate", "near.obi.json", "-F", "json"]).json();
+    let findings = json["documents"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 4, "{findings:?}");
+    assert!(
+        findings.iter().all(|f| f.get("suggestion").is_none()),
+        "{findings:?}"
+    );
+}
+
+// ---- Plain validate's kind data warning (choice 74)
+
+#[test]
+fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
+    let dir = Dir::new();
+    let mut document = embedded(&["#/paths/~1notes/get", "#/paths/~1nowhere/get"]);
+    dir.write("one", serde_json::to_string_pretty(&document).unwrap());
+    // The result, the exit status and the findings are unchanged; the
+    // warning follows the result line, as the examples warning does.
+    assert_eq!(
+        dir.console(&["validate", "one"]),
+        (
+            "one: conformant (OpenBindings 0.2.0, revision c1419c9)\nwarning: the data of 1 binding fails its kind's check; ob validate one --kinds lists it\n".to_owned(),
+            0
+        )
+    );
+    let entry = dir.run(&["validate", "one", "-F", "json"]).json()["documents"][0].clone();
+    assert_eq!(entry["failingKindData"], 1, "{entry}");
+    assert!(entry.get("kinds").is_none(), "{entry}");
+    let quiet = dir.run(&["validate", "one", "-q"]);
+    assert_eq!(
+        (quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()),
+        (0, "", "")
+    );
+    // Sources and bindings are counted apart, then together.
+    document["sources"]["api"]["data"]["extra"] = serde_json::json!(1);
+    document["bindings"]["list.0"]["data"] = serde_json::json!({});
+    dir.write("many", serde_json::to_string_pretty(&document).unwrap());
+    let run = dir.run(&["validate", "many"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            0,
+            "warning: the data of 1 source and 1 binding fails their kinds' checks; ob validate many --kinds lists them\n"
+        )
+    );
+    let entry = dir.run(&["validate", "many", "-F", "json"]).json()["documents"][0].clone();
+    assert_eq!(entry["failingKindData"], 2, "{entry}");
+    document["sources"]["api"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extra");
+    document["bindings"]["list.1"]["data"] = serde_json::json!({});
+    dir.write("bindings", serde_json::to_string_pretty(&document).unwrap());
+    let run = dir.run(&["validate", "bindings"]);
+    assert_eq!(
+        run.stderr,
+        "warning: the data of 2 bindings fails their kinds' checks; ob validate bindings --kinds lists them\n"
+    );
+    // With --kinds the entries are listed instead, and the count is not
+    // taken; with --examples it still is.
+    let listed = dir.run(&["validate", "bindings", "--kinds", "-F", "json"]);
+    assert!(
+        listed.json()["documents"][0]
+            .get("failingKindData")
+            .is_none()
+    );
+    assert!(!listed.stderr.contains("the data of"), "{}", listed.stderr);
+    let examples = dir.run(&["validate", "bindings", "--examples", "-F", "json"]);
+    assert_eq!(examples.json()["documents"][0]["failingKindData"], 2);
+    // A document read from standard input is named by its placeholder.
+    let stdin = dir.run_with(&["validate", "-"], document.to_string().as_bytes());
+    assert_eq!(
+        stdin.stderr,
+        "warning: the data of 2 bindings fails their kinds' checks; ob validate <obi> --kinds lists them\n"
+    );
+    // A document that does not conform has no count.
+    let draft = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
+    assert!(
+        draft.json()["documents"][0]
+            .get("failingKindData")
+            .is_none()
+    );
+}
+
+#[test]
+fn plain_validate_repeats_none_of_the_kinds_warnings() {
+    let dir = Dir::new();
+    // tasks.obi.json's MCP source has a kind this ob does not support built
+    // in, and its HTTP bindings' targets cannot be checked: --kinds says
+    // both, plain validate neither, and counts no failure.
+    let kinds = dir.run(&["validate", "tasks.obi.json", "--kinds"]);
+    assert!(
+        kinds.stdout.contains("no verdict (kind-unsupported)"),
+        "{}",
+        kinds.stdout
+    );
+    assert!(kinds.stderr.contains("was not checked"), "{}", kinds.stderr);
+    let plain = dir.run(&["validate", "tasks.obi.json", "-F", "json"]);
+    assert_eq!((plain.code, plain.stderr.as_str()), (0, ""));
+    assert_eq!(plain.json()["documents"][0]["failingKindData"], 0);
 }
 
 // ---- Reading documents and values
@@ -1456,7 +1754,10 @@ fn standard_input_is_named_stdin() {
     let dir = Dir::new();
     let run = dir.run_with(&["validate", "-"], DRAFT.as_bytes());
     assert_eq!(run.code, 1);
-    assert_eq!(run.stdout, DRAFT_TEXT.replace("draft.obi.json", "<stdin>"));
+    assert_eq!(
+        run.stdout,
+        draft_stdout().replace("draft.obi.json", "<stdin>")
+    );
     let run = dir.run_with(
         &["validate", "tasks.obi.json", "-", "-F", "json"],
         ACME.as_bytes(),
@@ -1694,6 +1995,7 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
             "document",
             "externalSchemas",
             "failingExampleValues",
+            "failingKindData",
             "findings",
             "findingsTruncated",
             "rules",
@@ -1881,7 +2183,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(run.code, 1);
     assert_eq!(
         run.stdout,
-        DRAFT_TEXT.replace("draft.obi.json", &format!("{draft}/"))
+        draft_stdout().replace("draft.obi.json", &format!("{draft}/"))
     );
     let absent = serve(404, "");
     let run = dir.run(&["validate", &absent]);

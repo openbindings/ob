@@ -244,13 +244,17 @@ fn check_loaded(
     ))?;
     // Every warning follows the result line (S2): the kind check's first,
     // as its clause leads the summary, then the examples' and the external
-    // schemas'.
-    if let Some(checks) = &checks {
-        checks.warn(output)?;
-    }
-    // --examples lists every value, so only the plain check counts those
-    // that fail and warns of them; with --examples the count is not taken,
-    // which is not the same as 0 (choice 72).
+    // schemas'. Without --kinds, the kind data warning takes its place.
+    // --kinds and --examples list every entry and value, so only the plain
+    // check counts those that fail and warns of them; with the option the
+    // count is not taken, which is not the same as 0 (choices 72, 74).
+    let failing_kind_data = match &checks {
+        Some(checks) => {
+            checks.warn(output)?;
+            None
+        }
+        None => warn_about_kind_data(argument, &document, &loaded, output)?,
+    };
     let failing = match &listed {
         None => warn_about_examples(argument, loaded, &document, output)?,
         Some(_) => None,
@@ -265,6 +269,9 @@ fn check_loaded(
         ));
         if let Some(failing) = failing {
             entry.push(("failingExampleValues", Json::Number(failing)));
+        }
+        if let Some(failing) = failing_kind_data {
+            entry.push(("failingKindData", Json::Number(failing)));
         }
         if let Some(checks) = checks {
             entry.push(("kinds", Json::Array(checks.rows)));
@@ -290,7 +297,7 @@ fn check_rules(
     for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
         output.line(&line)?;
         if let Some(hint) = hint {
-            output.note("hint", &hint.message)?;
+            output.note("hint", hint)?;
         }
     }
     let count = findings::runs(&shown).count();
@@ -427,6 +434,27 @@ fn warn_about_external_schemas(
     )
 }
 
+/// The number of sources and bindings whose data fails the check of a kind
+/// this ob supports built in, after one warning when there are any (choice
+/// 74): the check --kinds makes, asking no delegate and fetching nothing.
+/// Like the examples warning, it changes neither the result nor the exit
+/// status, and -q, which prints neither, checks nothing.
+fn warn_about_kind_data(
+    argument: &str,
+    doc: &ConformantDocument,
+    loaded: &Loaded,
+    output: &Output,
+) -> io::Result<Option<usize>> {
+    if output.quiet {
+        return Ok(None);
+    }
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    if let Some(warning) = checks.failing(&command(argument, loaded)) {
+        output.note("warning", &warning)?;
+    }
+    Ok(Some(checks.failed()))
+}
+
 /// The number of example values whose outcome is `fails`, after one warning
 /// when there are any. A value with no verdict or an undefined result is not
 /// counted. -q prints neither the warning nor a report, so nothing is
@@ -515,6 +543,8 @@ fn document_entry(
         members.push(("message", Json::string(findings::run_message(run))));
         if let Some(hint) = &shown.hint {
             members.push(("operation", Json::string(&hint.operation)));
+        } else if let Some(suggestion) = &shown.suggestion {
+            members.push(("suggestion", Json::string(&suggestion.name)));
         }
         Json::Object(members)
     });
@@ -687,7 +717,9 @@ pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, st
     }
 }
 
-/// An operation named by key or alias (spine, R4).
+/// An operation named by key or alias (spine, R4), resolved as the Operation
+/// Invoker resolves one, so a name that resolves to none is that interface's
+/// ERR_OPERATION_NOT_FOUND, in validate as in invoke (choice 74).
 pub(crate) fn operation(
     document: &ConformantDocument,
     name: &str,
@@ -698,7 +730,7 @@ pub(crate) fn operation(
     }
     let problem = Problem::new(
         Status::Trouble,
-        "ERR_UNKNOWN_OPERATION",
+        "ERR_OPERATION_NOT_FOUND",
         format!(
             "no operation named {} in {}",
             quoted(name),
