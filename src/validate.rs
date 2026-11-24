@@ -253,7 +253,7 @@ fn check_loaded(
             checks.warn(output)?;
             None
         }
-        None => warn_about_kind_data(argument, &document, &loaded, output)?,
+        None => warn_about_kind_data(argument, &document, loaded, output)?,
     };
     let failing = match &listed {
         None => warn_about_examples(argument, loaded, &document, output)?,
