@@ -1,5 +1,6 @@
 //! `ob validate` (help/documents.md): each document against the rules, values
 //! against an operation's schemas, or a document's examples.
+mod at;
 mod kind_checks;
 use crate::{
     exit::Status,
@@ -37,14 +38,20 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
             status = check_values(&mut reader, &documents[0], name, matches, &mut output)?;
         }
         _ => {
+            // With --at, one entry per document and pointer (choice 74).
+            let pointers = strings(matches, "at");
             // --kinds and --examples add to the document check (choice 67).
             let wanted = Wanted {
                 kinds: flag(matches, "kinds"),
                 examples: flag(matches, "examples").then_some(operation.map(String::as_str)),
-                several: documents.len() > 1,
+                several: documents.len() * pointers.len().max(1) > 1,
             };
             for document in &documents {
-                status = status.and(check_document(&mut reader, document, &wanted, &mut output)?);
+                status = status.and(if pointers.is_empty() {
+                    check_document(&mut reader, document, &wanted, &mut output)?
+                } else {
+                    at::check(&mut reader, document, &pointers, &wanted, &mut output)?
+                });
             }
         }
     }
@@ -87,9 +94,16 @@ impl Output {
     /// A document not checked: its error and hints, and its report entry.
     fn problem(
         &mut self,
-        mut entry: Vec<(&'static str, Json)>,
+        entry: Vec<(&'static str, Json)>,
         problem: &Problem,
     ) -> io::Result<Status> {
+        self.fail(problem)?;
+        self.not_checked(entry, problem)?;
+        Ok(problem.status)
+    }
+
+    /// A problem's error, detail lines and hints.
+    fn fail(&self, problem: &Problem) -> io::Result<()> {
         self.error(&problem.line())?;
         for line in &problem.details {
             writeln!(io::stderr(), "  {line}")?;
@@ -97,6 +111,15 @@ impl Output {
         for hint in &problem.hints {
             self.note("hint", hint)?;
         }
+        Ok(())
+    }
+
+    /// The report entry of a document not checked for `problem`.
+    fn not_checked(
+        &mut self,
+        mut entry: Vec<(&'static str, Json)>,
+        problem: &Problem,
+    ) -> io::Result<()> {
         // Every mode marks a document whose check was not made alike
         // (e2e3-ci C8).
         if !entry.iter().any(|(name, _)| *name == "conclusion") {
@@ -109,8 +132,7 @@ impl Output {
                 ("message", Json::string(&problem.message)),
             ]),
         ));
-        self.entry(|| Json::Object(entry))?;
-        Ok(problem.status)
+        self.entry(|| Json::Object(entry))
     }
 
     fn entry(&mut self, make: impl FnOnce() -> Json) -> io::Result<()> {
@@ -150,21 +172,26 @@ fn check_document(
     wanted: &Wanted<'_>,
     output: &mut Output,
 ) -> io::Result<Status> {
-    let not_checked = || {
-        vec![
-            ("document", Json::string(argument)),
-            ("conclusion", Json::string("not-checked")),
-        ]
-    };
-    let loaded = match reader.read(argument) {
-        Ok(loaded) => loaded,
-        Err(problem) => return output.problem(not_checked(), &problem),
-    };
+    match reader.read(argument) {
+        Ok(loaded) => check_loaded(argument, &loaded, wanted, output),
+        Err(problem) => output.problem(vec![("document", Json::string(argument))], &problem),
+    }
+}
+
+/// The check of a document read: its own, or with --at the OBI selected in
+/// it (choice 74), which is checked alike.
+fn check_loaded(
+    argument: &str,
+    loaded: &Loaded,
+    wanted: &Wanted<'_>,
+    output: &mut Output,
+) -> io::Result<Status> {
+    let not_checked = || first_members(argument, loaded);
     // Kind data and examples rest on what the document means, so they are
     // checked once it conforms (§10); a document that does not conform gets
     // its findings, and its result line says what was not checked.
     let Some(document) = loaded.validation.conformant() else {
-        return check_rules(argument, &loaded, wanted, output);
+        return check_rules(argument, loaded, wanted, output);
     };
     let operations = match wanted.examples {
         None => None,
@@ -172,7 +199,12 @@ fn check_document(
         Some(Some(name)) => match operation(&document, name, argument) {
             Ok(operation) => Some(vec![operation]),
             Err(problem) => {
-                let problem = listed(problem, &document, argument, "<obi>");
+                // ob show reads a whole file, so it lists no operations of
+                // an OBI inside one.
+                let problem = match loaded.within {
+                    Some(_) => listed_by(problem, &document, None),
+                    None => listed(problem, &document, argument, "<obi>"),
+                };
                 return output.problem(not_checked(), &problem);
             }
         },
@@ -186,7 +218,7 @@ fn check_document(
             Ok(registry) => registry,
             Err(problem) => return output.problem(not_checked(), &problem),
         };
-        let run = kind_checks::Checks::run(argument, &document, &loaded, output, &registry)?;
+        let run = kind_checks::Checks::run(argument, &document, loaded, output, &registry)?;
         summaries.push(run.summary(
             document.sources().map_or(0, |s| s.len()),
             document.bindings().map_or(0, |s| s.len()),
@@ -196,7 +228,7 @@ fn check_document(
     }
     let listed = operations.map(|operations| {
         let named = wanted.examples.is_some_and(|name| name.is_some());
-        check_examples(&document, argument, &operations, named)
+        check_examples(&document, argument, loaded, &operations, named)
     });
     if let Some(listed) = &listed {
         listed.print(output, wanted.several)?;
@@ -205,7 +237,7 @@ fn check_document(
     }
     let summary = (!summaries.is_empty()).then(|| summaries.join("; "));
     output.line(&result(
-        &text::name(&loaded.name),
+        &loaded.shown(),
         loaded.validation.report(),
         0,
         summary.as_deref(),
@@ -220,13 +252,13 @@ fn check_document(
     // that fail and warns of them; with --examples the count is not taken,
     // which is not the same as 0 (choice 72).
     let failing = match &listed {
-        None => warn_about_examples(argument, &document, output)?,
+        None => warn_about_examples(argument, loaded, &document, output)?,
         Some(_) => None,
     };
-    let external = external_schemas(&document, &loaded);
-    warn_about_external_schemas(argument, &loaded, &external, output)?;
+    let external = external_schemas(&document, loaded);
+    warn_about_external_schemas(argument, loaded, &external, output)?;
     output.entry(|| {
-        let mut entry = document_entry(argument, &loaded, &[]);
+        let mut entry = document_entry(argument, loaded, &[]);
         entry.push((
             "externalSchemas",
             Json::Array(external.iter().map(ExternalSchema::json).collect()),
@@ -262,13 +294,12 @@ fn check_rules(
         }
     }
     let count = findings::runs(&shown).count();
-    output.line(&result(
-        &text::name(&loaded.name),
-        report,
-        count,
-        wanted.skipped(),
-    ))?;
-    if let Some(route) = crate::documents::openapi_hint(loaded, argument) {
+    output.line(&result(&loaded.shown(), report, count, wanted.skipped()))?;
+    // The route adds the whole file as a source, so an OBI inside one gets
+    // none.
+    if loaded.within.is_none()
+        && let Some(route) = crate::documents::openapi_hint(loaded, argument)
+    {
         output.note("hint", &route)?;
     }
     output.entry(|| Json::Object(document_entry(argument, loaded, &shown)))?;
@@ -346,11 +377,7 @@ fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<Exter
         .filter_map(|reference| {
             let found = external(reference)?;
             let at = document.locate(&reference.location)?;
-            Some((
-                found.resource.to_owned(),
-                found.uri,
-                Place::new(&loaded.text, &at),
-            ))
+            Some((found.resource.to_owned(), found.uri, loaded.place(&at)))
         })
         .collect();
     sites.sort_by_key(|(_, _, at)| at.offset);
@@ -369,7 +396,9 @@ fn external_schemas(document: &ConformantDocument, loaded: &Loaded) -> Vec<Exter
 
 /// One warning for each external schema, naming it and its references,
 /// then the command that embeds them (R3, choice 66). Like the examples
-/// warning, it changes neither the result nor the exit status.
+/// warning, it changes neither the result nor the exit status. ob bundle
+/// changes whole documents, so an OBI inside a file gets the warning alone
+/// (choice 74).
 fn warn_about_external_schemas(
     argument: &str,
     loaded: &Loaded,
@@ -377,15 +406,15 @@ fn warn_about_external_schemas(
     output: &Output,
 ) -> io::Result<()> {
     for schema in schemas {
-        let mut warning = format!(
-            "{} references a schema it does not contain",
-            text::name(&loaded.name)
-        );
+        let mut warning = format!("{} references a schema it does not contain", loaded.shown());
         for (uri, at) in &schema.references {
             let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
             warning.push_str(&format!("\n  {} (at {pointer})", text::visible(uri)));
         }
         output.note("warning", &warning)?;
+    }
+    if loaded.within.is_some() {
+        return Ok(());
     }
     let pronoun = match schemas.len() {
         0 => return Ok(()),
@@ -404,6 +433,7 @@ fn warn_about_external_schemas(
 /// counted then.
 fn warn_about_examples(
     argument: &str,
+    loaded: &Loaded,
     doc: &ConformantDocument,
     output: &Output,
 ) -> io::Result<Option<usize>> {
@@ -414,7 +444,7 @@ fn warn_about_examples(
     if failing == 0 {
         return Ok(Some(0));
     }
-    let command = format!("ob validate {} --examples", operand(argument, "<obi>"));
+    let command = format!("{} --examples", command(argument, loaded));
     let warning = if failing == 1 {
         format!("an example value fails its schema; {command} lists it")
     } else {
@@ -488,8 +518,8 @@ fn document_entry(
         }
         Json::Object(members)
     });
-    vec![
-        ("document", Json::string(argument)),
+    let mut members = first_members(argument, loaded);
+    members.extend([
         (
             "specification",
             Json::Line(vec![
@@ -510,7 +540,29 @@ fn document_entry(
         ),
         ("findings", Json::Array(findings.collect())),
         ("findingsTruncated", Json::Bool(report.findings_truncated)),
-    ]
+    ]);
+    members
+}
+
+/// The members every entry starts with: the document as given, and with
+/// --at the pointer as given (section 5).
+fn first_members(argument: &str, loaded: &Loaded) -> Vec<(&'static str, Json)> {
+    match &loaded.within {
+        Some(within) => at::entry(argument, &within.pointer.to_string()),
+        None => vec![("document", Json::string(argument))],
+    }
+}
+
+/// The ob validate command for an entry, as a hint or warning gives it
+/// (STYLE S6): the document, and with --at its pointer, quoted for the
+/// shell (choice 74).
+fn command(argument: &str, loaded: &Loaded) -> String {
+    let mut command = format!("ob validate {}", operand(argument, "<obi>"));
+    if let Some(within) = &loaded.within {
+        command.push_str(" --at ");
+        command.push_str(&text::shell(&within.pointer.to_string()));
+    }
+    command
 }
 
 fn evidence(status: Evidence) -> &'static str {
@@ -664,11 +716,18 @@ pub(crate) fn operation(
 /// that identifies nothing takes (crate::names). A refusal with a
 /// did-you-mean is returned as it is.
 pub(crate) fn listed(
-    mut problem: Problem,
+    problem: Problem,
     document: &ConformantDocument,
     argument: &str,
     placeholder: &str,
 ) -> Problem {
+    let show = format!("ob show {}", operand(argument, placeholder));
+    listed_by(problem, document, Some(show))
+}
+
+/// [listed], with `show`, the command that lists the operations, if there
+/// is one.
+fn listed_by(mut problem: Problem, document: &ConformantDocument, show: Option<String>) -> Problem {
     if !problem.hints.is_empty() {
         return problem;
     }
@@ -677,7 +736,7 @@ pub(crate) fn listed(
         holder: "it",
         noun: ("operation", "operations"),
         names: &keys,
-        list: Some(format!("ob show {}", operand(argument, placeholder))),
+        list: show,
     };
     let fallback = there.fallback();
     problem.message.push_str(&fallback.clause);
@@ -851,7 +910,11 @@ fn check_values(
 
 /// One document's examples, checked and waiting to print.
 struct Listed {
-    argument: String,
+    /// The file, as a problem's line names it.
+    name: String,
+    /// The entry, as an operation's line names it among several: the
+    /// document, or with --at the OBI in it ([`Loaded::shown`]).
+    label: String,
     /// Each operation listed, with its results; an operation with none is
     /// listed only when --operation named it.
     groups: Vec<(String, Vec<Checked>)>,
@@ -869,9 +932,8 @@ impl Listed {
     /// then (e2e3-newcomer C3). A failing value's problem is located in the
     /// document as a finding is (e2e4-ci F9, e2e4-contracts C5).
     fn print(&self, output: &Output, several: bool) -> io::Result<()> {
-        let name = text::name(obi::name(&self.argument));
         let prefix = if several {
-            format!("{name}: ")
+            format!("{}: ", self.label)
         } else {
             String::new()
         };
@@ -881,7 +943,7 @@ impl Listed {
             if checked.is_empty() {
                 output.line(&format!("  {}", self.empty))?;
             }
-            print(output, checked, width, Some(&name))?;
+            print(output, checked, width, Some(&self.name))?;
         }
         Ok(())
     }
@@ -960,6 +1022,7 @@ impl Listed {
 fn check_examples(
     document: &ConformantDocument,
     argument: &str,
+    loaded: &Loaded,
     operations: &[Operation],
     named: bool,
 ) -> Listed {
@@ -994,7 +1057,7 @@ fn check_examples(
                     width: format!("example {}, output", text::visible(key))
                         .chars()
                         .count(),
-                    outcome: schema.check(&value, document),
+                    outcome: in_file(schema.check(&value, document), loaded),
                 });
             }
         }
@@ -1002,14 +1065,33 @@ fn check_examples(
             groups.push((operation.key().to_owned(), checked));
         }
     }
+    let name = text::name(obi::name(argument)).into_owned();
     Listed {
-        argument: argument.to_owned(),
+        label: match &loaded.within {
+            Some(within) => within.shown(obi::name(argument)),
+            None => name.clone(),
+        },
+        name,
         groups,
         empty: if has_examples {
             "no example values"
         } else {
             "no examples"
         },
+    }
+}
+
+/// An example value's result, its problems placed in the file for an OBI
+/// inside one; their pointers stay within the value (`ob help output`).
+fn in_file(outcome: Outcome, loaded: &Loaded) -> Outcome {
+    match (&loaded.within, outcome) {
+        (Some(within), Outcome::Fails(mut problems)) => {
+            for problem in &mut problems {
+                problem.place = problem.place.take().map(|place| within.position(place));
+            }
+            Outcome::Fails(problems)
+        }
+        (_, outcome) => outcome,
     }
 }
 

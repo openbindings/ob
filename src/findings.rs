@@ -28,6 +28,95 @@ impl Place {
     }
 }
 
+/// Where a document's text lies in the file it was selected from (ob
+/// validate --at, choice 74): the pointer that selected it, and the file's
+/// line, character column and byte offset of its first byte. A place in the
+/// document is shown as the file's, so an editor and `jq` on the file reach
+/// it as printed.
+pub(crate) struct Within {
+    pub(crate) pointer: Pointer,
+    line: usize,
+    column: usize,
+    offset: usize,
+}
+
+impl Within {
+    /// The document `pointer` selected, which begins at `at` in `file`.
+    pub(crate) fn new(pointer: Pointer, file: &[u8], at: &SourceLocation) -> Self {
+        Self {
+            pointer,
+            line: at.line,
+            column: text::column(file, at),
+            offset: at.byte_offset,
+        }
+    }
+
+    /// A place in the document, as the file's: its position there, and its
+    /// pointer from the file's root, the selecting pointer then its own.
+    pub(crate) fn place(&self, place: Place) -> Place {
+        let pointer = place.pointer.as_ref().map(|own| {
+            let units: Vec<u16> = self
+                .pointer
+                .utf16_units()
+                .chain(own.utf16_units())
+                .collect();
+            Pointer::from_utf16(&units).expect("two pointers joined are a pointer")
+        });
+        Place {
+            pointer,
+            ..self.position(place)
+        }
+    }
+
+    /// The document as prose names it, in the file `name` names: the file,
+    /// then the pointer, the root as `/` (`ob help output`), so a result
+    /// never reads as the whole file's: `fixture.json at /left`.
+    pub(crate) fn shown(&self, name: &str) -> String {
+        format!("{} at {}", text::name(name), text::at(&self.pointer))
+    }
+
+    /// A place's position in the file, its pointer kept: an example value's
+    /// problem, whose pointer is within the value (`ob help output`). A
+    /// column on the document's first line counts from the file's line.
+    pub(crate) fn position(&self, place: Place) -> Place {
+        Place {
+            line: self.line + place.line - 1,
+            column: if place.line == 1 {
+                self.column + place.column - 1
+            } else {
+                place.column
+            },
+            offset: self.offset + place.offset,
+            pointer: place.pointer,
+        }
+    }
+}
+
+impl Loaded {
+    /// A location in the document as ob shows it: in the file it was read
+    /// from, for one selected inside it.
+    pub(crate) fn place(&self, at: &SourceLocation) -> Place {
+        self.placed(Place::new(&self.text, at))
+    }
+
+    fn placed(&self, place: Place) -> Place {
+        match &self.within {
+            Some(within) => within.place(place),
+            None => place,
+        }
+    }
+
+    /// The document as prose names it (STYLE S3): its name, and for one
+    /// selected inside a file, the pointer that selected it
+    /// ([`Within::shown`]).
+    pub(crate) fn shown(&self) -> String {
+        match &self.within {
+            Some(within) => within.shown(&self.name),
+            None => text::name(&self.name).into_owned(),
+        }
+    }
+}
+
 pub(crate) struct Shown<'a> {
     pub(crate) finding: &'a Finding,
     pub(crate) place: Option<Place>,
@@ -104,7 +193,12 @@ fn required<'a>(shown: &'a Shown<'_>) -> Option<&'a str> {
 pub(crate) fn run_message<'a>(run: &'a [Shown<'a>]) -> std::borrow::Cow<'a, str> {
     let mut members: Vec<String> = run.iter().filter_map(required).map(quoted).collect();
     members.dedup();
-    let pointer = run[0].place.as_ref().and_then(|p| p.pointer.as_ref());
+    // The finding's own pointer, within the document, names its part.
+    let pointer = run[0]
+        .finding
+        .location
+        .as_ref()
+        .and_then(|l| l.pointer.as_ref());
     let at = pointer.map_or_else(|| Some(Vec::new()), segments);
     match (members.split_last(), at.as_deref().and_then(subject)) {
         (Some((last, rest)), Some(subject)) if !rest.is_empty() => {
@@ -181,7 +275,7 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
             place: finding
                 .location
                 .as_ref()
-                .map(|at| Place::with_columns(&loaded.text, at, &mut columns)),
+                .map(|at| loaded.placed(Place::with_columns(&loaded.text, at, &mut columns))),
             message: document
                 .and_then(|document| message(finding, document))
                 .or_else(|| unadmitted(finding))
@@ -442,7 +536,7 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
 }
 
 /// A pointer's decoded segments, or `None` through an unpaired surrogate.
-fn segments(pointer: &Pointer) -> Option<Vec<String>> {
+pub(crate) fn segments(pointer: &Pointer) -> Option<Vec<String>> {
     let text = pointer.as_str()?;
     Some(
         text.split('/')

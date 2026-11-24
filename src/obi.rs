@@ -16,6 +16,10 @@ pub(crate) struct Loaded {
     /// The bytes judged, for character columns.
     pub(crate) text: Arc<[u8]>,
     pub(crate) validation: DocumentValidation,
+    /// For a document selected inside the file it was read from (ob validate
+    /// --at), where its text lies there: its places are the file's
+    /// ([`Loaded::place`]).
+    pub(crate) within: Option<crate::findings::Within>,
 }
 
 /// Why a document was not judged, or a check of it was not made.
@@ -30,6 +34,9 @@ pub(crate) struct Problem {
     /// text only.
     pub(crate) details: Vec<String>,
     pub(crate) hints: Vec<String>,
+    /// The text names the code whatever the status, as R7 has every error
+    /// line do (choice 74).
+    coded: bool,
 }
 
 impl Problem {
@@ -40,6 +47,7 @@ impl Problem {
             message,
             details: Vec::new(),
             hints: Vec::new(),
+            coded: false,
         }
     }
 
@@ -48,14 +56,21 @@ impl Problem {
         self
     }
 
+    /// A problem whose `error:` line ends with its code at any status, as
+    /// R7 has every error line end (choice 74).
+    pub(crate) fn coded(mut self) -> Self {
+        self.coded = true;
+        self
+    }
+
     /// The `error:` line's own text. A refusal no drafted class covers
     /// carries no code (an empty one).
     pub(crate) fn line(&self) -> String {
-        match self.status {
-            Status::Refused | Status::NoVerdict if !self.code.is_empty() => {
-                format!("{} ({})", self.message, self.code)
-            }
-            _ => self.message.clone(),
+        let named = self.coded || matches!(self.status, Status::Refused | Status::NoVerdict);
+        if named && !self.code.is_empty() {
+            format!("{} ({})", self.message, self.code)
+        } else {
+            self.message.clone()
         }
     }
 
@@ -128,17 +143,44 @@ impl Reader {
                 validation: served.validation,
             });
         }
-        Self::local_source(argument)
+        Ok(Versioned::from_bytes(Self::local_bytes(argument)?))
     }
 
-    fn local_source(argument: &str) -> Result<Versioned, Problem> {
-        let text = if argument == "-" {
+    /// The bytes an argument holds, read once and not judged, for the value
+    /// ob validate --at selects in them: a file's or standard input's under
+    /// the admission limit a document is read under, a URL's as served, and
+    /// for an origin the document its well-known path serves (R1).
+    pub(crate) fn bytes(&mut self, argument: &str) -> Result<Vec<u8>, Problem> {
+        if !is_url(argument) {
+            return Self::local_bytes(argument);
+        }
+        if network::is_origin(argument) {
+            return Ok(self.versioned(argument)?.text.to_vec());
+        }
+        Ok(self
+            .network
+            .get(argument, network::Purpose::Document)?
+            .bytes)
+    }
+
+    fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+        if argument == "-" {
             admitted(io::stdin().lock())
         } else {
             std::fs::File::open(argument).and_then(admitted)
         }
-        .map_err(|error| unreadable(argument, &error))?;
-        Ok(Versioned::from_bytes(text))
+        .map_err(|error| unreadable(argument, &error))
+    }
+}
+
+/// The name messages give an argument: a URL without its query or fragment,
+/// which can hold a secret such as a presigned signature, `<stdin>` for
+/// standard input, a path as given.
+pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
+    if is_url(argument) {
+        text::public_url(argument)
+    } else {
+        std::borrow::Cow::Borrowed(name(argument))
     }
 }
 
@@ -149,30 +191,30 @@ pub(crate) fn judge(
     text: Arc<[u8]>,
     validation: Result<DocumentValidation, VersionRefusal>,
 ) -> Result<Loaded, Problem> {
-    // A URL's query or fragment can hold a secret, such as a presigned
-    // signature: ob's output names a URL without them.
-    let name = if is_url(argument) {
-        text::public_url(argument)
-    } else {
-        std::borrow::Cow::Borrowed(name(argument))
-    };
+    let name = shown_name(argument);
     match validation {
         Ok(validation) => Ok(Loaded {
             name: name.into_owned(),
             text,
             validation,
+            within: None,
         }),
-        Err(refusal) => Err(Problem::new(
-            Status::Refused,
-            "ERR_UNSUPPORTED_VERSION",
-            format!(
-                "{} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
-                text::name(&name),
-                text::visible(refusal.declared())
-            ),
-        )
-        .hint("ob help documents says which versions this ob reads".to_owned())),
+        Err(refusal) => Err(unsupported(&text::name(&name), &refusal)),
     }
+}
+
+/// The refusal of a document from another line, which `shown` names as
+/// text shows it (STYLE S3).
+pub(crate) fn unsupported(shown: &str, refusal: &VersionRefusal) -> Problem {
+    Problem::new(
+        Status::Refused,
+        "ERR_UNSUPPORTED_VERSION",
+        format!(
+            "{shown} declares OpenBindings {}, outside the 0.2 line this ob reads, so it is not checked",
+            text::visible(refusal.declared())
+        ),
+    )
+    .hint("ob help documents says which versions this ob reads".to_owned())
 }
 
 pub(crate) fn gated(requested: &str, status: u16) -> Problem {

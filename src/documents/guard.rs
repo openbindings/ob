@@ -66,6 +66,7 @@ impl<'a> Guard<'a> {
             name: before.name.clone(),
             text: doc.as_bytes().into(),
             validation,
+            within: None,
         };
         self.judge(before, &after)
     }

@@ -2577,3 +2577,635 @@ fn a_false_schema_problem_is_labelled_by_its_keyword() {
         "falseSchema"
     );
 }
+
+// ---- An OBI inside another file (ob validate --at, choice 74)
+
+/// A test fixture that holds two OBIs, as the interfaces repository's
+/// comparison fixtures do: /left repeats a required name (OBI-10).
+const FIXTURE: &str = r#"{
+  "description": "Required names inside not.",
+  "left": {
+    "openbindings": "0.2.0",
+    "operations": {
+      "test": { "input": { "not": { "required": ["b", "a", "a"] } } }
+    }
+  },
+  "right": { "openbindings": "0.2.0", "operations": { "test": {} } }
+}
+"#;
+
+/// The sample document inside a case, four columns in and two lines down,
+/// with an example input that fails its schema.
+fn carrier() -> String {
+    let tasks = TASKS.replacen(
+        r#""input": { "title": "Plan the release" }"#,
+        r#""input": { "title": 42 }"#,
+        1,
+    );
+    let indented: Vec<String> = tasks
+        .trim_end()
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            if i == 0 {
+                line.to_owned()
+            } else {
+                format!("    {line}")
+            }
+        })
+        .collect();
+    format!(
+        "{{\n  \"cases\": [\n    {{\"name\": \"tasks\", \"interface\": {}}}\n  ]\n}}\n",
+        indented.join("\n")
+    )
+}
+
+/// The report schema, to check every --at report against.
+fn validate_report_schema()
+-> openbindings::PreparedSchema<openbindings_json_schema_evaluator::DefaultValidator> {
+    let uri = "https://reports.test/1/validate.json";
+    openbindings::ExternalSchemas::new([openbindings::ExternalSchema {
+        uri: uri.to_owned(),
+        document: openbindings::JsonValue::parse(include_str!(
+            "../schemas/reports/1/validate.json"
+        ))
+        .unwrap(),
+    }])
+    .unwrap()
+    .prepare(
+        uri,
+        &openbindings_json_schema_evaluator::DefaultEvaluator::new(),
+    )
+    .unwrap()
+}
+
+fn satisfies_report_schema(run: &Run) {
+    let report = openbindings::JsonValue::parse(&run.stdout).unwrap();
+    assert!(
+        matches!(
+            validate_report_schema().evaluate(&report),
+            openbindings::ValueOutcome::Satisfies
+        ),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn at_checks_each_obi_where_the_file_holds_it() {
+    let dir = Dir::new();
+    dir.write("fixture.json", FIXTURE);
+    let run = dir.run(&[
+        "validate",
+        "fixture.json",
+        "--at",
+        "/left",
+        "--at",
+        "/right",
+    ]);
+    // The finding is at the file's line and character column, and its
+    // pointer counts from the file's root, so an editor and jq reach it.
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            1,
+            "fixture.json:6:49: OBI-10: the value of the required keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /left/operations/test/input/not/required)
+fixture.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)
+",
+            ""
+        )
+    );
+    let file: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    assert_eq!(
+        file.pointer("/left/operations/test/input/not/required"),
+        Some(&serde_json::json!(["b", "a", "a"]))
+    );
+    assert_eq!(&FIXTURE[158..159], "[");
+    // JSON: one entry per document and pointer, each with at as given.
+    let json = dir.run(&[
+        "validate",
+        "fixture.json",
+        "--at",
+        "/left",
+        "--at",
+        "/right",
+        "-F",
+        "json",
+    ]);
+    satisfies_report_schema(&json);
+    let entries = &json.json()["documents"];
+    assert_eq!(entries[0]["document"], "fixture.json");
+    assert_eq!(entries[0]["at"], "/left");
+    assert_eq!(entries[0]["conclusion"], "non-conformant");
+    assert_eq!(
+        entries[0]["findings"][0]["location"],
+        serde_json::json!({"pointer": "/left/operations/test/input/not/required", "line": 6, "column": 49, "offset": 158})
+    );
+    assert_eq!(entries[1]["at"], "/right");
+    assert_eq!(entries[1]["conclusion"], "conformant");
+    // at follows document, as section 5 orders the members.
+    assert!(json.stdout.contains(
+        "\"document\": \"fixture.json\",\n      \"at\": \"/left\",\n      \"specification\""
+    ));
+    // Each pointer in each file, in order; -q answers through the status.
+    dir.write("other.json", FIXTURE.replace("\"a\", \"a\"", "\"a\""));
+    let run = dir.run(&[
+        "validate",
+        "fixture.json",
+        "other.json",
+        "--at",
+        "/right",
+        "--at",
+        "/left",
+    ]);
+    let results: Vec<_> = run.stdout.lines().filter(|l| l.contains(" at /")).collect();
+    assert_eq!(
+        results,
+        [
+            "fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)",
+            "fixture.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)",
+            "other.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)",
+            "other.json at /left: conformant (OpenBindings 0.2.0, revision c1419c9)",
+        ]
+    );
+    let quiet = dir.run(&["validate", "other.json", "--at", "/left", "-q"]);
+    assert_eq!(
+        (quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()),
+        (0, "", "")
+    );
+}
+
+/// A repeated member inside the OBI is its own OBI-01 finding; one on the
+/// way to it leaves the pointer no one value to identify, which JSON's own
+/// parsers would each choose silently; one elsewhere in the file is not the
+/// OBI's.
+#[test]
+fn at_finds_repeated_members_where_they_matter() {
+    let dir = Dir::new();
+    dir.write(
+        "inner.json",
+        "{\n  \"left\": {\n    \"openbindings\": \"0.2.0\",\n    \"operations\": { \"a\": {}, \"a\": {} }\n  },\n  \"note\": 1,\n  \"note\": 2\n}\n",
+    );
+    let run = dir.run(&["validate", "inner.json", "--at", "/left"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (
+            1,
+            "inner.json:4:30: OBI-01: object repeats a decoded member name (at /left/operations/a)
+inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+"
+        )
+    );
+    dir.write(
+        "outer.json",
+        r#"{"cases": [{"left": {"openbindings": "0.2.0", "operations": {}}, "left": {}}], "right": {"openbindings": "0.2.0", "operations": {}}}"#,
+    );
+    let run = dir.run(&[
+        "validate",
+        "outer.json",
+        "--at",
+        "/cases/0/left",
+        "--at",
+        "/right",
+    ]);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            2,
+            "outer.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+            "error: outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value (ERR_DOCUMENT_UNREADABLE)\n"
+        )
+    );
+    let json = dir.run(&[
+        "validate",
+        "outer.json",
+        "--at",
+        "/cases/0/left",
+        "-F",
+        "json",
+    ]);
+    satisfies_report_schema(&json);
+    assert_eq!(
+        json.json()["documents"][0],
+        serde_json::json!({
+            "document": "outer.json",
+            "at": "/cases/0/left",
+            "conclusion": "not-checked",
+            "error": {
+                "code": "ERR_DOCUMENT_UNREADABLE",
+                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value"
+            }
+        })
+    );
+}
+
+#[test]
+fn a_pointer_that_reaches_no_value_is_its_entrys_error() {
+    let dir = Dir::new();
+    dir.write("fixture.json", FIXTURE);
+    for (pointer, shown) in [
+        ("/middle", "/middle"),
+        (
+            "/left/operations/test/input/not/required/3",
+            "/left/operations/test/input/not/required/3",
+        ),
+        (
+            "/left/operations/test/input/not/required/01",
+            "/left/operations/test/input/not/required/01",
+        ),
+        ("/description/0", "/description/0"),
+        ("/", "/"),
+    ] {
+        let run = dir.run(&[
+            "validate",
+            "fixture.json",
+            "--at",
+            pointer,
+            "--at",
+            "/right",
+        ]);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr),
+            (
+                2,
+                "fixture.json at /right: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+                format!("error: fixture.json has no value at {shown} (ERR_DOCUMENT_UNREADABLE)\n")
+            ),
+            "{pointer}"
+        );
+    }
+}
+
+/// A file ob cannot read is one error, and an entry not checked for each
+/// of its pointers.
+#[test]
+fn a_file_ob_cannot_read_leaves_each_of_its_entries_unchecked() {
+    let dir = Dir::new();
+    dir.write(
+        "broken.json",
+        "{\"left\": {\"openbindings\": \"0.2.0\", \"operations\": {}},\n \"right\": [1, 2,]}\n",
+    );
+    let args = [
+        "validate",
+        "broken.json",
+        "nope.json",
+        "--at",
+        "/left",
+        "--at",
+        "/right",
+    ];
+    let run = dir.run(&args);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            2,
+            "",
+            "error: broken.json is not JSON: expected a JSON value at byte 70 (ERR_DOCUMENT_UNREADABLE)\nerror: nope.json does not exist\n"
+        )
+    );
+    let json = dir.run(&[&args[..], &["-F", "json"]].concat());
+    satisfies_report_schema(&json);
+    let entries: Vec<_> = json.json()["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["document"].as_str().unwrap().to_owned(),
+                e["at"].as_str().unwrap().to_owned(),
+                e["conclusion"].as_str().unwrap().to_owned(),
+                e["error"]["code"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let entry = |d: &str, at: &str| {
+        (
+            d.to_owned(),
+            at.to_owned(),
+            "not-checked".to_owned(),
+            "ERR_DOCUMENT_UNREADABLE".to_owned(),
+        )
+    };
+    assert_eq!(
+        entries,
+        [
+            entry("broken.json", "/left"),
+            entry("broken.json", "/right"),
+            entry("nope.json", "/left"),
+            entry("nope.json", "/right"),
+        ]
+    );
+}
+
+#[test]
+fn at_takes_a_json_pointer_and_checks_documents_only() {
+    let dir = Dir::new();
+    dir.write("fixture.json", FIXTURE);
+    for (args, message) in [
+        (
+            &["validate", "fixture.json", "--at", "left"][..],
+            "error: --at takes a JSON Pointer, such as /left, not \"left\"",
+        ),
+        (
+            &["validate", "fixture.json", "--at", "/left", "--at", "/a~2"][..],
+            "error: --at takes a JSON Pointer, such as /left, not \"/a~2\"",
+        ),
+        (
+            &[
+                "validate",
+                "fixture.json",
+                "--at",
+                "/left",
+                "--operation",
+                "test",
+                "--input",
+                "1",
+            ][..],
+            "error: --at does not combine with --input or --output",
+        ),
+        (
+            &[
+                "validate",
+                "fixture.json",
+                "--at",
+                "/left",
+                "--operation",
+                "test",
+                "--output",
+                "1",
+                "-F",
+                "json",
+            ][..],
+            "error: --at does not combine with --input or --output",
+        ),
+    ] {
+        let run = dir.run(args);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr),
+            (
+                2,
+                "",
+                format!("{message}\nhint: ob validate --help shows the syntax\n")
+            ),
+            "{args:?}"
+        );
+    }
+}
+
+/// --kinds and --examples check the OBI as they check a document: every
+/// finding at the file's place, an example value's problem at its pointer
+/// within the value; the commands hints give carry --at, and none reads
+/// or changes the whole file as a document.
+#[test]
+fn at_combines_with_kinds_and_examples() {
+    let dir = Dir::new();
+    dir.write("carrier.json", carrier());
+    let at = ["validate", "carrier.json", "--at", "/cases/0/interface"];
+    let run = dir.run(&[&at[..], &["--kinds", "--examples"]].concat());
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            1,
+            "carrier.json:68:22: example.mcp@1: source data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /cases/0/interface/sources/mcpServer)
+carrier.json:82:27: example.mcp@1: binding data: no verdict (kind-unsupported): no provider describes example.mcp@1 (at /cases/0/interface/bindings/createTask.mcp)
+createTask
+  example basic, input    fails
+                          carrier.json:22:35: type: 42 is not a string (at /title)
+  example basic, output   satisfies
+carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict; 1 of 2 example values fails its schema (OpenBindings 0.2.0, revision c1419c9)
+",
+            "warning: the target of each of 3 bindings in carrier.json at /cases/0/interface was not checked: source httpApi references its OpenAPI document instead of embedding it
+  binding createTask.http (at /cases/0/interface/bindings/createTask.http/data/target)
+  binding listTasks.http (at /cases/0/interface/bindings/listTasks.http/data/target)
+  binding completeTask.http (at /cases/0/interface/bindings/completeTask.http/data/target)
+"
+        )
+    );
+    let text = carrier();
+    let line = |n: usize| text.lines().nth(n - 1).unwrap().to_owned();
+    assert!(line(22)[34..].starts_with("42 }"));
+    assert_eq!(&line(68)[..22], "        \"mcpServer\": {");
+    let json = dir.run(&[&at[..], &["--kinds", "--examples", "-F", "json"]].concat());
+    satisfies_report_schema(&json);
+    let entry = &json.json()["documents"][0];
+    assert_eq!(entry["at"], "/cases/0/interface");
+    assert_eq!(
+        entry["examples"][0]["problems"][0]["location"],
+        serde_json::json!({"pointer": "/title", "line": 22, "column": 35, "offset": 697})
+    );
+    assert_eq!(&text[697..699], "42");
+    assert_eq!(
+        entry["kinds"][2]["warnings"][0]["location"]["pointer"],
+        "/cases/0/interface/bindings/createTask.http/data/target"
+    );
+    // The plain check warns of the failing example with the command that
+    // lists it, which names the pointer, quoted for the shell where it
+    // needs it, and a document on standard input by its placeholder.
+    let run = dir.run(&at);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            0,
+            "warning: an example value fails its schema; ob validate carrier.json --at /cases/0/interface --examples lists it\n"
+        )
+    );
+    let spaced = text.replacen("\"cases\"", "\"my cases\"", 1);
+    dir.write("spaced.json", &spaced);
+    let run = dir.run(&["validate", "spaced.json", "--at", "/my cases/0/interface"]);
+    assert_eq!(
+        run.stderr,
+        "warning: an example value fails its schema; ob validate spaced.json --at '/my cases/0/interface' --examples lists it\n"
+    );
+    let run = dir.run_with(
+        &[
+            "validate",
+            "-",
+            "--at",
+            "/my cases/0/interface",
+            "--at",
+            "/my cases/1",
+        ],
+        spaced.as_bytes(),
+    );
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            2,
+            "<stdin> at /my cases/0/interface: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+            "warning: an example value fails its schema; ob validate <obi> --at '/my cases/0/interface' --examples lists it
+error: <stdin> has no value at /my cases/1 (ERR_DOCUMENT_UNREADABLE)
+"
+        )
+    );
+    // Several entries: each example group names its entry.
+    let run = dir.run(
+        &[
+            &at[..],
+            &[
+                "--at",
+                "/cases/0/interface",
+                "--examples",
+                "--operation",
+                "createTask",
+            ],
+        ]
+        .concat(),
+    );
+    let groups: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|l| l.ends_with(": createTask"))
+        .collect();
+    assert_eq!(
+        groups,
+        ["carrier.json at /cases/0/interface: createTask"; 2]
+    );
+}
+
+/// An external schema keeps its warning, located in the file, but no
+/// ob bundle command, which changes whole documents; the empty pointer
+/// selects the whole file, its columns counted in characters.
+#[test]
+fn at_names_its_pointer_in_every_line_about_the_obi() {
+    let dir = Dir::new();
+    dir.write(
+        "ext.json",
+        r#"{"clé": {"openbindings": "0.2.0", "operations": {"x": {"input": {"$ref": "https://schemas.example.com/x.json"}}}}}"#,
+    );
+    let run = dir.run(&["validate", "ext.json", "--at", "/clé"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            0,
+            "ext.json at /clé: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
+            "warning: ext.json at /clé references a schema it does not contain\n  https://schemas.example.com/x.json (at /clé/operations/x/input/$ref)\n"
+        )
+    );
+    let json = dir.run(&["validate", "ext.json", "--at", "/clé", "-F", "json"]);
+    satisfies_report_schema(&json);
+    // é is one character, two bytes.
+    assert_eq!(
+        json.json()["documents"][0]["externalSchemas"][0]["references"][0],
+        serde_json::json!({"pointer": "/clé/operations/x/input/$ref", "line": 1, "column": 74, "offset": 74})
+    );
+    let run = dir.run(&["validate", "ext.json", "--at", ""]);
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stdout.ends_with(
+            "ext.json at /: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)\n"
+        ),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("ext.json:1:2: OBI-02: \"clé\" is not a field OpenBindings defines for the document (at /clé)\n"));
+    assert_eq!(
+        dir.run(&["validate", "ext.json", "--at", "", "-F", "json"])
+            .json()["documents"][0]["at"],
+        ""
+    );
+    // Its own openbindings member declares its version (R2).
+    dir.write(
+        "future.json",
+        r#"{"left": {"openbindings": "0.3.0", "operations": {}}}"#,
+    );
+    let run = dir.run(&["validate", "future.json", "--at", "/left"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            3,
+            "error: future.json at /left declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)\nhint: ob help documents says which versions this ob reads\n"
+        )
+    );
+    // Its references resolve within it, never within the file (section 7).
+    dir.write(
+        "refs.json",
+        r##"{"schemas": {"T": {}}, "left": {"openbindings": "0.2.0", "operations": {"x": {"input": {"$ref": "#/schemas/T"}}}, "schemas": {"T": {"type": "string"}}}, "right": {"openbindings": "0.2.0", "operations": {"x": {"input": {"$ref": "#/schemas/T"}}}}}"##,
+    );
+    let run = dir.run(&["validate", "refs.json", "--at", "/left", "--at", "/right"]);
+    assert_eq!(run.code, 1);
+    assert!(
+        run.stdout.contains("refs.json at /left: conformant"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains(
+            "OBI-12: \"#/schemas/T\" identifies no schema (at /right/operations/x/input/$ref)"
+        ),
+        "{}",
+        run.stdout
+    );
+}
+
+/// With --operation and --examples, an operation the OBI lacks is refused
+/// with its operations, and no ob show command, which reads a whole file.
+#[test]
+fn at_lists_an_obis_operations_without_ob_show() {
+    let dir = Dir::new();
+    let operations: Vec<String> = (0..21).map(|n| format!("\"op{n:02}\": {{}}")).collect();
+    dir.write(
+        "many.json",
+        format!(
+            "{{\"left\": {{\"openbindings\": \"0.2.0\", \"operations\": {{{}}}}}}}",
+            operations.join(", ")
+        ),
+    );
+    let run = dir.run(&[
+        "validate",
+        "many.json",
+        "--at",
+        "/left",
+        "--examples",
+        "--operation",
+        "zzz",
+    ]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(!run.stderr.contains("ob show"), "{}", run.stderr);
+    assert!(run.stderr.contains("\n  op20\n"), "{}", run.stderr);
+    let json = dir.run(&[
+        "validate",
+        "many.json",
+        "--at",
+        "/left",
+        "--examples",
+        "--operation",
+        "zzz",
+        "-F",
+        "json",
+    ]);
+    satisfies_report_schema(&json);
+    assert_eq!(json.json()["documents"][0]["at"], "/left");
+}
+
+#[test]
+#[ignore = "requires a loopback listener"]
+fn at_reads_a_url_as_served() {
+    let dir = Dir::new();
+    let served = serve(200, FIXTURE);
+    let url = format!("{served}/fixture.json");
+    let run = dir.run(&["validate", &url, "--at", "/right", "--at", "/left"]);
+    assert_eq!(
+        (run.code, run.stdout),
+        (
+            1,
+            format!(
+                "{url} at /right: conformant (OpenBindings 0.2.0, revision c1419c9)
+{url}:6:49: OBI-10: the value of the required keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /left/operations/test/input/not/required)
+{url} at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c1419c9)
+"
+            )
+        )
+    );
+    let absent = serve(404, "");
+    let run = dir.run(&[
+        "validate",
+        &format!("{absent}/fixture.json"),
+        "--at",
+        "/left",
+    ]);
+    assert_eq!(
+        (run.code, run.stderr),
+        (2, format!("error: {absent}/fixture.json does not exist\n"))
+    );
+}
