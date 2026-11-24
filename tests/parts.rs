@@ -592,7 +592,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
         ),
         (
             vec!["show", "tasks.obi.json", "zzzz"],
-            "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
+            "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n",
         ),
         // Round five (e2e4-dogfood F8, e2e4-newcomer C-c): a qualified key
         // typed by its last dotted segment, where one key alone ends so;
@@ -600,7 +600,7 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
         // what its list is, as J23 heads the bindings it lists.
         (
             vec!["show", "tasks.obi.json", "send"],
-            "error: no operation named \"send\" in tasks.obi.json\nhint: did you mean notifications.send?\n",
+            "error: no operation named \"send\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean notifications.send?\n",
         ),
         (
             vec!["show", "tasks.obi.json", "sources/zzz"],
@@ -625,6 +625,6 @@ fn an_unknown_name_suggests_a_close_one_or_lists_what_there_is() {
     status(&out, 2);
     assert_eq!(
         stderr(&out),
-        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations\nhint: ob show many.obi.json lists them\n"
+        "error: no operation named \"zzzzzz\" in many.obi.json; it has 21 operations (ERR_OPERATION_NOT_FOUND)\nhint: ob show many.obi.json lists them\n"
     );
 }

@@ -3555,39 +3555,109 @@ fn at_reads_a_url_as_served() {
     );
 }
 
-/// R7 and STYLE S4 (choice 74): an operation resolved for its values,
-/// as ob validate --operation and ob invoke resolve one, is the Operation
-/// Invoker's ERR_OPERATION_NOT_FOUND when no name identifies it; ob show
-/// and ob compat look one up, so their "no operation named" line stays
-/// bare. A usage error has no code either.
+/// R4, R7 and STYLE S4 (choice 75): a name that identifies no operation is
+/// the Operation Invoker's ERR_OPERATION_NOT_FOUND in every command that
+/// takes one, with a close name or a list of what there is alike, and in a
+/// document that does not conform too. No other part has a code, and no
+/// other usage error has one either.
 #[test]
-fn only_resolving_an_operation_for_its_values_names_err_operation_not_found() {
+fn a_name_that_identifies_no_operation_has_one_code_in_every_command() {
     let dir = Dir::new();
-    let not_found = "error: no operation named \"craeteTask\" in tasks.obi.json";
-    let line = |args: &[&str]| {
+    dir.write(
+        "draft",
+        r#"{"openbindings":"0.2.0","operations":{"createTask":{}},"unknown":1}"#,
+    );
+    let error = |args: &[&str]| {
         let run = dir.run(args);
-        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
-        run.stderr.lines().next().unwrap_or_default().to_owned()
+        assert_eq!((run.code, run.stdout.as_str()), (2, ""), "{args:?}");
+        let error = run.stderr.find("error: ").expect("an error line");
+        run.stderr[error..].to_owned()
     };
-    let coded = format!("{not_found} (ERR_OPERATION_NOT_FOUND)");
+    let close = |doc: &str, hint: &str| {
+        format!(
+            "error: no operation named \"craeteTask\" in {doc} (ERR_OPERATION_NOT_FOUND)\n\
+             hint: did you mean {hint}?\n"
+        )
+    };
     let validate = ["validate", "tasks.obi.json", "--operation", "craeteTask"];
-    assert_eq!(line(&[&validate[..], &["--input", "{}"]].concat()), coded);
-    assert_eq!(line(&[&validate[..], &["--examples"]].concat()), coded);
-    assert_eq!(line(&["invoke", "tasks.obi.json", "craeteTask"]), coded);
-    assert_eq!(line(&["show", "tasks.obi.json", "craeteTask"]), not_found);
-    let compat = [
-        "compat",
-        "tasks.obi.json",
-        "acme-tasks.obi.json",
-        "--operation",
-        "craeteTask",
-    ];
-    assert_eq!(
-        line(&compat),
-        "error: no operation named \"craeteTask\" in acme-tasks.obi.json; it has 3 operations"
-    );
-    assert_eq!(
-        line(&["validate", "-F", "yaml", "tasks.obi.json"]),
-        "error: -F takes text or json, not \"yaml\""
-    );
+    for (args, expected) in [
+        (
+            &[&validate[..], &["--input", "{}"]].concat()[..],
+            close("tasks.obi.json", "createTask"),
+        ),
+        (
+            &[&validate[..], &["--examples"]].concat(),
+            close("tasks.obi.json", "createTask"),
+        ),
+        (
+            &["invoke", "tasks.obi.json", "craeteTask"],
+            close("tasks.obi.json", "createTask"),
+        ),
+        (
+            &["show", "tasks.obi.json", "craeteTask"],
+            close("tasks.obi.json", "createTask"),
+        ),
+        (
+            &["show", "tasks.obi.json", "operations/craeteTask"],
+            close("tasks.obi.json", "operations/createTask"),
+        ),
+        (
+            &["show", "draft", "craeteTask"],
+            close("draft", "createTask"),
+        ),
+        (
+            &["show", "draft", "operations/craeteTask"],
+            close("draft", "operations/createTask"),
+        ),
+        (
+            &["show", "draft", "zzzz"],
+            "error: no operation named \"zzzz\" in draft; it has 1 operation (ERR_OPERATION_NOT_FOUND)\n  createTask\n"
+                .to_owned(),
+        ),
+        (
+            &["show", "tasks.obi.json", "Task"],
+            "error: no operation named \"Task\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean schemas/Task?\n"
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(error(args), expected, "{args:?}");
+    }
+    for command in ["compat", "merge"] {
+        let named = |name| {
+            [
+                command,
+                "tasks.obi.json",
+                "acme-tasks.obi.json",
+                "--operation",
+                name,
+            ]
+        };
+        assert_eq!(
+            error(&named("acme.tasks.listTask")),
+            "error: no operation named \"acme.tasks.listTask\" in acme-tasks.obi.json (ERR_OPERATION_NOT_FOUND)\n\
+             hint: did you mean acme.tasks.listTasks?\n"
+        );
+        assert_eq!(
+            error(&named("nosuch")),
+            "error: no operation named \"nosuch\" in acme-tasks.obi.json; it has 3 operations (ERR_OPERATION_NOT_FOUND)\n\
+             \x20 acme.tasks.createTask\n  acme.tasks.listTasks\n  acme.tasks.deleteTask\n"
+        );
+    }
+    for args in [
+        &["show", "tasks.obi.json", "schemas/Tsak"][..],
+        &["show", "tasks.obi.json", "sources/nope"],
+        &["show", "tasks.obi.json", "bindings/nope"],
+        &["show", "tasks.obi.json", "dependencies/nope"],
+        &["show", "tasks.obi.json", "operation/createTask"],
+        &[
+            "compat",
+            "acme-tasks.obi.json",
+            "tasks.obi.json",
+            "--dependency",
+            "nope",
+        ],
+        &["validate", "-F", "yaml", "tasks.obi.json"],
+    ] {
+        assert!(!error(args).contains("(ERR_"), "{args:?}");
+    }
 }
