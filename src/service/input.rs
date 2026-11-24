@@ -15,9 +15,10 @@ pub(super) enum Input {
     Inline(JsonValue),
     Stream(Stream),
 }
-/// Each --input, in order. Inline values and a regular file's values are
-/// read and checked against the input schema before anything is sent, so a
-/// value ob cannot read, or one that fails, never opens the call (R9). A
+/// Each --input, in order. Inline values, a regular file's values and the
+/// first value of a stream, standard input, a pipe or a device, are read and
+/// checked against the input schema before anything is sent, so a value ob
+/// cannot read, or one that fails, never opens the call (R9, choice 75). A
 /// value is "input N", its place among every value written to the call,
 /// counting from 1 (R7), as `ob validate` numbers them; after a stream,
 /// whose count is known only during the call, an inline value is named by
@@ -26,16 +27,18 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
     let mut inputs = vec![];
     let prepared = std::cell::OnceCell::new();
     let schema = || prepared.get_or_init(|| Side::input(operation));
-    // How many values come before this argument, while that is known: a
-    // stream's count is known only once it has been read during the call.
-    let mut before = Some(0);
+    // How many values the arguments so far hold, beside the streams'.
+    let mut count = 0;
+    // Each stream, by its place among the arguments, and the place its first
+    // value takes when the streams before it hold none.
+    let mut streams: Vec<(usize, usize)> = vec![];
     for (i, arg) in args.iter().enumerate() {
         let position = values::position(i, args.len());
         let option = values::label("--input", position, "");
         // How a value that is not JSON names the argument (STYLE S4).
         let label = values::label("--input", position, arg);
         let input = if arg == "-" {
-            before = None;
+            streams.push((i, count + 1));
             Input::Stream(Stream::new(
                 if prompt::interactive() {
                     Source::Terminal
@@ -53,17 +56,17 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
                 )));
             }
             if meta.is_file() {
-                let count = scan(path, &label, |n, value| {
-                    let name = match before {
-                        Some(earlier) => format!("input {}", earlier + n),
-                        None => format!("value {n} in {}", text::visible(path)),
+                count += scan(path, &label, |n, value| {
+                    let name = if streams.is_empty() {
+                        format!("input {}", count + n)
+                    } else {
+                        format!("value {n} in {}", text::visible(path))
                     };
                     check(schema(), value, &name, operation)
                 })
                 .await?;
-                before = before.map(|n| n + count);
             } else {
-                before = None;
+                streams.push((i, count + 1));
             }
             Input::Stream(Stream::new(Source::Open(Some(path.into())), label))
         } else {
@@ -74,15 +77,28 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
                     None => error,
                 }
             })?;
-            let name = match before {
-                Some(n) => format!("input {}", n + 1),
-                None => option,
+            let name = if streams.is_empty() {
+                format!("input {}", count + 1)
+            } else {
+                option
             };
             check(schema(), &v, &name, operation)?;
-            before = before.map(|n| n + 1);
+            count += 1;
             Input::Inline(v)
         };
         inputs.push(input);
+    }
+    // Once nothing else is left to refuse, the first value a stream gives:
+    // the first stream's, or, when that one ends with none, the next's. Any
+    // value after it is read during the call.
+    for (i, place) in streams {
+        let Input::Stream(stream) = &mut inputs[i] else {
+            unreachable!("a stream's argument");
+        };
+        if let Some(value) = stream.first().await? {
+            check(schema(), &value, &format!("input {place}"), operation)?;
+            break;
+        }
     }
     Ok(inputs)
 }
@@ -116,11 +132,7 @@ async fn scan(
             .map_err(|e| Error::usage(format!("cannot read {label}: {}", e.message)))?
             .unwrap_or_default();
         let earlier = values.count;
-        let (complete, problem) = if bytes.is_empty() {
-            values.end(name)
-        } else {
-            values.feed(&bytes, name)
-        };
+        let (complete, problem) = values.read(&bytes, name);
         // A value is judged before a later one ob cannot read.
         for (i, value) in complete.iter().enumerate() {
             each(earlier + i + 1, value)?;
@@ -250,6 +262,11 @@ enum Source {
 pub(super) struct Stream {
     source: Source,
     cache: Option<File>,
+    /// The bytes read to find the first value before the call opened, which
+    /// the call takes before it reads more, and how many, all whitespace,
+    /// came before them and are not kept.
+    ahead: VecDeque<Vec<u8>>,
+    skipped: usize,
     /// Standard input, or the file's path, for messages.
     label: String,
     /// The argument, as a value that is not JSON names it (STYLE S4).
@@ -264,11 +281,44 @@ impl Stream {
         Self {
             source,
             cache: None,
+            ahead: VecDeque::new(),
+            skipped: 0,
             label,
             name,
         }
     }
+    /// The first value, read before the call opens, or none when the stream
+    /// ends before one begins. What was read stays the call's to send.
+    async fn first(&mut self) -> Result<Option<JsonValue>> {
+        let mut values = Splitter::default();
+        loop {
+            let bytes = self.read().await?;
+            let ended = bytes.is_empty();
+            let (complete, problem) = values.read(&bytes, &self.name);
+            if values.frame.bytes.is_empty() && complete.is_empty() && problem.is_none() {
+                self.skipped = values.offset;
+            } else {
+                self.ahead.push_back(bytes);
+            }
+            if let Some(value) = complete.into_iter().next() {
+                return Ok(Some(value));
+            }
+            // Worded as a file's (STYLE S4): nothing has been sent.
+            if let Some(problem) = problem {
+                return Err(Error::usage(problem));
+            }
+            if ended {
+                return Ok(None);
+            }
+        }
+    }
     async fn next(&mut self) -> Result<Vec<u8>> {
+        match self.ahead.pop_front() {
+            Some(chunk) => Ok(chunk),
+            None => self.read().await,
+        }
+    }
+    async fn read(&mut self) -> Result<Vec<u8>> {
         if let Source::Open(path) = &mut self.source {
             self.source = Source::Reader(start_reader(path.take())?);
         }
@@ -300,7 +350,10 @@ impl Stream {
         } else {
             0
         };
-        let mut values = Splitter::default();
+        let mut values = Splitter {
+            offset: self.skipped,
+            ..Splitter::default()
+        };
         loop {
             let bytes = if cached > 0 {
                 let mut chunk = vec![0; cached.min(8192) as usize];
@@ -324,11 +377,7 @@ impl Stream {
                 chunk
             };
             // The values before a problem are written before ob stops.
-            let (complete, problem) = if bytes.is_empty() {
-                values.end(&self.name)
-            } else {
-                values.feed(&bytes, &self.name)
-            };
+            let (complete, problem) = values.read(&bytes, &self.name);
             for value in complete {
                 if sink.send(value.clone()).await.is_err() {
                     return Ok(());
@@ -357,8 +406,15 @@ struct Splitter {
     count: usize,
 }
 impl Splitter {
-    /// The values these bytes complete, and the problem that stops the
-    /// stream after them, if one does.
+    /// The values the next bytes complete, or, with no bytes, the stream's
+    /// end, and the problem that stops the stream after them, if one does.
+    fn read(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<String>) {
+        if bytes.is_empty() {
+            self.end(label)
+        } else {
+            self.feed(bytes, label)
+        }
+    }
     fn feed(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<String>) {
         let mut complete = vec![];
         for &b in bytes {

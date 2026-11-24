@@ -374,8 +374,8 @@ async fn execute(
     }
     let mut context = call.context().await?;
     // Preflight is advisory: the live call's challenge decides. Ask it first
-    // only for --preflight, or at a terminal before reading streamed input,
-    // so what it predicts is acquired before the stream is consumed.
+    // only for --preflight, or at a terminal before streamed input is sent,
+    // so what it predicts is acquired before the rest of the stream is read.
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
     if opts.preflight || streamed && prompt::interactive() {
         let predicted = call.preflight(&invoker, control, &mut context).await;
