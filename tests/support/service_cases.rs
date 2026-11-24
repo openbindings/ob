@@ -237,7 +237,7 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     d.run(&["context", "list", "other.obi.json"], "").exact(
         2,
         "",
-        "error: other.obi.json does not exist\n",
+        "error: other.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
     );
     assert_eq!(
         d.run(&["context", "show", "tasks.obi.json", "httpApi"], "")
@@ -963,7 +963,11 @@ fn context_json_reports_validate_against_their_published_schemas() {
     // document to tell absent from mistyped, and says it does not exist
     // (choice 73).
     d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
-        .exact(2, "", "error: tasks.obi.json does not exist\n");
+        .exact(
+            2,
+            "",
+            "error: tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+        );
 }
 
 #[cfg(unix)]
@@ -2172,6 +2176,37 @@ fn an_unknown_operation_lists_the_operations_there_are() {
         "error: no operation named \"listTask\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean listTasks?\n",
     );
 }
+/// When no operation has a binding, no call can reach one: ob invoke's
+/// list says so and gives compat's two ways to bind them, a pull and the
+/// editor, in place of the command that calls one (choice 74).
+#[test]
+fn a_list_of_operations_none_of_which_has_a_binding_says_how_to_bind_them() {
+    let d = Dir::new();
+    fs::write(
+        d.path("bare.obi.json"),
+        r#"{"openbindings": "0.2.0", "operations": {"a": {}, "b": {}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "bare.obi.json"], "").exact(
+        2,
+        "",
+        "error: ob invoke needs <operation>; bare.obi.json has 2 operations\n  a (no binding)\n  b (no binding)\n\
+         hint: none can be called until it has a binding: ob source pull bare.obi.json binds each operation that has none when a source offers it under one of its names\n\
+         hint: or write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n",
+    );
+    fs::write(
+        d.path("one.obi.json"),
+        r#"{"openbindings": "0.2.0", "operations": {"a": {}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "one.obi.json"], "").exact(
+        2,
+        "",
+        "error: ob invoke needs <operation>; one.obi.json has 1 operation\n  a (no binding)\n\
+         hint: it cannot be called until it has a binding: ob source pull one.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for a in your editor; ob help obi shows the smallest binding\n",
+    );
+}
 /// Item 32: a context value given as a word, neither - nor @FILE, keeps
 /// its error, and the hint says how to read a file without repeating the
 /// word, which may be the secret itself (R10).
@@ -2238,7 +2273,7 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     };
     let mistyped =
         "error: no source named \"htpApi\" in tasks.obi.json\nhint: did you mean httpApi?\n";
-    let missing = "error: nope.json does not exist\n";
+    let missing = "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n";
     // A stored record.
     d.store();
     remove("tasks.obi.json", "httpApi").exact(
@@ -2305,7 +2340,11 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
 fn service_errors_say_where_the_problem_is_and_what_to_do() {
     let d = Dir::new();
     let set = |doc: &str, source: &str| d.run(&["context", "set", doc, source, "-"], "{}");
-    set("missing.json", "httpApi").exact(2, "", "error: missing.json does not exist\n");
+    set("missing.json", "httpApi").exact(
+        2,
+        "",
+        "error: missing.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
+    );
     set("tasks.obi.json", "htpApi").exact(
         2,
         "",

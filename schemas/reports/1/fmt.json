@@ -28,7 +28,7 @@
   "additionalProperties": false,
   "$defs": {
     "formatted": {
-      "description": "A document fmt judged: whether formatting changes its bytes, and whether fmt wrote it.",
+      "description": "A document fmt judged: whether formatting changes its bytes, what it changes, and whether fmt wrote it.",
       "type": "object",
       "properties": {
         "document": {
@@ -41,6 +41,17 @@
             "no-change"
           ]
         },
+        "formatChanges": {
+          "description": "What formatting changes: field-order when it moves a member, whitespace when it changes any byte outside the members' order (indentation, line endings, where a line breaks); both, in that order, or neither, which is empty for no-change.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "field-order",
+              "whitespace"
+            ]
+          },
+          "uniqueItems": true
+        },
         "applied": {
           "description": "Whether fmt wrote the document: false with --check or --dry-run, and for no-change.",
           "type": "boolean"
@@ -49,6 +60,7 @@
       "required": [
         "document",
         "change",
+        "formatChanges",
         "applied"
       ],
       "additionalProperties": false

@@ -222,6 +222,54 @@ fn j11_check_drift() {
     );
     assert_eq!(s.text("tasks.obi.json"), SAMPLE);
 }
+/// Choice 74 (item 18; STYLE S10): source add's dry run prints, on
+/// standard error, the summary the add would print, in the conditional,
+/// with -F json as without; an identical source stays no change.
+#[test]
+fn a_source_add_dry_run_says_what_it_would_add_or_replace() {
+    let s = Session::new();
+    let file = "tasks-new.obi.json";
+    s.put(file, EMPTY);
+    let add = [
+        "add",
+        file,
+        "httpApi",
+        "--kind",
+        "example.openapi@1",
+        "--data",
+        "-",
+    ];
+    let would = "would add source httpApi (example.openapi@1, Task Manager API 1.4.0, 12 KB)\n";
+    let r = s
+        .stdin(&[&add[..], &["--dry-run"]].concat(), r#"{"artifact":{}}"#)
+        .code(0);
+    assert_eq!(r.stderr, would);
+    let r = s
+        .stdin(
+            &[&add[..], &["--dry-run", "-F", "json"]].concat(),
+            r#"{"artifact":{}}"#,
+        )
+        .code(0);
+    assert_eq!(r.stderr, would);
+    s.stdin(&add, r#"{"artifact":{}}"#).code(0);
+    let r = s
+        .stdin(&[&add[..], &["--dry-run"]].concat(), r#"{"artifact":{}}"#)
+        .code(0);
+    assert_eq!(r.stderr, "no change\n");
+    let r = s
+        .stdin(
+            &[&add[..], &["--replace", "--dry-run"]].concat(),
+            r#"{"fetch":"https://api.example.com/admin/openapi.json"}"#,
+        )
+        .code(0);
+    assert!(
+        r.stderr.starts_with(
+            "would replace source httpApi (example.openapi@1, Task Manager Admin API 2.0.0, 9 KB)\n"
+        ),
+        "{}",
+        r.stderr
+    );
+}
 #[test]
 fn j13_check_embed_pull_exclusions_and_second_source() {
     let s = Session::new();

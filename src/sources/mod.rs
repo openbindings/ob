@@ -28,16 +28,41 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
 struct Error {
     status: Status,
+    /// The failure's code, an interface's, a kind's or ob's, which the
+    /// error line ends with (R7); empty for a failure that has none.
+    code: String,
     message: String,
+    /// Detail lines under the error line (STYLE S2).
+    details: Vec<String>,
     hints: Vec<String>,
 }
 impl Error {
     fn new(status: Status, message: impl Into<String>) -> Self {
         Self {
             status,
+            code: String::new(),
             message: message.into(),
+            details: vec![],
             hints: vec![],
         }
+    }
+    /// The failure's code, from the kind, the interface or ob's class.
+    fn coded(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+    fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.details.push(detail.into());
+        self
+    }
+    /// The error line and its detail lines (STYLE S2, S4).
+    fn text(&self) -> String {
+        let mut text = crate::output::error_line(&self.message, &self.code);
+        for detail in &self.details {
+            text.push_str("\n  ");
+            text.push_str(detail);
+        }
+        text
     }
     fn usage(message: impl Into<String>) -> Self {
         Self::new(Status::Trouble, message)
@@ -68,8 +93,21 @@ impl From<crate::service::Error> for Error {
         };
         Self {
             status,
+            code: e.code,
             message: e.message,
+            details: e.details,
             hints: e.hints,
+        }
+    }
+}
+impl From<obi::Problem> for Error {
+    fn from(p: obi::Problem) -> Self {
+        Self {
+            status: p.status,
+            code: p.code.to_owned(),
+            message: p.message,
+            details: p.details,
+            hints: p.hints,
         }
     }
 }
@@ -77,13 +115,14 @@ impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {
             crate::error::Error::Command(status, message) => Self::new(status, message),
+            crate::error::Error::Problem(problem) => problem.into(),
             crate::error::Error::Output(e) => e.into(),
         }
     }
 }
 impl From<Error> for crate::error::Error {
     fn from(e: Error) -> Self {
-        let mut message = e.message;
+        let mut message = e.text();
         for hint in e.hints {
             message.push_str("\nhint: ");
             message.push_str(&hint);
@@ -184,7 +223,7 @@ pub(crate) fn execute(
         Ok(s) => s,
         Err(e) => {
             io.discard_out();
-            let _ = crate::output::diagnostic(&mut io.err(), "error", e.message);
+            let _ = crate::output::diagnostic(&mut io.err(), "error", e.text());
             for h in e.hints {
                 let _ = crate::output::diagnostic(&mut io.err(), "hint", h);
             }
@@ -215,10 +254,11 @@ fn dispatch(
         } else {
             "ERR_DOCUMENT_NON_CONFORMANT"
         };
-        return Err(Error::refuse(format!(
-            "{reason}, so its sources cannot be pulled ({code})"
-        ))
-        .hint(hint));
+        return Err(
+            Error::refuse(format!("{reason}, so its sources cannot be pulled"))
+                .coded(code)
+                .hint(hint),
+        );
     }
     let doc = readable(&loaded, arg)?;
     // source add consults the kind it names, or offers every kind at a
@@ -227,13 +267,7 @@ fn dispatch(
         SourceAdd => self::arg(m, "kind").map(|kind| vec![kind.to_owned()]),
         _ => Some(crate::installed_kinds::source_kinds(doc.value().view())),
     };
-    let registry = || {
-        installed(kinds.as_deref()).map_err(|problem| {
-            let mut e = Error::new(problem.status, problem.text());
-            e.hints = problem.hints;
-            e
-        })
-    };
+    let registry = || installed(kinds.as_deref()).map_err(Error::from);
     match id {
         SourceAdd => add::run(&loaded, doc, m, &registry()?, io),
         SourcePull => pull::run(&loaded, doc, m, &registry()?, io),
@@ -247,10 +281,7 @@ fn readable<'a>(loaded: &'a Loaded, arg: &str) -> Result<&'a Document> {
     {
         return Ok(doc);
     }
-    Err(Error::usage(findings::unreadable(
-        loaded,
-        &hint_document(arg),
-    )))
+    Err(findings::unreadable(loaded, &hint_document(arg)).into())
 }
 /// The usage hint every source command's command-line errors end with.
 fn syntax(id: CommandId) -> String {
@@ -384,18 +415,17 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
         .hint(crate::install::bridge::registration_hint(id));
     }
     let reason = error.to_string();
-    let mut message = if reason.trim().is_empty() {
+    let message = if reason.trim().is_empty() {
         message
     } else {
         format!("{message}: {}", text::visible(&reason))
     };
-    if let Some(code) = crate::kinds::kind_code(error) {
-        message.push_str(&format!(" ({})", text::visible(code)));
-    }
-    Error::usage(message).hint(format!(
-        "ob kind {} shows what the kind reads",
-        text::shell(provider.kind())
-    ))
+    Error::usage(message)
+        .coded(crate::kinds::kind_code(error).unwrap_or_default())
+        .hint(format!(
+            "ob kind {} shows what the kind reads",
+            text::shell(provider.kind())
+        ))
 }
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()

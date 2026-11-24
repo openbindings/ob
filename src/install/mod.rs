@@ -38,24 +38,34 @@ impl SnapshotBudget {
     }
 }
 
+/// A failure of the installation's delegate registrations, which ob
+/// could not use (ERR_DELEGATE, exit 2).
 fn trouble(message: impl Into<String>) -> Problem {
     Problem::new(Status::Trouble, "ERR_DELEGATE", message.into())
 }
-/// A delegate that does not correspond to an accepted interface. None of
-/// R7's classes covers it, so its refusal carries no code.
+/// A value on the command line that the command cannot take: a usage
+/// error, which has no code (R7, STYLE S4).
+fn uncoded(message: impl Into<String>) -> Problem {
+    Problem::new(Status::Trouble, "", message.into())
+}
+/// A delegate registration ob cannot use, refused before anything is
+/// registered: one that lacks a job's operation, does not correspond to
+/// the interface it accepts, or that ob could not call for its job. Its
+/// error line ends with ERR_DELEGATE, as the delegate add page's exit
+/// status 3 has it (R7).
 fn refused(message: impl Into<String>) -> Problem {
-    Problem::new(Status::Refused, "", message.into())
+    Problem::new(Status::Refused, "ERR_DELEGATE", message.into())
 }
 fn arg<'a>(args: &'a ArgMatches, name: &str) -> Result<&'a str> {
     args.get_one::<String>(name)
         .map(String::as_str)
-        .ok_or_else(|| trouble(format!("missing {name}")))
+        .ok_or_else(|| uncoded(format!("missing {name}")))
 }
 fn job(name: &str) -> Result<&'static str> {
     match name {
         "pull" => Ok("pull"),
         "invoke" => Ok("invoke"),
-        _ => Err(trouble("the job must be pull or invoke")),
+        _ => Err(uncoded("the job must be pull or invoke")),
     }
 }
 

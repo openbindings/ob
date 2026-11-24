@@ -196,7 +196,7 @@ fn check_loaded(
     let operations = match wanted.examples {
         None => None,
         Some(None) => Some(in_order(&document)),
-        Some(Some(name)) => match operation(&document, name, argument) {
+        Some(Some(name)) => match resolved(&document, name, argument) {
             Ok(operation) => Some(vec![operation]),
             Err(problem) => {
                 // ob show reads a whole file, so it lists no operations of
@@ -717,9 +717,10 @@ pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, st
     }
 }
 
-/// An operation named by key or alias (spine, R4), resolved as the Operation
-/// Invoker resolves one, so a name that resolves to none is that interface's
-/// ERR_OPERATION_NOT_FOUND, in validate as in invoke (choice 74).
+/// An operation named by key or alias (spine, R4). A name that identifies
+/// none is not found, with no code: ob show and ob compat look an operation
+/// up, and only a command that resolves one for its values gives the
+/// Operation Invoker's code ([resolved]).
 pub(crate) fn operation(
     document: &ConformantDocument,
     name: &str,
@@ -730,7 +731,7 @@ pub(crate) fn operation(
     }
     let problem = Problem::new(
         Status::Trouble,
-        "ERR_OPERATION_NOT_FOUND",
+        "",
         format!(
             "no operation named {} in {}",
             quoted(name),
@@ -740,6 +741,21 @@ pub(crate) fn operation(
     Err(match suggestion(document, name) {
         Some(suggestion) => problem.hint(format!("did you mean {suggestion}?")),
         None => problem,
+    })
+}
+
+/// An operation resolved for its values, as the Operation Invoker resolves
+/// one, so a name that resolves to none is that interface's
+/// ERR_OPERATION_NOT_FOUND, in ob validate --operation as in ob invoke
+/// (choice 74; STYLE S4).
+pub(crate) fn resolved(
+    document: &ConformantDocument,
+    name: &str,
+    argument: &str,
+) -> Result<Operation, Problem> {
+    operation(document, name, argument).map_err(|problem| Problem {
+        code: "ERR_OPERATION_NOT_FOUND",
+        ..problem
     })
 }
 
@@ -871,7 +887,7 @@ fn check_values(
         Ok(document) => document,
         Err(problem) => return output.problem(entry, &problem),
     };
-    let operation = match operation(&document, name, argument) {
+    let operation = match resolved(&document, name, argument) {
         Ok(operation) => operation,
         Err(problem) => {
             let problem = listed(problem, &document, argument, "<obi>");

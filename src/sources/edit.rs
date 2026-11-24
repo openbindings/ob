@@ -80,12 +80,11 @@ impl Plan {
 
 pub(super) struct Finish {
     pub fields: Fields,
+    /// The summary, in the run's tense: what the edit did, or with
+    /// --dry-run what it would do (R5, STYLE S7 and S10).
     pub summary: String,
     pub forgotten: Vec<String>,
     pub stored: Vec<(String, openbindings_context::Context)>,
-    /// The summary is a report's closing line, printed by a dry run too
-    /// (source pull), rather than an edit's, which a dry run leaves out.
-    pub reported: bool,
     /// Next-step hints, printed after the summary of an edit that wrote.
     pub hints: Vec<String>,
 }
@@ -96,7 +95,6 @@ impl Finish {
             summary,
             forgotten: vec![],
             stored: vec![],
-            reported: false,
             hints: vec![],
         }
     }
@@ -148,23 +146,10 @@ pub(super) fn finish(
                 result.fields.push(("contextRemoved", Json::Bool(true)));
             }
         }
-        if !result.summary.is_empty() {
-            crate::output::summary(&mut io.err(), result.summary)?;
-        }
-    } else if result.reported && !result.summary.is_empty() {
-        crate::output::summary(&mut io.err(), result.summary)?;
-    } else if !changed && !result.summary.is_empty() {
-        // A dry run that changes nothing says so (STYLE S10).
-        crate::output::summary(&mut io.err(), "no change")?;
     }
-    for line in warnings {
-        writeln!(io.err(), "{line}")?;
-    }
-    if !dry {
-        for hint in result.hints {
-            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
-        }
-    }
+    // The result, then the summary: what the edit did, or what a dry run
+    // would do or that it changes nothing (STYLE S10), as every edit orders
+    // them; then the warnings and hints (STYLE S2).
     if one(m, "format") == "json" {
         let report = json::edit_report(
             path,
@@ -181,6 +166,17 @@ pub(super) fn finish(
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let name = text::visible(obi::name(path));
         crate::storage::diff_to(&mut io.out(), &name, old, new)?;
+    }
+    if !result.summary.is_empty() {
+        crate::output::summary(&mut io.err(), result.summary)?;
+    }
+    for line in warnings {
+        writeln!(io.err(), "{line}")?;
+    }
+    if !dry {
+        for hint in result.hints {
+            crate::output::diagnostic(&mut io.err(), "hint", hint)?;
+        }
     }
     Ok(())
 }

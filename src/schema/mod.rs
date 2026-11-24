@@ -59,6 +59,7 @@ impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {
             crate::error::Error::Command(status, message) => Self::new(status, message),
+            crate::error::Error::Problem(problem) => problem.into(),
             crate::error::Error::Output(e) => e.into(),
         }
     }
@@ -223,10 +224,7 @@ fn readable<'a>(loaded: &'a Loaded, path: &str) -> Result<&'a Document> {
     {
         return Ok(doc);
     }
-    Err(Error::trouble(findings::unreadable(
-        loaded,
-        &text::hint_document(path),
-    )))
+    Err(findings::unreadable(loaded, &text::hint_document(path)).into())
 }
 
 fn schema_member<'a>(loaded: &Loaded, doc: &'a Document, key: &str) -> Result<JsonMember<'a>> {

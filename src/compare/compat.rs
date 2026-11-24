@@ -431,13 +431,19 @@ fn unserved(entries: &[Entry]) -> Vec<&str> {
 
 /// The two ways to bind the operations a document with bindings does not
 /// serve, each hint once however many rows note one (STYLE S6), since the
-/// step is the same for each (choice 74). A pull binds an operation a source
-/// offers to the document's operation whose key or alias identifies it with
-/// equal schemas (the pull's "reused"), so it comes first; a document with
-/// bindings always has a source (OBI-07). A pull changes the document, which
-/// a URL cannot be (R1), so a URL is given the editor alone.
+/// step is the same for each (choice 74).
 fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
-    let (pull, editor) = match unserved(entries).as_slice() {
+    bind(arg(args, "obi"), &unserved(entries))
+}
+
+/// The two ways to bind `unbound`, operations of the document `obi` that
+/// have no binding, in compat's hints and ob invoke's list (choice 74). A
+/// pull binds an operation a source offers to the document's operation
+/// whose key or alias identifies it with equal schemas (the pull's
+/// "reused"), so it comes first; then the editor. A pull changes the
+/// document, which a URL cannot be (R1), so a URL is given the editor alone.
+pub(crate) fn bind(obi: &str, unbound: &[&str]) -> Vec<String> {
+    let (pull, editor) = match unbound {
         [] => return vec![],
         [one] => (
             "binds it when a source offers it under one of its names".to_owned(),
@@ -450,7 +456,6 @@ fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
         ),
     };
     let editor = format!("{editor}; ob help obi shows the smallest binding");
-    let obi = arg(args, "obi");
     if obi::is_url(obi) {
         return vec![editor];
     }

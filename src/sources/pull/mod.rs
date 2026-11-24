@@ -202,7 +202,6 @@ pub(super) fn run(
     } else {
         result.fields.push(("sources", fields));
         result.summary = summary;
-        result.reported = true;
         let mut edit = Output::default();
         edit::finish("pull", loaded, m, plan, result, &mut edit)?;
         let (out, err) = edit.split();

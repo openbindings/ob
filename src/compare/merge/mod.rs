@@ -7,7 +7,10 @@ use super::{
     profile::{self, Role, Roles, Row, Side, Verdict},
     *,
 };
-use crate::json::Json;
+use crate::{
+    json::Json,
+    output::{self, Tense},
+};
 use openbindings::{Binding, JsonRef, JsonValue};
 use std::collections::{BTreeMap, HashSet};
 
@@ -20,7 +23,7 @@ struct Edits {
     skipped: Vec<String>,
     bindings_skipped: Vec<String>,
     /// Each replaced operation's sentence, by the operation's entry path.
-    messages: Vec<(String, String)>,
+    messages: Vec<(String, Replaced)>,
     /// The guard's lines for the examples the merge makes fail, each
     /// warning followed by its problems, printed before the other warnings.
     examples: Vec<String>,
@@ -593,23 +596,15 @@ impl Merge<'_> {
             (false, true) => ", keeping its aliases",
             (false, false) => "",
         };
-        let added = match aliases.len() - initial {
-            0 => String::new(),
-            n => format!(
-                "; added {} {}",
-                if n == 1 { "alias" } else { "aliases" },
-                text::visible(&aliases[initial..].join(", "))
-            ),
-        };
-        let dropped = dropped(e, "operations", key);
         e.messages.push((
             entry("operations", key),
-            format!(
-                "replaced {} with {} from {}{kept}{added}{dropped}",
-                text::visible(key),
-                text::visible(incoming.key()),
-                text::visible(&self.from.name)
-            ),
+            Replaced {
+                key: key.to_owned(),
+                with: incoming.key().to_owned(),
+                from: self.from.name.clone(),
+                kept,
+                aliases: aliases[initial..].to_vec(),
+            },
         ));
         Ok(())
     }
@@ -796,22 +791,8 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
             std::str::from_utf8(result.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
         crate::storage::diff(&text::visible(&merge.ours.name), before, after)?;
     }
-    if !dry || !changed {
-        crate::output::summary(&mut err, summary(e, changed))?;
-    }
-    if dry && changed && !e.bindings_skipped.is_empty() {
-        let keys: Vec<_> = e
-            .bindings_skipped
-            .iter()
-            .filter_map(|path| path.strip_prefix("/bindings/"))
-            .map(|key| key.replace("~1", "/").replace("~0", "~"))
-            .collect();
-        let line = match keys.as_slice() {
-            [one] => format!("skipped binding {one}"),
-            many => format!("skipped {} bindings: {}", many.len(), many.join(", ")),
-        };
-        writeln!(err, "{}", text::visible(&line))?;
-    }
+    // A dry run says what the merge would do, as the merge says what it did.
+    crate::output::summary(&mut err, summary(e, changed, Tense::of(dry)))?;
     // Summary lines, then warnings, then hints (STYLE S2).
     for line in &e.examples {
         writeln!(err, "{line}")?;
@@ -824,14 +805,46 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
     }
     Ok(Status::Done)
 }
+/// A replaced operation, for its sentence in the summary: what replaced
+/// it, from which document, what it kept and the aliases it gained.
+struct Replaced {
+    key: String,
+    with: String,
+    from: String,
+    kept: &'static str,
+    aliases: Vec<String>,
+}
+impl Replaced {
+    fn sentence(&self, e: &Edits, tense: Tense) -> String {
+        let added = match self.aliases.len() {
+            0 => String::new(),
+            n => format!(
+                "; {} {} {}",
+                tense.verb(output::ADD),
+                if n == 1 { "alias" } else { "aliases" },
+                text::visible(&self.aliases.join(", "))
+            ),
+        };
+        let dropped = dropped(e, "operations", &self.key, tense);
+        format!(
+            "{} {} with {} from {}{}{added}{dropped}",
+            tense.verb(output::REPLACE),
+            text::visible(&self.key),
+            text::visible(&self.with),
+            text::visible(&self.from),
+            self.kept
+        )
+    }
+}
 /// The summary clause for the fields --theirs dropped from an entry it
 /// replaced, which its replacement does not have; empty when none.
-fn dropped(e: &Edits, map: &str, key: &str) -> String {
+fn dropped(e: &Edits, map: &str, key: &str, tense: Tense) -> String {
     let Some(fields) = e.dropped.get(&entry(map, key)) else {
         return String::new();
     };
     format!(
-        "; dropped {} field{} of {}: {}",
+        "; {} {} field{} of {}: {}",
+        tense.verb(output::DROP),
         fields.len(),
         if fields.len() == 1 { "" } else { "s" },
         text::visible(key),
@@ -840,18 +853,23 @@ fn dropped(e: &Edits, map: &str, key: &str) -> String {
 }
 /// One line in STYLE S7's form: each kind of change once, `<verb> <part>
 /// <key>` for one entry or `<verb> <n> <parts>: <keys>` for several, so a
-/// merge of twenty entries does not print twenty clauses.
-fn summary(e: &Edits, changed: bool) -> String {
-    let mut parts: Vec<String> = e.messages.iter().map(|(_, m)| m.clone()).collect();
+/// merge of twenty entries does not print twenty clauses. A dry run's says
+/// the same in the conditional (STYLE S10).
+fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
+    let mut parts: Vec<String> = e
+        .messages
+        .iter()
+        .map(|(_, m)| m.sentence(e, tense))
+        .collect();
     if !changed {
         parts.insert(0, "no change".into());
     }
-    let mut groups: Vec<(&str, &str, Vec<String>)> = Vec::new();
+    let mut groups: Vec<(output::Verb, &str, Vec<String>)> = Vec::new();
     let mut dropped_clauses = Vec::new();
     for (action, paths) in [
-        ("added", &e.added),
-        ("replaced", &e.replaced),
-        ("skipped", &e.bindings_skipped),
+        (output::ADD, &e.added),
+        (output::REPLACE, &e.replaced),
+        (output::SKIP, &e.bindings_skipped),
     ] {
         for path in paths {
             let (map, key) = path
@@ -859,11 +877,15 @@ fn summary(e: &Edits, changed: bool) -> String {
                 .split_once('/')
                 .expect("entry path");
             // A replaced operation has its own sentence among the messages.
-            if map == "operations" && action == "replaced" {
+            if map == "operations" && action == output::REPLACE {
                 continue;
             }
             let key = key.replace("~1", "/").replace("~0", "~");
-            dropped_clauses.push(dropped(e, map, &key).trim_start_matches("; ").to_owned());
+            dropped_clauses.push(
+                dropped(e, map, &key, tense)
+                    .trim_start_matches("; ")
+                    .to_owned(),
+            );
             match groups
                 .iter_mut()
                 .find(|(a, m, _)| *a == action && *m == map)
@@ -873,7 +895,7 @@ fn summary(e: &Edits, changed: bool) -> String {
             }
         }
     }
-    let skipped = ("skipped", "operations", e.skipped.clone());
+    let skipped = (output::SKIP, "operations", e.skipped.clone());
     for (action, map, keys) in groups.into_iter().chain([skipped]) {
         if keys.is_empty() {
             continue;
@@ -884,12 +906,13 @@ fn summary(e: &Edits, changed: bool) -> String {
             "bindings" => "binding",
             _ => "schema",
         };
-        let compatible = if map == "operations" && action == "skipped" {
+        let compatible = if map == "operations" && action == output::SKIP {
             " as already compatible"
         } else {
             ""
         };
         let keys_text = text::visible(&keys.join(", ")).into_owned();
+        let action = tense.verb(action);
         parts.push(match keys.len() {
             1 => format!("{action} {part} {keys_text}{compatible}"),
             n => format!("{action} {n} {part}s{compatible}: {keys_text}"),

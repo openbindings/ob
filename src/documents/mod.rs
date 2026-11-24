@@ -53,6 +53,10 @@ fn finish(result: Result<Status>) -> io::Result<Status> {
             crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
             Ok(status)
         }
+        Err(Error::Problem(problem)) => {
+            crate::output::diagnostic(&mut io::stderr().lock(), "error", problem.printed())?;
+            Ok(problem.status)
+        }
         Err(Error::Output(error)) => Err(error),
     }
 }
@@ -216,20 +220,23 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
         })
     };
     let detail = at_member("OBI-03").or_else(|| at_member("OBI-01"));
-    let mut message = format!(
-        "{} declares no OpenBindings version ({}), so {consequence} (ERR_DOCUMENT_NON_CONFORMANT)",
-        text::name(&input.name),
-        detail.map_or("OBI-03", |item| item.finding.rule)
-    );
-    if let Some(item) = detail {
-        message.push_str("\n  ");
-        message.push_str(&item.line(&text::name(&input.name)));
-    }
-    message.push_str(&format!(
-        "\nhint: an OBI declares its version, such as \"openbindings\": \"{}\"; ob init <file> writes a new one",
+    let mut problem = obi::Problem::new(
+        Status::Refused,
+        "ERR_DOCUMENT_NON_CONFORMANT",
+        format!(
+            "{} declares no OpenBindings version ({}), so {consequence}",
+            text::name(&input.name),
+            detail.map_or("OBI-03", |item| item.finding.rule)
+        ),
+    )
+    .hint(format!(
+        "an OBI declares its version, such as \"openbindings\": \"{}\"; ob init <file> writes a new one",
         openbindings::AUTHORING_VERSION
     ));
-    Err(Error::refused(message))
+    problem
+        .details
+        .extend(detail.map(|item| item.line(&text::name(&input.name))));
+    Err(problem.into())
 }
 fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
     if let Some(doc) = input.validation.document()
@@ -242,7 +249,7 @@ fn readable<'a>(input: &'a Loaded, path: &str) -> Result<&'a Document> {
 }
 
 fn unreadable_document(input: &Loaded, path: &str) -> Error {
-    Error::usage(findings::unreadable(input, &text::hint_document(path)))
+    findings::unreadable(input, &text::hint_document(path)).into()
 }
 /// A new document: the version declaration, the name if given, and an
 /// empty operations map. Every other field is written in the editor

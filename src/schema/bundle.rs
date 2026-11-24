@@ -130,9 +130,7 @@ pub(super) fn plan(
     for (key, uri, base) in &aliases {
         unaliased(&inventory, key, uri, base)?;
     }
-    if !added.is_empty() {
-        change.summary = format!("embedded {}", summaries.join(", "));
-    }
+    change.embedded = summaries;
     change.fields.push((
         "added",
         Json::Array(added.into_iter().map(Json::string).collect()),

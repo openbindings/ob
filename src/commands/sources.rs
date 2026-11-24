@@ -159,17 +159,16 @@ can). The kind built into this ob,
 example.openapi@1, is a preview: how its operations take input, report
 error responses and use credentials may change.
 
-Like every command that changes a document, it changes <obi> in place,
-or filters - to standard output, keeps the bytes it does not change,
-refuses a result that breaks a rule the document met, and warns about an
-example it makes fail (see 'ob help documents'). --dry-run runs the
-check and prints the change instead of writing it, and removes no stored
-context: it warns about the context the change would remove. With
--F json, the
-report adds the array added (the source's key), or replaced when a
-source was replaced, and locations (where the entry is);
-contextRemoved is true when stored context went with the replaced
-entry, or, with --dry-run, would go.
+Like every command that changes a document, it changes <obi> in place, or
+filters - to standard output, keeps the bytes it does not change, refuses
+a result that breaks a rule the document met, and warns about an example
+it makes fail (see 'ob help documents'). --dry-run runs the check and
+prints the change instead of writing it, with its summary (would replace
+source httpApi), and removes no stored context: it warns about the context
+the change would remove. With -F json, the report adds the array added
+(the source's key), or replaced when a source was replaced, and locations
+(where the entry is); contextRemoved is true when stored context went with
+the replaced entry, or, with --dry-run, would go.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input

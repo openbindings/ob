@@ -66,7 +66,15 @@ impl<'a> Node<'a> {
     }
 }
 
-fn index(root: JsonRef<'_>, role: Role) -> Vec<Node<'_>> {
+/// The order a layout gives an object's members: ob's field order, or the
+/// order the document has them, for what ob fmt changes apart from it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Ob,
+    Kept,
+}
+
+fn index(root: JsonRef<'_>, role: Role, order: Order) -> Vec<Node<'_>> {
     let mut nodes = vec![Node::new(None, root, role)];
     let mut i = 0;
     while i < nodes.len() {
@@ -76,7 +84,7 @@ fn index(root: JsonRef<'_>, role: Role) -> Vec<Node<'_>> {
         if let Some(members) = value.members() {
             let fields = role.fields();
             let mut members: Vec<_> = members.collect();
-            if !fields.is_empty() {
+            if order == Order::Ob && !fields.is_empty() {
                 members.sort_by_key(|m| {
                     fields
                         .iter()
@@ -163,7 +171,7 @@ impl Tally {
 /// whitespace makes costly; a column is counted back at most 81 characters,
 /// and the walk stops once both kinds are decided.
 pub(crate) fn expanded(root: JsonRef<'_>, source: &[u8]) -> Expanded {
-    let nodes = index(root, Role::Root);
+    let nodes = index(root, Role::Root, Order::Ob);
     let (mut objects, mut arrays) = (Tally::default(), Tally::default());
     for node in &nodes {
         match node.value.kind() {
@@ -284,9 +292,19 @@ enum Action {
 /// A whole document in `style`, its fields in ob's order, ending with a
 /// line ending.
 pub(crate) fn format(doc: &Document, style: &Style) -> Result<String> {
+    whole(doc, style, Order::Ob)
+}
+
+/// [format], each object's members in the order the document has them:
+/// what ob fmt does to a document's whitespace alone.
+pub(crate) fn laid_out(doc: &Document, style: &Style) -> Result<String> {
+    whole(doc, style, Order::Kept)
+}
+
+fn whole(doc: &Document, style: &Style, order: Order) -> Result<String> {
     let mut out = Writer::new(&style.indent, style.newline, 0);
     out.expanded = style.expanded;
-    render(&mut out, doc.value().view(), Role::Root, 0, false)?;
+    render(&mut out, doc.value().view(), Role::Root, 0, false, order)?;
     out.newline(0)?;
     Ok(out.output)
 }
@@ -304,7 +322,7 @@ pub(crate) fn fragment_in(
     let role = path.iter().fold(Role::Root, |role, key| role.child(key));
     let mut out = Writer::new(&style.indent, style.newline, column);
     out.expanded = style.expanded;
-    render(&mut out, value, role, path.len(), comma)?;
+    render(&mut out, value, role, path.len(), comma, Order::Ob)?;
     Ok(out.output)
 }
 /// A value as ob fmt lays out a value, with its members in their order: from
@@ -314,7 +332,7 @@ pub(crate) fn shown(value: JsonRef<'_>, column: usize, pad: usize) -> Result<Str
     let line_ending = format!("\n{}", " ".repeat(pad));
     let mut out = Writer::new("  ", &line_ending, column);
     out.base = column;
-    render(&mut out, value, Role::Opaque, 0, false)?;
+    render(&mut out, value, Role::Opaque, 0, false, Order::Ob)?;
     Ok(out.output)
 }
 
@@ -344,8 +362,9 @@ fn render(
     role: Role,
     depth: usize,
     comma: bool,
+    order: Order,
 ) -> Result<()> {
-    let nodes = index(value, role);
+    let nodes = index(value, role, order);
     let mut stack = vec![Action::Value(0, depth, comma)];
     while let Some(action) = stack.pop() {
         match action {

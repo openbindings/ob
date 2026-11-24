@@ -22,7 +22,8 @@ preserved on
   - documents: `ob init`; `ob show <obi> [<part>]`, a document or one part of
     it; `ob validate`, conformance to OBI-01 to OBI-14 with located findings,
     and with `--kinds` and `--examples` the kind data and examples, or with
-    `--operation` values against an operation's schemas; `ob compat`, under
+    `--operation` values against an operation's schemas, and with `--at` an
+    OBI at a JSON Pointer inside a file, located in the file; `ob compat`, under
     the OB-2020-12 comparison profile, against a shared contract or for a
     dependency; `ob merge`; `ob bundle`; and `ob fmt`, with the RFC 8785
     canonical form;

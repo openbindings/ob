@@ -29,9 +29,7 @@ impl<'a> Parts<'a> {
                 report.evidence.get("OBI-01") == Some(&Evidence::Met)
                     && d.value().kind() == JsonKind::Object
             })
-            .ok_or_else(|| {
-                Error::usage(findings::unreadable(loaded, &text::hint_document(argument)))
-            })?;
+            .ok_or_else(|| findings::unreadable(loaded, &text::hint_document(argument)))?;
         // A relation names an operation by its key, or, in a draft that breaks
         // OBI-06 or OBI-08, by an alias: a name identifies the operation when it
         // equals either (§5.1). A key wins over another operation's alias.

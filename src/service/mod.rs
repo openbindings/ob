@@ -14,7 +14,6 @@ mod windows;
 
 use crate::{
     command_id::CommandId,
-    exit::Status,
     json::quoted,
     obi::{self, Loaded, Problem},
     text,
@@ -48,7 +47,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
         let result = invoke::run(m, async |kinds: Vec<String>| {
             crate::installed_kinds::registry_within("invoke", &kinds)
                 .await
-                .map_err(Error::coded)
+                .map_err(Error::from)
         });
         return Some(finish(id, m, result));
     }
@@ -106,12 +105,8 @@ impl Error {
     fn print(self, frames: bool) -> io::Result<u8> {
         let mut err = io::stderr().lock();
         if !self.message.is_empty() {
-            let code = if self.code.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", text::visible(&self.code))
-            };
-            crate::output::diagnostic(&mut err, "error", format_args!("{}{code}", self.message))?;
+            let line = crate::output::error_line(&self.message, &self.code);
+            crate::output::diagnostic(&mut err, "error", line)?;
         }
         for detail in self.details {
             writeln!(err, "  {detail}")?;
@@ -146,29 +141,17 @@ impl From<crate::error::Error> for Error {
     fn from(error: crate::error::Error) -> Self {
         match error {
             crate::error::Error::Command(status, message) => Self::new(status.code(), "", message),
+            crate::error::Error::Problem(problem) => problem.into(),
             crate::error::Error::Output(e) => Self::output(e),
         }
     }
 }
-/// A problem keeps its code only when it is a refusal (STYLE S4), except
-/// in ob invoke, which reads through [Error::coded].
+/// A problem keeps its code, whatever its status: every error line ends
+/// with its failure's code (R7) and, under ob invoke --frames, its error
+/// frame carries it, so a document ob cannot read is
+/// ERR_DOCUMENT_UNREADABLE there, as in validate's report.
 impl From<Problem> for Error {
     fn from(p: Problem) -> Self {
-        let refused = p.status == Status::Refused;
-        let mut error = Self::coded(p);
-        if !refused {
-            error.code.clear();
-        }
-        error
-    }
-}
-impl Error {
-    /// A problem with its code, whatever its status. Every failure ob
-    /// invoke reports with a code ends its error line with that code and,
-    /// under --frames, its error frame carries it (ob invoke --help,
-    /// Errors), so a document ob cannot read is ERR_DOCUMENT_UNREADABLE
-    /// there, as in validate's report.
-    fn coded(p: Problem) -> Self {
         Self {
             details: p.details,
             hints: p.hints,
@@ -215,7 +198,7 @@ fn load(name: &str) -> Result<Loaded> {
     admit(name, loaded)
 }
 /// Read a document within what remains of a deadline, as ob invoke does,
-/// keeping each failure's code ([Error::coded]). A local file or standard
+/// keeping each failure's code. A local file or standard
 /// input is read on a worker, so Ctrl-C and the deadline still end a read
 /// that blocks.
 async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result<Loaded> {
@@ -223,7 +206,7 @@ async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result
         fetch::load(name, timeout).await?
     } else {
         let path = name.to_owned();
-        read_on_worker(move || obi::Reader::default().read(&path).map_err(Error::coded)).await?
+        read_on_worker(move || obi::Reader::default().read(&path).map_err(Error::from)).await?
     };
     admit(name, loaded)
 }

@@ -173,9 +173,12 @@ pub(crate) fn unanswered(place: &str, limit: Duration) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("cannot read {place}: it did not answer within {n} {unit}{plural}")
 }
+/// A document ob could not read is ERR_DOCUMENT_UNREADABLE, or an origin
+/// ERR_NO_OBI_PUBLISHED (R7). A schema ob bundle fetches is no document,
+/// so its failure has no code, as its other failures have none.
 impl From<Failure> for obi::Problem {
     fn from(failure: Failure) -> Self {
-        match failure.reason {
+        let problem = match failure.reason {
             Reason::Gated { status, place, .. } => match failure.purpose {
                 Purpose::Document => obi::gated(&place, status),
                 Purpose::Schema => obi::gated_with_hint(&place, status, SCHEMA_SIGN_IN.to_owned()),
@@ -186,6 +189,13 @@ impl From<Failure> for obi::Problem {
             Reason::TimedOut | Reason::Other => {
                 obi::Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", failure.message)
             }
+        };
+        match failure.purpose {
+            Purpose::Document => problem,
+            Purpose::Schema => obi::Problem {
+                code: "",
+                ..problem
+            },
         }
     }
 }

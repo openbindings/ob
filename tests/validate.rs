@@ -920,7 +920,7 @@ fn every_document_status_and_the_most_serious_wins() {
     ]);
     assert_eq!(
         run.stderr,
-        "error: missing.obi.json does not exist
+        "error: missing.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)
 error: v03.obi.json declares OpenBindings 0.3.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
 hint: ob help documents says which versions this ob reads
 "
@@ -1167,7 +1167,7 @@ fn bad_values_and_names_are_bad_arguments() {
     assert_eq!(run.code, 2);
     assert_eq!(
         run.stderr,
-        "error: no operation named \"acme.task.listTasks\" in tasks.obi.json\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n"
+        "error: no operation named \"acme.task.listTasks\" in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\nhint: did you mean acme.tasks.listTasks, an alias of listTasks?\n"
     );
     let run = dir.run(&[
         "validate",
@@ -1217,7 +1217,7 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
     // values mode and with --examples alike; the JSON message is the
     // error's sentence, and the keys are text detail lines.
     let dir = Dir::new();
-    let listed = "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n";
+    let listed = "error: no operation named \"zzzz\" in tasks.obi.json; it has 4 operations (ERR_OPERATION_NOT_FOUND)\n  createTask\n  listTasks\n  completeTask\n  notifications.send\n";
     for args in [
         &["--input", "{}"][..],
         &["--examples"],
@@ -2079,7 +2079,10 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
     }
     // Errors still reach standard error under -q.
     let run = dir.run(&["validate", "missing.obi.json", "-q"]);
-    assert_eq!(run.stderr, "error: missing.obi.json does not exist\n");
+    assert_eq!(
+        run.stderr,
+        "error: missing.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n"
+    );
 }
 
 #[test]
@@ -2192,7 +2195,7 @@ fn an_origin_is_read_through_http_discovery() {
         (
             1,
             format!(
-                "error: no OBI is published at {absent}: its well-known path {absent}/.well-known/openbindings answered 404 Not Found\n"
+                "error: no OBI is published at {absent}: its well-known path {absent}/.well-known/openbindings answered 404 Not Found (ERR_NO_OBI_PUBLISHED)\n"
             )
         )
     );
@@ -2202,7 +2205,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(
         run.stderr,
         format!(
-            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
+            "error: {gated}/.well-known/openbindings asks for sign-in (401), which ob does not supply (ERR_DOCUMENT_UNREADABLE)\nhint: fetch it with a tool that holds the credential, then give ob the file or the document on standard input\n"
         )
     );
     let failing = serve(500, "");
@@ -2210,7 +2213,9 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(run.code, 2);
     assert_eq!(
         run.stderr,
-        format!("error: {failing}/.well-known/openbindings answered HTTP 500\n")
+        format!(
+            "error: {failing}/.well-known/openbindings answered HTTP 500 (ERR_DOCUMENT_UNREADABLE)\n"
+        )
     );
     // The most serious status wins across URLs and files too.
     assert_eq!(
@@ -2232,7 +2237,7 @@ fn an_origin_is_read_through_http_discovery() {
         (run.code, run.stderr),
         (
             2,
-            format!("error: {absent}/tasks.obi.json does not exist\n")
+            format!("error: {absent}/tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n")
         )
     );
 }
@@ -2438,11 +2443,14 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
         "{}",
         run.stdout
     );
-    assert_eq!(run.stderr, "error: missing\\\\x.json does not exist\n");
+    assert_eq!(
+        run.stderr,
+        "error: missing\\\\x.json does not exist (ERR_DOCUMENT_UNREADABLE)\n"
+    );
     let run = dir.run(&["fmt", "--check", newline, literal]);
     assert_eq!(run.stdout, "a\\u000ab.obi.json\na\\\\u000ab.obi.json\n");
     let run = dir.run(&["fmt", literal]);
-    assert_eq!(run.stderr, "formatted a\\\\u000ab.obi.json\n");
+    assert_eq!(run.stderr, "formatted a\\\\u000ab.obi.json (whitespace)\n");
     // JSON gives each name exactly.
     let run = dir.run(&["validate", literal, "-F", "json"]);
     assert_eq!(run.json()["documents"][0]["document"], literal);
@@ -3163,7 +3171,7 @@ fn a_file_ob_cannot_read_leaves_each_of_its_entries_unchecked() {
         (
             2,
             "",
-            "error: broken.json is not JSON: expected a JSON value at byte 70 (ERR_DOCUMENT_UNREADABLE)\nerror: nope.json does not exist\n"
+            "error: broken.json is not JSON: expected a JSON value at byte 70 (ERR_DOCUMENT_UNREADABLE)\nerror: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n"
         )
     );
     let json = dir.run(&[&args[..], &["-F", "json"]].concat());
@@ -3508,6 +3516,46 @@ fn at_reads_a_url_as_served() {
     ]);
     assert_eq!(
         (run.code, run.stderr),
-        (2, format!("error: {absent}/fixture.json does not exist\n"))
+        (
+            2,
+            format!("error: {absent}/fixture.json does not exist (ERR_DOCUMENT_UNREADABLE)\n")
+        )
+    );
+}
+
+/// R7 and STYLE S4 (choice 74): an operation resolved for its values,
+/// as ob validate --operation and ob invoke resolve one, is the Operation
+/// Invoker's ERR_OPERATION_NOT_FOUND when no name identifies it; ob show
+/// and ob compat look one up, so their "no operation named" line stays
+/// bare. A usage error has no code either.
+#[test]
+fn only_resolving_an_operation_for_its_values_names_err_operation_not_found() {
+    let dir = Dir::new();
+    let not_found = "error: no operation named \"craeteTask\" in tasks.obi.json";
+    let line = |args: &[&str]| {
+        let run = dir.run(args);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        run.stderr.lines().next().unwrap_or_default().to_owned()
+    };
+    let coded = format!("{not_found} (ERR_OPERATION_NOT_FOUND)");
+    let validate = ["validate", "tasks.obi.json", "--operation", "craeteTask"];
+    assert_eq!(line(&[&validate[..], &["--input", "{}"]].concat()), coded);
+    assert_eq!(line(&[&validate[..], &["--examples"]].concat()), coded);
+    assert_eq!(line(&["invoke", "tasks.obi.json", "craeteTask"]), coded);
+    assert_eq!(line(&["show", "tasks.obi.json", "craeteTask"]), not_found);
+    let compat = [
+        "compat",
+        "tasks.obi.json",
+        "acme-tasks.obi.json",
+        "--operation",
+        "craeteTask",
+    ];
+    assert_eq!(
+        line(&compat),
+        "error: no operation named \"craeteTask\" in acme-tasks.obi.json; it has 3 operations"
+    );
+    assert_eq!(
+        line(&["validate", "-F", "yaml", "tasks.obi.json"]),
+        "error: -F takes text or json, not \"yaml\""
     );
 }

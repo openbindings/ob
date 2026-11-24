@@ -3,7 +3,7 @@ use super::{
     bridge::Delegate,
     job, jobs, read,
     store::{Registration, Settings, Store},
-    trouble,
+    trouble, uncoded,
 };
 use crate::{
     json::{Json, quoted},
@@ -29,7 +29,7 @@ fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> 
 /// A value on the command line that the command cannot take (S4): ob's own
 /// sentence, then the syntax hint.
 fn usage(command: &str, message: String) -> Problem {
-    trouble(message).hint(format!("ob {command} --help shows the syntax"))
+    uncoded(message).hint(format!("ob {command} --help shows the syntax"))
 }
 fn job_set(args: &ArgMatches, key: &str, command: &str) -> Result<BTreeSet<String>> {
     let mut result = BTreeSet::new();

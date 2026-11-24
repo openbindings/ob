@@ -157,7 +157,22 @@ async fn call(
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
         listing(&mut e, obi::name(opts.doc), opts.doc, &proof);
-        if !operation_keys(&proof).is_empty() {
+        let keys = operation_keys(&proof);
+        if keys.iter().all(|key| unbound(&proof, key)) {
+            // No call can reach one yet: the hints bind them, as compat's
+            // do, the first saying why (choice 74; STYLE S6).
+            let mut bind = crate::compare::bind(opts.doc, &keys).into_iter();
+            let none = if keys.len() == 1 {
+                "it cannot be called"
+            } else {
+                "none can be called"
+            };
+            e.hints.extend(
+                bind.next()
+                    .map(|first| format!("{none} until it has a binding: {first}")),
+            );
+            e.hints.extend(bind);
+        } else {
             e.hints.push(format!(
                 "ob invoke {} <operation> calls one of them",
                 copyable(opts.doc)
@@ -165,11 +180,8 @@ async fn call(
         }
         return Err(e);
     }
-    let op = validate::operation(&proof, opts.operation, opts.doc).map_err(|p| {
-        let mut e = Error {
-            code: "ERR_OPERATION_NOT_FOUND".into(),
-            ..p.into()
-        };
+    let op = validate::resolved(&proof, opts.operation, opts.doc).map_err(|p| {
+        let mut e = Error::from(p);
         // With no close match, the error lists what there is to call.
         if e.hints.is_empty() {
             listing(&mut e, "it", opts.doc, &proof);
@@ -211,21 +223,22 @@ fn ordered_bindings(op: &Operation) -> Vec<Binding> {
 /// realizes, which no call can reach (item 49). A close name was already
 /// offered, by key or alias, so none is looked for here.
 fn listing(e: &mut Error, holder: &str, doc: &str, proof: &ConformantDocument) {
-    let unbound = |key: &str| {
-        proof
-            .operation(key)
-            .is_none_or(|op| op.bindings().is_empty())
-    };
     let fallback = crate::names::There {
         holder,
         noun: ("operation", "operations"),
         names: &operation_keys(proof),
         list: Some(format!("ob show {}", copyable(doc))),
     }
-    .fallback_marked(|key| unbound(key).then_some("no binding"));
+    .fallback_marked(|key| unbound(proof, key).then_some("no binding"));
     e.message.push_str(&fallback.clause);
     e.details.extend(fallback.details);
     e.hints.extend(fallback.hint);
+}
+/// Whether no binding realizes the operation `key`, so no call can reach it.
+fn unbound(proof: &ConformantDocument, key: &str) -> bool {
+    proof
+        .operation(key)
+        .is_none_or(|op| op.bindings().is_empty())
 }
 /// Each operation's key, in document order, as spelled.
 fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {

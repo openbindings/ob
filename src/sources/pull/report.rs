@@ -1,4 +1,5 @@
 use super::*;
+use crate::output::{ADD, APPLY, PRUNE, Tense};
 
 /// What a pull prints after its report and summary, in STYLE S2's order:
 /// the warnings, then the next-step hints.
@@ -504,23 +505,25 @@ impl Totals {
                 }
             }
             _ => {
-                let (add, apply, prune) = if mode.written() {
-                    ("added", "applied", "pruned")
-                } else {
-                    ("would add", "would apply", "would prune")
-                };
+                // A dry run's line says what the pull would do (STYLE S10).
+                let tense = Tense::of(!mode.written());
                 if !additions.is_empty() {
-                    parts.push(format!("{add} {}", series(&additions)));
+                    parts.push(format!("{} {}", tense.verb(ADD), series(&additions)));
                 }
                 if self.applied > 0 {
-                    let mut applied = format!("{apply} {}", count(self.applied, "proposal"));
+                    let mut applied =
+                        format!("{} {}", tense.verb(APPLY), count(self.applied, "proposal"));
                     if self.breaking > 0 {
                         applied.push_str(&format!(" ({} breaking)", self.breaking));
                     }
                     parts.push(applied);
                 }
                 if self.pruned > 0 {
-                    parts.push(format!("{prune} {}", count(self.pruned, "binding")));
+                    parts.push(format!(
+                        "{} {}",
+                        tense.verb(PRUNE),
+                        count(self.pruned, "binding")
+                    ));
                 }
                 if parts.is_empty() {
                     parts.push("no change".into());

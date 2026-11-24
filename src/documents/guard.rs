@@ -55,11 +55,16 @@ impl<'a> Guard<'a> {
         };
         require_version(before, argument, "nothing was written")?;
         let validation = doc.validate().map_err(|refusal| {
-            Error::refused(format!(
-                "the {} would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written (ERR_UNSUPPORTED_VERSION)\nhint: ob help documents says which versions this ob reads",
-                self.noun,
-                text::visible(refusal.declared())
-            ))
+            crate::obi::Problem::new(
+                crate::exit::Status::Refused,
+                "ERR_UNSUPPORTED_VERSION",
+                format!(
+                    "the {} would declare OpenBindings {}, outside the 0.2 line this ob reads, so nothing was written",
+                    self.noun,
+                    text::visible(refusal.declared())
+                ),
+            )
+            .hint("ob help documents says which versions this ob reads".to_owned())
         })?;
         let after = Loaded {
             name: before.name.clone(),
@@ -449,7 +454,6 @@ mod tests {
     fn loaded(text: &str) -> Loaded {
         obi::Versioned::from_bytes(text.as_bytes().to_vec())
             .loaded("doc")
-            .ok()
             .expect("a 0.2 document")
     }
 

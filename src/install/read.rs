@@ -1,5 +1,5 @@
 //! The shared reader handles files, stdin and URLs (R1).
-use super::{Problem, Result, trouble};
+use super::{Problem, Result, uncoded};
 use crate::{exit::Status, obi, text};
 use openbindings::{Conformance, ConformantDocument, Evidence};
 use reqwest::Url;
@@ -71,7 +71,7 @@ fn read(argument: &str, command: &str) -> Result<obi::Loaded> {
         let _ = url.set_password(None);
         url.set_query(None);
         url.set_fragment(None);
-        return Err(trouble(format!(
+        return Err(uncoded(format!(
             "{} is not an http or https URL",
             text::visible(url.as_str())
         ))

@@ -788,7 +788,8 @@ change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
 already compatible, which bindings were not brought, which entries were
-replaced, and which aliases were added. With -F json, the report adds
+replaced, and which aliases were added, and with --dry-run what would be
+(would add operation acme.tasks.deleteTask). With -F json, the report adds
 them as five arrays: added (the locations of the entries added, the
 bindings and sources brought for operations <obi> already had included),
 skipped (the keys of the operations skipped as already compatible),
@@ -920,8 +921,9 @@ Like every command that changes a document, it changes <obi> in place,
 or filters - to standard output, keeps the bytes it does not change,
 refuses a result that breaks a rule the document met, and warns about an
 example it makes fail (see 'ob help documents'). --dry-run still
-fetches, and prints the change instead of writing it. With -F json, the
-report adds the array added (the keys of the schemas embedded).
+fetches, and prints the change instead of writing it, with a summary of
+what it would embed (would embed <uri> as schemas/<key>). With -F json,
+the report adds the array added (the keys of the schemas embedded).
 
 Arguments:
   <obi>         The document to change: a path, or - for standard input
@@ -1045,20 +1047,23 @@ with a hint that --dry-run shows each change, and exits 1 if any would.
 Together, --check --dry-run prints the diffs and exits 1 if any file would
 change, as black --check --diff does. Without --check, a summary on
 standard error says what happened to each document, as every change does:
-formatted <document>, or no change (no change to <document> when several
-are given). Give - as <obi> to format standard input to standard output;
-at most one <obi> may be -.
+formatted <document> and what changed, as in formatted tasks.obi.json
+(field order), (whitespace) or (field order and whitespace); or no change
+(no change to <document> when several are given). --dry-run says would
+format. Give - as <obi> to format standard input to standard output; at
+most one <obi> may be -.
 
--F json prints, in place of the names or diffs, one report whose
-documents array holds an entry for each document, in the order given,
-as ob validate's does: document, the argument as given; change, changed
-or no-change; and applied, whether fmt wrote it. A document fmt could not
-format has error in their place, with its message and, where ob has one,
-its code. A name in the report is a JSON string, so a file name that
-holds a newline or a backslash reads back exactly. The report holds no
-patch: formatting changes no value. -F json does not combine with
---canonical, nor with an <obi> of - unless --check or --dry-run is given,
-since standard output then carries a document.
+-F json prints, in place of the names or diffs, one report whose documents
+array holds an entry for each document, in the order given, as
+ob validate's does: document, the argument as given; change, changed or
+no-change; formatChanges, what changed (field-order, whitespace); and
+applied, whether fmt wrote it. A document fmt could not format has error
+in their place, with its message and, where ob has one, its code. A name
+in the report is a JSON string, so a file name that holds a newline or a
+backslash reads back exactly. The report holds no patch: formatting
+changes no value. -F json does not combine with --canonical, nor with an
+<obi> of - unless --check or --dry-run is given, since standard output
+then carries a document.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not
