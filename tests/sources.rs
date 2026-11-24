@@ -446,7 +446,7 @@ fn pulling_two_sources_that_share_a_schema_converges() {
     );
     assert_eq!(
         admin["affected"],
-        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[]}])
+        json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[],"bound":false}])
     );
 }
 

@@ -156,12 +156,19 @@ fn details(p: &Pulled) -> edit::Fields {
     let mut compatibility = Vec::new();
     for item in &p.proposals {
         for a in &item.affected {
-            affected.push(Json::Object(vec![
+            let mut fields = vec![
                 ("entry", Json::string(&item.label)),
                 ("operation", Json::string(&a.operation)),
                 ("bindings", strings(&a.bindings)),
                 ("dependencies", strings(&a.dependencies)),
-            ]));
+            ];
+            if !a.aliases.is_empty() {
+                fields.push(("aliases", strings(&a.aliases)));
+            }
+            if a.unbound.is_some() {
+                fields.push(("bound", Json::Bool(false)));
+            }
+            affected.push(Json::Object(fields));
         }
         if !item.contested.is_empty() {
             contested.push(Json::Object(vec![
@@ -359,13 +366,11 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!("  (proposal, {judged}"));
-        for a in proposal
-            .iter()
-            .flat_map(|p| &p.affected)
-            .filter(|a| a.shared())
-        {
-            detail.push_str("; ");
-            detail.push_str(&a.note());
+        for (a, reasons) in proposal.iter().flat_map(|p| p.shared()) {
+            for reason in reasons {
+                detail.push_str("; ");
+                detail.push_str(&reason.note(&a.operation));
+            }
         }
         detail.push(')');
     }
@@ -545,7 +550,7 @@ struct Steps {
     additions: Vec<String>,
     proposals: Vec<String>,
     /// Each proposal a plain --apply leaves: the source, the entry, the
-    /// kind's class and the operations other parts rely on.
+    /// kind's class and the operations others rely on.
     held: Vec<(String, String, &'static str, Vec<String>)>,
     prune: Vec<String>,
     compared: Vec<String>,
@@ -568,7 +573,7 @@ impl Steps {
             self.additions.push(key.clone());
         }
         // A plain --apply leaves a breaking or dangerous proposal on an
-        // operation other parts rely on (choices 59 and 74); each gets its
+        // operation others rely on (choices 59, 74 and 75); each gets its
         // own --apply=<entry>, and the hint for --apply then speaks of the
         // other proposals.
         let mut left = false;
@@ -581,11 +586,7 @@ impl Steps {
                     key.clone(),
                     item.label.clone(),
                     class,
-                    item.affected
-                        .iter()
-                        .filter(|a| a.shared())
-                        .map(|a| a.operation.clone())
-                        .collect(),
+                    item.shared().map(|(a, _)| a.operation.clone()).collect(),
                 ));
             } else {
                 left = true;
@@ -747,24 +748,13 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
             continue;
         }
         let verb = if dry { "would change" } else { "changed" };
-        for a in item.affected.iter().filter(|a| a.shared()) {
-            let mut effects = Vec::new();
-            let agree = |list: &[String], one: &str, many: &str| match list.len() {
-                1 => format!("{} {one}", list[0]),
-                _ => format!("{} {many}", list.join(", ")),
-            };
-            if !a.bindings.is_empty() {
-                effects.push(agree(&a.bindings, "also realizes", "also realize"));
-            }
-            if !a.dependencies.is_empty() {
-                effects.push(agree(&a.dependencies, "consumes", "consume"));
-            }
+        for (a, reasons) in item.shared() {
             notes.warn(format!(
-                "the proposal for {} {verb} {}'s {}, which {}; check that it still does",
+                "the proposal for {} {verb} {}'s {}, {}",
                 item.label,
                 a.operation,
                 a.slots.join(" and "),
-                effects.join(" and ")
+                Reliance::warning(&reasons, &a.operation)
             ));
         }
     }

@@ -2360,6 +2360,164 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
 }
 
+/// Item 14 of choice 75 (choice 59 revised; e2e8-newcomer F4): an alias is a
+/// name others may know the operation by, so a dangerous or breaking
+/// proposal on it waits for --apply=<entry>, and the row says which alias.
+#[test]
+fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_that_carries_an_alias() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"stale","change":"dangerous","proposal":{"input":false}},
+        {"binding":"c","status":"stale","change":"non-breaking","proposal":{"output":{"type":"string"}}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"createNote":{"input":true,"aliases":["acme.notes.createNote"]}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}},"z":{"kind":"other@1"}},
+        "bindings":{"b":{"source":"s","operation":"createNote"},"c":{"source":"s","operation":"createNote"}}});
+    s.put("doc", &doc.to_string());
+    // The non-breaking proposal on the same operation is applied, and its
+    // warning names the other binding alone: its row would too (J11, whose
+    // createTask carries an alias).
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/c: declares createNote's output  (non-breaking)\n  stale       bindings/b: createNote's input: replaces the schema  (proposal, dangerous; createNote is also realized by c; createNote carries the alias acme.notes.createNote)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/c changed createNote's output, which b also realizes; check that it still does\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to createNote\n"
+    );
+    assert_eq!(s.doc()["operations"]["createNote"]["input"], true);
+    let mut doc: Value = doc;
+    doc["operations"]["createNote"]["aliases"] =
+        json!(["acme.notes.createNote", "acme.notes.other"]);
+    doc["bindings"].as_object_mut().unwrap().remove("c");
+    doc["sources"]["s"]["data"]["result"]["report"]["existing"] =
+        json!([{"binding":"b","status":"stale","change":"breaking","proposal":{"input":false}}]);
+    s.put("doc", &doc.to_string());
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
+        .code(0);
+    assert!(
+        r.stderr.contains(
+            "  (proposal, breaking; createNote carries the alias acme.notes.createNote, acme.notes.other)\nno change; 1 proposal left as it is\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let j = r.json();
+    assert_eq!(
+        j["sources"][0]["affected"],
+        json!([{"entry":"bindings/b","operation":"createNote","bindings":[],"dependencies":[],"aliases":["acme.notes.createNote","acme.notes.other"]}])
+    );
+    assert_eq!(j["sources"][0]["appliedProposals"], json!([]));
+    // Named, it is applied, with a warning.
+    let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/b: createNote's input: replaces the schema  (breaking)\napplied 1 proposal (1 breaking)\nwarning: the proposal for bindings/b changed createNote's input, which the aliases acme.notes.createNote, acme.notes.other name; check that the change is right for createNote\n"
+    );
+    assert_eq!(s.doc()["operations"]["createNote"]["input"], false);
+}
+
+/// Item 14 of choice 75 (e2e8-contracts F2): an operation the source
+/// realizes through no binding, such as one merged from a shared contract,
+/// is not the source's to change, so a dangerous proposal on a schema it
+/// reaches waits for --apply=<entry>, and the row says so.
+#[test]
+fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_bind() {
+    let s = Session::new();
+    let result = |change: &str| {
+        json!({"additions":{},"report":{"added":[],"exhaustive":true,"existing":[
+        {"schema":"Token","status":"stale","change":change,"proposal":{"schema":{"type":"object"}}},
+        {"binding":"b","status":"current"}]}})
+    };
+    let doc = |change: &str| {
+        json!({"openbindings":"0.2.0",
+        "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}},"signIn":{"output":{"$ref":"#/schemas/Token"}}},
+        "schemas":{"Token":{"type":"string"}},
+        "sources":{"httpApi":{"kind":"test@1","data":{"result":result(change)}}},
+        "bindings":{"b":{"source":"httpApi","operation":"signIn"}}})
+    };
+    s.put("doc", &doc("dangerous").to_string());
+    let r = s
+        .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "httpApi   test@1   read in full\n  stale       schemas/Token: type string becomes object  (proposal, dangerous; compat: incompatible with the current exchange and signIn; exchange has no binding through httpApi)\n  current     bindings/b\nno change; 1 proposal left as it is\nhint: ob source pull doc httpApi --apply=schemas/Token applies this dangerous change to exchange\n"
+    );
+    assert_eq!(
+        r.json()["sources"][0]["affected"],
+        json!([
+            {"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[],"bound":false},
+            {"entry":"schemas/Token","operation":"signIn","bindings":[],"dependencies":[]}])
+    );
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"string"}));
+    // Each reason the operation counts as shared is in the row, and in the
+    // warning once the proposal is applied by name.
+    let mut shared = doc("dangerous");
+    shared["operations"]["exchange"]["aliases"] = json!(["acme.auth.exchange"]);
+    shared["sources"]["z"] = json!({"kind":"other@1"});
+    shared["bindings"]["x"] = json!({"source":"z","operation":"exchange"});
+    shared["dependencies"] = json!({"calls":{"operation":"exchange"}});
+    s.put("doc", &shared.to_string());
+    let r = s.cmd(&["pull", "doc", "httpApi", "--check"]).code(1);
+    assert!(
+        r.stdout.contains("; exchange is also realized by x; exchange is consumed by calls; exchange carries the alias acme.auth.exchange; exchange has no binding through httpApi)\n"),
+        "{}",
+        r.stdout
+    );
+    let r = s
+        .cmd(&["pull", "doc", "httpApi", "--apply=schemas/Token"])
+        .code(0);
+    assert!(
+        r.stderr.ends_with("\nwarning: the proposal for schemas/Token changed exchange's output, which x also realizes, calls consumes, the alias acme.auth.exchange names and no binding through httpApi realizes; check that the change is right for exchange\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
+    // A non-breaking proposal is applied, as it is on any operation, though
+    // the JSON still says the source does not bind exchange.
+    s.put("doc", &doc("non-breaking").to_string());
+    let r = s
+        .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        "httpApi   test@1   read in full\n  applied     schemas/Token: type string becomes object  (non-breaking; compat: incompatible with the current exchange and signIn)\n  current     bindings/b\napplied 1 proposal\n"
+    );
+    assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
+}
+
+/// A binding this pull adds through the source realizes the operation, so it
+/// is bound: in a check as in the pull the check stands for.
+#[test]
+fn an_operation_the_pull_binds_is_bound_in_a_check_too() {
+    let s = Session::new();
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"exchange":{"output":{"$ref":"#/schemas/Token"}}},
+        "schemas":{"Token":{"type":"string"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{
+            "additions":{"bindings":{"exchange.s":{"source":"s","operation":"exchange"}}},
+            "report":{"added":[{"binding":"exchange.s","operation":"exchange","reused":true}],"exhaustive":true,"existing":[
+                {"schema":"Token","status":"stale","change":"dangerous","proposal":{"schema":{"type":"object"}}}]}}}}}});
+    s.put("doc", &doc.to_string());
+    let affected =
+        json!([{"entry":"schemas/Token","operation":"exchange","bindings":[],"dependencies":[]}]);
+    let r = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1);
+    assert_eq!(r.json()["sources"][0]["affected"], affected);
+    assert!(
+        r.stderr.ends_with(
+            "hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(r.json()["sources"][0]["affected"], affected);
+    assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
+}
+
 #[test]
 fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
     // e2e3-provider F2: a passing check names what it compared and gives the
