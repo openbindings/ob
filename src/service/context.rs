@@ -84,14 +84,7 @@ fn read(doc: &str) -> Result<Loaded> {
 /// the document does not have is an error, with its likely correction or
 /// the list of the sources it has.
 fn entry<'a>(doc: &str, loaded: &'a Loaded, source: &str) -> Result<JsonRef<'a>> {
-    let root = sources_of(loaded).ok_or_else(|| {
-        Error::usage(format!(
-            "cannot read a source entry from {}",
-            text::visible(doc)
-        ))
-        .hint(format!("ob validate {} lists the findings", copyable(doc)))
-    })?;
-    let sources = root.value().get("sources");
+    let sources = sources_of(doc, loaded)?.value().get("sources");
     sources
         .and_then(|s| s.get(source))
         .ok_or_else(|| unknown_source(doc, source, sources))
@@ -104,13 +97,21 @@ fn named(doc: &str, source: Option<&str>) -> Result<()> {
     let loaded = read(doc)?;
     match source {
         Some(source) => entry(doc, &loaded, source).map(|_| ()),
-        None => Ok(()),
+        None => sources_of(doc, &loaded).map(|_| ()),
     }
 }
-/// The document's root, when its source entries can be read from it.
-fn sources_of(loaded: &Loaded) -> Option<&openbindings::Document> {
-    let valid_json = loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met);
-    loaded.validation.document().filter(|_| valid_json)
+/// The document's root, a JSON object meeting OBI-01, from which its source
+/// entries are read; otherwise the failure of a document ob could not read,
+/// in the sentence every command gives it (ERR_DOCUMENT_UNREADABLE).
+fn sources_of<'a>(doc: &str, loaded: &'a Loaded) -> Result<&'a openbindings::Document> {
+    loaded
+        .validation
+        .document()
+        .filter(|d| {
+            loaded.validation.report().evidence.get("OBI-01") == Some(&Evidence::Met)
+                && d.value().view().members().is_some()
+        })
+        .ok_or_else(|| crate::findings::unreadable(loaded, &copyable(doc)).into())
 }
 /// The refusal of a source key the document does not have, in the one form
 /// every name that identifies nothing takes (ob help documents, Names).

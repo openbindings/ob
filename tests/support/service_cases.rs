@@ -2332,6 +2332,17 @@ fn removing_or_listing_what_is_not_stored_reads_the_document() {
     remove("nope.json", "api").exact(2, "", missing);
     list("nope.json", Some("api")).exact(2, "", missing);
     list("nope.json", None).exact(2, "", missing);
+    // A document ob cannot read, in the sentence and code every command
+    // gives one, given a source or not, and by ob context set too.
+    fs::write(d.path("bad.obi.json"), "{not json").unwrap();
+    let unreadable = "error: cannot read bad.obi.json as an OpenBindings document (ERR_DOCUMENT_UNREADABLE)\n  \
+                      bad.obi.json:1:2: OBI-01: the text is not JSON: expected a quoted object member name\n\
+                      hint: ob validate bad.obi.json lists the findings\n";
+    remove("bad.obi.json", "api").exact(2, "", unreadable);
+    list("bad.obi.json", Some("api")).exact(2, "", unreadable);
+    list("bad.obi.json", None).exact(2, "", unreadable);
+    d.run(&["context", "set", "bad.obi.json", "api", "-"], "{}")
+        .exact(2, "", unreadable);
     // A document of another OpenBindings line is refused, as every command
     // but ob show refuses one (R2), and as the pages' exit 3 says.
     fs::write(
