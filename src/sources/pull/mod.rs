@@ -857,7 +857,22 @@ fn apply(
         .flat_map(|p| p.proposals.iter().map(|e| e.label.as_str()))
         .filter(|label| seen.insert(*label))
         .collect();
-    if let Some(s) = flags.iter().find(|s| !s.is_empty() && !seen.contains(**s)) {
+    // An entry a pulled source's report finds current is as the source offers
+    // it, so naming it applies nothing and is no error (R5; as for --add).
+    let current: HashSet<String> = rows
+        .iter()
+        .filter_map(|r| r.pulled.as_ref())
+        .flat_map(|p| p.report.existing().into_iter().flatten())
+        .filter(|e| e.status() == ExistingStatus::Current)
+        .map(|e| {
+            let (map, key) = proposal::target(&e);
+            format!("{map}/{key}")
+        })
+        .collect();
+    if let Some(s) = flags
+        .iter()
+        .find(|s| !s.is_empty() && !seen.contains(**s) && !current.contains(**s))
+    {
         let there = crate::names::There {
             holder: "the pull",
             noun: ("proposal", "proposals"),

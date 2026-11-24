@@ -2424,6 +2424,86 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
     );
 }
 
+/// R5, choice 76: an --apply=<entry> the report finds current is already
+/// true, a binding, a schema or the source entry, as a repeated --add is.
+/// Any other name that names no proposal names nothing, an entry of the
+/// document the report does not list included.
+#[test]
+fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
+    let s = Session::new();
+    let mut doc = proposal_only_doc();
+    doc["schemas"] = json!({"Kept":{},"Local":{}});
+    doc["bindings"]["kept"] = json!({"source":"s","operation":"old"});
+    doc["bindings"]["gone"] = json!({"source":"s","operation":"old"});
+    let result = &mut doc["sources"]["s"]["data"]["result"];
+    result["additions"] = json!({"schemas":{"Only":{"type":"integer"}}});
+    result["report"]["added"] = json!([]);
+    let existing = result["report"]["existing"].as_array_mut().unwrap();
+    existing.extend([
+        json!({"binding":"kept","status":"current"}),
+        json!({"schema":"Kept","status":"current"}),
+        json!({"source":"s","status":"current"}),
+        json!({"binding":"gone","status":"unmatched","reasonCode":"gone","message":"target removed"}),
+    ]);
+    let text = doc.to_string();
+    s.put("doc", &text);
+    for entry in ["bindings/kept", "schemas/Kept", "sources/s"] {
+        let apply = format!("--apply={entry}");
+        let r = s.cmd(&["pull", "doc", "s", &apply]).code(0);
+        assert!(
+            r.stderr.contains(&format!("  current     {entry}\n"))
+                && r.stderr.contains("\nno change; 1 proposal left as it is;"),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(s.text("doc"), text);
+        let j = s
+            .cmd(&["pull", "doc", "s", &apply, "-F", "json"])
+            .code(0)
+            .json();
+        assert_eq!(
+            (&j["change"], &j["sources"][0]["appliedProposals"]),
+            (&json!("no-change"), &json!([]))
+        );
+    }
+    for (name, stderr) in [
+        (
+            "schemas/Local",
+            "; the pull has 1 proposal\n  bindings/existing\n",
+        ),
+        (
+            "bindings/gone",
+            "; the pull has 1 proposal\n  bindings/existing\n",
+        ),
+        (
+            "bindings/existin",
+            "\nhint: did you mean bindings/existing?\n",
+        ),
+    ] {
+        assert_eq!(
+            s.cmd(&["pull", "doc", "s", &format!("--apply={name}")])
+                .code(2)
+                .stderr,
+            format!("error: no proposal named \"{name}\"{stderr}")
+        );
+    }
+    assert_eq!(s.text("doc"), text);
+    // Beside one, a proposal is still applied.
+    let apply = [
+        "pull",
+        "doc",
+        "s",
+        "--apply=bindings/kept",
+        "--apply=bindings/existing",
+    ];
+    let r = s.cmd(&apply).code(0);
+    assert!(
+        r.stderr.contains("\nadded 1 schema; applied 1 proposal;"),
+        "{}",
+        r.stderr
+    );
+}
+
 #[test]
 fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     let s = Session::new();
