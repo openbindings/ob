@@ -214,3 +214,60 @@ pub(crate) fn row_with_gaps(cells: &[String], widths: &[usize], gaps: &[usize]) 
     }
     line
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(warnings: &Warnings) -> String {
+        let mut out = Vec::new();
+        crate::json::report(&mut out, vec![], warnings).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn each_warning_is_printed_once_and_reported_in_that_order() {
+        let warnings = Warnings::default();
+        let mut err = Vec::new();
+        warnings.add("a".to_owned());
+        warnings.print(&mut err).unwrap();
+        let mut b = Warning::new("b \"x\"").hints(vec!["h".into()]);
+        b.detail("one");
+        b.detail("  further in");
+        warnings.add(b);
+        assert_eq!(
+            report(&warnings),
+            r#"{
+  "formatVersion": 1,
+  "warnings": [
+    {
+      "message": "a",
+      "details": []
+    },
+    {
+      "message": "b \"x\"",
+      "details": ["one", "  further in"]
+    }
+  ]
+}
+"#
+        );
+        for _ in 0..2 {
+            warnings.print(&mut err).unwrap();
+        }
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "warning: a\nwarning: b \"x\"\n  one\n    further in\nhint: h\n"
+        );
+    }
+
+    #[test]
+    fn a_quiet_run_takes_no_warning() {
+        let warnings = Warnings::new(true);
+        warnings.add("a".to_owned());
+        let mut err = Vec::new();
+        warnings.print(&mut err).unwrap();
+        assert!(err.is_empty());
+        assert!(report(&warnings).ends_with("  \"warnings\": []\n}\n"));
+    }
+}

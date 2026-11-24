@@ -2800,6 +2800,82 @@ fn an_omitted_items_warning_gives_the_rule_before_the_message() {
     );
 }
 
+/// Choice 76: a pull's report, and an add's, carries each kind of warning the
+/// run prints, in the order printed: the guard's, then a dry run's about
+/// stored context (a_dry_run_says_what_stored_context_the_edit_would_remove),
+/// then the pull's own. Cmd checks the entries against the lines.
+#[test]
+fn every_report_of_a_source_command_carries_its_warnings() {
+    let s = Session::new();
+    let found = |args: &[&str], code: i32| {
+        let r = s.cmd(&[args, &["-F", "json"]].concat()).code(code);
+        assert!(r.stdout.starts_with("{\n  \"formatVersion\": 1,"));
+        crate::warnings::check(r.stdout.as_bytes(), r.stderr.as_bytes())
+    };
+    // What the source omits and loses, an example the pull makes fail, a
+    // proposal others rely on, an annotation it has no place for and kind
+    // data its kind's schema rejects.
+    let added = json!({"binding":"n.s","operation":"n","lossy":[
+        {"reasonCode":"l","message":"A part is left out."}]});
+    let omitted = json!([
+        {"status":"excluded","item":"operations/hook","rule":"test@1 section 3","reasonCode":"e","message":"Hooks are not callable."}]);
+    let report = json!({"exhaustive":true,"added":[added],"omitted":omitted,"existing":[
+        {"binding":"b","status":"stale","change":"breaking","proposal":{"input":{"type":"string"}}}]});
+    let additions = json!({"operations":{"n":{}},"bindings":{"n.s":{"operation":"n","source":"s","data":{"col":5}}}});
+    s.put_result(report, additions);
+    let mut d = s.doc();
+    d["sources"]["s"]["kind"] = json!("typed@1");
+    d["operations"]["op"] = json!({"input":{"type":"integer","title":"mine","minimum":0,"examples":[1]},"examples":{"one":{"input":1}}});
+    d["dependencies"] = json!({"d":{"operation":"op"}});
+    s.put("doc", &d.to_string());
+    let guard = "example one of op: the pull changed the schema for its input value, which now fails the input schema";
+    let own = |verb: &str, wrote: &str| {
+        [
+            "s: excluded operations/hook under test@1 section 3: Hooks are not callable."
+                .to_owned(),
+            "s: bindings/n.s: A part is left out. (l)".to_owned(),
+            format!(
+                "the proposal for bindings/b {verb} op's input, which d consumes; check that it still does"
+            ),
+            format!("bindings/n.s: the pull {wrote} binding data that fails typed@1's schema"),
+        ]
+    };
+    let pull = ["pull", "doc", "s", "--apply=bindings/b"];
+    let dry = found(&[&pull[..], &["--dry-run"]].concat(), 0);
+    assert_eq!(dry[0], guard);
+    assert_eq!(dry[1..], own("would change", "would write"));
+    assert_eq!(found(&["pull", "doc", "s", "--check"], 1), own("", "")[..2]);
+    let applied = found(&pull, 0);
+    assert_eq!(applied[0], guard);
+    assert_eq!(applied[1..], own("changed", "wrote"));
+    // The guard's: a further violation of a rule the document already breaks.
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"a/b":{"kind":"k"}}}"#,
+    );
+    let add = ["add", "doc", "c/d", "--kind", "test@1", "--data", "{}"];
+    let rules: Vec<_> = found(&add, 0)
+        .iter()
+        .map(|w| w.split(": ").nth(1).unwrap().to_owned())
+        .collect();
+    assert_eq!(rules, ["OBI-02", "OBI-04"]);
+    // And that findings were left out, once there are more than the SDK
+    // gives.
+    let operations: String = (0..5000)
+        .map(|n| format!(r#""o{n}":{{"bad":1}},"#))
+        .collect();
+    let many = format!(
+        r#"{{"openbindings":"0.2.0","operations":{{{}}}}}"#,
+        operations.trim_end_matches(',')
+    );
+    s.put("doc", &many);
+    let add = ["add", "doc", "s", "--kind", "test@1", "--data", "{}"];
+    assert_eq!(
+        found(&add, 0),
+        ["the SDK reached its diagnostic limit; additional findings may be omitted"]
+    );
+}
+
 /// Choice 75: the closing line counts the dangerous proposals applied beside
 /// the breaking ones, and says neither where there is none.
 #[test]

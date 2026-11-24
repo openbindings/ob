@@ -1545,6 +1545,31 @@ fn merge_theirs_warns_that_kept_bindings_may_no_longer_match() {
         ]
     );
 }
+/// Choice 76: the merge's report, written before the lines, carries each
+/// warning it prints: the examples it makes fail, then the bindings it keeps
+/// that may no longer match (the harness checks the entries).
+#[test]
+fn merge_reports_every_warning_it_prints() {
+    let f = Files::new();
+    let mut a = doc(json!({"x":{"input":{"type":"number"},"examples":{"e":{"input":2}}}}));
+    a["sources"] = json!({"api":{"kind":"k@1"}});
+    a["bindings"] = json!({"x.api":{"operation":"x","source":"api"}});
+    let b = doc(json!({"x":{"input":{"type":"string"},"examples":{"e":{"input":2}}}}));
+    f.two(a, b);
+    for dry in [&["--dry-run"][..], &[]] {
+        let args = [&["merge", "a", "b", "--theirs", "-F", "json"], dry].concat();
+        let out = f.run(&args, 0);
+        assert_eq!(
+            warnings::check(&out.stdout, &out.stderr),
+            [
+                "example e of x: the merge changed the schema for its input value, which now fails the input schema",
+                "binding x.api may no longer match source api, because --theirs changed x's input; ob source pull a api --check shows whether it does",
+            ]
+        );
+        let details = &report(&out)["warnings"][0]["details"];
+        assert_eq!(details.as_array().unwrap().len(), 1, "{details}");
+    }
+}
 #[test]
 fn merge_preserves_retained_bytes_and_permissions() {
     let f = Files::new();

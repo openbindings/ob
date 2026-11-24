@@ -1357,6 +1357,118 @@ warning: the target of each of 3 bindings in tasks.obi.json was not checked: sou
     );
 }
 
+/// Choice 76: the report carries each kind of warning the check prints, in
+/// the order printed, its details apart: plain, with --kinds, and for a run
+/// that also holds a document it could not check. The harness checks the
+/// entries against the lines (tests/support/warnings.rs).
+#[test]
+fn the_report_carries_every_warning_the_check_printed() {
+    let dir = Dir::new();
+    let remote = |path: &str| {
+        serde_json::json!({"operation": "read", "source": "remote",
+            "data": {"target": format!("#/paths/~1{path}/get")}})
+    };
+    let mut document = serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {
+            "remove": {"input": {"type": "object"}},
+            "read": {
+                "input": {"$ref": "https://schemas.example.com/note.json#/$defs/a"},
+                "output": {"$ref": "https://schemas.example.com/note.json#/$defs/b"}
+            },
+            "count": {"output": {"type": "string"}, "examples": {"basic": {"output": 1}}}
+        },
+        "sources": {
+            "embedded": {"kind": "example.openapi@1", "data": {"artifact": {
+                "openapi": "3.1.0", "info": {"title": "Tasks", "version": "1"},
+                "paths": {"/tasks/{id}": {"delete": {
+                    "parameters": [{"in": "path", "name": "id", "required": true,
+                        "schema": {"type": "string"}}],
+                    "responses": {"204": {"description": "Removed"}}
+                }}}
+            }}},
+            "remote": {"kind": "example.openapi@1",
+                "data": {"origin": "https://api.example.com/openapi.json"}},
+            "other": {"kind": "example.mcp@1"}
+        },
+        "bindings": {
+            "remove.embedded": {"operation": "remove", "source": "embedded",
+                "data": {"target": "#/paths/~1tasks~1{id}/delete"}},
+            "read.remote": remote("notes"),
+            "read.again": remote("again")
+        }
+    });
+    let write = |name: &str, document: &serde_json::Value| dir.write(name, document.to_string());
+    write("notes", &document);
+    document["sources"]["embedded"]["data"] = serde_json::json!(5);
+    write("plain", &document);
+    let found = |args: &[&str], code: i32| {
+        let run = dir.run(&[args, &["-F", "json"]].concat());
+        assert_eq!(run.code, code, "{run:?}");
+        satisfies_report_schema(&run);
+        warnings::check(run.stdout.as_bytes(), run.stderr.as_bytes())
+    };
+    let example = |name: &str| {
+        format!("an example value fails its schema; ob validate {name} --examples lists it")
+    };
+    let external = |name: &str| format!("{name} references a schema it does not contain");
+    assert_eq!(
+        found(&["validate", "plain"], 0),
+        [
+            "the data of 1 source fails its kind's check; ob validate plain --kinds lists it",
+            &example("plain"),
+            &external("plain"),
+        ]
+    );
+    let entries = run_json(&dir, "plain");
+    assert_eq!(
+        entries["warnings"][2]["details"],
+        serde_json::json!([
+            "https://schemas.example.com/note.json#/$defs/a (at /operations/read/input/$ref)",
+            "https://schemas.example.com/note.json#/$defs/b (at /operations/read/output/$ref)"
+        ])
+    );
+    // With --kinds: the delegates ob could not ask, then what the kinds
+    // left unchecked or no call can take.
+    let delegates = dir.0.join("config/delegates");
+    fs::create_dir_all(&delegates).unwrap();
+    fs::write(delegates.join("stray.obi"), "{}").unwrap();
+    fs::write(delegates.join("d_0001.obi"), "damaged").unwrap();
+    let unbound = include_str!("../src/install/contracts/invoke.json");
+    fs::write(
+        delegates.join("d_0002.obi"),
+        format!("{{\"jobs\":[\"invoke\"],\"preferences\":{{}}}}\n{unbound}"),
+    )
+    .unwrap();
+    let kinds = [
+        format!(
+            "ignored {}: its name is not a registration ID, so ob did not write it",
+            delegates.join("stray.obi").display()
+        ),
+        format!(
+            "skipped registration d_0001: {} is not a valid registration record; ob delegate remove d_0001 removes it",
+            delegates.join("d_0001.obi").display()
+        ),
+        "delegate d_0002 could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in".to_owned(),
+        "notes: binding remove.embedded's target takes a string as its input (the path parameter id itself), but operation remove's input is an object, so no input satisfies both; ob kind example.openapi@1 shows the input mapping".to_owned(),
+        "the target of each of 2 bindings in notes was not checked: source remote references its OpenAPI document instead of embedding it; ob source pull notes remote --check checks them".to_owned(),
+        example("notes"),
+        external("notes"),
+    ];
+    assert_eq!(found(&["validate", "notes", "--kinds"], 4), kinds);
+    // A run with a document not checked carries what it warned of the rest.
+    assert_eq!(
+        found(&["validate", "missing", "notes", "--kinds"], 2),
+        kinds
+    );
+    // -q prints none of them, and no report (STYLE S11).
+    let quiet = dir.run(&["validate", "notes", "--kinds", "-q", "-F", "json"]);
+    assert_eq!(
+        (quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()),
+        (4, "", "")
+    );
+}
+
 /// Every warning --kinds finds follows the result line, as the examples and
 /// external-schema warnings do, and the hint comes last (STYLE S2): the
 /// kind's warnings first, as their clause leads the summary.

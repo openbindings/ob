@@ -815,3 +815,29 @@ fn swapped_document_and_name_get_the_corrected_command() {
         assert!(!stderr.contains("hint:"), "{args:?}: {stderr}");
     }
 }
+
+/// Choice 76: a warning line and its report entry are one call, the run's
+/// warnings (src/output.rs), so no other code of ob's writes the line.
+#[test]
+fn only_the_runs_warnings_write_a_warning_line() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tests.rs") {
+                found.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    sources(&src, &mut found);
+    for path in found {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+        let lines = code.matches("\"warning:").count() + code.matches("\"warning\"").count();
+        let own = usize::from(path == src.join("output.rs"));
+        assert_eq!(lines, own, "{}", path.display());
+    }
+}

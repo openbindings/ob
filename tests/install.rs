@@ -689,6 +689,111 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     assert!(!yes.stdout.is_empty());
 }
 
+/// Choice 76: delegate add's report carries each warning it prints: the
+/// comparisons it could not decide, their causes as details, and that ob
+/// could never ask the delegate to describe a kind.
+#[test]
+fn delegate_add_reports_every_warning_it_prints() {
+    let s = Install::new();
+    let key = "openbindings.kind-descriptor.describeKind";
+    let mut doc: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let missing = "https://schemas.example.invalid/missing";
+    doc["operations"][key]["input"] = json!({ "$ref": missing });
+    doc["operations"][key]["output"] = json!({ "$ref": missing });
+    let bindings = doc["bindings"].as_object_mut().unwrap();
+    bindings.remove("describeKind.http");
+    let out = s.input(
+        &["delegate", "add", "-", "--job", "pull", "-F", "json"],
+        doc.to_string().as_bytes(),
+        0,
+    );
+    assert_eq!(
+        warnings::check(&out.stdout, &out.stderr),
+        [
+            format!(
+                "could not establish compatibility of {key} with Kind Descriptor 0.1.0 for pull; accepting the delegate's correspondence claim"
+            ),
+            format!(
+                "ob cannot ask this delegate to describe a kind: no binding of its {key} uses a kind this ob invokes built in"
+            ),
+        ]
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cause = |slot: &str| {
+        format!(
+            "{slot}: <stdin> references the external schema {missing} at /operations/{key}/{slot}/$ref, and ob does not fetch it"
+        )
+    };
+    assert_eq!(
+        report["warnings"][0]["details"],
+        json!([cause("input"), cause("output")])
+    );
+}
+
+/// Choice 76: every report of a command that reads the registrations carries
+/// what it printed of them: a file that is no record, a record ob cannot
+/// read and a delegate ob cannot ask. The harness checks the entries.
+#[test]
+fn reports_carry_every_warning_about_a_registration() {
+    let s = Install::new();
+    let unbound = s.seed("pull", PULL);
+    let unread = s.seed("pull", &callable(PULL));
+    let dir = s.0.join("config/delegates");
+    let damaged = dir.join(format!("{unread}.obi"));
+    fs::write(&damaged, b"damaged").unwrap();
+    fs::write(dir.join("stray.obi"), b"{}").unwrap();
+    let ignored = format!(
+        "ignored {}: its name is not a registration ID, so ob did not write it",
+        dir.join("stray.obi").display()
+    );
+    let skipped = format!(
+        "skipped registration {unread}: {} is not a valid registration record; ob delegate remove {unread} removes it",
+        damaged.display()
+    );
+    let unasked = format!(
+        "delegate {unbound} could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in"
+    );
+    s.file(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"other@1"}}}"#,
+    );
+    let found = |args: &[&str], code: i32| {
+        let out = s.call(&[args, &["-F", "json"]].concat(), code);
+        warnings::check(&out.stdout, &out.stderr)
+    };
+    let all = [ignored.clone(), skipped.clone(), unasked.clone()];
+    assert_eq!(found(&["delegate", "list"], 0), all[..2]);
+    assert_eq!(found(&["kind"], 0), all);
+    assert_eq!(found(&["kind", "example.openapi@1"], 0), all);
+    assert_eq!(found(&["source", "pull", "doc", "--check"], 4), all);
+    assert_eq!(found(&["source", "pull", "doc", "--dry-run"], 4), all);
+    let artifact =
+        r#"{"artifact":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}}"#;
+    let add = ["source", "add", "doc", "t", "--kind"];
+    let add = [&add[..], &["example.openapi@1", "--data", artifact]].concat();
+    let add = [&add[..], &["--dry-run"]].concat();
+    // Built-in support outranks the delegate, which is not asked.
+    assert_eq!(found(&add, 0), all[..2]);
+    // -q answers through the exit status alone (STYLE S11).
+    let quiet = s.call(&["source", "pull", "doc", "--check", "-q"], 4);
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    let quiet = s.call(&["validate", "doc", "--kinds", "-q"], 4);
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    // Its preference above built-in support's, the delegate could decide.
+    let rank = dir.join(format!("{unbound}.obi"));
+    let record = fs::read_to_string(&rank).unwrap();
+    fs::write(&rank, record.replacen("{}}", "{\"pull\":\"1\"}}", 1)).unwrap();
+    assert_eq!(
+        found(&["kind", "example.openapi@1"], 0)[2],
+        format!("{unasked}; it might have ranked above the provider chosen")
+    );
+    assert_eq!(found(&add, 0), all);
+    // A definite no is a report too.
+    fs::remove_file(&rank).unwrap();
+    fs::remove_file(&damaged).unwrap();
+    assert_eq!(found(&["kind", "other@1"], 1), all[..1]);
+}
+
 #[test]
 fn registrations_are_added_and_removed_idempotently() {
     let s = Install::new();
