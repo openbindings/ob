@@ -274,6 +274,11 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
         r#"{"openbindings":"9.0.0","operations":{}}"#,
     );
     write("package.json", r#"{"name":"x"}"#);
+    // Findings that carry a did-you-mean and the alias hint's operation.
+    write(
+        "typos.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"aliases":["x.a"],"exmaples":{}}},"sources":{"s":{"kind":"k"}},"bindings":{"a.s":{"operation":"aa","source":"s"},"b.s":{"operation":"x.a","source":"s"}}}"#,
+    );
     write(
         "ugly.obi.json",
         r#"{"openbindings":"0.2.0","operations":{}}"#,
@@ -293,8 +298,9 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
         include_str!("../schemas/reports/1/validate.json"),
     );
     let fmt = validator("fmt.json", include_str!("../schemas/reports/1/fmt.json"));
-    let cases: [(&[&str], i32); 12] = [
+    let cases: [(&[&str], i32); 13] = [
         (&["validate", "tasks.obi.json"], 0),
+        (&["validate", "typos.obi.json"], 1),
         (&["validate", "tasks.obi.json", "--kinds", "--examples"], 4),
         (&["validate", "mixed.obi.json"], 0),
         (&["validate", "mixed.obi.json", "--kinds", "--examples"], 1),

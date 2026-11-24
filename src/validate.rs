@@ -258,7 +258,7 @@ fn check_rules(
     for (line, hint) in findings::lines(&shown, &text::name(&loaded.name)) {
         output.line(&line)?;
         if let Some(hint) = hint {
-            output.note("hint", &hint.message)?;
+            output.note("hint", hint)?;
         }
     }
     let count = findings::runs(&shown).count();
@@ -485,6 +485,8 @@ fn document_entry(
         members.push(("message", Json::string(findings::run_message(run))));
         if let Some(hint) = &shown.hint {
             members.push(("operation", Json::string(&hint.operation)));
+        } else if let Some(suggestion) = &shown.suggestion {
+            members.push(("suggestion", Json::string(&suggestion.name)));
         }
         Json::Object(members)
     });

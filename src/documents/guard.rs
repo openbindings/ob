@@ -9,8 +9,7 @@
 //! refusal, and only where both documents conform (§10).
 use super::*;
 use crate::values::{Outcome, Side};
-use openbindings::{ConformantDocument, Example, Finding, Operation};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use openbindings::{ConformantDocument, Example, Operation};
 use std::collections::HashMap;
 
 /// The line for a finding the edit wrote outside the document's own text.
@@ -83,9 +82,8 @@ impl<'a> Guard<'a> {
             .map(|(&rule, &e)| (rule, e))
             .collect();
         let shown = findings::shown(after);
-        let doc = after.validation.document();
         if !broken.is_empty() {
-            return Err(self.refusal(before, after, doc, &broken, &shown));
+            return Err(self.refusal(before, after, &broken, &shown));
         }
         let earlier = findings::shown(before);
         let mut prior = HashMap::new();
@@ -107,7 +105,7 @@ impl<'a> Guard<'a> {
             ));
             lines.extend(
                 hinted
-                    .new_hints(item, doc)
+                    .new_hints(item)
                     .into_iter()
                     .map(|h| format!("hint: {h}")),
             );
@@ -131,7 +129,6 @@ impl<'a> Guard<'a> {
         &self,
         before: &Loaded,
         after: &Loaded,
-        doc: Option<&Document>,
         broken: &[(&str, Evidence)],
         shown: &[findings::Shown<'_>],
     ) -> Error {
@@ -169,7 +166,7 @@ impl<'a> Guard<'a> {
         {
             message.push_str("\n  ");
             message.push_str(&self.refused_line(item, before, after));
-            for hint in hinted.new_hints(item, doc) {
+            for hint in hinted.new_hints(item) {
                 message.push_str(&format!("\nhint: {hint}"));
             }
         }
@@ -376,25 +373,33 @@ impl<'a> Hinted<'a> {
     }
 
     /// The hints for `item` not given yet.
-    fn new_hints(&mut self, item: &findings::Shown<'_>, doc: Option<&Document>) -> Vec<String> {
-        hints(item, doc, self.before)
+    fn new_hints(&mut self, item: &findings::Shown<'_>) -> Vec<String> {
+        hints(item, self.before)
             .into_iter()
             .filter(|hint| self.given.insert(hint.clone()))
             .collect()
     }
 }
 
-/// The alias hint (R3); for a field the specification does not define, the
-/// extension a field of the author's own would be; and for a reference to a
-/// named schema the document lacks, the closest one it has (R4), unless the
-/// edit removed the schema it names: a reference left behind by a
-/// deliberate removal is not a typo for a near name (e2e3-newcomer F9).
-fn hints(
-    item: &findings::Shown<'_>,
-    doc: Option<&Document>,
-    before: Option<&Document>,
-) -> Vec<String> {
-    let mut hints: Vec<_> = item.hint.iter().map(|h| h.message.clone()).collect();
+/// The hint ob validate gives the finding, the alias hint or the
+/// did-you-mean (findings::shown), unless the did-you-mean is for a part the
+/// edit removed: a name left behind by a deliberate removal is not a typo
+/// for a near one (e2e3-newcomer F9); then, for a field the specification
+/// does not define, the extension a field of the author's own would be.
+fn hints(item: &findings::Shown<'_>, before: Option<&Document>) -> Vec<String> {
+    let removed = item
+        .suggestion
+        .as_ref()
+        .and_then(|s| s.lacks.as_ref())
+        .is_some_and(|(map, key)| {
+            before.is_some_and(|d| d.value().get(map).and_then(|m| m.get(key)).is_some())
+        });
+    let mut hints: Vec<_> = item
+        .hint_message()
+        .filter(|_| item.hint.is_some() || !removed)
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
     if item.finding.keyword == Some("additionalProperties")
         && let Some(p) = item
             .place
@@ -408,70 +413,7 @@ fn hints(
             text::visible(&format!("{prefix}/x-{field}"))
         ));
     }
-    if let Some(doc) = doc
-        && let Some(hint) = schema_suggestion(doc, before, item.finding)
-    {
-        hints.push(hint);
-    }
     hints
-}
-
-/// For a reference to a named schema the document lacks, and lacked
-/// nothing of before the edit, the reference to the closest name it has,
-/// such as #/schemas/Task for #/schemas/Tsk.
-fn schema_suggestion(
-    doc: &Document,
-    before: Option<&Document>,
-    finding: &Finding,
-) -> Option<String> {
-    if finding.code != "reference-target" {
-        return None;
-    }
-    let pointer = finding.location.as_ref()?.pointer.as_ref()?;
-    let reference = doc.value().at_pointer(pointer)?.as_str()?;
-    let fragment = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
-        .decode_utf8()
-        .ok()?;
-    let inside = fragment.strip_prefix("/schemas/")?;
-    let (token, rest) = inside
-        .find('/')
-        .map_or((inside, ""), |i| inside.split_at(i));
-    let name = unescape(token);
-    let schemas = doc.value().get("schemas");
-    let named = |d: &Document| {
-        d.value()
-            .get("schemas")
-            .and_then(|s| s.get(&name))
-            .is_some()
-    };
-    if named(doc) || before.is_some_and(named) {
-        return None;
-    }
-    let keys = schemas
-        .and_then(|s| s.members())
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m.name.as_str());
-    let key = crate::validate::suggest_key(&name, keys)?;
-    Some(format!(
-        "did you mean {}?",
-        text::visible(&schema_reference(key, rest))
-    ))
-}
-
-const FRAGMENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'/')
-    .remove(b'~')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'-');
-
-/// The same-document reference to the named schema, then `rest` of a
-/// pointer inside it.
-pub(crate) fn schema_reference(name: &str, rest: &str) -> String {
-    // Escape the JSON Pointer token before URI encoding its fragment (§7.3).
-    let pointer = format!("/schemas/{}{rest}", escape(name));
-    format!("#{}", utf8_percent_encode(&pointer, FRAGMENT))
 }
 
 /// A finding, by what it says and where.
@@ -497,13 +439,6 @@ fn identity<'s>(
         pointer,
         &s.message,
     )
-}
-
-fn escape(token: &str) -> String {
-    token.replace('~', "~0").replace('/', "~1")
-}
-fn unescape(token: &str) -> String {
-    token.replace("~1", "/").replace("~0", "~")
 }
 
 #[cfg(test)]
@@ -624,6 +559,57 @@ mod tests {
             message.ends_with("\nhint: did you mean #/schemas/Task?"),
             "{message}"
         );
+    }
+
+    // Choice 74: the guard prints validate's did-you-mean with its findings,
+    // in a warning as in a refusal, before the extension hint.
+    #[test]
+    fn a_new_finding_whose_name_is_close_asks_did_you_mean() {
+        let before = loaded(r#"{"openbindings":"0.2.0","operations":{},"owner":1}"#);
+        let after = Document::parse(
+            r#"{"openbindings":"0.2.0","operations":{},"owner":1,"descripton":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Guard::named("pull").check(&before, &after).unwrap(),
+            [
+                "warning: doc:1:51: OBI-02: \"descripton\" is not a field OpenBindings defines for the document (at /descripton)",
+                "hint: did you mean description?",
+                "hint: a field of your own is an extension, named with x- (spec §12), such as /x-descripton",
+            ]
+        );
+        let ops = r#""operations":{"getTask":{}},"sources":{"s":{"kind":"k"}}"#;
+        let before = loaded(&format!(r#"{{"openbindings":"0.2.0",{ops}}}"#));
+        let after = Document::parse(format!(
+            r#"{{"openbindings":"0.2.0",{ops},"bindings":{{"b":{{"operation":"getTsk","source":"s"}}}}}}"#
+        ))
+        .unwrap();
+        let Err(Error::Command(_, message)) = Guard::named("pull").check(&before, &after) else {
+            panic!("a binding of no operation was written");
+        };
+        assert!(
+            message.ends_with(
+                "(at /bindings/b/operation)\nhint: did you mean getTask?"
+            ),
+            "{message}"
+        );
+    }
+
+    // A name the edit removed is not a typo for a near one, whatever the
+    // part: the did-you-mean is the guard's to withhold.
+    #[test]
+    fn no_did_you_mean_names_a_near_part_when_the_edit_removed_the_one_named() {
+        let doc = |operations: &str| {
+            format!(
+                r#"{{"openbindings":"0.2.0","operations":{{{operations}}},"sources":{{"s":{{"kind":"k"}}}},"bindings":{{"b":{{"operation":"getTasks","source":"s"}}}}}}"#
+            )
+        };
+        let before = loaded(&doc(r#""getTask":{},"getTasks":{}"#));
+        let after = Document::parse(doc(r#""getTask":{}"#)).unwrap();
+        let Err(Error::Command(_, message)) = Guard::named("pull").check(&before, &after) else {
+            panic!("a binding of a removed operation was written");
+        };
+        assert!(!message.contains("hint:"), "{message}");
     }
 
     // Round four (e2e3-newcomer F9): one remedy for several findings is

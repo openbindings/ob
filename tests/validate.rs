@@ -105,12 +105,28 @@ impl Run {
 
 // ---- The sessions, byte for byte
 
+/// J5 at a terminal. Choice 74 adds the did-you-mean after each finding
+/// whose name is close to one that exists, which the session predates.
 const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: "summary" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)
 draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
+hint: did you mean #/schemas/Task?
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
 draft.obi.json:27:20: OBI-06: "createTsk" is not a key in operations (at /bindings/createTask.http/operation)
+hint: did you mean createTask?
 draft.obi.json: non-conformant, 4 findings (OpenBindings 0.2.0, revision c1419c9)
 "##;
+
+/// J5's standard output: its findings and result, the hints apart.
+fn draft_stdout() -> String {
+    DRAFT_TEXT
+        .lines()
+        .filter(|line| !line.starts_with("hint: "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// J5's standard error: the hints.
+const DRAFT_HINTS: &str = "hint: did you mean #/schemas/Task?\nhint: did you mean createTask?\n";
 
 const DRAFT_JSON: &str = r##"{
   "formatVersion": 1,
@@ -148,7 +164,8 @@ const DRAFT_JSON: &str = r##"{
           "status": "violated",
           "code": "reference-target",
           "location": { "pointer": "/operations/createTask/output/$ref", "line": 12, "column": 27, "offset": 297 },
-          "message": "\"#/schemas/Tasks\" identifies no schema"
+          "message": "\"#/schemas/Tasks\" identifies no schema",
+          "suggestion": "#/schemas/Task"
         },
         {
           "rule": "OBI-02",
@@ -162,7 +179,8 @@ const DRAFT_JSON: &str = r##"{
           "status": "violated",
           "code": "unknown-operation",
           "location": { "pointer": "/bindings/createTask.http/operation", "line": 27, "column": 20, "offset": 624 },
-          "message": "\"createTsk\" is not a key in operations"
+          "message": "\"createTsk\" is not a key in operations",
+          "suggestion": "createTask"
         }
       ],
       "findingsTruncated": false
@@ -191,7 +209,7 @@ fn session_j5_checks_documents_with_locations() {
     );
     assert_eq!(
         dir.console(&["validate", "draft.obi.json", "-F", "json"]),
-        (DRAFT_JSON.to_owned(), 1)
+        (format!("{DRAFT_HINTS}{DRAFT_JSON}"), 1)
     );
     // --examples adds to the document check (choice 67): a draft gets its
     // findings and result, which says what was not checked, and exits 1.
@@ -1377,12 +1395,12 @@ fn kinds_on_a_draft_keeps_its_findings_and_skips_the_kind_data() {
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         run.stdout,
-        DRAFT_TEXT.replace(
+        draft_stdout().replace(
             "4 findings (OpenBindings",
             "4 findings; kind data not checked (OpenBindings"
         )
     );
-    assert_eq!(run.stderr, "");
+    assert_eq!(run.stderr, DRAFT_HINTS);
     let run = dir.run(&["validate", "draft.obi.json", "--kinds", "-F", "json"]);
     assert_eq!(run.code, 1);
     let plain = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
@@ -1449,6 +1467,114 @@ fn built_in_kind_checks_report_absolute_locations_on_the_original_document() {
     );
 }
 
+// ---- Did-you-mean inside findings (choice 74)
+
+/// One finding of each rule a did-you-mean follows, each name one edit from
+/// a name that would meet the rule.
+const TYPOS: &str = r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "getTask": {
+      "aliases": ["acme.getTask"],
+      "output": {"$ref": "#/schemas/Tsak"},
+      "exmaples": {}
+    },
+    "listTasks": {"output": {"$ref": "#/schemas/Tsak/properties/id"}}
+  },
+  "sources": {"httpApi": {"kind": "example.echo@1"}},
+  "bindings": {
+    "getTask.http": {"operation": "getTsak", "source": "httpAPI"},
+    "listTasks.http": {"operation": "acme.getTask", "source": "httpApi"}
+  },
+  "dependencies": {"reader": {"operation": "listTask"}},
+  "schemas": {"Task": {"type": "object", "properties": {"id": {"type": "string"}}}}
+}
+"##;
+
+#[test]
+fn a_finding_whose_name_is_close_asks_did_you_mean() {
+    let dir = Dir::new();
+    dir.write("typos.obi.json", TYPOS);
+    let (text, code) = dir.console(&["validate", "typos.obi.json"]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        text,
+        r##"typos.obi.json:6:26: OBI-12: "#/schemas/Tsak" identifies no schema (at /operations/getTask/output/$ref)
+hint: did you mean #/schemas/Task?
+typos.obi.json:7:7: OBI-02: "exmaples" is not a field OpenBindings defines for an operation (at /operations/getTask/exmaples)
+hint: did you mean examples?
+typos.obi.json:9:38: OBI-12: "#/schemas/Tsak/properties/id" identifies no schema (at /operations/listTasks/output/$ref)
+hint: did you mean #/schemas/Task/properties/id?
+typos.obi.json:13:35: OBI-06: "getTsak" is not a key in operations (at /bindings/getTask.http/operation)
+hint: did you mean getTask?
+typos.obi.json:13:56: OBI-07: "httpAPI" is not a key in sources (at /bindings/getTask.http/source)
+hint: did you mean httpApi?
+typos.obi.json:14:37: OBI-06: "acme.getTask" is not a key in operations (at /bindings/listTasks.http/operation)
+hint: acme.getTask is an alias of getTask; bindings name operations by key
+typos.obi.json:16:44: OBI-08: "listTask" is not a key in operations (at /dependencies/reader/operation)
+hint: did you mean listTasks?
+typos.obi.json: non-conformant, 7 findings (OpenBindings 0.2.0, revision c1419c9)
+"##
+    );
+    let json = dir.run(&["validate", "typos.obi.json", "-F", "json"]).json();
+    let hinted: Vec<_> = json["documents"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let member = |name: &str| f.get(name).and_then(|v| v.as_str()).map(|v| format!("{name} {v}"));
+            format!(
+                "{} {}",
+                f["rule"].as_str().unwrap(),
+                member("suggestion").or_else(|| member("operation")).unwrap_or_default()
+            )
+        })
+        .collect();
+    // The alias hint's operation and a did-you-mean's suggestion never meet
+    // on one finding.
+    assert_eq!(
+        hinted,
+        [
+            "OBI-12 suggestion #/schemas/Task",
+            "OBI-02 suggestion examples",
+            "OBI-12 suggestion #/schemas/Task/properties/id",
+            "OBI-06 suggestion getTask",
+            "OBI-07 suggestion httpApi",
+            "OBI-06 operation getTask",
+            "OBI-08 suggestion listTasks",
+        ]
+    );
+}
+
+/// A suggestion is only ever a name that would meet the rule: never a field
+/// the object already has, and never a reference the specification would
+/// still find identifies no schema the document contains, as the SDK judges
+/// it with the suggestion in place.
+#[test]
+fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
+    let dir = Dir::new();
+    dir.write(
+        "near.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {"input": {"$ref": "#/schemas/Tsak/properties"}, "examples": {}, "exmaples": {}},
+    "b": {"input": {"$id": "https://example.com/b.json", "properties": {"x": {"$ref": "#/schemas/Tsak"}}}},
+    "c": {"input": {"$ref": "#/schemas/Tsak/required"}}
+  },
+  "schemas": {"Task": {"type": "object", "properties": {}, "required": []}}
+}
+"##,
+    );
+    let run = dir.run(&["validate", "near.obi.json"]);
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "", "{}", run.stdout);
+    let json = dir.run(&["validate", "near.obi.json", "-F", "json"]).json();
+    let findings = json["documents"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 4, "{findings:?}");
+    assert!(findings.iter().all(|f| f.get("suggestion").is_none()), "{findings:?}");
+}
+
 // ---- Reading documents and values
 
 #[test]
@@ -1456,7 +1582,7 @@ fn standard_input_is_named_stdin() {
     let dir = Dir::new();
     let run = dir.run_with(&["validate", "-"], DRAFT.as_bytes());
     assert_eq!(run.code, 1);
-    assert_eq!(run.stdout, DRAFT_TEXT.replace("draft.obi.json", "<stdin>"));
+    assert_eq!(run.stdout, draft_stdout().replace("draft.obi.json", "<stdin>"));
     let run = dir.run_with(
         &["validate", "tasks.obi.json", "-", "-F", "json"],
         ACME.as_bytes(),
@@ -1881,7 +2007,7 @@ fn an_origin_is_read_through_http_discovery() {
     assert_eq!(run.code, 1);
     assert_eq!(
         run.stdout,
-        DRAFT_TEXT.replace("draft.obi.json", &format!("{draft}/"))
+        draft_stdout().replace("draft.obi.json", &format!("{draft}/"))
     );
     let absent = serve(404, "");
     let run = dir.run(&["validate", &absent]);
