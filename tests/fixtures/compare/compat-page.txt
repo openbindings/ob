@@ -70,11 +70,12 @@ makes a comparison indeterminate where the two schemas differ (identical
 positions are compatible, whatever keywords they use). What the profile
 treats as an error rather than a verdict (a reference cycle, or an
 external schema, which ob never fetches) ob reports as error, apart from
-indeterminate, naming the cause; it counts as indeterminate does. Each
-difference is said in plain words, at the JSON Pointer where it was found,
-with its cause where the documents give one; an indeterminate pair's hint
-shows the two operations, or the named schemas a slot only references, to
-judge by hand.
+indeterminate, naming the cause; it counts as indeterminate does. For each
+slot and side that is not compatible, one difference is said in plain
+words, at the JSON Pointer where it was found, with its cause where the
+documents give one: the profile names one, and fixing it may show another.
+An indeterminate pair's hint shows the two operations, or the named
+schemas a slot only references, to judge by hand.
 
 With -F json, the report adds profileVersion and additionalOperations, the
 keys listed after the table (omitted with --operation or --dependency).
