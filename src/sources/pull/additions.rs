@@ -60,6 +60,15 @@ impl Additions {
         });
         let selected = added_names(m);
         let mut found = BTreeSet::new();
+        // A binding the pull finds current is what --add asks for, already
+        // there, so naming it adds nothing and is no error (R5). Any other
+        // status says the document holds what the source does not offer.
+        for e in report.existing().into_iter().flatten() {
+            let (map, key) = proposal::target(&e);
+            if map == "bindings" && e.status() == ExistingStatus::Current {
+                found.insert(key);
+            }
+        }
         let mut roots = Vec::new();
         for row in report.added() {
             let b = word(row.binding());

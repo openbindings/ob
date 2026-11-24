@@ -2230,6 +2230,72 @@ fn add_and_apply_take_the_labels_the_report_shows() {
     );
 }
 
+/// R5: an --add whose result is already true is no change, as with a pull
+/// that has nothing to add. Only a binding the report finds current is: one
+/// that is stale, unmatched or unassessed is not what the source offers, and
+/// a name the report does not list names nothing (panel g9, S2).
+#[test]
+fn an_add_of_a_binding_already_pulled_is_no_change() {
+    let s = Session::new();
+    let mut doc = selective_doc();
+    let report = &mut doc["sources"]["s"]["data"]["result"]["report"];
+    report["existing"] = json!([
+        {"binding":"kept","status":"current"},
+        {"binding":"drift","status":"stale","change":"non-breaking","proposal":{"data":1}},
+        {"binding":"gone","status":"unmatched","reasonCode":"gone","message":"target removed"},
+        {"binding":"unread","status":"unassessed","reasonCode":"limit","message":"not read"}
+    ]);
+    doc["bindings"] = json!({"kept":{"source":"s","operation":"old"},"drift":{"source":"s","operation":"old"},"gone":{"source":"s","operation":"old"},"unread":{"source":"s","operation":"old"}});
+    let text = doc.to_string();
+    s.put("doc", &text);
+    for name in ["kept", "bindings/kept"] {
+        let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(0);
+        assert!(
+            r.stderr.contains("  current      bindings/kept\n")
+                && r.stderr.contains("\nno change; 1 proposal left as it is;"),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(s.text("doc"), text);
+    }
+    let j = s
+        .cmd(&["pull", "doc", "s", "--add", "kept", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(
+        (&j["change"], &j["patch"]),
+        (&json!("no-change"), &json!([]))
+    );
+    for name in ["drift", "gone", "unread", "httpApi"] {
+        let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(2);
+        assert!(
+            r.stderr
+                .starts_with(&format!("error: no added binding named \"{name}\"")),
+            "{}",
+            r.stderr
+        );
+    }
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--add", "kept", "--add", "reus"])
+            .code(2)
+            .stderr,
+        "error: no added binding named \"reus\"\nhint: did you mean reuse?\n"
+    );
+    assert_eq!(s.text("doc"), text);
+    // Beside one, an addition is still applied, and only that one.
+    s.cmd(&["pull", "doc", "s", "--add", "kept", "--add", "b"])
+        .code(0);
+    let d = s.doc();
+    assert_eq!(
+        d["bindings"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["b", "drift", "gone", "kept", "unread"]
+    );
+}
+
 #[test]
 fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     let s = Session::new();
