@@ -387,11 +387,12 @@ impl<'a> Hinted<'a> {
     }
 }
 
-/// The hint ob validate gives the finding, the alias hint or the
-/// did-you-mean (findings::shown), unless the did-you-mean is for a part the
-/// edit removed: a name left behind by a deliberate removal is not a typo
-/// for a near one (e2e3-newcomer F9); then, for a field the specification
-/// does not define, the extension a field of the author's own would be.
+/// The hint ob validate gives the finding, the alias hint, where a misplaced
+/// field belongs or the did-you-mean (findings::shown), unless the
+/// did-you-mean is for a part the edit removed: a name left behind by a
+/// deliberate removal is not a typo for a near one (e2e3-newcomer F9); then,
+/// for a field the specification does not define, the extension a field of
+/// the author's own would be.
 fn hints(item: &findings::Shown<'_>, before: Option<&Document>) -> Vec<String> {
     let removed = item
         .suggestion

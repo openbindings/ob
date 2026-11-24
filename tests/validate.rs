@@ -1626,6 +1626,61 @@ typos.obi.json: non-conformant, 7 findings (OpenBindings 0.2.0, revision c1419c9
     );
 }
 
+/// STYLE S6 (choice 75): an operation's unknown field idempotent is told
+/// where the specification defines it. Only that field, on an operation: the
+/// hint is no suggestion, so the JSON finding carries nothing more.
+#[test]
+fn an_idempotent_claim_on_an_operation_is_told_it_is_a_bindings() {
+    let dir = Dir::new();
+    dir.write(
+        "claims.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {"idempotent": true, "examples": {"e": {"idempotent": true}}},
+    "b": {"idempotnt": true, "preference": 1},
+    "c": {"x": {}, "idempotent": null, "input": {"idempotent": true}}
+  },
+  "sources": {"s": {"kind": "example.echo@1", "idempotent": true}},
+  "bindings": {"a.s": {"operation": "a", "source": "s", "idempotent": true}},
+  "dependencies": {"d": {"operation": "a", "idempotent": true}},
+  "idempotent": true
+}
+"##,
+    );
+    let (text, code) = dir.console(&["validate", "claims.obi.json"]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        text,
+        r##"claims.obi.json:4:11: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/a/idempotent)
+hint: idempotent is a field of a binding
+claims.obi.json:4:50: OBI-02: "idempotent" is not a field OpenBindings defines for an example (at /operations/a/examples/e/idempotent)
+claims.obi.json:5:11: OBI-02: "idempotnt" is not a field OpenBindings defines for an operation (at /operations/b/idempotnt)
+claims.obi.json:5:30: OBI-02: "preference" is not a field OpenBindings defines for an operation (at /operations/b/preference)
+claims.obi.json:6:11: OBI-02: "x" is not a field OpenBindings defines for an operation (at /operations/c/x)
+claims.obi.json:6:20: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/c/idempotent)
+hint: idempotent is a field of a binding
+claims.obi.json:8:47: OBI-02: "idempotent" is not a field OpenBindings defines for a source (at /sources/s/idempotent)
+claims.obi.json:10:44: OBI-02: "idempotent" is not a field OpenBindings defines for a dependency (at /dependencies/d/idempotent)
+claims.obi.json:11:3: OBI-02: "idempotent" is not a field OpenBindings defines for the document (at /idempotent)
+claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c9)
+"##
+    );
+    let run = dir.run(&["validate", "claims.obi.json", "-F", "json"]);
+    let hint = "hint: idempotent is a field of a binding\n";
+    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(2)));
+    for finding in run.json()["documents"][0]["findings"].as_array().unwrap() {
+        let members: Vec<_> = finding.as_object().unwrap().keys().collect();
+        assert_eq!(
+            members,
+            ["code", "location", "message", "rule", "status"],
+            "{finding}"
+        );
+    }
+    let quiet = dir.run(&["validate", "claims.obi.json", "-q"]);
+    assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+}
+
 /// A suggestion is only ever a name that would meet the rule: never a field
 /// the object already has, and never a reference the specification would
 /// still find identifies no schema the document contains, as the SDK judges
