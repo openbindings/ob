@@ -194,14 +194,15 @@ impl Checks {
                             }
                         } else if listing.is_some()
                             && let Some(mismatch) = source_data.and_then(|(_, source)| {
-                            let operation = entry.get("operation")?.as_str()?;
-                            provider?.input_mismatch(
-                                source.as_ref(),
-                                &data.to_owned(),
-                                doc.document().value().view(),
-                                operation,
-                            )
-                        }) {
+                                let operation = entry.get("operation")?.as_str()?;
+                                provider?.input_mismatch(
+                                    source.as_ref(),
+                                    &data.to_owned(),
+                                    doc.document().value().view(),
+                                    operation,
+                                )
+                            })
+                        {
                             // No call can succeed, but the data satisfies
                             // the kind: a warning, as the kind's input
                             // mapping may change.
@@ -309,7 +310,11 @@ impl Checks {
             (sources, 0) => count(sources, "source"),
             (0, bindings) => count(bindings, "binding"),
             (sources, bindings) => {
-                format!("{} and {}", count(sources, "source"), count(bindings, "binding"))
+                format!(
+                    "{} and {}",
+                    count(sources, "source"),
+                    count(bindings, "binding")
+                )
             }
         };
         let (check, pronoun) = if self.failed == 1 {

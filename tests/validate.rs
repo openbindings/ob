@@ -1584,17 +1584,25 @@ hint: did you mean listTasks?
 typos.obi.json: non-conformant, 7 findings (OpenBindings 0.2.0, revision c1419c9)
 "##
     );
-    let json = dir.run(&["validate", "typos.obi.json", "-F", "json"]).json();
+    let json = dir
+        .run(&["validate", "typos.obi.json", "-F", "json"])
+        .json();
     let hinted: Vec<_> = json["documents"][0]["findings"]
         .as_array()
         .unwrap()
         .iter()
         .map(|f| {
-            let member = |name: &str| f.get(name).and_then(|v| v.as_str()).map(|v| format!("{name} {v}"));
+            let member = |name: &str| {
+                f.get(name)
+                    .and_then(|v| v.as_str())
+                    .map(|v| format!("{name} {v}"))
+            };
             format!(
                 "{} {}",
                 f["rule"].as_str().unwrap(),
-                member("suggestion").or_else(|| member("operation")).unwrap_or_default()
+                member("suggestion")
+                    .or_else(|| member("operation"))
+                    .unwrap_or_default()
             )
         })
         .collect();
@@ -1640,7 +1648,10 @@ fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
     let json = dir.run(&["validate", "near.obi.json", "-F", "json"]).json();
     let findings = json["documents"][0]["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 4, "{findings:?}");
-    assert!(findings.iter().all(|f| f.get("suggestion").is_none()), "{findings:?}");
+    assert!(
+        findings.iter().all(|f| f.get("suggestion").is_none()),
+        "{findings:?}"
+    );
 }
 
 // ---- Plain validate's kind data warning (choice 74)
@@ -1663,7 +1674,10 @@ fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
     assert_eq!(entry["failingKindData"], 1, "{entry}");
     assert!(entry.get("kinds").is_none(), "{entry}");
     let quiet = dir.run(&["validate", "one", "-q"]);
-    assert_eq!((quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()), (0, "", ""));
+    assert_eq!(
+        (quiet.code, quiet.stdout.as_str(), quiet.stderr.as_str()),
+        (0, "", "")
+    );
     // Sources and bindings are counted apart, then together.
     document["sources"]["api"]["data"]["extra"] = serde_json::json!(1);
     document["bindings"]["list.0"]["data"] = serde_json::json!({});
@@ -1692,7 +1706,11 @@ fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
     // With --kinds the entries are listed instead, and the count is not
     // taken; with --examples it still is.
     let listed = dir.run(&["validate", "bindings", "--kinds", "-F", "json"]);
-    assert!(listed.json()["documents"][0].get("failingKindData").is_none());
+    assert!(
+        listed.json()["documents"][0]
+            .get("failingKindData")
+            .is_none()
+    );
     assert!(!listed.stderr.contains("the data of"), "{}", listed.stderr);
     let examples = dir.run(&["validate", "bindings", "--examples", "-F", "json"]);
     assert_eq!(examples.json()["documents"][0]["failingKindData"], 2);
@@ -1704,7 +1722,11 @@ fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
     );
     // A document that does not conform has no count.
     let draft = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
-    assert!(draft.json()["documents"][0].get("failingKindData").is_none());
+    assert!(
+        draft.json()["documents"][0]
+            .get("failingKindData")
+            .is_none()
+    );
 }
 
 #[test]
@@ -1714,7 +1736,11 @@ fn plain_validate_repeats_none_of_the_kinds_warnings() {
     // in, and its HTTP bindings' targets cannot be checked: --kinds says
     // both, plain validate neither, and counts no failure.
     let kinds = dir.run(&["validate", "tasks.obi.json", "--kinds"]);
-    assert!(kinds.stdout.contains("no verdict (kind-unsupported)"), "{}", kinds.stdout);
+    assert!(
+        kinds.stdout.contains("no verdict (kind-unsupported)"),
+        "{}",
+        kinds.stdout
+    );
     assert!(kinds.stderr.contains("was not checked"), "{}", kinds.stderr);
     let plain = dir.run(&["validate", "tasks.obi.json", "-F", "json"]);
     assert_eq!((plain.code, plain.stderr.as_str()), (0, ""));
@@ -1728,7 +1754,10 @@ fn standard_input_is_named_stdin() {
     let dir = Dir::new();
     let run = dir.run_with(&["validate", "-"], DRAFT.as_bytes());
     assert_eq!(run.code, 1);
-    assert_eq!(run.stdout, draft_stdout().replace("draft.obi.json", "<stdin>"));
+    assert_eq!(
+        run.stdout,
+        draft_stdout().replace("draft.obi.json", "<stdin>")
+    );
     let run = dir.run_with(
         &["validate", "tasks.obi.json", "-", "-F", "json"],
         ACME.as_bytes(),

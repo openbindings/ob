@@ -588,9 +588,7 @@ mod tests {
             panic!("a binding of no operation was written");
         };
         assert!(
-            message.ends_with(
-                "(at /bindings/b/operation)\nhint: did you mean getTask?"
-            ),
+            message.ends_with("(at /bindings/b/operation)\nhint: did you mean getTask?"),
             "{message}"
         );
     }
