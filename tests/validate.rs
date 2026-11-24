@@ -2242,6 +2242,34 @@ fn an_origin_is_read_through_http_discovery() {
     );
 }
 
+/// ob source pull reads a path or -, never a URL (R1), so the command that
+/// checks a binding's target in a document read from a URL reads it
+/// through ob show, as the bundle hints do (STYLE S6; e2e8-provider F4).
+#[test]
+#[ignore = "requires a loopback listener"]
+fn a_target_unchecked_in_a_url_is_checked_through_ob_show() {
+    const REMOTE: &str = r##"{
+  "openbindings": "0.2.0",
+  "operations": {"read": {}},
+  "sources": {"remote": {"kind": "example.openapi@1",
+    "data": {"origin": "https://api.example.com/openapi.json"}}},
+  "bindings": {"read.remote": {"operation": "read", "source": "remote",
+    "data": {"target": "#/paths/~1notes/get"}}}
+}"##;
+    let dir = Dir::new();
+    let url = format!("{}/notes.obi.json", serve(200, REMOTE));
+    let run = dir.run(&["validate", &url, "--kinds"]);
+    assert_eq!(
+        (run.code, run.stderr),
+        (
+            0,
+            format!(
+                "warning: binding read.remote's target in {url} was not checked: source remote references its OpenAPI document instead of embedding it; ob show {url} -F json | ob source pull - remote --check checks it\n"
+            )
+        )
+    );
+}
+
 #[test]
 fn json_identifies_stdin_by_the_argument() {
     let dir = Dir::new();

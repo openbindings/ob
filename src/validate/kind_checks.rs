@@ -442,9 +442,18 @@ pub(crate) fn unchecked_binding(
     if !pulls {
         return sentence;
     }
+    // ob source pull reads a path or -, never a URL (R1), so ob show reads
+    // a document from a URL for it, as the bundle hints do (choice 64).
+    let pull = if obi::is_url(argument) {
+        format!(
+            "ob show {} -F json | ob source pull -",
+            text::shell(argument)
+        )
+    } else {
+        format!("ob source pull {}", text::hint_document(argument))
+    };
     format!(
-        "{sentence}; ob source pull {} {} --check checks {pronoun}",
-        text::hint_document(argument),
+        "{sentence}; {pull} {} --check checks {pronoun}",
         text::shell(source)
     )
 }
