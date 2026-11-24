@@ -73,6 +73,55 @@ impl Install {
         let result = self.input(&["delegate", "add", "-", "--job", job], doc.as_bytes(), 0);
         String::from_utf8(result.stdout).unwrap().trim().to_owned()
     }
+    /// Write `doc`'s registration for `job` into the store as an earlier ob
+    /// wrote it, needing no admission, and return its ID: for an invoke
+    /// registration, which this ob refuses whatever the OBI binds, since
+    /// no kind it invokes built in carries invokeBinding's frames, or one
+    /// ob could not call at all (choice 74).
+    fn seed(&self, job: &str, doc: &str) -> String {
+        let dir = self.0.join("config/delegates");
+        fs::create_dir_all(&dir).unwrap();
+        let sequence = dir.join("sequence");
+        let n = fs::read_to_string(&sequence).map_or(0, |n| n.parse::<u64>().unwrap()) + 1;
+        let id = format!("d_{n:04x}");
+        fs::write(
+            dir.join(format!("{id}.obi")),
+            format!("{{\"jobs\":[\"{job}\"],\"preferences\":{{}}}}\n{doc}"),
+        )
+        .unwrap();
+        fs::write(sequence, n.to_string()).unwrap();
+        id
+    }
+}
+/// An API on a loopback port nothing listens on: a call to it fails at
+/// once, sending nothing.
+const CLOSED: &str = "http://127.0.0.1:9";
+/// A delegate OBI this ob could call for pull: `contract`'s text, every
+/// token as written, with each operation bound through the built-in
+/// OpenAPI kind, whose calls do not execute, to `POST /<name>` at
+/// [CLOSED], the bindings added before its closing brace. Registering it
+/// calls nothing, and asking it fails at once.
+fn callable(contract: &str) -> String {
+    let mut doc: Value = serde_json::from_str(contract).unwrap();
+    let ops: Vec<String> = doc["operations"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let paths: Vec<(&str, &str)> = ops
+        .iter()
+        .map(|op| (op.as_str(), op.rsplit('.').next().unwrap()))
+        .collect();
+    bound(&mut doc, CLOSED, &paths);
+    let end = contract.rfind('}').unwrap();
+    format!(
+        "{},\n  \"sources\": {},\n  \"bindings\": {}\n{}",
+        contract[..end].trim_end(),
+        doc["sources"],
+        doc["bindings"],
+        &contract[end..]
+    )
 }
 impl Drop for Install {
     fn drop(&mut self) {
@@ -153,10 +202,12 @@ fn j28_advertise_register_inspect_and_resolve() {
         s.json(&["delegate", "list"]),
         json!({"formatVersion":1,"delegates":[]})
     );
+    // Seeded: this ob refuses every invoke registration, as no kind it
+    // invokes built in carries invokeBinding's frames (choice 74).
     let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
     doc["name"] = "MCP Bridge".into();
     doc["version"] = "1.2.0".into();
-    let mcp = s.add(&doc.to_string(), "invoke");
+    let mcp = s.seed("invoke", &doc.to_string());
     assert_eq!(
         text(&s.call(&["delegate", "list"], 0).stdout),
         format!(
@@ -165,7 +216,7 @@ fn j28_advertise_register_inspect_and_resolve() {
     );
     doc["name"] = "gRPC Bridge".into();
     doc["version"] = "0.4.0".into();
-    let grpc = s.add(&doc.to_string(), "invoke");
+    let grpc = s.seed("invoke", &doc.to_string());
     assert_ne!(mcp, grpc);
     // ob kind <kind> applies the job rule to every candidate (choice 68).
     // The shipping stand-in has no bootstrap invoker, so neither delegate
@@ -228,7 +279,7 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
     let s = Install::new();
     let original = format!(
         " \n{}\n",
-        INVOKE.replacen(
+        callable(PULL).replacen(
             '{',
             r#"{ "x-opaque": [1.2000000000000000000e+88, "\u0061",null, false],"#,
             1
@@ -241,9 +292,9 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
             "add",
             "bridge",
             "--job",
-            "invoke",
+            "pull",
             "--preference",
-            "invoke=-0.000",
+            "pull=-0.000",
             "-F",
             "json",
         ],
@@ -256,8 +307,8 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
     assert!(report.contains(
         "\n    \"interface\": { \"x-opaque\": [1.2000000000000000000e+88, \"\\u0061\",null, false],\n      \"openbindings\": \"0.2.0\",\n"
     ));
-    assert!(report.contains("\n    },\n    \"jobs\": [\"invoke\"],\n"));
-    assert!(report.contains("\"invoke\": -0.000"));
+    assert!(report.contains("\n    },\n    \"jobs\": [\"pull\"],\n"));
+    assert!(report.contains("\"pull\": -0.000"));
     let id = serde_json::from_str::<Value>(report).unwrap()["delegate"]["id"]
         .as_str()
         .unwrap()
@@ -271,7 +322,7 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
         added["delegate"]
     );
     assert!(tokens(text(&listed.stdout)).contains(&tokens(&original)));
-    assert!(text(&listed.stdout).contains("\"invoke\": -0.000"));
+    assert!(text(&listed.stdout).contains("\"pull\": -0.000"));
     let record = fs::read(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
     assert!(record.ends_with(original.as_bytes()));
     #[cfg(unix)]
@@ -288,22 +339,22 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
             "add",
             "bridge",
             "--job",
-            "invoke",
+            "pull",
             "--preference",
-            "invoke=900719925474099312345.00000",
+            "pull=900719925474099312345.00000",
         ],
         0,
     );
     assert!(
         text(&s.call(&["delegate", "list", "-F", "json"], 0).stdout)
-            .contains("\"invoke\": 900719925474099312345.00000")
+            .contains("\"pull\": 900719925474099312345.00000")
     );
 }
 
 #[test]
 fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     let s = Install::new();
-    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    let mut doc: Value = serde_json::from_str(PULL).unwrap();
     let key = "openbindings.kind-descriptor.describeKind";
     let mut operation = doc["operations"]
         .as_object_mut()
@@ -312,7 +363,8 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         .unwrap();
     operation["aliases"] = json!([key]);
     doc["operations"]["describeOne"] = operation;
-    let id = s.add(&doc.to_string(), "invoke");
+    let doc: Value = serde_json::from_str(&callable(&doc.to_string())).unwrap();
+    let id = s.add(&doc.to_string(), "pull");
     let before = s.json(&["delegate", "list"]);
     // Refuse a narrower input and a broader output, registering nothing,
     // each difference in compat's words with the interface it comes from
@@ -337,9 +389,9 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
                 "add",
                 "-",
                 "--job",
-                "invoke",
+                "pull",
                 "--preference",
-                "invoke=3",
+                "pull=3",
             ],
             changed.to_string().as_bytes(),
             3,
@@ -347,35 +399,36 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         assert_eq!(
             text(&output.stderr),
             format!(
-                "error: cannot register for invoke: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0\n  {difference}\n"
+                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0\n  {difference}\n"
             )
         );
         assert!(output.stdout.is_empty());
         assert_eq!(s.json(&["delegate", "list"]), before);
     }
     assert_eq!(before["delegates"][0]["id"], id);
+    let mut doc = doc;
     doc["operations"]["describeOne"]["aliases"] = json!(["different"]);
     let no = s.input(
-        &["delegate", "add", "-", "--job", "invoke"],
+        &["delegate", "add", "-", "--job", "pull"],
         doc.to_string().as_bytes(),
         3,
     );
     // No code outside R7's classes, and the hint that lists each job's keys
     // and the commands that copy them in, for a file as for standard input.
-    let missing = "error: cannot register for invoke: missing operation openbindings.kind-descriptor.describeKind\n\
+    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind\n\
          hint: ob delegate --help lists each job's operation keys and the commands that copy them in\n";
     assert_eq!(text(&no.stderr), missing);
     s.file("-bridge.json", doc.to_string());
     let named = s.call(
-        &["delegate", "add", "--job", "invoke", "--", "-bridge.json"],
+        &["delegate", "add", "--job", "pull", "--", "-bridge.json"],
         3,
     );
     assert_eq!(text(&named.stderr), missing);
-    let mut undecidable: Value = serde_json::from_str(INVOKE).unwrap();
+    let mut undecidable: Value = serde_json::from_str(&callable(PULL)).unwrap();
     undecidable["operations"][key]["input"] =
         json!({"$ref":"https://schemas.example.invalid/missing"});
     let yes = s.input(
-        &["delegate", "add", "-", "--job", "invoke"],
+        &["delegate", "add", "-", "--job", "pull"],
         undecidable.to_string().as_bytes(),
         0,
     );
@@ -383,7 +436,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     // words.
     assert!(
         text(&yes.stderr).contains(&format!(
-            "warning: could not establish compatibility of {key} with Kind Descriptor 0.1.0 for invoke; \
+            "warning: could not establish compatibility of {key} with Kind Descriptor 0.1.0 for pull; \
              accepting the delegate's correspondence claim\n  \
              input: <stdin> references the external schema https://schemas.example.invalid/missing \
              at /operations/{key}/input/$ref, and ob does not fetch it\n"
@@ -397,12 +450,20 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
 #[test]
 fn registrations_are_added_and_removed_idempotently() {
     let s = Install::new();
-    let id = s.add(PULL, "pull");
+    let puller = callable(PULL);
+    let id = s.add(&puller, "pull");
     // delegate add prints the ID as its result, and its summary (S1, S7),
-    // with -F json too; a warning follows the summary (S2).
+    // with -F json too; a warning follows the summary (S2): here, that ob
+    // could never ask the delegate to describe a kind.
+    let mut undescribed: Value = serde_json::from_str(&puller).unwrap();
+    undescribed["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("describeKind.http");
+    let undescribed = undescribed.to_string();
     let added = s.input(
         &["delegate", "add", "-", "--job", "pull"],
-        PULL.as_bytes(),
+        undescribed.as_bytes(),
         0,
     );
     let other = text(&added.stdout).trim().to_owned();
@@ -415,8 +476,8 @@ fn registrations_are_added_and_removed_idempotently() {
         text(&added.stderr)
     );
     let added = s.input(
-        &["delegate", "add", "-", "--job", "invoke", "-F", "json"],
-        INVOKE.as_bytes(),
+        &["delegate", "add", "-", "--job", "pull", "-F", "json"],
+        undescribed.as_bytes(),
         0,
     );
     let third = serde_json::from_slice::<Value>(&added.stdout).unwrap()["delegate"]["id"]
@@ -425,7 +486,7 @@ fn registrations_are_added_and_removed_idempotently() {
         .to_owned();
     assert!(
         text(&added.stderr).starts_with(&format!(
-            "added registration {third} (Binding Invoker with Kind Descriptor)\n\
+            "added registration {third} (Source Puller with Kind Descriptor)\n\
              warning: ob cannot ask this delegate"
         )),
         "{}",
@@ -451,7 +512,7 @@ fn registrations_are_added_and_removed_idempotently() {
             .unwrap()
             .is_empty()
     );
-    assert_ne!(s.add(PULL, "pull"), id);
+    assert_ne!(s.add(&puller, "pull"), id);
 }
 
 #[test]
@@ -643,7 +704,7 @@ fn bad_arguments_and_refusals_leave_no_partial_enrollment() {
         );
     }
     assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));
-    s.add(INVOKE, "invoke");
+    s.add(&callable(PULL), "pull");
     let before = s.json(&["delegate", "list"]);
     s.call(&["delegate", "remove", "../../other"], 0);
     assert_eq!(s.json(&["delegate", "list"]), before);
@@ -652,19 +713,10 @@ fn bad_arguments_and_refusals_leave_no_partial_enrollment() {
 #[test]
 fn concurrent_registrations_are_not_lost() {
     let s = Install::new();
-    s.file("bridge", combined().to_string());
+    s.file("bridge", callable(PULL));
     let ids: Vec<_> = thread::scope(|scope| {
         let handles: Vec<_> = (0..4)
-            .map(|_| {
-                scope.spawn(|| {
-                    s.call(
-                        &[
-                            "delegate", "add", "bridge", "--job", "pull", "--job", "invoke",
-                        ],
-                        0,
-                    )
-                })
-            })
+            .map(|_| scope.spawn(|| s.call(&["delegate", "add", "bridge", "--job", "pull"], 0)))
             .collect();
         handles
             .into_iter()
@@ -1050,6 +1102,7 @@ fn undetermined_refusal_names_the_rules_and_changes_nothing() {
 #[test]
 fn exact_preferences_sort_and_unknown_support_stays_distinct() {
     let s = Install::new();
+    let puller = callable(PULL);
     let mut ids = Vec::new();
     for pref in [
         "9007199254740992",
@@ -1058,18 +1111,18 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
         "-1e-9999",
         "-0.00",
     ] {
-        let flag = format!("invoke={pref}");
+        let flag = format!("pull={pref}");
         let out = s.input(
             &[
                 "delegate",
                 "add",
                 "-",
                 "--job",
-                "invoke",
+                "pull",
                 "--preference",
                 &flag,
             ],
-            INVOKE.as_bytes(),
+            puller.as_bytes(),
             0,
         );
         ids.push(text(&out.stdout).trim().to_owned());
@@ -1078,8 +1131,8 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
     // binary64. ob kind <kind> lists every candidate in rank order.
     let out = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
     let value = openbindings::JsonValue::parse(out.stdout).unwrap();
-    let invoke = value.at("/jobs/1").unwrap();
-    let order: Vec<_> = invoke
+    let pull = value.at("/jobs/0").unwrap();
+    let order: Vec<_> = pull
         .get("candidates")
         .unwrap()
         .elements()
@@ -1103,8 +1156,9 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
         ]
     );
     // Only built-in support could be asked; the three that rank above it
-    // could not, and might have been chosen.
-    assert_eq!(invoke.get("provider").unwrap().as_str(), Some("built-in"));
+    // could not, nothing answering where they are, and might have been
+    // chosen.
+    assert_eq!(pull.get("provider").unwrap().as_str(), Some("built-in"));
     assert_eq!(
         text(&out.stderr).matches("might have ranked above").count(),
         3
@@ -1120,7 +1174,7 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
     };
     fn serve(
         status: u16,
-        body: &'static str,
+        body: String,
         expected: &'static str,
     ) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1144,6 +1198,7 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
         (origin, handle)
     }
     let s = Install::new();
+    let puller = callable(PULL);
     for (path, request, status, code) in [
         ("/grpc-bridge.obi.json", "/grpc-bridge.obi.json", 200, 0),
         ("", "/.well-known/openbindings", 200, 0),
@@ -1153,14 +1208,14 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
         ("/missing", "/missing", 404, 2),
         ("/gated", "/gated", 403, 2),
     ] {
-        let (origin, server) = serve(status, INVOKE, request);
+        let (origin, server) = serve(status, puller.clone(), request);
         let result = s.call(
             &[
                 "delegate",
                 "add",
                 &format!("{origin}{path}"),
                 "--job",
-                "invoke",
+                "pull",
             ],
             code,
         );
@@ -1176,7 +1231,7 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
                 .unwrap();
             assert_eq!(
                 row["interface"],
-                serde_json::from_str::<Value>(INVOKE).unwrap()
+                serde_json::from_str::<Value>(&puller).unwrap()
             );
         }
     }
@@ -1186,7 +1241,7 @@ fn j28_registration_fetches_the_obi_once_and_preserves_origin_statuses() {
         r#"{"openbindings":"0.2.0","operations":null}"#,
     ] {
         let path = "/doc?sig=DO_NOT_ECHO";
-        let (origin, server) = serve(200, body, path);
+        let (origin, server) = serve(200, body.to_owned(), path);
         let error = s.call(
             &[
                 "delegate",
@@ -1208,8 +1263,8 @@ fn published_schemas_accept_the_actual_delegate_reports() {
     use openbindings_json_schema_evaluator::DefaultEvaluator;
     let s = Install::new();
     let added = s.input(
-        &["delegate", "add", "-", "--job", "invoke", "-F", "json"],
-        INVOKE.as_bytes(),
+        &["delegate", "add", "-", "--job", "pull", "-F", "json"],
+        callable(PULL).as_bytes(),
         0,
     );
     let listed = s.call(&["delegate", "list", "-F", "json"], 0);
@@ -1267,8 +1322,9 @@ fn document_url_credentials_are_refused_without_disclosure() {
 #[test]
 fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     let s = Install::new();
-    let first = s.add(INVOKE, "invoke");
-    let second = s.add(INVOKE, "invoke");
+    let puller = callable(PULL);
+    let first = s.add(&puller, "pull");
+    let second = s.add(&puller, "pull");
     let dir = s.0.join("config/delegates");
     let damaged = dir.join(format!("{second}.obi"));
     fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
@@ -1304,8 +1360,8 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     s.call(&["delegate", "remove", &first], 0);
     fs::remove_file(dir.join("sequence")).unwrap();
     let add = s.input(
-        &["delegate", "add", "-", "--job", "invoke"],
-        INVOKE.as_bytes(),
+        &["delegate", "add", "-", "--job", "pull"],
+        puller.as_bytes(),
         2,
     );
     assert!(text(&add.stderr).contains("registration sequence is missing"));
@@ -1320,13 +1376,17 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
 
 /// A delegate OBI whose operations are bound through the built-in OpenAPI
 /// kind, whose calls do not execute, except invokeBinding's frames, which
-/// go through `frames`, a kind ob cannot judge.
-fn reachable() -> Value {
+/// go through `frames`, a kind only a delegate might support.
+fn framed_elsewhere() -> Value {
     let mut doc = bound_through_openapi(INVOKE);
     doc["sources"]["frames"] = json!({"kind": "example.frames@1"});
     doc["bindings"]["openbindings.binding-invoker.invokeBinding"]["source"] = "frames".into();
     doc
 }
+/// The hint after delegate add warns or refuses because of how ob reaches
+/// a delegate.
+/// It says what the delegate pages say, in their words (choice 74).
+const REACH: &str = "hint: registering calls nothing; ob reaches a delegate only through bindings of a kind it invokes built in, which ob kind lists\n";
 /// A delegate OBI with every operation bound through the built-in OpenAPI
 /// kind, which carries one value each way per call.
 fn bound_through_openapi(contract: &str) -> Value {
@@ -1343,17 +1403,25 @@ fn bound_through_openapi(contract: &str) -> Value {
     doc
 }
 
+/// An invoke registration needs a binding of invokeBinding that ob would
+/// call it through, as a call selects one, and that carries a stream of
+/// frames. No kind built into this ob carries one, so it registers no
+/// invoke delegate at all (choice 74).
 #[test]
 fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     let s = Install::new();
-    let refusal = "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding \
-         exchanges a stream of frames, but its binding openbindings.binding-invoker.invokeBinding \
-         uses example.openapi@1, which carries one value each way per call\n";
+    let frames = "openbindings.binding-invoker.invokeBinding exchanges a stream of frames, \
+         but the binding ob would call it through";
+    let one_value = "uses example.openapi@1, which carries one value each way per call; \
+         nothing was registered (ERR_DELEGATE)";
+    let refusal = format!(
+        "error: cannot register for invoke: {frames}, openbindings.binding-invoker.invokeBinding, \
+         {one_value}\n{REACH}"
+    );
     // Refused before anything is written, with no correspondence hint.
-    let one_value = bound_through_openapi(INVOKE).to_string();
     let refused = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
-        one_value.as_bytes(),
+        bound_through_openapi(INVOKE).to_string().as_bytes(),
         3,
     );
     assert_eq!(text(&refused.stderr), refusal);
@@ -1362,7 +1430,21 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         s.json(&["delegate", "list"]),
         json!({"formatVersion":1,"delegates":[]})
     );
-    // An alias names the operation by its key, then the accepted key.
+    // A one-value built-in binding beside one only a delegate might carry:
+    // a call would choose the built-in one, which cannot carry the frames.
+    let mut mixed = bound_through_openapi(INVOKE);
+    mixed["sources"]["frames"] = json!({"kind": "example.frames@1"});
+    mixed["bindings"]["framed"] =
+        json!({"operation": "openbindings.binding-invoker.invokeBinding", "source": "frames"});
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        mixed.to_string().as_bytes(),
+        3,
+    );
+    assert_eq!(text(&refused.stderr), refusal);
+    // Two built-in bindings that nothing chooses between: no call could
+    // choose one. An alias names the operation by its key, then the
+    // accepted key.
     let mut aliased = bound_through_openapi(INVOKE);
     let ops = aliased["operations"].as_object_mut().unwrap();
     let mut op = ops
@@ -1381,9 +1463,11 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     );
     assert_eq!(
         text(&refused.stderr),
-        "error: cannot register for invoke: invoke (openbindings.binding-invoker.invokeBinding) \
-         exchanges a stream of frames, but its bindings openbindings.binding-invoker.invokeBinding \
-         and second use example.openapi@1, which carries one value each way per call\n"
+        format!(
+            "error: cannot register for invoke: more than one binding of invoke \
+             (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
     );
     // Pull takes and returns one value per operation: the same route serves it.
     let combined_doc = {
@@ -1407,12 +1491,20 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         3,
     );
     assert_eq!(text(&both.stderr), refusal);
-    let fine = s.input(
+    // Nor can a kind ob does not invoke built in carry them: ob reaches a
+    // delegate through no other.
+    let elsewhere = s.input(
         &["delegate", "add", "-", "--job", "invoke"],
-        reachable().to_string().as_bytes(),
-        0,
+        framed_elsewhere().to_string().as_bytes(),
+        3,
     );
-    let invoker = text(&fine.stdout).trim().to_owned();
+    assert_eq!(
+        text(&elsewhere.stderr),
+        format!(
+            "error: cannot register for invoke: no binding of openbindings.binding-invoker.invokeBinding \
+             uses a kind this ob invokes built in; nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
+    );
     let listed = s.json(&["delegate", "list"]);
     let jobs: Vec<_> = listed["delegates"]
         .as_array()
@@ -1420,11 +1512,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         .iter()
         .map(|d| (d["id"].as_str().unwrap().to_owned(), d["jobs"].clone()))
         .collect();
-    assert_eq!(jobs, [(id, json!(["pull"])), (invoker, json!(["invoke"]))]);
-    assert_eq!(
-        listed["delegates"][1]["interface"]["sources"]["frames"]["kind"],
-        "example.frames@1"
-    );
+    assert_eq!(jobs, [(id, json!(["pull"]))]);
 }
 
 /// A registration an earlier ob admitted, whose invokeBinding is bound
@@ -1600,6 +1688,65 @@ fn a_malformed_preflight_answer_names_where_it_fails() {
          operation's output schema: oneOf: the value does not satisfy exactly one of the \
          alternatives (at /) (ERR_EXECUTION_FAILED)\n"
     );
+}
+
+/// A delegate that takes the call and exits before answering was reached:
+/// the warning relays the carrying kind's words for the broken exchange,
+/// never "could not be reached" (e2e7-ci F4). One nothing listens for
+/// keeps the words for a connection never made.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_that_exits_mid_call_is_not_said_to_be_unreachable() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    // Read each request whole, then close the connection unanswered, as a
+    // process that exits mid-call does.
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+        }
+    });
+    let mut doc: Value = serde_json::from_str(PULL).unwrap();
+    let listing = "openbindings.kind-descriptor.listKinds";
+    for to in [origin.as_str(), CLOSED] {
+        bound(
+            &mut doc,
+            to,
+            &[
+                (listing, "listKinds"),
+                ("openbindings.kind-descriptor.describeKind", "describeKind"),
+                ("openbindings.source-puller.pullSource", "pullSource"),
+            ],
+        );
+        let s = Install::new();
+        assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
+        let out = s.call(&["kind"], 0);
+        let at = to.trim_start_matches("http://");
+        let words = if to == CLOSED {
+            format!(
+                "Could not connect to {at}, so the request was not sent. (example.openapi.unreachable)"
+            )
+        } else {
+            format!(
+                "The exchange with {at} failed before a response arrived. (example.openapi.http)"
+            )
+        };
+        assert_eq!(
+            text(&out.stderr),
+            format!(
+                "warning: delegate d_0001 could not be asked: its {listing} call failed: {words}\n"
+            )
+        );
+    }
 }
 
 #[test]
@@ -1822,14 +1969,7 @@ fn seeded(doc: &Value) -> Install {
 /// A store holding `doc` as registration d_0001, for `job`.
 fn seeded_for(job: &str, doc: &Value) -> Install {
     let s = Install::new();
-    let dir = s.0.join("config/delegates");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("d_0001.obi"),
-        format!("{{\"jobs\":[\"{job}\"],\"preferences\":{{}}}}\n{doc}"),
-    )
-    .unwrap();
-    fs::write(dir.join("sequence"), "1").unwrap();
+    s.seed(job, &doc.to_string());
     s
 }
 
@@ -1839,10 +1979,10 @@ fn seeded_for(job: &str, doc: &Value) -> Install {
 #[test]
 fn an_unnamed_registration_is_summarized_by_its_id() {
     let s = Install::new();
-    let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
+    let mut doc: Value = serde_json::from_str(&callable(PULL)).unwrap();
     doc.as_object_mut().unwrap().remove("name");
     let added = s.input(
-        &["delegate", "add", "-", "--job", "invoke"],
+        &["delegate", "add", "-", "--job", "pull"],
         doc.to_string().as_bytes(),
         0,
     );
@@ -1855,38 +1995,117 @@ fn an_unnamed_registration_is_summarized_by_its_id() {
     assert_eq!(text(&removed.stderr), "removed registration d_0001\n");
 }
 
+/// delegate add refuses a job ob could not call the delegate for: one
+/// whose operation, or listKinds, which choosing a delegate needs, has no
+/// binding ob would call it through, as every later call selects one: none
+/// of a kind ob invokes built in, the only route ob reaches a delegate by,
+/// or two that nothing chooses between (choice 74; e2e7-newcomer F3,
+/// e2e7-ci step 5). Each operation's reason is given, and nothing is
+/// registered.
 #[test]
-fn registration_says_when_ob_could_never_ask_the_delegate() {
+fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     let s = Install::new();
-    let unbound = s.input(
-        &["delegate", "add", "-", "--job", "invoke"],
-        INVOKE.as_bytes(),
+    let none = json!({"formatVersion":1,"delegates":[]});
+    let pull = "openbindings.source-puller.pullSource";
+    let list = "openbindings.kind-descriptor.listKinds";
+    let built_in = "uses a kind this ob invokes built in";
+    let refusal = |doc: &str, job: &str| {
+        let out = s.input(&["delegate", "add", "-", "--job", job], doc.as_bytes(), 3);
+        assert!(out.stdout.is_empty());
+        text(&out.stderr).to_owned()
+    };
+    // The delegate page's recipe, left unbound.
+    assert_eq!(
+        refusal(PULL, "pull"),
+        format!(
+            "error: cannot register for pull: 2 operations have no binding ob would call them \
+             through; nothing was registered (ERR_DELEGATE)\n  \
+             no binding of {pull} {built_in}\n  no binding of {list} {built_in}\n{REACH}"
+        )
+    );
+    assert_eq!(
+        refusal(INVOKE, "invoke"),
+        format!(
+            "error: cannot register for invoke: 2 operations have no binding ob would call them \
+             through; nothing was registered (ERR_DELEGATE)\n  \
+             no binding of openbindings.binding-invoker.invokeBinding {built_in}\n  \
+             no binding of {list} {built_in}\n{REACH}"
+        )
+    );
+    // pullSource bound through a kind only a delegate might support, its
+    // key an alias: the operation is named by its key, then the accepted one.
+    let mut elsewhere: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let ops = elsewhere["operations"].as_object_mut().unwrap();
+    let mut op = ops.remove(pull).unwrap();
+    op["aliases"] = json!([pull]);
+    ops.insert("pullText".into(), op);
+    elsewhere["sources"]["grpc"] = json!({"kind": "example.grpc@1"});
+    elsewhere["bindings"]["pullSource.http"] = json!({"operation": "pullText", "source": "grpc"});
+    assert_eq!(
+        refusal(&elsewhere.to_string(), "pull"),
+        format!(
+            "error: cannot register for pull: no binding of pullText ({pull}) {built_in}; \
+             nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
+    );
+    // A listKinds with two built-in bindings that nothing chooses between:
+    // no call could ask the delegate which kinds it supports.
+    let mut twice: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let bindings = twice["bindings"].as_object_mut().unwrap();
+    let again = bindings["listKinds.http"].clone();
+    bindings.insert("listKinds.again".into(), again);
+    assert_eq!(
+        refusal(&twice.to_string(), "pull"),
+        format!(
+            "error: cannot register for pull: more than one binding of {list} {built_in}, \
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+        )
+    );
+    // Both reasons, one detail line each.
+    let bindings = twice["bindings"].as_object_mut().unwrap();
+    bindings.remove("pullSource.http");
+    assert_eq!(
+        refusal(&twice.to_string(), "pull"),
+        format!(
+            "error: cannot register for pull: 2 operations have no binding ob would call them \
+             through; nothing was registered (ERR_DELEGATE)\n  no binding of {pull} {built_in}\n  \
+             more than one binding of {list} {built_in}, and nothing chooses between them\n{REACH}"
+        )
+    );
+    assert_eq!(s.json(&["delegate", "list"]), none);
+    // describeKind keeps its warning.
+    let mut warned: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let bindings = warned["bindings"].as_object_mut().unwrap();
+    bindings.remove("describeKind.http");
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        warned.to_string().as_bytes(),
         0,
     );
     assert_eq!(
-        text(&unbound.stderr),
-        "added registration d_0001 (Binding Invoker with Kind Descriptor)\n\
-         warning: ob cannot ask this delegate which kinds it supports: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in\n\
-         warning: ob cannot ask this delegate to describe a kind: no binding of its openbindings.kind-descriptor.describeKind uses a kind this ob invokes built in\n\
-         hint: ob reaches a delegate only through a kind it invokes built in without executing anything; ob kind lists the kinds this ob supports, and for what\n"
+        text(&added.stderr),
+        format!(
+            "added registration d_0001 (Source Puller with Kind Descriptor)\n\
+             warning: ob cannot ask this delegate to describe a kind: no binding of its \
+             openbindings.kind-descriptor.describeKind {built_in}\n{REACH}"
+        )
     );
     let fine = s.input(
-        &["delegate", "add", "-", "--job", "invoke"],
-        reachable().to_string().as_bytes(),
+        &["delegate", "add", "-", "--job", "pull"],
+        callable(PULL).as_bytes(),
         0,
     );
-    assert!(
-        !text(&fine.stderr).contains("warning:"),
-        "{}",
-        text(&fine.stderr)
+    assert_eq!(
+        text(&fine.stderr),
+        "added registration d_0002 (Source Puller with Kind Descriptor)\n"
     );
 }
 
 #[test]
 fn a_command_asks_only_the_delegates_registered_for_its_job() {
     let s = Install::new();
-    let puller = s.add(PULL, "pull");
-    let invoker = s.add(INVOKE, "invoke");
+    let puller = s.add(&callable(PULL), "pull");
+    let invoker = s.seed("invoke", INVOKE);
     s.file(
         "doc.obi.json",
         r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"s":{"kind":"test.none@1"}},"bindings":{"echo.s":{"operation":"echo","source":"s"}}}"#,
@@ -1911,7 +2130,7 @@ fn a_delegates_own_text_cannot_reorder_a_table_row() {
     let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
     doc["name"] = "Bridge\u{202e}exe.\u{2066}x".into();
     doc["version"] = "1\u{200f}".into();
-    let id = s.add(&doc.to_string(), "invoke");
+    let id = s.seed("invoke", &doc.to_string());
     let shown = "Bridge\\u202eexe.\\u2066x";
     let out = text(&s.call(&["delegate", "list"], 0).stdout).to_owned();
     assert!(out.contains(&format!("{id}   {shown} 1\\u200f")), "{out}");
@@ -1923,7 +2142,7 @@ fn a_delegates_own_text_cannot_reorder_a_table_row() {
 fn all_per_user_state_shares_one_base_directory() {
     let s = Install::new();
     let run = |env: &[(&str, &std::path::Path)], code| {
-        let mut cmd = s.command(&["delegate", "add", "-", "--job", "invoke"]);
+        let mut cmd = s.command(&["delegate", "add", "-", "--job", "pull"]);
         cmd.env_remove("OB_CONFIG_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .env("HOME", s.0.join("home"));
@@ -1940,7 +2159,7 @@ fn all_per_user_state_shares_one_base_directory() {
             .stdin
             .take()
             .unwrap()
-            .write_all(INVOKE.as_bytes())
+            .write_all(callable(PULL).as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{}", text(&out.stderr));
@@ -1976,7 +2195,7 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     let store = config.join("delegates");
     let refused = s.input(
         &["delegate", "add", "-", "--job", "pull"],
-        PULL.as_bytes(),
+        callable(PULL).as_bytes(),
         2,
     );
     assert_eq!(
@@ -1991,7 +2210,7 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     // A store that cannot be read says read, and without OB_CONFIG_DIR
     // there is no hint about it.
     mode(&config, 0o755);
-    s.add(PULL, "pull");
+    s.add(&callable(PULL), "pull");
     mode(&store, 0o000);
     let unreadable = s.call(&["delegate", "list"], 2);
     assert_eq!(
@@ -2113,7 +2332,7 @@ fn registration_views_follow_the_list_form() {
     let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
     doc["name"] = "Bridge".into();
     doc["version"] = "1.2.0".into();
-    let id = s.add(&doc.to_string(), "invoke");
+    let id = s.seed("invoke", &doc.to_string());
     assert_eq!(
         text(&s.call(&["delegate", "list"], 0).stdout),
         format!(
@@ -2296,20 +2515,64 @@ fn the_output_topic_names_where_the_report_schemas_are() {
     );
 }
 
-/// The delegate page's sentence has one subject, ob delegate add, so both
-/// its verbs agree with it (e2e6-newcomer C15).
+/// delegate add's hint about how ob reaches a delegate uses the delegate
+/// pages' words, never words they do not use, such as "without executing"
+/// (choice 74).
+#[test]
+fn the_reach_hint_says_what_the_delegate_pages_say() {
+    let s = Install::new();
+    let page = |args: &[&str]| text(&s.call(args, 0).stdout).replace('\n', " ");
+    let (group, add) = (
+        page(&["delegate", "--help"]),
+        page(&["delegate", "add", "--help"]),
+    );
+    assert!(add.contains("Registering calls nothing."), "{add}");
+    assert!(
+        group.contains("through bindings of a kind ob invokes built in"),
+        "{group}"
+    );
+    assert!(REACH.starts_with("hint: registering calls nothing; "));
+    assert!(REACH.contains(" through bindings of a kind it invokes built in"));
+    assert!(!REACH.contains("execut") && !group.contains("without executing"));
+}
+
+/// The delegate pages say what delegate add refuses and warns of: a job
+/// whose operation or listKinds has no binding ob would call it through,
+/// as a call chooses one, which for invoke is every registration this ob
+/// is given; a warning when describeKind has none (choice 74). The group's
+/// sentence has one subject, ob delegate add (e2e6-newcomer C15).
 #[test]
 fn the_delegate_page_says_what_delegate_add_refuses_and_warns_of() {
     let s = Install::new();
-    let page = text(&s.call(&["delegate", "--help"], 0).stdout).replace('\n', " ");
-    assert!(
-        page.contains(
-            "ob delegate add refuses an invoke registration whose invokeBinding is bound only \
-             through kinds that carry one value per call, and warns when ob could never ask a \
-             delegate which kinds it supports."
-        ),
-        "{page}"
-    );
+    let page = |args: &[&str]| {
+        text(&s.call(args, 0).stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let group = page(&["delegate", "--help"]);
+    for said in [
+        "ob delegate add refuses a registration ob could not call for a job: one where the \
+         job's operation (pullSource, invokeBinding) or listKinds, which ob asks to choose a \
+         delegate, has no binding ob would call it through, as a call chooses one: none of a \
+         kind ob invokes built in, two that nothing chooses between, or, for invokeBinding, \
+         none that carries a stream of frames.",
+        "No kind built into this ob carries one, so it registers no invoke delegate yet. It \
+         warns when describeKind has no such binding.",
+    ] {
+        assert!(group.contains(said), "{said}");
+    }
+    let add = page(&["delegate", "add", "--help"]);
+    for said in [
+        "or when ob could not call the delegate for the job: the job's operation, or \
+         listKinds, has no binding ob would call it through,",
+        "or ob could not call it for one (ERR_DELEGATE): the job's operation, or listKinds, \
+         has no binding ob would call it through, which for invoke is every registration \
+         this ob is given",
+    ] {
+        assert!(add.contains(said), "{said}");
+    }
+    assert!(!add.contains("--job invoke"), "{add}");
 }
 
 /// The delegate page names each job's operation keys, which are the keys

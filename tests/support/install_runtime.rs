@@ -1010,17 +1010,21 @@ fn every_could_not_be_asked_warning_says_why() {
                 bound("d_0002", Some("hang")),
                 bound("d_0003", Some("fail")),
                 bound("d_0005", Some("down")),
-                bound("d_0006", Some("status"))
+                bound("d_0006", Some("status")),
+                bound("d_0007", Some("exited"))
             ]
         ),
-        // Nothing answered a delegate that is down; one that answered
-        // unusably is relayed in the carrying kind's own words (S4).
+        // A delegate nothing reached, one that answered unusably and one
+        // whose process exited mid-call are each relayed in the carrying
+        // kind's own words (S4); the last is never said to be unreachable
+        // (e2e7-ci F4).
         format!(
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
              warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0005 could not be reached: The HTTP request did not return a complete usable response. (example.openapi.http)\n\
-             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n"
+             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)\n\
+             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n\
+             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (example.openapi.http)\n"
         )
     );
     let executing = Local {
@@ -1031,7 +1035,7 @@ fn every_could_not_be_asked_warning_says_why() {
     assert_eq!(
         ask(executing, vec![bound("d_0004", None)]),
         format!(
-            "warning: delegate d_0004 could not be asked: its {listing} binding uses {}, whose calls execute, and ob runs nothing to ask a delegate\n",
+            "warning: delegate d_0004 could not be asked: its {listing} is bound through {}, whose calls execute, and ob runs nothing to ask a delegate\n",
             install_fake::KIND
         )
     );
@@ -1040,6 +1044,45 @@ fn every_could_not_be_asked_warning_says_why() {
         0,
         "an executing kind carried a descriptor query"
     );
+}
+
+/// delegate add's refusal follows the selection every later call makes:
+/// a job's operation or listKinds whose one built-in binding's kind
+/// executes is refused, each reason a detail line, and nothing is called
+/// (choice 74). The same delegate through a kind that executes nothing is
+/// admitted.
+#[test]
+fn registration_refuses_a_job_whose_only_route_executes() {
+    let document = install_fake::bridge_document("Bridge", "1", "example.x@1", &[PULL_SOURCE]);
+    let jobs = BTreeSet::from(["pull".to_owned()]);
+    let executing = Local {
+        executes: true,
+        ..Local::default()
+    };
+    let calls = executing.calls.clone();
+    let refusal = manage::reach(&document, &jobs, Rc::new(install_fake::registry(executing)))
+        .expect_err("refused");
+    let kind = install_fake::KIND;
+    let ran = format!(
+        "is bound through {kind}, whose calls execute, and ob runs nothing to ask a delegate"
+    );
+    assert_eq!(
+        refusal.text(),
+        format!(
+            "cannot register for pull: 2 operations have no binding ob would call them through; \
+             nothing was registered (ERR_DELEGATE)\n  {PULL_SOURCE} {ran}\n  \
+             openbindings.kind-descriptor.listKinds {ran}"
+        )
+    );
+    assert_eq!(calls.get(), 0, "a registration called the delegate");
+    let Ok(warnings) = manage::reach(
+        &document,
+        &jobs,
+        Rc::new(install_fake::registry(Local::default())),
+    ) else {
+        panic!("refused through a kind that executes nothing");
+    };
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 #[test]

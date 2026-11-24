@@ -234,13 +234,29 @@ impl BindingInvoker for Local {
                     let _ = io.next().await;
                     exact(json!({"kind": 5, "added": "x"}))
                 }
-                // What the built-in OpenAPI kind answers when nothing answered it.
+                // What the built-in OpenAPI kind answers when nothing
+                // listens where the delegate should be.
                 "down" => {
+                    return Err(InvocationError::new(
+                        "example.openapi.unreachable",
+                        Some(
+                            JsonValue::string(
+                                "Could not connect to 127.0.0.1:9, so the request was not sent.",
+                            )
+                            .unwrap(),
+                        ),
+                    )
+                    .unwrap());
+                }
+                // What it answers when the delegate took the call and its
+                // process exited before answering.
+                "exited" => {
+                    let _ = io.next().await;
                     return Err(InvocationError::new(
                         "example.openapi.http",
                         Some(
                             JsonValue::string(
-                                "The HTTP request did not return a complete usable response.",
+                                "The exchange with 127.0.0.1:9 failed before a response arrived.",
                             )
                             .unwrap(),
                         ),

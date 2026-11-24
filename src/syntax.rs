@@ -1,6 +1,7 @@
 //! Argument grammar only. This module never opens files, reads stdin, or interprets an OBI.
 use crate::command_id::CommandId;
 use clap::{ArgMatches, Command, parser::ValueSource};
+use std::ffi::OsString;
 
 fn present(m: &ArgMatches, name: &str) -> bool {
     m.try_contains_id(name).unwrap_or(false)
@@ -314,6 +315,38 @@ pub(crate) fn refusal(path: &str, message: String) -> Usage {
     Usage::new(message, Some(hint))
 }
 
+/// The names `ob help` was given: each word after `help` but its options
+/// and the `--` that ends them, after which every word is a name.
+fn help_names<S: AsRef<str>>(words: &[S]) -> Vec<&str> {
+    let mut ended = false;
+    let mut names = Vec::new();
+    for word in words.iter().skip(1).map(AsRef::as_ref) {
+        if !ended && word == "--" {
+            ended = true;
+        } else if ended || !word.starts_with('-') {
+            names.push(word);
+        }
+    }
+    names
+}
+
+/// `ob help`'s words name a command or a topic, and it takes no option
+/// with a value, so `--` there only ends its options: the names after it
+/// are the ones it names without it, and the parser, which reads no
+/// command name after `--`, is given them so. A word after `--` that
+/// starts with `-` is a name no command or topic has; the `--` stays, and
+/// the parser's error names it.
+pub(crate) fn end_of_help_options(mut args: Vec<OsString>) -> Vec<OsString> {
+    let words: Vec<_> = args.iter().skip(1).map(|a| a.to_string_lossy()).collect();
+    if words.first().is_some_and(|w| w == "help")
+        && let Some(end) = words.iter().position(|w| w == "--")
+        && help_names(&words).iter().all(|name| !name.starts_with('-'))
+    {
+        args.remove(end + 1);
+    }
+    args
+}
+
 /// The command the words name, as far as they go: its path (`ob source
 /// pull`) and its definition. Options are skipped; the first word that
 /// names no subcommand ends the walk.
@@ -590,7 +623,8 @@ pub(crate) fn parser_error<S: AsRef<str>>(
                 &path,
             )
         }
-        ErrorKind::UnknownArgument if in_help && !arg.starts_with('-') => {
+        // After `--`, a word of ob help's that starts with - is a name too.
+        ErrorKind::UnknownArgument if in_help && help_names(words).contains(&arg.as_str()) => {
             unknown_command(&path, leaf, words, &arg)
         }
         ErrorKind::UnknownArgument if arg.starts_with('-') => {
@@ -760,13 +794,7 @@ fn fallback(error: &clap::Error) -> String {
 /// section 3), with a suggestion only when one is close.
 fn unknown_command<S: AsRef<str>>(path: &str, leaf: &Command, words: &[S], word: &str) -> Usage {
     if path == "ob help" || path.starts_with("ob help ") {
-        let named: Vec<&str> = words
-            .iter()
-            .map(AsRef::as_ref)
-            .skip(1)
-            .take_while(|w| *w != "--")
-            .filter(|w| !w.starts_with('-'))
-            .collect();
+        let named = help_names(words);
         let names: Vec<&str> = leaf.get_subcommands().map(Command::get_name).collect();
         let hint = match close(word, &names) {
             Some(name) => format!("did you mean {} {name}?", path.trim_start_matches("ob ")),

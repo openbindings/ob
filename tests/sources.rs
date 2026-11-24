@@ -669,7 +669,9 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
 /// e2e4-ci F14: a source whose kind only a delegate that could not be asked
 /// might pull is skipped with that cause on its row, not as a kind this ob
 /// does not support. The delegate here is reached through no kind this ob
-/// invokes built in, so it is never asked, and nothing is sent.
+/// invokes built in, so it is never asked, and nothing is sent. delegate
+/// add refuses such a registration (choice 74), so the store holds it as
+/// an earlier ob wrote it.
 #[test]
 fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let s = Session::new();
@@ -677,14 +679,14 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         serde_json::from_str(include_str!("../src/install/contracts/pull.json")).unwrap();
     puller["name"] = json!("Text Puller");
     puller["version"] = json!("1.0.0");
-    let id = s
-        .ob_in(
-            &["delegate", "add", "-", "--job", "pull"],
-            &puller.to_string(),
-        )
-        .code(0)
-        .stdout;
-    assert_eq!(id, "d_0001\n");
+    let store = s.path("config/delegates");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(
+        store.join("d_0001.obi"),
+        format!("{{\"jobs\":[\"pull\"],\"preferences\":{{}}}}\n{puller}"),
+    )
+    .unwrap();
+    std::fs::write(store.join("sequence"), "1").unwrap();
     s.put(
         "t.json",
         r#"{"openbindings":"0.2.0","operations":{},"sources":{"text":{"kind":"example.text@1"}}}"#,

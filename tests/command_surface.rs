@@ -180,6 +180,30 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["source", "inspect", "tasks.obi.json"],
             "ob source pull --dry-run shows what a pull would add; ob kind <kind> shows what a kind reads",
         ),
+        // Verbs ob never had (choice 74), each row ahead of a spelling
+        // guess: delete is never answered with delegate, get with set.
+        (
+            vec!["context", "get", "tasks.obi.json", "httpApi"],
+            "ob context list <obi> <source> shows one record, masked",
+        ),
+        (vec!["add", "tasks.obi.json", "op"], edit),
+        (vec!["delete", "tasks.obi.json", "op"], edit),
+        (vec!["remove", "tasks.obi.json", "op"], edit),
+        (vec!["rm", "tasks.obi.json", "op"], edit),
+        (vec!["rename", "tasks.obi.json", "a", "b"], edit),
+        (
+            vec!["lint", "tasks.obi.json"],
+            "ob validate <obi> checks a document",
+        ),
+        (
+            vec!["check", "tasks.obi.json"],
+            "ob validate <obi> checks a document",
+        ),
+        (vec!["list"], show),
+        (
+            vec!["call", "tasks.obi.json", "createTask"],
+            "ob invoke <obi> <operation> calls an operation",
+        ),
     ] {
         let output = ob().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -197,6 +221,35 @@ fn removed_service_commands_get_the_drafted_hint() {
             "{args:?}"
         );
     }
+}
+
+/// `--` ends ob help's options, as everywhere: the names after it are a
+/// topic or a command, printed as without it. A word after it that starts
+/// with - is a name, which nothing has.
+#[test]
+fn help_takes_double_dash_as_the_end_of_options() {
+    let page = |args: &[&str]| {
+        let output = ob().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (with, without) in [
+        (vec!["help", "--", "documents"], vec!["help", "documents"]),
+        (
+            vec!["help", "--", "source", "pull"],
+            vec!["help", "source", "pull"],
+        ),
+        (vec!["help", "--"], vec!["help"]),
+    ] {
+        assert_eq!(page(&with), page(&without), "{with:?}");
+    }
+    let (code, stdout, stderr) = stderr_of(&["help", "--", "-h"]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""));
+    assert_eq!(
+        stderr,
+        "error: ob help has no topic or command named \"-h\"\nhint: ob help lists them\n"
+    );
 }
 
 #[test]
@@ -304,6 +357,16 @@ fn usage_errors_are_obs_own_lines() {
         (
             vec!["delegate", "ad", "x.obi.json"],
             "error: ob has no delegate ad command\nhint: did you mean delegate add?\n",
+        ),
+        // A near spelling of a command still gets its guess; only the
+        // table's own words get a fixed hint.
+        (
+            vec!["delegat"],
+            "error: ob has no delegat command\nhint: did you mean delegate?\n",
+        ),
+        (
+            vec!["context", "gt", "tasks.obi.json"],
+            "error: ob has no context gt command\n",
         ),
         (vec!["co"], "error: ob has no co command\n"),
         (
@@ -501,9 +564,22 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     for said in [
         "A command that stops with an error: line prints no result, in text or\nin JSON",
         "with -F json one for each document it\ncould not check, carrying the error",
-        "Otherwise,\nwith -F json, standard output is exactly one JSON value.",
-        "the root of a document or value as /, where JSON\ngives the pointer \"\"",
-        "Text numbers the values of a run from 1 (input 1,\ninput 2); JSON gives their index from 0.",
+        "Otherwise, with -F json, standard output is exactly one JSON\nvalue.",
+        "the root of a document or value as /, where JSON gives the\npointer \"\"",
+        "Text numbers the values of a run from 1 (input 1, input 2);\nJSON gives their index from 0.",
+    ] {
+        assert!(output.contains(said), "{said}");
+    }
+    // What the topic says of --preflight, of whose root a pointer counts
+    // from, and of source pull's report (choice 74).
+    let output = output.replace('\n', " ");
+    for said in [
+        "ob invoke --preflight prints its answer before the error that gives its exit status.",
+        "A finding's pointer is within the document (with ob validate --at, within the file), \
+         and a value problem's within the value, while an example value's line, column and \
+         offset give its place in the document.",
+        "and ob source pull's report, which is its summary, except with --check in text, \
+         where it is its result.",
     ] {
         assert!(output.contains(said), "{said}");
     }

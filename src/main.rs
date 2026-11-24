@@ -142,6 +142,40 @@ const REMOVED: &[(&str, &str)] = &[
         "ob context list <obi> <source> shows one record, masked",
     ),
     (
+        "context get",
+        "ob context list <obi> <source> shows one record, masked",
+    ),
+    // Verbs ob never had, which a person or an agent may guess. Each row
+    // comes before any spelling guess, so `ob delete` is never answered
+    // with `delegate` (choice 74).
+    (
+        "add",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "delete",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "remove",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "rm",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    (
+        "rename",
+        "edit the document in your editor, then run ob validate; ob help obi shows how",
+    ),
+    ("lint", "ob validate <obi> checks a document"),
+    ("check", "ob validate <obi> checks a document"),
+    (
+        "list",
+        "ob show <obi> shows the document; ob show <obi> <part> shows one part",
+    ),
+    ("call", "ob invoke <obi> <operation> calls an operation"),
+    (
         "fetch",
         "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
     ),
@@ -224,7 +258,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<_> = std::env::args_os().collect();
+    let args = syntax::end_of_help_options(std::env::args_os().collect());
     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
     let words: Vec<_> = args
         .iter()
