@@ -629,8 +629,8 @@ fn command_pages_use_plain_words_and_stay_short() {
 
 /// The pages describe what the round-three service and compare seats
 /// changed: ERR_BINDING_NOT_FOUND and an unreachable service exit 2, a
-/// file's input values are checked before the call opens, an error
-/// frame carries no message of ob's, context set lists sources instead
+/// file's input values, and a stream's first (choice 75), are checked
+/// before the call opens, an error frame carries no message of ob's, context set lists sources instead
 /// of hinting ob source add, compat's JSON issue carries its pointer, and
 /// validate shares one line among rules.
 #[test]
@@ -642,10 +642,16 @@ fn pages_describe_the_merged_service_and_compare_behaviour() {
         exit.split("\n  3 ").nth(1).unwrap(),
     );
     assert!(two.contains("no binding ob can invoke"));
-    assert!(two.contains("a service the binding could not reach"));
+    assert!(two.contains("a service the\n       binding could not reach"));
     assert!(!three.contains("no binding ob can invoke"));
-    assert!(three.contains("an inline or file input\n       value that failed"));
-    assert!(invoke.contains("Inline values and a file's values are\nall checked before"));
+    assert!(
+        three.contains(
+            "an inline or file input\n       value, or a first value from -, that failed"
+        )
+    );
+    assert!(invoke.contains(
+        "Inline values, a file's values and the\nfirst value from -, a pipe or a device are checked before"
+    ));
     // e2e5 consumer F8: every failure with a code has its frame.
     assert!(invoke.contains(
         "Every failure with a code ends with its\nerror frame, carrying the code and any data, such as a CONTEXT_REQUIRED\nchallenge, but not ob's message; one with none prints no frame."
@@ -679,7 +685,10 @@ fn pages_describe_the_round_four_service_behaviour() {
     let invoke = words(&["invoke"]);
     assert!(invoke.contains("when the failure has a code, ends with it"));
     assert!(!invoke.contains("and ends with its code"));
-    assert!(invoke.contains("the hint names the stored members to keep"));
+    assert!(
+        invoke
+            .contains("the hint names the stored members the challenge does not ask for, to keep")
+    );
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE says whether a call would still use each record"));
     assert!(list.contains("not checked for a URL"));
