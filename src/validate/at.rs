@@ -100,8 +100,10 @@ impl Carrier {
 
     /// The one value `pointer` identifies, as RFC 6901 evaluates it, step by
     /// step from the file's root. An object that holds the member a step
-    /// names more than once leaves the pointer no one value to identify, as
-    /// JSON's own parsers would each choose one silently (RFC 8259 §4).
+    /// names more than once leaves the pointer no one value to identify:
+    /// RFC 8259 §4 leaves such an object's reading unpredictable, and jq and
+    /// `JSON.parse` keep the last silently. A member repeated anywhere else
+    /// is not on the way to the OBI, and one inside it is its OBI-01 finding.
     fn find(&self, pointer: &Pointer) -> Result<JsonRef<'_>, Problem> {
         let shown = text::name(&self.name);
         let missing = || {
