@@ -2504,6 +2504,82 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
     );
 }
 
+/// Choice 76: data a pull writes that its kind's own schema rejects, an
+/// added binding's, an applied proposal's or the source entry's, gets a
+/// warning with each problem where the written document holds it, for a
+/// built-in kind and a delegate's alike, and the exit status stays. A kind
+/// that gives no schema, or one that gives no verdict, says nothing.
+#[test]
+fn a_pull_warns_of_data_its_kinds_schema_rejects() {
+    let s = Session::new();
+    let doc = |kind: &str| {
+        let additions = json!({"operations":{"a":{},"b":{},"c":{}},"bindings":{"a.s":{"operation":"a","source":"s","data":{}},"b.s":{"operation":"b","source":"s","data":{"col":"b"}},"c.s":{"operation":"c","source":"s"}}});
+        let report = json!({"exhaustive":true,"added":[{"binding":"a.s","operation":"a"},{"binding":"b.s","operation":"b"},{"binding":"c.s","operation":"c"}],"existing":[
+            {"binding":"held.s","status":"current"},
+            {"binding":"old.s","status":"stale","change":"non-breaking","proposal":{"data":{"col":5}}},
+            {"source":"s","status":"stale","change":"non-breaking","proposal":{"data":{"path":6}}}]});
+        json!({"openbindings":"0.2.0","operations":{"old":{}},"sources":{"s":{"kind":kind,"data":{"path":"p","result":{"additions":additions,"report":report}}}},"bindings":{"held.s":{"operation":"old","source":"s","data":{"col":7}},"old.s":{"operation":"old","source":"s","data":{"col":"o"}}}})
+    };
+    for kind in ["typed@1", "typed@2"] {
+        let put = || s.put("doc", &format!("{:#}\n", doc(kind)));
+        let warnings = |verb: &str, located: bool| {
+            let text = s.text("doc");
+            let at = |member: &str, value: &str, message: &str, pointer: &str| {
+                if !located {
+                    return format!("  {message} (at {pointer})\n");
+                }
+                let (line, column) = text
+                    .lines()
+                    .enumerate()
+                    .find_map(|(n, l)| {
+                        Some((
+                            n + 1,
+                            l.find(&format!("{member}{value}"))? + member.len() + 1,
+                        ))
+                    })
+                    .unwrap();
+                format!("  doc:{line}:{column}: {message} (at {pointer})\n")
+            };
+            [
+                format!("warning: bindings/old.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                at("\"col\": ",
+                    "5", "5 is not a string", "/bindings/old.s/data/col"),
+                format!("warning: sources/s: the pull {verb} source data that fails {kind}'s schema\n"),
+                at("\"path\": ",
+                    "6", "6 is not a string", "/sources/s/data/path"),
+                format!("warning: bindings/a.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                at("\"data\": ",
+                    "{}", "required property \"col\" is missing", "/bindings/a.s/data"),
+            ]
+            .concat()
+        };
+        put();
+        let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+        assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+        // Only what the run writes: without --apply, the added binding's.
+        let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
+        assert_eq!(r.stderr.matches("warning: ").count(), 1, "{}", r.stderr);
+        let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+        assert!(
+            r.stderr.ends_with(&warnings("would write", false)),
+            "{}",
+            r.stderr
+        );
+        for format in [&[][..], &["-F", "json"]] {
+            put();
+            let r = s
+                .cmd(&[&["pull", "doc", "s", "--apply"], format].concat())
+                .code(0);
+            assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
+        }
+    }
+    for kind in ["typed@3", "test@1"] {
+        s.put("doc", &doc(kind).to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+    }
+}
+
 #[test]
 fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     let s = Session::new();

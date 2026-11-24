@@ -9,6 +9,7 @@ use openbindings_source_pull::{
 };
 use std::collections::HashSet;
 mod additions;
+mod data;
 mod describe;
 mod proposal;
 mod report;
@@ -52,6 +53,8 @@ struct Pulled {
     /// For each entry the latest report omits, in its order, which of an
     /// operation's schemas a conflict over the operation offers differently.
     differs: Vec<Vec<&'static str>>,
+    /// The kind's schemas of the data the run may write.
+    schemas: data::Schemas,
 }
 /// A titled alternative of the kind's source-data schema: its title, as
 /// the kind wrote it.
@@ -63,8 +66,8 @@ struct After {
     additions: Additions,
 }
 /// What one pull returned: its result, the document with its additions, the
-/// context acquired at a terminal and the context it ran with, and the form
-/// the source's data takes.
+/// context acquired at a terminal and the context it ran with, the form the
+/// source's data takes, and the kind's schemas of it and of binding data.
 struct Observed {
     result: PullResult,
     full: ConformantDocument,
@@ -72,6 +75,7 @@ struct Observed {
     used: Option<Context>,
     form: Option<Form>,
     re_add: bool,
+    schemas: data::Schemas,
 }
 /// Why a source was not pulled: the reason a skipped row's JSON gives, and
 /// the error a pull of that source alone fails with, boxed so that a result
@@ -258,6 +262,7 @@ pub(super) fn run(
             }
         }
     } else {
+        data::warn(&rows, &plan.doc, loaded, m, &mut notes);
         result.fields.push(("sources", fields));
         result.summary = summary;
         let mut edit = Output::default();
@@ -295,8 +300,10 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
         used,
         form,
         re_add,
+        schemas,
     } = observed;
     reserve(remaining, result.value().value().text().len())?;
+    reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !report.is_complete() {
         return Err(incomplete(key, &report));
@@ -327,6 +334,7 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
         re_add,
         after: None,
         differs,
+        schemas,
         applied: vec![],
         dropped: vec![],
         pruned: vec![],
@@ -535,10 +543,13 @@ fn observe(
     // ob source add refuses a kind whose description, from the provider
     // pull uses too, has no check.
     let re_add = source.value().get("data").is_some() && kind_description.check().is_some();
-    let form = if flag(m, "check") {
-        form(kind_description.source_data(), source.value().get("data"))
+    // A check reads the form the source's data takes; a run that writes
+    // keeps the schemas of what it writes.
+    let (form, schemas) = if flag(m, "check") {
+        let form = form(kind_description.source_data(), source.value().get("data"));
+        (form, data::Schemas::default())
     } else {
-        None
+        (None, data::Schemas::of(&kind_description))
     };
     let builtin = provider.origin() == "built-in";
     let mut ctx = if !builtin {
@@ -570,6 +581,7 @@ fn observe(
                     used,
                     form,
                     re_add,
+                    schemas,
                 });
             }
             Err(PullError::Provider(PullFailure::ContextRequired(c))) => {

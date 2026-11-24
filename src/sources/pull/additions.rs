@@ -200,6 +200,13 @@ impl Additions {
         plan.ensure_maps(maps)?;
         plan.batch(changes)
     }
+    /// The bindings this pull wrote, as labels, in the order it wrote them.
+    pub fn bindings(&self) -> impl Iterator<Item = &str> {
+        self.values
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .filter(|k| k.starts_with("bindings/") && self.written.contains(*k))
+    }
     /// The schemas this pull wrote, as labels, in the kind's order; for a
     /// check, which writes nothing, the ones a pull would write.
     pub fn schemas(&self, check: bool) -> Vec<&str> {

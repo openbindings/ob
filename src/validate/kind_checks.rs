@@ -1,6 +1,6 @@
 use super::*;
 use crate::kinds::{BindingCheck, Registry, Unchecked};
-use openbindings::{JsonRef, ValueOutcome};
+use openbindings::{JsonRef, ValueOutcome, ValueProblem};
 use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
 use std::collections::HashMap;
 
@@ -220,15 +220,7 @@ impl Checks {
                         }
                     }
                     ValueOutcome::Fails { problems, .. } => {
-                        if problems.is_empty() {
-                            issues.push((data, "value fails its kind's schema".to_owned()));
-                        }
-                        for p in problems {
-                            issues.push((
-                                data.at_pointer(&p.instance).unwrap_or(data),
-                                crate::kind_data::detail(&p),
-                            ));
-                        }
+                        issues.extend(failures(data, &problems))
                     }
                     _ => reason = Some("schema-undetermined"),
                 },
@@ -456,6 +448,32 @@ pub(crate) fn unchecked_binding(
         "{sentence}; {pull} {} --check checks {pronoun}",
         text::shell(source)
     )
+}
+
+/// Each value of `data` that a kind's schema rejects, and why, in the words
+/// ob validate --kinds gives; none where the schema accepts the data or
+/// gives no verdict.
+pub(crate) fn rejected<'a>(
+    schema: &crate::kind_data::KindSchema,
+    data: JsonRef<'a>,
+) -> Vec<(JsonRef<'a>, String)> {
+    match schema.explain(&data.to_owned()) {
+        ValueOutcome::Fails { problems, .. } => failures(data, &problems),
+        _ => vec![],
+    }
+}
+
+fn failures<'a>(data: JsonRef<'a>, problems: &[ValueProblem]) -> Vec<(JsonRef<'a>, String)> {
+    if problems.is_empty() {
+        return vec![(data, "value fails its kind's schema".to_owned())];
+    }
+    problems
+        .iter()
+        .map(|p| {
+            let at = data.at_pointer(&p.instance).unwrap_or(data);
+            (at, crate::kind_data::detail(p))
+        })
+        .collect()
 }
 
 /// The keys of one of the document's maps, in document order.

@@ -9,7 +9,7 @@ pub(super) struct Notes {
     hints: Vec<String>,
 }
 impl Notes {
-    fn warn(&mut self, text: String) {
+    pub fn warn(&mut self, text: String) {
         self.warnings.push(format!("warning: {text}"));
     }
     /// A next step, once: sources skipped for one cause share its hint.
