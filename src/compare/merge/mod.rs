@@ -14,6 +14,10 @@ use crate::{
 use openbindings::{Binding, JsonRef, JsonValue};
 use std::collections::{BTreeMap, HashSet};
 
+/// Why a kept operation brings no binding: a slot only <obi> states, so the
+/// comparison established nothing for it (choice 76).
+const NOT_COMPARED: &str = "a slot not compared";
+
 #[derive(Default)]
 struct Edits {
     maps: BTreeMap<&'static str, BTreeMap<String, JsonValue>>,
@@ -468,9 +472,16 @@ impl Merge<'_> {
                     .iter()
                     .map(|b| (entry("bindings", b.key()), why)),
             );
+            // --theirs takes what <from> states, so it is a way on only where
+            // the two state a slot differently: where <obi> alone states it,
+            // --theirs would drop the schema (choice 76).
             e.hints.insert(
-                "take the incoming schemas with --theirs, or write the binding in your editor"
-                    .into(),
+                if why == NOT_COMPARED {
+                    "write the binding in your editor"
+                } else {
+                    "take the incoming schemas with --theirs, or write the binding in your editor"
+                }
+                .into(),
             );
             return Ok(true);
         }
@@ -507,7 +518,7 @@ impl Merge<'_> {
         if !both {
             Some("compatible one way only")
         } else if !row.not_compared.is_empty() {
-            Some("a slot not compared")
+            Some(NOT_COMPARED)
         } else {
             None
         }

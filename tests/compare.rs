@@ -1299,8 +1299,7 @@ fn a_slot_only_one_document_states_brings_no_binding() {
         json!({"op.s":{"operation":"op","source":"s"},"op.t":{"operation":"op","source":"t"}});
     f.two(a.clone(), b.clone());
     let cmd = ["merge", "a", "b"];
-    let hint =
-        "hint: take the incoming schemas with --theirs, or write the binding in your editor\n";
+    let hint = "hint: write the binding in your editor\n";
     let written = f.read("a");
     for choice in [&[][..], &["--ours"]] {
         let out = f.run(&[&cmd[..], choice].concat(), 0);
@@ -2066,6 +2065,8 @@ fn refusals_name_the_consequence_and_quiet_keeps_errors() {
     }
     let out = f.run(&["compat", "draft", "good", "-q"], 3);
     assert!(stderr(&out).starts_with("error: draft is non-conformant"));
+    // Its hint is advice, as a report's is, and -q prints none (STYLE S11).
+    assert!(!stderr(&out).contains("hint:"), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
     let out = f.run(&["compat", "absent", "good", "-q"], 2);
     assert!(stderr(&out).starts_with("error: "), "{}", stderr(&out));

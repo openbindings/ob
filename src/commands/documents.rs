@@ -775,12 +775,13 @@ operation; attached to <obi>'s, it must take <obi>'s inputs and stay
 inside <obi>'s outputs, which only the second comparison establishes,
 and only for a slot both state or neither does. Otherwise merge brings
 no binding for the operation, says so, and hints --theirs, which takes
-<from>'s schemas, or writing the binding in your editor. Binding and
-source keys that collide follow the conflict rules above. Every binding
-merge brings in for an operation matched by alias, copied with it under
---theirs or brought in this way, is written to name <obi>'s key. What a
-binding's data refers to is read under its source's kind: merge copies
-the data as it is and follows nothing inside it.
+<from>'s schemas, where a slot both state differs, and writing the
+binding in your editor. Binding and source keys that collide follow the
+conflict rules above. Every binding merge brings in for an operation
+matched by alias, copied with it under --theirs or brought in this way,
+is written to name <obi>'s key. What a binding's data refers to is read
+under its source's kind: merge copies the data as it is and follows
+nothing inside it.
 
 Both documents must conform, because merging relies on what they mean:
 see 'ob help documents'. Like every command that changes a document,

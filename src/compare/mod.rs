@@ -60,7 +60,12 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
         // compat -q hides the report, warnings and hints, never an error:
         // an error is not an answer (grep -q, git diff --quiet; STYLE S11).
         Err(Error::Diagnostic(status, message)) => {
-            crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
+            // The hints come last (STYLE S2).
+            let shown = match message.split_once("\nhint: ") {
+                Some((error, _)) if id == CommandId::Compat && args.get_flag("quiet") => error,
+                _ => &message,
+            };
+            crate::output::diagnostic(&mut io::stderr().lock(), "error", shown)?;
             Ok(status.code())
         }
     }
