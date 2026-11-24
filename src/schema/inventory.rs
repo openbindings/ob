@@ -9,7 +9,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// An index of SDK observations in document order.
 pub(super) struct Inventory {
     sites: Vec<Site>,
-    named: HashMap<String, Vec<usize>>,
     missing: HashMap<String, Vec<usize>>,
     pub uris: Vec<String>,
 }
@@ -28,22 +27,27 @@ impl Site {
     fn external_uri(&self) -> Option<&str> {
         crate::validate::external(&self.reference).map(|external| external.resource)
     }
+}
 
-    /// The reference's target in the document. A target in a meta-schema ob
-    /// holds has a pointer into that meta-schema, not into the document.
-    fn target_in_document(&self) -> Option<&Pointer> {
-        match &self.reference.resolution {
-            ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
-                Some(&target.pointer)
-            }
-            _ => None,
+/// The reference's target in the document. A target in a meta-schema ob
+/// holds has a pointer into that meta-schema, not into the document.
+fn target_in_document(reference: &Reference) -> Option<&Pointer> {
+    match &reference.resolution {
+        ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
+            Some(&target.pointer)
         }
+        _ => None,
     }
 }
 
 pub(super) fn named_key(pointer: &str) -> Option<String> {
     let escaped = pointer.strip_prefix("/schemas/")?.split('/').next()?;
     Some(escaped.replace("~1", "/").replace("~0", "~"))
+}
+
+/// The key of the named schema that the reference reaches, or reaches into.
+pub(crate) fn reached(reference: &Reference) -> Option<String> {
+    named_key(target_in_document(reference)?.as_str()?)
 }
 
 impl Inventory {
@@ -71,7 +75,6 @@ impl Inventory {
         }
         let mut index = Self {
             sites,
-            named: HashMap::new(),
             missing: HashMap::new(),
             uris: Vec::new(),
         };
@@ -85,24 +88,11 @@ impl Inventory {
                         Vec::new()
                     })
                     .push(i);
-            } else if let Some(key) = site
-                .target_in_document()
-                .and_then(|pointer| pointer.as_str())
-                .and_then(named_key)
-            {
-                index.named.entry(key).or_default().push(i);
             }
         }
         Ok(index)
     }
 
-    pub fn named(&self, key: &str) -> impl Iterator<Item = &Site> {
-        self.named
-            .get(key)
-            .into_iter()
-            .flatten()
-            .map(|i| &self.sites[*i])
-    }
     /// References that address the resource under `key` and whose fragment
     /// identifies nothing in it.
     pub fn failed_into(&self, key: &str) -> impl Iterator<Item = &Site> {
@@ -125,15 +115,9 @@ impl Inventory {
 fn observe(doc: &Document) -> Result<Vec<Reference>> {
     match doc.references() {
         ReferenceReport::Complete { references } => Ok(references),
-        ReferenceReport::Incomplete { limitation, .. } => Err(Error::trouble(
-            super::reference_limit(&limitation, "ob cannot inspect every schema reference")
-                .unwrap_or_else(|| {
-                    format!(
-                        "cannot inspect every schema reference: {} ({})",
-                        limitation.message, limitation.code
-                    )
-                }),
-        )),
+        ReferenceReport::Incomplete { limitation, .. } => {
+            Err(Error::trouble(super::references_unread(&limitation)))
+        }
     }
 }
 
@@ -223,8 +207,7 @@ impl Inventory {
                 let site = &self.sites[i];
                 if let Some(uri) = site.external_uri() {
                     missing.insert(uri);
-                } else if let Some(value) = site
-                    .target_in_document()
+                } else if let Some(value) = target_in_document(&site.reference)
                     .and_then(|pointer| doc.value().at_pointer(pointer))
                 {
                     roots.push(value);
