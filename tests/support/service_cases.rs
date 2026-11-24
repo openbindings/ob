@@ -325,11 +325,13 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     );
     // J23: a source's key names the operation's one binding through that
     // source (choice 65), and ob never falls back to one not named.
+    // The error names the binding and its kind, and its hint is the call
+    // through the binding this ob can invoke (STYLE S6).
     d.invoke(&["createTask", "--binding", "mcpServer", "--input", input])
         .exact(
             2,
             "",
-            "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
+            "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\n",
         );
     // An ordered list passes over only bindings ob cannot invoke.
     d.invoke(&[
@@ -768,7 +770,57 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
         2,
         "",
-        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
+        "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\n",
+    );
+}
+/// e2e8 (r8-sessions finding 4): one binding named is worded as one, and
+/// several as several, each listed with its source and kind; the hints are
+/// the calls through the operation's bindings this ob can invoke, or, when
+/// it can invoke none, ob kind.
+#[test]
+fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
+    let d = Dir::new();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    doc["sources"]["grpcApi"] = serde_json::json!({"kind": "example.grpc@1"});
+    doc["bindings"]["createTask.grpc"] =
+        serde_json::json!({"operation": "createTask", "source": "grpcApi"});
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    let call = "hint: ob invoke tasks.obi.json createTask --binding createTask.http\n";
+    // The same binding named twice, by its source and by its key, is one.
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "mcpServer",
+        "--binding",
+        "createTask.mcp",
+    ])
+    .exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\n{call}"),
+    );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.grpc",
+        "--binding",
+        "mcpServer",
+    ])
+    .exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\n  createTask.grpc   grpcApi     example.grpc@1\n  createTask.mcp    mcpServer   example.mcp@1\n{call}"),
+    );
+    // With no binding this ob can invoke, ob kind is the next step.
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask.http");
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask", "--binding", "mcpServer"]).exact(
+        2,
+        "",
+        "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
     );
 }
 
