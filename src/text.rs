@@ -137,12 +137,13 @@ pub(crate) fn needs_escape(c: char) -> bool {
 /// A pointer in a line of text; the root, the empty pointer, shows as `/`,
 /// as the draft's sessions show it.
 pub(crate) fn at(pointer: &Pointer) -> String {
-    let text = pointer.to_string();
-    if text.is_empty() {
-        "/".to_owned()
-    } else {
-        visible(&text).into_owned()
-    }
+    visible(pointer_text(&pointer.to_string())).into_owned()
+}
+
+/// A pointer's text as a line shows it: the root, the empty pointer, as `/`
+/// (`ob help output`).
+pub(crate) fn pointer_text(pointer: &str) -> &str {
+    if pointer.is_empty() { "/" } else { pointer }
 }
 
 /// A cursor for one document's locations in byte order. A column counts

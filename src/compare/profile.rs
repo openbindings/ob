@@ -630,13 +630,7 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     let reason = c.reason().unwrap_or("the profile supplied no reason");
     let flow = Flow::new(slot, pair, role);
     let (pointer, rest) = position(reason);
-    let at = |sentence: String| {
-        if pointer.is_empty() {
-            sentence
-        } else {
-            format!("{sentence}, at {pointer}")
-        }
-    };
+    let at = |sentence: String| located(sentence, &pointer);
     // The profile's reason in plain words, then what about the property
     // there explains it, when the documents say.
     let plain = || {
@@ -1260,11 +1254,13 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
         }
         _ => return None,
     };
-    Some(if pointer.is_empty() {
-        why
-    } else {
-        format!("{why}, at {pointer}")
-    })
+    Some(located(why, &pointer))
+}
+
+/// A difference in words, then where it was found in the slot's schema,
+/// its root included: `at /` (choice 74).
+fn located(sentence: String, pointer: &str) -> String {
+    format!("{sentence}, at {}", text::pointer_text(pointer))
 }
 
 pub(super) fn identity(

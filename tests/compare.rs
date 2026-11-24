@@ -1059,14 +1059,14 @@ fn merge_lists_independent_conflicts_and_never_swaps_a_sources_data() {
         "error: 2 conflicts between a and b, so nothing was written
   x in b conflicts with x in a
     this breaks callers of b served by a (checked as realized):
-      input: a does not allow the type \"string\", which b allows
+      input: a does not allow the type \"string\", which b allows, at /
     this breaks callers of a served by b (checked as consumed):
-      input: b does not allow the type \"number\", which a allows
+      input: b does not allow the type \"number\", which a allows, at /
   y in b conflicts with y in a
     this breaks callers of b served by a (checked as realized):
-      output: a may produce the type \"null\", which b does not allow
+      output: a may produce the type \"null\", which b does not allow, at /
     this breaks callers of a served by b (checked as consumed):
-      output: b may produce the type \"boolean\", which a does not allow
+      output: b may produce the type \"boolean\", which a does not allow, at /
 hint: keep what a has with --ours, or take what b has with --theirs
 "
     );
@@ -1860,7 +1860,7 @@ fn compat_side_headers_follow_their_lines_class() {
                 "additionalProperties":false},
             "output":{"type":"integer"}}})),
     );
-    let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
+    let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow, at /\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
     let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 1);
     assert!(stdout(&out).contains(lines), "{}", stdout(&out));
     // merge checks x, which neither document binds, both ways, compat's
@@ -1988,14 +1988,15 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "n", "s", "--check-as", "realized"], 1);
     assert!(
         stdout(&out)
-            .contains("\n    input: n does not allow the type \"string\", which s allows\n"),
+            .contains("\n    input: n does not allow the type \"string\", which s allows, at /\n"),
         "{}",
         stdout(&out)
     );
     let out = f.run(&["compat", "o", "s", "--check-as", "realized"], 1);
     assert!(
-        stdout(&out)
-            .contains("\n    output: o may produce the type \"object\", which s does not allow\n"),
+        stdout(&out).contains(
+            "\n    output: o may produce the type \"object\", which s does not allow, at /\n"
+        ),
         "{}",
         stdout(&out)
     );
@@ -2005,7 +2006,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     ));
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "o may produce the type \"object\", which s does not allow"
+        "o may produce the type \"object\", which s does not allow, at /"
     );
     // Both documents have the same pointers: an error names the one it is in.
     f.json(
@@ -2207,7 +2208,7 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a allows only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects\n"
+            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a allows only strings, at /\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects, at /\n"
         ),
         "{}",
         stdout(&out)
@@ -2241,7 +2242,7 @@ fn compat_names_a_oneof_boundary() {
     let out = f.run(&cmd, 4);
     assert!(
         stdout(&out).contains(&line(
-            "b uses oneOf, which the profile does not decide where the schemas differ"
+            "b uses oneOf, which the profile does not decide where the schemas differ, at /"
         )),
         "{}",
         stdout(&out)
@@ -2268,7 +2269,7 @@ fn compat_names_a_oneof_boundary() {
     let out = f.run(&cmd, 4);
     assert!(
         stdout(&out).contains(&line(
-            "the schemas differ in a way the profile does not decide"
+            "the schemas differ in a way the profile does not decide, at /"
         )),
         "{}",
         stdout(&out)
@@ -2631,7 +2632,7 @@ fn hints_for_standard_input_name_the_placeholder() {
     let out = f.stdin(&["merge", "-", "pi", "--operation", "p"], &ours, 3);
     assert!(
         stderr(&out).contains(
-            "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows\n"
+            "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows, at /\n"
         ),
         "{}",
         stderr(&out)
