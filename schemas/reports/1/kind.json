@@ -40,6 +40,9 @@
               "provider": {
                 "type": "string",
                 "minLength": 1
+              },
+              "preview": {
+                "const": true
               }
             },
             "required": [
@@ -74,12 +77,16 @@
               "message"
             ]
           }
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
         }
       },
       "required": [
         "formatVersion",
         "kinds",
-        "unasked"
+        "unasked",
+        "warnings"
       ]
     },
     "description": {
@@ -139,6 +146,9 @@
           },
           "minItems": 2,
           "maxItems": 2
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
         }
       },
       "required": [
@@ -147,7 +157,8 @@
         "description",
         "supports",
         "provider",
-        "jobs"
+        "jobs",
+        "warnings"
       ],
       "allOf": [
         {
@@ -234,12 +245,16 @@
         "supports": {
           "type": "array",
           "maxItems": 0
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
         }
       },
       "required": [
         "formatVersion",
         "kind",
-        "supports"
+        "supports",
+        "warnings"
       ],
       "additionalProperties": false
     },

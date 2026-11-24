@@ -19,11 +19,15 @@
           }
         ]
       }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
     "formatVersion",
-    "documents"
+    "documents",
+    "warnings"
   ],
   "additionalProperties": false,
   "$defs": {

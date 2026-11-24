@@ -1,5 +1,6 @@
 use super::*;
 use crate::obi::Loaded;
+use crate::output::Warnings;
 use crate::schema::{guard, inventory::Inventory};
 use crate::values::{Outcome, Side};
 use std::collections::HashMap;
@@ -87,8 +88,8 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
             path.to_str().unwrap(),
             false,
             false,
-            &mut out,
-            &mut err,
+            (&mut out, &mut err),
+            &Warnings::default(),
         )
         .unwrap();
         assert!(out.is_empty());
@@ -100,6 +101,7 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
             "date",
             true,
             &mut out,
+            &Warnings::default(),
         )
         .unwrap();
         assert_eq!(out, response.as_bytes());
@@ -388,7 +390,7 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
         .unwrap();
         let result = guard::check(&before, &c);
         if draft {
-            let warnings = result.unwrap();
+            let warnings = crate::output::lines(&result.unwrap());
             assert_eq!(warnings.len(), 1);
             assert!(
                 warnings[0].starts_with("warning: tasks.obi.json:")
@@ -408,6 +410,77 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
             assert!(findings.contains("/operations/o/input/$ref"));
         }
     }
+}
+
+/// Choice 76: the bundle's report carries each warning it prints, a finding's
+/// hint apart from it, and an example's problems as its details.
+#[test]
+fn the_report_carries_every_warning_the_bundle_printed() {
+    let report = |before: &Loaded, change: Change| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        super::super::edit::finish(
+            before,
+            change,
+            "tasks.obi.json",
+            true,
+            true,
+            (&mut out, &mut err),
+            &Warnings::default(),
+        )
+        .unwrap();
+        let found = crate::warnings::check(&out, &err);
+        (found, out, err)
+    };
+    let draft = load(
+        r##"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/missing#absent"}}},"schemas":{"local":{"$ref":"#already-missing"}}}"##,
+    );
+    let change = plan(
+        draft.validation.document().unwrap(),
+        "tasks.obi.json",
+        &[],
+        |uri| at(uri, b"{}"),
+    )
+    .unwrap();
+    let (found, ..) = report(&draft, change);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("OBI-12") && found[0].ends_with("(at /operations/o/input/$ref)"),
+        "{found:?}"
+    );
+    // A field the specification does not define, beside one it did not
+    // either: the finding, and the hint that follows its line.
+    let draft = load(r#"{"openbindings":"0.2.0","operations":{},"owner":1}"#);
+    let doc = draft.validation.document().unwrap();
+    let mut change = Change::new(doc.set("/team", &JsonValue::boolean(true)).unwrap());
+    change.patch = vec![crate::json::Json::Bool(true)];
+    let (found, _, err) = report(&draft, change);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let err = String::from_utf8(err).unwrap();
+    assert!(
+        err.ends_with("(at /team)\nhint: a field of your own is an extension, named with x- (spec §12), such as /x-team\n"),
+        "{err}"
+    );
+    let conformant = load(
+        r##"{"openbindings":"0.2.0","operations":{"op":{"input":{"$ref":"#/schemas/Slot"},"examples":{"e":{"input":"old"}}}},"schemas":{"Slot":{"const":"old"}}}"##,
+    );
+    let doc = conformant.validation.document().unwrap();
+    let mut change = Change::new(
+        doc.set("/schemas/Slot", &JsonValue::boolean(false))
+            .unwrap(),
+    );
+    change.patch = vec![crate::json::Json::Bool(true)];
+    let (found, out, _) = report(&conformant, change);
+    assert_eq!(
+        found,
+        [
+            "example e of op: the bundle changed the schema for its input value, which now fails the input schema"
+        ]
+    );
+    let report = JsonValue::parse(&out).unwrap();
+    assert_eq!(
+        report.at("/warnings/0/details/0").unwrap().as_str(),
+        Some("tasks.obi.json:1:104: false: no value is allowed here (at /)")
+    );
 }
 
 #[test]
@@ -435,8 +508,8 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
             path.to_str().unwrap(),
             dry,
             true,
-            &mut out,
-            &mut err,
+            (&mut out, &mut err),
+            &Warnings::default(),
         )
         .unwrap();
         let report = JsonValue::parse(&out).unwrap();

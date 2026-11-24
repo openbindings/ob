@@ -12,7 +12,7 @@ pub(super) const MAPS: [(&str, &str); 5] = [
     ("schemas", "schema"),
 ];
 
-pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool) -> Result<()> {
+pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings) -> Result<()> {
     // A key cannot contain `/` (OBI-04): a bare name is an operation's key or
     // alias, and `<map>/<key>` names a part of any map (choice 63).
     let (map, name) = part.split_once('/').unwrap_or(("operations", part));
@@ -36,7 +36,7 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool) -> Result<()> {
         {
             parts.entry(map, &key, noun, form)?;
         }
-        return Ok(crate::schema::show(parts.loaded, &key, json)?);
+        return Ok(crate::schema::show(parts.loaded, &key, json, warnings)?);
     }
     let v = parts.entry(map, &key, noun, form)?;
     if json {

@@ -5,12 +5,12 @@ use crate::output::{ADD, APPLY, PRUNE, Tense};
 /// the warnings, then the next-step hints.
 #[derive(Default)]
 pub(super) struct Notes {
-    warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     hints: Vec<String>,
 }
 impl Notes {
-    pub fn warn(&mut self, text: String) {
-        self.warnings.push(format!("warning: {text}"));
+    pub fn warn(&mut self, warning: impl Into<Warning>) {
+        self.warnings.push(warning.into());
     }
     /// A next step, once: sources skipped for one cause share its hint.
     pub fn hint(&mut self, text: String) {
@@ -20,7 +20,7 @@ impl Notes {
         }
     }
     pub fn write(self, io: &mut Output) -> Result<()> {
-        for line in self.warnings.iter().chain(&self.hints) {
+        for line in &self.hints {
             writeln!(io.err(), "{line}")?;
         }
         Ok(())

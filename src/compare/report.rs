@@ -1,11 +1,15 @@
-use crate::{json::Json, text};
+use crate::{
+    json::{Json, Members},
+    output::Warnings,
+    text,
+};
 use std::io;
 
 pub(super) fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Json {
     Json::Array(values.into_iter().map(Json::string).collect())
 }
-pub(super) fn write(value: Json) -> io::Result<()> {
-    crate::json::write(&mut io::stdout().lock(), &value)
+pub(super) fn write(members: Members, warnings: &Warnings) -> io::Result<()> {
+    crate::json::report(&mut io::stdout().lock(), members, warnings)
 }
 
 /// A command's display form: each argument quoted for the shell, except a

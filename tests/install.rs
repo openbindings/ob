@@ -10,6 +10,9 @@ use std::{
     thread,
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const INVOKE: &str = include_str!("../src/install/contracts/invoke.json");
 const PULL: &str = include_str!("../src/install/contracts/pull.json");
 
@@ -41,6 +44,7 @@ impl Install {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        warnings::check(&output.stdout, &output.stderr);
         output
     }
     fn input(&self, args: &[&str], input: &[u8], code: i32) -> Output {
@@ -59,6 +63,7 @@ impl Install {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        warnings::check(&output.stdout, &output.stderr);
         output
     }
     fn json(&self, args: &[&str]) -> Value {
@@ -200,7 +205,7 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
     }
     assert_eq!(
         s.json(&["delegate", "list"]),
-        json!({"formatVersion":1,"delegates":[]})
+        json!({"formatVersion":1,"delegates":[],"warnings":[]})
     );
     // J28's transcript: the bridge, its operations bound through the
     // built-in kind, is refused for invoke, and nothing is registered.
@@ -358,15 +363,22 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
 #[test]
 fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
-    let schemas = ExternalSchemas::new([ExternalSchema {
-        uri: "urn:test:ob:kind".into(),
-        document: JsonValue::parse(include_str!("../schemas/reports/1/kind.json")).unwrap(),
-    }])
+    const KIND: &str = "https://example.test/reports/1/kind.json";
+    let schemas = ExternalSchemas::new([
+        ExternalSchema {
+            uri: KIND.into(),
+            document: JsonValue::parse(include_str!("../schemas/reports/1/kind.json")).unwrap(),
+        },
+        ExternalSchema {
+            uri: "https://example.test/reports/1/common.json".into(),
+            document: JsonValue::parse(include_str!("../schemas/reports/1/common.json")).unwrap(),
+        },
+    ])
     .unwrap();
     let conforms = |report: &Value| {
         let schema = schemas
             .prepare(
-                "urn:test:ob:kind",
+                KIND,
                 &openbindings_json_schema_evaluator::DefaultEvaluator::new(),
             )
             .unwrap();
@@ -675,6 +687,140 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         text(&yes.stderr)
     );
     assert!(!yes.stdout.is_empty());
+}
+
+/// Choice 76: delegate add's report carries each warning it prints: the
+/// comparisons it could not decide, their causes as details, and that ob
+/// could never ask the delegate to describe a kind.
+#[test]
+fn delegate_add_reports_every_warning_it_prints() {
+    let s = Install::new();
+    let key = "openbindings.kind-descriptor.describeKind";
+    let mut doc: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let missing = "https://schemas.example.invalid/missing";
+    doc["operations"][key]["input"] = json!({ "$ref": missing });
+    doc["operations"][key]["output"] = json!({ "$ref": missing });
+    let bindings = doc["bindings"].as_object_mut().unwrap();
+    bindings.remove("describeKind.http");
+    let out = s.input(
+        &["delegate", "add", "-", "--job", "pull", "-F", "json"],
+        doc.to_string().as_bytes(),
+        0,
+    );
+    assert_eq!(
+        warnings::check(&out.stdout, &out.stderr),
+        [
+            format!(
+                "could not establish compatibility of {key} with Kind Descriptor 0.1.0 for pull; accepting the delegate's correspondence claim"
+            ),
+            format!(
+                "ob cannot ask this delegate to describe a kind: no binding of its {key} uses a kind this ob invokes built in"
+            ),
+        ]
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cause = |slot: &str| {
+        format!(
+            "{slot}: <stdin> references the external schema {missing} at /operations/{key}/{slot}/$ref, and ob does not fetch it"
+        )
+    };
+    assert_eq!(
+        report["warnings"][0]["details"],
+        json!([cause("input"), cause("output")])
+    );
+}
+
+/// Choice 76: and the warning of the discovery read that gave it the OBI.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn delegate_add_reports_the_warning_of_its_discovery_read() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let body = callable(PULL);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        while !lines.next().unwrap().unwrap().is_empty() {}
+        write!(stream,"HTTP/1.1 200 Test\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let s = Install::new();
+    let args = ["delegate", "add", &origin, "--job", "pull", "-F", "json"];
+    let out = s.call(&args, 0);
+    server.join().unwrap();
+    assert_eq!(
+        warnings::check(&out.stdout, &out.stderr),
+        [format!(
+            "{origin}/.well-known/openbindings served the OBI as text/plain; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json"
+        )]
+    );
+}
+
+/// Choice 76: every report of a command that reads the registrations carries
+/// what it printed of them: a file that is no record, a record ob cannot
+/// read and a delegate ob cannot ask. The harness checks the entries.
+#[test]
+fn reports_carry_every_warning_about_a_registration() {
+    let s = Install::new();
+    let unbound = s.seed("pull", PULL);
+    let unread = s.seed("pull", &callable(PULL));
+    let dir = s.0.join("config/delegates");
+    let damaged = dir.join(format!("{unread}.obi"));
+    fs::write(&damaged, b"damaged").unwrap();
+    fs::write(dir.join("stray.obi"), b"{}").unwrap();
+    let ignored = format!(
+        "ignored {}: its name is not a registration ID, so ob did not write it",
+        dir.join("stray.obi").display()
+    );
+    let skipped = format!(
+        "skipped registration {unread}: {} is not a valid registration record; ob delegate remove {unread} removes it",
+        damaged.display()
+    );
+    let unasked = format!(
+        "delegate {unbound} could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in"
+    );
+    s.file(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"other@1"}}}"#,
+    );
+    let found = |args: &[&str], code: i32| {
+        let out = s.call(&[args, &["-F", "json"]].concat(), code);
+        warnings::check(&out.stdout, &out.stderr)
+    };
+    let all = [ignored.clone(), skipped.clone(), unasked.clone()];
+    assert_eq!(found(&["delegate", "list"], 0), all[..2]);
+    assert_eq!(found(&["kind"], 0), all);
+    assert_eq!(found(&["kind", "example.openapi@1"], 0), all);
+    assert_eq!(found(&["source", "pull", "doc", "--check"], 4), all);
+    assert_eq!(found(&["source", "pull", "doc", "--dry-run"], 4), all);
+    let artifact =
+        r#"{"artifact":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}}"#;
+    let add = ["source", "add", "doc", "t", "--kind"];
+    let add = [&add[..], &["example.openapi@1", "--data", artifact]].concat();
+    let add = [&add[..], &["--dry-run"]].concat();
+    // Built-in support outranks the delegate, which is not asked.
+    assert_eq!(found(&add, 0), all[..2]);
+    // -q answers through the exit status alone (STYLE S11).
+    let quiet = s.call(&["source", "pull", "doc", "--check", "-q"], 4);
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    let quiet = s.call(&["validate", "doc", "--kinds", "-q"], 4);
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    // Its preference above built-in support's, the delegate could decide.
+    let rank = dir.join(format!("{unbound}.obi"));
+    let record = fs::read_to_string(&rank).unwrap();
+    fs::write(&rank, record.replacen("{}}", "{\"pull\":\"1\"}}", 1)).unwrap();
+    assert_eq!(
+        found(&["kind", "example.openapi@1"], 0)[2],
+        format!("{unasked}; it might have ranked above the provider chosen")
+    );
+    assert_eq!(found(&add, 0), all);
+    // A definite no is a report too.
+    fs::remove_file(&rank).unwrap();
+    fs::remove_file(&damaged).unwrap();
+    assert_eq!(found(&["kind", "other@1"], 1), all[..1]);
 }
 
 #[test]
@@ -1533,11 +1679,16 @@ fn published_schemas_accept_the_actual_delegate_reports() {
         ),
     ];
     let uri = |name: &str| format!("https://example.test/reports/1/{name}.json");
-    let resources = ExternalSchemas::new(cases.iter().map(|(name, data, _)| ExternalSchema {
-        uri: uri(name),
-        document: JsonValue::parse(*data).unwrap(),
-    }))
-    .unwrap();
+    let common = include_str!("../schemas/reports/1/common.json");
+    let documents = cases.iter().map(|(name, data, _)| (*name, *data));
+    let resources =
+        ExternalSchemas::new(documents.chain([("common", common)]).map(|(name, data)| {
+            ExternalSchema {
+                uri: uri(name),
+                document: JsonValue::parse(data).unwrap(),
+            }
+        }))
+        .unwrap();
     for (name, _, report) in cases {
         let json = JsonValue::parse(report).unwrap();
         let schema = resources
@@ -1682,7 +1833,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     assert!(refused.stdout.is_empty());
     assert_eq!(
         s.json(&["delegate", "list"]),
-        json!({"formatVersion":1,"delegates":[]})
+        json!({"formatVersion":1,"delegates":[],"warnings":[]})
     );
     // A one-value built-in binding beside one only a delegate might carry:
     // a call would choose the built-in one, which cannot carry the frames.
@@ -2289,7 +2440,7 @@ fn an_unnamed_registration_is_summarized_by_its_id() {
 #[test]
 fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     let s = Install::new();
-    let none = json!({"formatVersion":1,"delegates":[]});
+    let none = json!({"formatVersion":1,"delegates":[],"warnings":[]});
     let pull = "openbindings.source-puller.pullSource";
     let list = "openbindings.kind-descriptor.listKinds";
     let built_in = "uses a kind this ob invokes built in";

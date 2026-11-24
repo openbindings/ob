@@ -14,8 +14,9 @@ pub(crate) use store::state_dir;
 use crate::{
     command_id::CommandId,
     exit::Status,
-    json::{self, Json},
+    json::{self, Json, Members},
     obi::Problem,
+    output::{Warning, Warnings},
 };
 use clap::ArgMatches;
 use std::io::{self, Write};
@@ -71,11 +72,11 @@ fn job(name: &str) -> Result<&'static str> {
 
 enum Output {
     Text(String),
-    Report(Json),
+    Report(Members),
 }
 struct Answer {
     output: Output,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     /// What an edit changed, on standard error (spine, R5 and R7).
     summary: Option<String>,
     hint: Option<&'static str>,
@@ -90,19 +91,14 @@ impl Answer {
         }
     }
     fn report(key: &'static str, value: Json) -> Self {
-        Self::fields(vec![(key, value)])
-    }
-    fn fields(fields: Vec<(&'static str, Json)>) -> Self {
-        let mut report = vec![("formatVersion", Json::Number(1))];
-        report.extend(fields);
         Self {
-            output: Output::Report(Json::Object(report)),
+            output: Output::Report(vec![(key, value)]),
             warnings: Vec::new(),
             summary: None,
             hint: None,
         }
     }
-    fn warnings(mut self, warnings: Vec<String>) -> Self {
+    fn warnings(mut self, warnings: Vec<Warning>) -> Self {
         self.warnings = warnings;
         self
     }
@@ -116,25 +112,35 @@ impl Answer {
     }
     /// The result, then on standard error the summary, the warnings and the
     /// hint, in that order (S2).
-    fn write(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
+    fn write(
+        self,
+        out: &mut impl Write,
+        err: &mut impl Write,
+        warnings: &Warnings,
+    ) -> io::Result<()> {
+        for warning in self.warnings {
+            warnings.add(warning);
+        }
         match self.output {
             Output::Text(text) => out.write_all(text.as_bytes()),
-            Output::Report(report) => json::write(out, &report),
+            Output::Report(members) => json::report(out, members, warnings),
         }?;
         out.flush()?;
         if let Some(summary) = self.summary {
             crate::output::summary(err, summary)?;
         }
-        for warning in self.warnings {
-            writeln!(err, "warning: {warning}")?;
-        }
+        warnings.print(err)?;
         if let Some(hint) = self.hint {
             writeln!(err, "hint: {hint}")?;
         }
         Ok(())
     }
 }
-pub(crate) fn dispatch(id: CommandId, args: &ArgMatches) -> Option<io::Result<u8>> {
+pub(crate) fn dispatch(
+    id: CommandId,
+    args: &ArgMatches,
+    warnings: &Warnings,
+) -> Option<io::Result<u8>> {
     use CommandId::*;
     let json = args
         .try_get_one::<String>("format")
@@ -142,7 +148,7 @@ pub(crate) fn dispatch(id: CommandId, args: &ArgMatches) -> Option<io::Result<u8
         .flatten()
         .is_some_and(|f| f == "json");
     let result = match id {
-        DelegateAdd => manage::add(args, json),
+        DelegateAdd => manage::add(args, json, warnings),
         DelegateRemove => manage::remove(args),
         DelegateList => manage::list(json),
         _ => return None,
@@ -151,12 +157,18 @@ pub(crate) fn dispatch(id: CommandId, args: &ArgMatches) -> Option<io::Result<u8
         result,
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
+        warnings,
     ))
 }
-fn print(result: Result<Answer>, out: &mut impl Write, err: &mut impl Write) -> io::Result<u8> {
+fn print(
+    result: Result<Answer>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    warnings: &Warnings,
+) -> io::Result<u8> {
     match result {
         Ok(answer) => {
-            answer.write(out, err)?;
+            answer.write(out, err, warnings)?;
             Ok(0)
         }
         Err(problem) => {

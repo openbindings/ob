@@ -63,8 +63,8 @@ fn read_context(arg: &str, label: &str) -> Result<Context> {
 /// The entry stored context belongs to. A source the document does not
 /// have gets its likely correction, or else the list of the sources it has,
 /// as an unknown operation gets the list of operations.
-fn key(doc: &str, source: &str) -> Result<Key> {
-    let loaded = read(doc)?;
+fn key(doc: &str, source: &str, warnings: &Warnings) -> Result<Key> {
+    let loaded = read(doc, warnings)?;
     let entry = entry(doc, &loaded, source)?;
     let kind = entry
         .get("kind")
@@ -76,9 +76,9 @@ fn key(doc: &str, source: &str) -> Result<Key> {
 /// failure keeping its own status and code, as every other command's read
 /// does (R1, R8): a document ob cannot read is exit 2, an origin that
 /// publishes no OBI the definite answer 1, a refusal 3, a cancellation 130.
-fn read(doc: &str) -> Result<Loaded> {
+fn read(doc: &str, warnings: &Warnings) -> Result<Loaded> {
     document_name(doc)?;
-    load(doc)
+    load(doc, warnings)
 }
 /// The source entry `source` of the document `doc` read as `loaded`: a key
 /// the document does not have is an error, with its likely correction or
@@ -93,8 +93,8 @@ fn entry<'a>(doc: &str, loaded: &'a Loaded, source: &str) -> Result<JsonRef<'a>>
 /// given, the source, as ob context set reads them: so a document ob cannot
 /// read, or a mistyped key, is not reported as listed or removed (choice
 /// 73). A stored record needs neither: it outlives its document.
-fn named(doc: &str, source: Option<&str>) -> Result<()> {
-    let loaded = read(doc)?;
+fn named(doc: &str, source: Option<&str>, warnings: &Warnings) -> Result<()> {
+    let loaded = read(doc, warnings)?;
     match source {
         Some(source) => entry(doc, &loaded, source).map(|_| ()),
         None => sources_of(doc, &loaded).map(|_| ()),
@@ -212,7 +212,7 @@ pub(super) fn merged(base: Option<&Context>, acquired: &Context) -> Result<Conte
     }
     parse(format!("{{{}}}", parts.join(",")).as_bytes())
 }
-pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
+pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<u8> {
     let store = Store::configured()?;
     let doc = arg(m, "obi");
     let source = arg(m, "source");
@@ -227,10 +227,10 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
                 let source = (!source.is_empty()).then_some(source);
                 Some((doc, document_name(doc)?, source))
             };
-            return list(&store, only, arg(m, "format") == "json");
+            return list(&store, only, arg(m, "format") == "json", warnings);
         }
         CommandId::ContextSet => {
-            let key = key(doc, source)?;
+            let key = key(doc, source, warnings)?;
             let value = runtime()?.block_on(async {
                 tokio::select! { biased;
                     signal = tokio::signal::ctrl_c() => { signal?; Err(Error::new(130,"","cancelled")) },
@@ -246,7 +246,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches) -> Result<u8> {
             if store.remove(doc, source)? {
                 writeln!(io::stderr(), "removed the context stored for {shown} {key}")?;
             } else {
-                named(doc, Some(source))?;
+                named(doc, Some(source), warnings)?;
                 writeln!(io::stderr(), "already absent: context for {shown} {key}")?;
             }
         }
@@ -336,9 +336,12 @@ fn freshness(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> F
     if obi::is_url(&record.document) {
         return Freshness::Unknown;
     }
-    let loaded = documents
-        .entry(record.document.clone())
-        .or_insert_with(|| obi::Reader::default().read(&record.document).ok());
+    let loaded = documents.entry(record.document.clone()).or_insert_with(|| {
+        obi::local(&record.document)
+            .ok()?
+            .loaded(&record.document)
+            .ok()
+    });
     let Some(loaded) = loaded else {
         return match std::fs::symlink_metadata(&record.document) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Freshness::Stale,
@@ -382,7 +385,12 @@ fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
 /// or one record, `only` giving the document as typed, its store key and
 /// the source. When nothing is stored for them, the document and source
 /// are read as ob context set reads them ([named]).
-fn list(store: &Store, only: Option<(&str, String, Option<&str>)>, json: bool) -> Result<u8> {
+fn list(
+    store: &Store,
+    only: Option<(&str, String, Option<&str>)>,
+    json: bool,
+    warnings: &Warnings,
+) -> Result<u8> {
     let mut documents = HashMap::new();
     let row = |record: Key, c: &Context| {
         let names: Vec<_> = members(c).into_iter().map(|(name, _)| name).collect();
@@ -404,7 +412,7 @@ fn list(store: &Store, only: Option<(&str, String, Option<&str>)>, json: bool) -
     if let Some((doc, _, source)) = only
         && rows.is_empty()
     {
-        named(doc, source)?;
+        named(doc, source, warnings)?;
     }
     rows.sort_by(|a, b| (&a.0.document, &a.0.source).cmp(&(&b.0.document, &b.0.source)));
     let rows: Vec<_> = rows
@@ -425,7 +433,7 @@ fn list(store: &Store, only: Option<(&str, String, Option<&str>)>, json: bool) -
             fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
             Json::Object(fields)
         });
-        crate::json::write_list(&mut out, "contexts", entries).map_err(Error::output)?;
+        crate::json::write_list(&mut out, "contexts", entries, warnings).map_err(Error::output)?;
     } else {
         let mut table = vec![[
             "DOCUMENT".to_owned(),

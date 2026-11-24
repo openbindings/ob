@@ -11,6 +11,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const V1: &str = include_str!("fixtures/sources/v1.json");
 const V2: &str = include_str!("fixtures/sources/v2.json");
 /// v1 with a search operation over a changed Task.
@@ -132,6 +135,7 @@ impl Session {
             .write_all(input.as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
+        warnings::check(&out.stdout, &out.stderr);
         Reply {
             stdout: String::from_utf8(out.stdout).unwrap(),
             stderr: String::from_utf8(out.stderr).unwrap(),

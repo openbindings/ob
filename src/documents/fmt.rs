@@ -4,7 +4,7 @@ use crate::{
     output::{self, Tense},
 };
 
-pub(super) fn run(m: &ArgMatches) -> Result<Status> {
+pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let paths: Vec<_> = m
         .get_many::<String>("obi")
         .expect("one or more document arguments")
@@ -63,7 +63,7 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         result = result.and(status);
     }
     if let Some(report) = report {
-        report.finish()?;
+        report.finish(warnings)?;
     }
     if listed {
         // --check lists names; the change itself is one option away.

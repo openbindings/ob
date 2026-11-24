@@ -9,7 +9,7 @@ mod inventory;
 pub(crate) mod resource;
 pub(crate) use inventory::reached;
 
-use crate::{exit::Status, findings, json::quoted, network, obi, text};
+use crate::{exit::Status, findings, json::quoted, network, obi, output::Warnings, text};
 use clap::ArgMatches;
 use obi::Loaded;
 use openbindings::{Document, Evidence, JsonMember, Reference, ReferenceReport};
@@ -153,8 +153,8 @@ pub(crate) fn known_references(doc: &Document) -> (Vec<Reference>, Option<String
 }
 
 /// `ob bundle` (choice 64).
-pub(crate) fn bundle(args: &ArgMatches) -> io::Result<u8> {
-    match embed(args) {
+pub(crate) fn bundle(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
+    match embed(args, warnings) {
         Ok(()) => Ok(0),
         Err(error) => {
             let mut stderr = io::stderr().lock();
@@ -171,12 +171,17 @@ pub(crate) fn bundle(args: &ArgMatches) -> io::Result<u8> {
 
 /// The view of the named schema `key` that `ob show <obi> schemas/<key>`
 /// prints, or with `json` the schema as stored.
-pub(crate) fn show(loaded: &Loaded, key: &str, json: bool) -> crate::error::Result<()> {
+pub(crate) fn show(
+    loaded: &Loaded,
+    key: &str,
+    json: bool,
+    warnings: &Warnings,
+) -> crate::error::Result<()> {
     let doc = loaded
         .validation
         .document()
         .expect("ob show reads only a readable document");
-    display::show(loaded, doc, key, json, io::stdout().lock()).or_else(|error| {
+    display::show(loaded, doc, key, json, io::stdout().lock(), warnings).or_else(|error| {
         if error.message.is_empty() {
             // A closed standard output stops the view and is no error.
             return Ok(());
@@ -199,7 +204,7 @@ impl From<io::Error> for Error {
     }
 }
 
-fn embed(args: &ArgMatches) -> Result<()> {
+fn embed(args: &ArgMatches, warnings: &Warnings) -> Result<()> {
     let arg = |name| {
         args.try_get_one::<String>(name)
             .ok()
@@ -212,7 +217,7 @@ fn embed(args: &ArgMatches) -> Result<()> {
         return Err(Error::trouble("the document to change must be a path or -")
             .hint("ob bundle --help shows the syntax"));
     }
-    let loaded = obi::Reader::default().read(path)?;
+    let loaded = obi::local(path)?.loaded(path)?;
     let doc = readable(&loaded, path)?;
     crate::documents::require_version(&loaded, path, "nothing was written")?;
     let uris = args
@@ -237,8 +242,8 @@ fn embed(args: &ArgMatches) -> Result<()> {
         path,
         args.get_one::<bool>("dry-run") == Some(&true),
         arg("format") == "json",
-        io::stdout().lock(),
-        io::stderr().lock(),
+        (io::stdout().lock(), io::stderr().lock()),
+        warnings,
     )
 }
 

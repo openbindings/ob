@@ -2,11 +2,11 @@ use super::*;
 use openbindings::{Conformance, ConformantDocument, JsonRef};
 use std::collections::HashMap;
 
-pub(super) fn run(m: &ArgMatches) -> Result<Status> {
+pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");
     let part = m.get_one::<String>("part");
     let source = if obi::is_url(path) {
-        obi::Reader::default().versioned(path)?
+        obi::Reader::new(warnings).versioned(path)?
     } else {
         storage::versioned(path)?
     };
@@ -19,16 +19,18 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     }
     let input = source.loaded(path)?;
     let doc = readable(&input, path)?;
-    warn(&input, path)?;
+    if let Some(warning) = diagnosis(&input, path) {
+        warnings.warn(warning);
+    }
     if let Some(part) = part {
-        crate::parts::show(&input, path, part, raw)?;
+        crate::parts::show(&input, path, part, raw, warnings)?;
     } else if raw {
         io::stdout().lock().write_all(&input.text)?;
     } else {
         let proof = input.validation.conformant();
         let links = Links::new(doc, proof.as_ref());
         if let Some(warning) = &links.uncounted {
-            crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
+            warnings.warn(warning.clone());
         }
         overview(&input, doc, &links, &mut io::stdout().lock())?;
     }
@@ -38,10 +40,12 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     Ok(Status::Done)
 }
 
-fn warn(input: &Loaded, path: &str) -> Result<()> {
+/// The warning about a document that is shown although it does not conform
+/// (R3).
+fn diagnosis(input: &Loaded, path: &str) -> Option<String> {
     let report = input.validation.report();
     let state = match report.conclusion {
-        Conformance::Conformant => return Ok(()),
+        Conformance::Conformant => return None,
         Conformance::NonConformant => "is non-conformant",
         Conformance::Undetermined => "has undetermined conformance",
     };
@@ -50,14 +54,12 @@ fn warn(input: &Loaded, path: &str) -> Result<()> {
         .iter()
         .filter_map(|(r, e)| matches!(e, Evidence::Violated | Evidence::Inconclusive).then_some(*r))
         .collect();
-    writeln!(
-        io::stderr().lock(),
-        "warning: {} {state} ({}); {}",
+    Some(format!(
+        "{} {state} ({}); {}",
         text::name(&input.name),
         rules.join(", "),
         hint(path)
-    )?;
-    Ok(())
+    ))
 }
 
 fn unreadable(input: &Loaded, value: JsonRef<'_>) -> String {

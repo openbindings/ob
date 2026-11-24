@@ -59,9 +59,9 @@ pub(super) struct Checks {
     failed_sources: usize,
     unchecked: usize,
     pub(super) rows: Vec<Json>,
-    /// The warnings, without their prefix, held for after the document's
+    /// The warnings, held for after the document's
     /// result line, as every warning follows the report (S2).
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
 }
 
 impl Checks {
@@ -72,7 +72,7 @@ impl Checks {
         argument: &str,
         doc: &ConformantDocument,
         loaded: &Loaded,
-        output: &Output,
+        output: &Output<'_>,
         registry: &Registry,
     ) -> io::Result<Self> {
         Self::check(argument, doc, loaded, Some(output), registry)
@@ -96,7 +96,7 @@ impl Checks {
         argument: &str,
         doc: &ConformantDocument,
         loaded: &Loaded,
-        listing: Option<&Output>,
+        listing: Option<&Output<'_>>,
         registry: &Registry,
     ) -> io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -215,7 +215,7 @@ impl Checks {
                                 mismatch.sentence(&format!("binding {key}'s target")),
                                 text::shell(&kind)
                             );
-                            checks.warnings.push(text::visible(&warning).into_owned());
+                            checks.warnings.push(Warning::new(text::visible(&warning)));
                             warnings.push((data, mismatch.sentence("the target")));
                         }
                     }
@@ -285,11 +285,10 @@ impl Checks {
     }
 
     /// The warnings the check found, in the order it found them.
-    pub(super) fn warn(&self, output: &Output) -> io::Result<()> {
-        for warning in &self.warnings {
-            output.note("warning", warning)?;
+    pub(super) fn warn(&mut self, output: &Output<'_>) {
+        for warning in self.warnings.drain(..) {
+            output.warnings.warn(warning);
         }
-        Ok(())
     }
 
     /// The number of sources and bindings whose data failed.
@@ -373,24 +372,21 @@ struct Unread {
 }
 
 impl Unread {
-    /// The warning, without its prefix: for several bindings, one line for
-    /// the source, then a detail line locating each (S2).
-    fn warning(&self, argument: &str, name: &str) -> String {
+    /// For several bindings, one line for the source, then a detail line
+    /// locating each (S2).
+    fn warning(&self, argument: &str, name: &str) -> Warning {
         let keys: Vec<&str> = self.bindings.iter().map(|(key, _)| key.as_str()).collect();
-        let mut warning = unchecked_binding(
+        let mut warning = Warning::new(unchecked_binding(
             argument,
             name,
             &self.source,
             &keys,
             &self.unchecked,
             self.pulls,
-        );
+        ));
         if keys.len() > 1 {
             for (key, pointer) in &self.bindings {
-                warning.push_str(&format!(
-                    "\n  binding {} (at {pointer})",
-                    text::visible(key)
-                ));
+                warning.detail(format!("binding {} (at {pointer})", text::visible(key)));
             }
         }
         warning
@@ -505,7 +501,7 @@ fn located(loaded: &Loaded, warnings: Vec<(JsonRef<'_>, String)>) -> Json {
 
 fn report_problems(
     loaded: &Loaded,
-    output: &Output,
+    output: &Output<'_>,
     part: &str,
     kind: &str,
     issues: Vec<(JsonRef<'_>, String)>,

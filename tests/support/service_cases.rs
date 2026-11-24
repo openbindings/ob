@@ -35,9 +35,14 @@ fn service_driver() {
         std::process::exit(i32::from(status));
     }
     std::process::exit(i32::from(
-        service::run_using(id, &matches, kinds::registry)
-            .unwrap()
-            .unwrap(),
+        service::run_using(
+            id,
+            &matches,
+            kinds::registry,
+            &crate::output::Warnings::default(),
+        )
+        .unwrap()
+        .unwrap(),
     ));
 }
 /// Prints the object stored for the document and source the environment
@@ -153,7 +158,8 @@ impl Run {
         let out = s
             .strip_prefix("\nrunning 1 test\n")
             .unwrap_or_else(|| panic!("test harness: {s}"))
-            .into();
+            .to_owned();
+        crate::warnings::check(out.as_bytes(), &o.stderr);
         Self {
             code: o.status.code().unwrap_or(-1),
             out,
@@ -1009,11 +1015,16 @@ fn context_json_reports_validate_against_their_published_schemas() {
     use openbindings_json_schema_evaluator::DefaultEvaluator;
     let d = Dir::new();
     let check = |raw: &str, report: &Run| {
-        let uri = "https://report.example/schema";
-        let schemas = ExternalSchemas::new([ExternalSchema {
-            uri: uri.into(),
-            document: JsonValue::parse(raw).unwrap(),
-        }])
+        let uri = "https://report.example/1/report.json";
+        let common = include_str!("../../schemas/reports/1/common.json");
+        let schemas = ExternalSchemas::new(
+            [(uri, raw), ("https://report.example/1/common.json", common)].map(|(uri, schema)| {
+                ExternalSchema {
+                    uri: uri.into(),
+                    document: JsonValue::parse(schema).unwrap(),
+                }
+            }),
+        )
         .unwrap();
         let prepared = schemas.prepare(uri, &DefaultEvaluator::new()).unwrap();
         assert_eq!(report.code, 0);
@@ -1860,7 +1871,7 @@ fn context_reports_use_the_report_layout() {
     d.run(&["context", "list", "-F", "json"], "").exact(
         0,
         &format!(
-            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": \"{path}\",\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ]\n}}\n"
+            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": \"{path}\",\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
         ),
         "",
     );

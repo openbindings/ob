@@ -2,6 +2,7 @@
 //! written in one layout: two spaces per level, one member per line, except
 //! that an array of scalars, and an object the report marks as a `Line` (a
 //! location, an error), is written on one line.
+use crate::output::Warnings;
 use openbindings::Pointer;
 use std::io::{self, Write};
 
@@ -286,19 +287,25 @@ impl Documents {
         }
     }
 
-    pub(crate) fn finish(self) -> io::Result<bool> {
+    pub(crate) fn finish(self, warnings: &Warnings) -> io::Result<bool> {
         if self.disconnected {
             return Ok(false);
         }
-        let end = if self.started {
-            "\n  ]\n}\n"
+        let mut end = if self.started {
+            "\n  ]"
         } else {
-            "{\n  \"formatVersion\": 1,\n  \"documents\": []\n}\n"
-        };
+            "{\n  \"formatVersion\": 1,\n  \"documents\": []"
+        }
+        .to_owned();
+        end.push_str(&closing(warnings));
         io::stdout().lock().write_all(end.as_bytes())?;
         Ok(true)
     }
 }
+
+/// The members of a report between the first, its format version, and the
+/// last, the run's warnings, which [`report`] adds (section 5).
+pub(crate) type Members = Vec<(&'static str, Json)>;
 
 /// Common R5 edit report fields, in the order specified in the draft.
 pub(crate) fn edit_report(
@@ -307,9 +314,8 @@ pub(crate) fn edit_report(
     applied: bool,
     patch: Json,
     extra: impl IntoIterator<Item = (&'static str, Json)>,
-) -> Json {
+) -> Members {
     let mut fields = vec![
-        ("formatVersion", Json::Number(1)),
         ("document", Json::string(document)),
         (
             "change",
@@ -319,7 +325,7 @@ pub(crate) fn edit_report(
         ("patch", patch),
     ];
     fields.extend(extra);
-    Json::Object(fields)
+    fields
 }
 
 /// A value as a member of a report writes it at `depth`, for a report
@@ -331,7 +337,27 @@ pub(crate) fn member_text(value: &Json, depth: usize) -> String {
     text
 }
 
-/// Write a report followed by a newline.
+/// What ends a report written as it goes, after its last member: the run's
+/// warnings (section 5).
+pub(crate) fn closing(warnings: &Warnings) -> String {
+    let warnings = member_text(&warnings.report(), 1);
+    format!(",\n  \"warnings\": {warnings}\n}}\n")
+}
+
+/// Write a report of `members`: they follow its format version, and the
+/// run's warnings follow them (section 5).
+pub(crate) fn report(
+    out: &mut impl Write,
+    members: Members,
+    warnings: &Warnings,
+) -> io::Result<()> {
+    let mut report = vec![("formatVersion", Json::Number(1))];
+    report.extend(members);
+    report.push(("warnings", warnings.report()));
+    write(out, &Json::Object(report))
+}
+
+/// Write a value followed by a newline.
 pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
     let mut text = String::new();
     report.render(&mut text, 0);
@@ -345,6 +371,7 @@ pub(crate) fn write_list(
     out: &mut impl Write,
     name: &str,
     entries: impl Iterator<Item = Json>,
+    warnings: &Warnings,
 ) -> io::Result<()> {
     write!(out, "{{\n  \"formatVersion\": 1,\n  {}: [", quoted(name))?;
     let mut first = true;
@@ -362,7 +389,8 @@ pub(crate) fn write_list(
     if !first {
         out.write_all(b"\n  ")?;
     }
-    out.write_all(b"]\n}\n")
+    out.write_all(b"]")?;
+    out.write_all(closing(warnings).as_bytes())
 }
 
 /// A JSON string token: the form ob also uses to quote a name or value from a

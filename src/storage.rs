@@ -44,13 +44,7 @@ pub(crate) fn read(path: &str) -> Result<obi::Loaded> {
 
 /// A document argument that is a path or `-`, read without fetching.
 pub(crate) fn versioned(path: &str) -> Result<obi::Versioned> {
-    if path == "-" {
-        return Ok(obi::Reader::default().versioned(path)?);
-    }
-    let bytes = fs::File::open(path)
-        .and_then(obi::admitted)
-        .map_err(|e| unreadable(path, &e))?;
-    Ok(obi::Versioned::from_bytes(bytes))
+    Ok(obi::local(path)?)
 }
 
 /// A document argument ob could not read, as every command reads one.

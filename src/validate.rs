@@ -7,6 +7,7 @@ use crate::{
     findings::{self, Place, Shown},
     json::{self, Json, quoted},
     obi::{self, Loaded, Problem, Reader},
+    output::{Warning, Warnings},
     text,
     values::{self, Outcome, Side},
 };
@@ -18,7 +19,7 @@ use std::{
     io::{self, Write},
 };
 
-pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
+pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     let quiet = flag(matches, "quiet");
     let json = matches
         .get_one::<String>("format")
@@ -26,9 +27,10 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
     let mut output = Output {
         quiet,
         report: (!quiet && json).then(json::Documents::default),
+        warnings,
     };
     let documents = strings(matches, "obi");
-    let mut reader = Reader::default().quiet(quiet);
+    let mut reader = Reader::new(warnings);
     let mut status = Status::Done;
     let operation = matches.get_one::<String>("operation");
     let values = ["input", "output"]
@@ -57,7 +59,7 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
         }
     }
     if let Some(report) = output.report
-        && !report.finish()?
+        && !report.finish(warnings)?
     {
         return Ok(Status::Done.code());
     }
@@ -68,12 +70,13 @@ pub(crate) fn run(matches: &ArgMatches) -> io::Result<u8> {
 /// standard output, `error:`, `warning:` and `hint:` lines to standard error;
 /// `-q` keeps only errors, and `-F json` replaces the text results with one
 /// report written at the end.
-struct Output {
+struct Output<'a> {
     quiet: bool,
     report: Option<json::Documents>,
+    warnings: &'a Warnings,
 }
 
-impl Output {
+impl Output<'_> {
     fn line(&self, line: &str) -> io::Result<()> {
         if self.quiet || self.report.is_some() {
             return Ok(());
@@ -168,10 +171,10 @@ impl Wanted<'_> {
 }
 
 fn check_document(
-    reader: &mut Reader,
+    reader: &mut Reader<'_>,
     argument: &str,
     wanted: &Wanted<'_>,
-    output: &mut Output,
+    output: &mut Output<'_>,
 ) -> io::Result<Status> {
     match reader.read(argument) {
         Ok(loaded) => check_loaded(argument, &loaded, wanted, output),
@@ -185,7 +188,7 @@ fn check_loaded(
     argument: &str,
     loaded: &Loaded,
     wanted: &Wanted<'_>,
-    output: &mut Output,
+    output: &mut Output<'_>,
 ) -> io::Result<Status> {
     let not_checked = || first_members(argument, loaded);
     // Kind data and examples rest on what the document means, so they are
@@ -215,10 +218,11 @@ fn check_loaded(
     let mut checks = None;
     if wanted.kinds {
         let kinds = crate::installed_kinds::source_kinds(document.value());
-        let registry = match crate::installed_kinds::registry_for_kinds(None, &kinds) {
-            Ok(registry) => registry,
-            Err(problem) => return output.problem(not_checked(), &problem),
-        };
+        let registry =
+            match crate::installed_kinds::registry_for_kinds(None, &kinds, output.warnings) {
+                Ok(registry) => registry,
+                Err(problem) => return output.problem(not_checked(), &problem),
+            };
         let run = kind_checks::Checks::run(argument, &document, loaded, output, &registry)?;
         summaries.push(run.summary(
             document.sources().map_or(0, |s| s.len()),
@@ -249,9 +253,9 @@ fn check_loaded(
     // --kinds and --examples list every entry and value, so only the plain
     // check counts those that fail and warns of them; with the option the
     // count is not taken, which is not the same as 0 (choices 72, 74).
-    let failing_kind_data = match &checks {
+    let failing_kind_data = match &mut checks {
         Some(checks) => {
-            checks.warn(output)?;
+            checks.warn(output);
             None
         }
         None => warn_about_kind_data(argument, &document, loaded, output)?,
@@ -291,7 +295,7 @@ fn check_rules(
     argument: &str,
     loaded: &Loaded,
     wanted: &Wanted<'_>,
-    output: &mut Output,
+    output: &mut Output<'_>,
 ) -> io::Result<Status> {
     let report = loaded.validation.report();
     let shown = findings::shown(loaded);
@@ -411,15 +415,18 @@ fn warn_about_external_schemas(
     argument: &str,
     loaded: &Loaded,
     schemas: &[ExternalSchema],
-    output: &Output,
+    output: &Output<'_>,
 ) -> io::Result<()> {
     for schema in schemas {
-        let mut warning = format!("{} references a schema it does not contain", loaded.shown());
+        let mut warning = Warning::new(format!(
+            "{} references a schema it does not contain",
+            loaded.shown()
+        ));
         for (uri, at) in &schema.references {
             let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-            warning.push_str(&format!("\n  {} (at {pointer})", text::visible(uri)));
+            warning.detail(format!("{} (at {pointer})", text::visible(uri)));
         }
-        output.note("warning", &warning)?;
+        output.warnings.warn(warning);
     }
     if loaded.within.is_some() {
         return Ok(());
@@ -444,14 +451,14 @@ fn warn_about_kind_data(
     argument: &str,
     doc: &ConformantDocument,
     loaded: &Loaded,
-    output: &Output,
+    output: &Output<'_>,
 ) -> io::Result<Option<usize>> {
     if output.quiet {
         return Ok(None);
     }
     let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
     if let Some(warning) = checks.failing(&command(argument, loaded)) {
-        output.note("warning", &warning)?;
+        output.warnings.warn(warning);
     }
     Ok(Some(checks.failed()))
 }
@@ -464,7 +471,7 @@ fn warn_about_examples(
     argument: &str,
     loaded: &Loaded,
     doc: &ConformantDocument,
-    output: &Output,
+    output: &Output<'_>,
 ) -> io::Result<Option<usize>> {
     if output.quiet {
         return Ok(None);
@@ -479,7 +486,7 @@ fn warn_about_examples(
     } else {
         format!("{failing} example values fail their schemas; {command} lists them")
     };
-    output.note("warning", &warning)?;
+    output.warnings.warn(warning);
     Ok(Some(failing))
 }
 
@@ -623,7 +630,7 @@ pub(crate) fn location(place: &Place) -> Json {
 /// A conformant document, which values and examples need (spine, R3): a
 /// non-conformant one is refused, an undetermined one gets no verdict.
 fn conformant(
-    reader: &mut Reader,
+    reader: &mut Reader<'_>,
     argument: &str,
     what: &str,
     name: Option<&str>,
@@ -840,11 +847,11 @@ struct Checked {
 }
 
 fn check_values(
-    reader: &mut Reader,
+    reader: &mut Reader<'_>,
     argument: &str,
     name: &str,
     matches: &ArgMatches,
-    output: &mut Output,
+    output: &mut Output<'_>,
 ) -> io::Result<Status> {
     // The values are arguments: read them all before anything is checked.
     let mut sides = Vec::new();
@@ -971,7 +978,7 @@ impl Listed {
     /// the document when the run checks several, as fmt names each document
     /// then (e2e3-newcomer C3). A failing value's problem is located in the
     /// document as a finding is (e2e4-ci F9, e2e4-contracts C5).
-    fn print(&self, output: &Output, several: bool) -> io::Result<()> {
+    fn print(&self, output: &Output<'_>, several: bool) -> io::Result<()> {
         let prefix = if several {
             format!("{}: ", self.label)
         } else {
@@ -1165,7 +1172,7 @@ fn width<'a>(checked: impl IntoIterator<Item = &'a Checked>) -> usize {
 /// beneath its word, each as [`Problem::line`](crate::values::Problem::line)
 /// gives it: located in `document` for a value the document holds.
 fn print<'a>(
-    output: &Output,
+    output: &Output<'_>,
     checked: impl IntoIterator<Item = &'a Checked>,
     width: usize,
     document: Option<&str>,
@@ -1204,7 +1211,7 @@ fn print<'a>(
 /// When an answer rests on a schema the document does not contain, the
 /// command that embeds it (choice 33).
 fn bundle_hint<'a>(
-    output: &Output,
+    output: &Output<'_>,
     checked: impl IntoIterator<Item = &'a Checked>,
     argument: &str,
 ) -> io::Result<()> {

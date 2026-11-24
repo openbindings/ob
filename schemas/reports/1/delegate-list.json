@@ -11,10 +11,14 @@
       "items": {
         "$ref": "delegate.json#/$defs/registration"
       }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
     "formatVersion",
-    "delegates"
+    "delegates",
+    "warnings"
   ]
 }

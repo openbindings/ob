@@ -8,6 +8,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
 const DELETE: &str = "acme.tasks.deleteTask";
@@ -92,6 +95,7 @@ fn checked(output: Output, code: i32, argv: &[&str]) -> Output {
         stdout(&output),
         stderr(&output)
     );
+    warnings::check(&output.stdout, &output.stderr);
     output
 }
 fn stdout(o: &Output) -> &str {
@@ -1541,6 +1545,31 @@ fn merge_theirs_warns_that_kept_bindings_may_no_longer_match() {
         ]
     );
 }
+/// Choice 76: the merge's report, written before the lines, carries each
+/// warning it prints: the examples it makes fail, then the bindings it keeps
+/// that may no longer match (the harness checks the entries).
+#[test]
+fn merge_reports_every_warning_it_prints() {
+    let f = Files::new();
+    let mut a = doc(json!({"x":{"input":{"type":"number"},"examples":{"e":{"input":2}}}}));
+    a["sources"] = json!({"api":{"kind":"k@1"}});
+    a["bindings"] = json!({"x.api":{"operation":"x","source":"api"}});
+    let b = doc(json!({"x":{"input":{"type":"string"},"examples":{"e":{"input":2}}}}));
+    f.two(a, b);
+    for dry in [&["--dry-run"][..], &[]] {
+        let args = [&["merge", "a", "b", "--theirs", "-F", "json"], dry].concat();
+        let out = f.run(&args, 0);
+        assert_eq!(
+            warnings::check(&out.stdout, &out.stderr),
+            [
+                "example e of x: the merge changed the schema for its input value, which now fails the input schema",
+                "binding x.api may no longer match source api, because --theirs changed x's input; ob source pull a api --check shows whether it does",
+            ]
+        );
+        let details = &report(&out)["warnings"][0]["details"];
+        assert_eq!(details.as_array().unwrap().len(), 1, "{details}");
+    }
+}
 #[test]
 fn merge_preserves_retained_bytes_and_permissions() {
     let f = Files::new();
@@ -1597,6 +1626,18 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
     );
 }
 
+/// An OBI whose operation check takes a report `schema` as its input.
+/// Standalone report-schema fragments are relative to their schema resource:
+/// each keeps that identity when embedded, the definitions they share too.
+fn report_schema(mut schema: Value) -> Value {
+    let mut common: Value =
+        serde_json::from_str(include_str!("../schemas/reports/1/common.json")).unwrap();
+    schema["$id"] = json!("https://reports.test/1/report.json");
+    common["$id"] = json!("https://reports.test/1/common.json");
+    let mut obi = doc(json!({"check":{"input":schema}}));
+    obi["schemas"] = json!({"common": common});
+    obi
+}
 #[test]
 fn report_schemas_accept_real_reports() {
     let f = Files::sample();
@@ -1646,11 +1687,8 @@ fn report_schemas_accept_real_reports() {
     ] {
         let args = [&[command][..], &input, &["-F", "json"]].concat();
         let out = f.run(&args, status);
-        let mut schema: Value = serde_json::from_str(schema).unwrap();
-        // Standalone report-schema fragments are relative to their schema
-        // resource. Keep that resource identity when embedding it in an OBI.
-        schema["$id"] = json!("urn:openbindings:test:report");
-        f.json("schema", doc(json!({"check":{"input":schema}})));
+        let schema = serde_json::from_str(schema).unwrap();
+        f.json("schema", report_schema(schema));
         f.write("result", stdout(&out));
         f.run(
             &[
@@ -1695,10 +1733,8 @@ fn report_schemas_accept_real_reports() {
     assert!(r["operations"][0]["issues"][0].get("keyword").is_none());
     r["operations"][0]["issues"][0]["issue"] = json!("undecided");
     f.json("result", r);
-    let mut schema: Value =
-        serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
-    schema["$id"] = json!("urn:openbindings:test:report");
-    f.json("schema", doc(json!({"check":{"input":schema}})));
+    let schema = serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
+    f.json("schema", report_schema(schema));
     f.run(
         &[
             "validate",

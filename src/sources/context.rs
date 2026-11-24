@@ -84,19 +84,19 @@ pub(super) fn load(path: &str, id: &str, source: JsonRef<'_>) -> Result<Option<C
 }
 /// A dry run's warning for each source of `keys` in `old` whose stored
 /// context the edit would remove, in the words every edit uses (STYLE S5).
-pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Result<Vec<String>> {
+pub(super) fn would_remove(path: &str, old: &Document, keys: &[String]) -> Result<Vec<Warning>> {
     let mut warnings = Vec::new();
     for key in keys {
         let source = old.value().get("sources").and_then(|s| s.get(key));
         if let Some(source) = source
             && load(path, key, source)?.is_some()
         {
-            warnings.push(format!(
-                "warning: the context stored for source {} would be removed; ob context list {} {} shows it",
+            warnings.push(Warning::new(format!(
+                "the context stored for source {} would be removed; ob context list {} {} shows it",
                 text::visible(key),
                 hint_document(path),
                 text::shell(key)
-            ));
+            )));
         }
     }
     Ok(warnings)

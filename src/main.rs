@@ -34,6 +34,9 @@ mod syntax;
 mod text;
 mod validate;
 mod values;
+#[cfg(test)]
+#[path = "../tests/support/warnings.rs"]
+mod warnings;
 
 use clap::error::ErrorKind;
 use command_id::CommandId;
@@ -337,31 +340,46 @@ fn run() -> io::Result<u8> {
     if let Some(usage) = syntax::swapped_document(&command, &words, on_disk, a_file) {
         return usage_error(usage);
     }
+    let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
+    let warnings = output::Warnings::new(quiet == Some(&true));
+    let status = dispatch(id, &path, leaf, &warnings);
+    // A run that stopped before it printed a warning it took, such as at a
+    // closed standard output, prints it here.
+    let _ = warnings.print(&mut io::stderr().lock());
+    status
+}
+
+/// This is the only domain dispatch boundary. Handlers receive validated
+/// command input here; parsing/help must remain independent of SDK or host setup.
+fn dispatch(
+    id: CommandId,
+    path: &str,
+    leaf: &clap::ArgMatches,
+    warnings: &output::Warnings,
+) -> io::Result<u8> {
     if id == CommandId::Bundle {
-        return schema::bundle(leaf);
+        return schema::bundle(leaf, warnings);
     }
     if sources::handles(id) {
-        return sources::run(id, leaf);
+        return sources::run(id, leaf, warnings);
     }
-    if let Some(status) = service::run(id, leaf) {
+    if let Some(status) = service::run(id, leaf, warnings) {
         return status;
     }
-    if let Some(result) = install::dispatch(id, leaf) {
+    if let Some(result) = install::dispatch(id, leaf, warnings) {
         return result;
     }
-    // This is the only domain dispatch boundary. Handlers receive validated
-    // command input here; parsing/help must remain independent of SDK or host setup.
     if matches!(id, CommandId::Init | CommandId::Show | CommandId::Fmt) {
-        return documents::run(id, leaf);
+        return documents::run(id, leaf, warnings);
     }
     if id == CommandId::Validate {
-        return validate::run(leaf);
+        return validate::run(leaf, warnings);
     }
     if matches!(id, CommandId::Compat | CommandId::Merge) {
-        return compare::run(id, leaf);
+        return compare::run(id, leaf, warnings);
     }
     if id == CommandId::Kind {
-        return kind_commands::run(leaf);
+        return kind_commands::run(leaf, warnings);
     }
     output::diagnostic(
         &mut io::stderr().lock(),

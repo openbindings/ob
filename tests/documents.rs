@@ -9,6 +9,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
 const DRAFT: &str = include_str!("fixtures/validate/draft.obi.json");
@@ -44,7 +47,9 @@ impl Dir {
             .unwrap()
             .write_all(stdin.as_ref())
             .unwrap();
-        child.wait_with_output().unwrap()
+        let output = child.wait_with_output().unwrap();
+        warnings::check(&output.stdout, &output.stderr);
+        output
     }
 }
 trait Check {
@@ -398,7 +403,7 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
             entry("tasks.obi.json", "no-change", false),
             {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist"}},
             {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it"}},
-        ]})
+        ], "warnings": []})
     );
     // Standard error is unchanged by -F (STYLE S1): the errors, no list.
     assert!(r.err().starts_with(

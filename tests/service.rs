@@ -6,6 +6,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -187,6 +191,45 @@ fn every_discovery_read_warns_about_the_media_type_once() {
         run(&["compat", "-q", &origin, &origin]),
         (Some(0), String::new())
     );
+}
+
+/// Choice 76: each report of a command that reads by discovery carries that
+/// warning, once per read.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn every_report_of_a_discovery_read_carries_its_warning() {
+    let dir = scratch();
+    let origin = serve(&[("/.well-known/openbindings", "doc")]);
+    std::fs::write(dir.path().join("own"), TASKS).unwrap();
+    let value = ["--operation", "createTask", "--input", "{}"];
+    for (args, code, reads) in [
+        (vec!["validate", &origin], 0, 1),
+        (vec!["validate", &origin, "missing"], 2, 1),
+        (vec!["validate", &origin, "--at", "/operations"], 1, 1),
+        ([&["validate", &origin][..], &value].concat(), 1, 1),
+        (vec!["compat", &origin, &origin], 0, 2),
+        (vec!["merge", "own", &origin], 0, 1),
+        (vec!["context", "list", &origin], 0, 1),
+        (vec!["context", "list", &origin, "httpApi"], 0, 1),
+    ] {
+        let out = ob(dir.path())
+            .args(&args)
+            .args(["-F", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+        let found = warnings::check(&out.stdout, &out.stderr);
+        let warning = format!(
+            "{origin}/.well-known/openbindings served the OBI with no media type; HTTP Discovery (DISC-S-02) asks for application/vnd.openbindings+json, or application/json"
+        );
+        let media: Vec<_> = found.iter().filter(|w| **w == warning).collect();
+        assert_eq!(media.len(), reads, "{args:?}: {found:?}");
+        assert_eq!(found[0], warning, "{args:?}");
+        assert!(
+            out.stdout.starts_with(b"{\n  \"formatVersion\": 1,\n"),
+            "{args:?}"
+        );
+    }
 }
 
 /// A redirect target chosen by the server can carry a credential in its query

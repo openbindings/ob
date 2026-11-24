@@ -1,6 +1,6 @@
 //! The shared reader handles files, stdin and URLs (R1).
 use super::{Problem, Result, uncoded};
-use crate::{exit::Status, obi, text};
+use crate::{exit::Status, obi, output::Warnings, text};
 use openbindings::{Conformance, ConformantDocument, Evidence};
 use reqwest::Url;
 
@@ -12,8 +12,9 @@ pub(super) fn document(
     argument: &str,
     command: &str,
     placeholder: &str,
+    warnings: &Warnings,
 ) -> Result<(ConformantDocument, String)> {
-    let loaded = read(argument, command)?;
+    let loaded = read(argument, command, warnings)?;
     let document = loaded.validation.conformant().ok_or_else(|| {
         let (code, verdict, status) = match loaded.validation.report().conclusion {
             Conformance::Undetermined => (
@@ -58,7 +59,7 @@ pub(super) fn document(
     Ok((document, loaded.name))
 }
 
-fn read(argument: &str, command: &str) -> Result<obi::Loaded> {
+fn read(argument: &str, command: &str, warnings: &Warnings) -> Result<obi::Loaded> {
     let scheme = argument.split_once("://").map(|(scheme, _)| scheme);
     let is_http =
         scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
@@ -77,8 +78,10 @@ fn read(argument: &str, command: &str) -> Result<obi::Loaded> {
         ))
         .hint(format!("ob {command} --help shows the syntax")));
     }
-    obi::Reader::default().read(argument).map_err(|mut error| {
-        error.message = text::visible(&error.message).into_owned();
-        error
-    })
+    obi::Reader::new(warnings)
+        .read(argument)
+        .map_err(|mut error| {
+            error.message = text::visible(&error.message).into_owned();
+            error
+        })
 }

@@ -300,6 +300,9 @@
         "operation",
         "answer"
       ]
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
@@ -309,6 +312,7 @@
     "profile",
     "profileVersion",
     "verdict",
-    "operations"
+    "operations",
+    "warnings"
   ]
 }

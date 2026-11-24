@@ -8,6 +8,9 @@ use openbindings_source_pull::{PullRequest, SourcePullerExt};
 use serde_json::{Value, json};
 use std::process::{Command, Output};
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const KIND: &str = "example.openapi@1";
 const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in (preview)\n";
 const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
@@ -15,14 +18,16 @@ const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 /// ob with no registrations: a per-user state directory that holds none,
 /// never the user's own.
 fn ob(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ob"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ob"))
         .env(
             "OB_CONFIG_DIR",
             std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
         )
         .args(args)
         .output()
-        .unwrap()
+        .unwrap();
+    warnings::check(&output.stdout, &output.stderr);
+    output
 }
 fn out(args: &[&str]) -> String {
     let result = ob(args);
@@ -442,7 +447,7 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
     assert_eq!(result.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": []\n}\n"
+        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": [],\n  \"warnings\": []\n}\n"
     );
     assert!(result.stderr.is_empty());
 }
@@ -511,6 +516,10 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         Some(json!([pull, invoke]))
     );
     assert_eq!(
+        reported.as_object_mut().unwrap().remove("warnings"),
+        Some(json!([]))
+    );
+    assert_eq!(
         reported,
         serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
     );
@@ -520,7 +529,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
     assert_eq!(
         list,
-        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[]})
+        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[],"warnings":[]})
     );
 }
 
@@ -853,11 +862,18 @@ async fn unresolved_refs_streams_and_callbacks_are_explained_without_duplicate_b
 
 fn schema_accepts(schema: JsonValue, instance: &JsonValue) -> bool {
     use openbindings::{ExternalSchema, ExternalSchemas, ValueOutcome};
-    let uri = "urn:test:ob:kind-schema";
-    let schemas = ExternalSchemas::new([ExternalSchema {
-        uri: uri.into(),
-        document: schema,
-    }])
+    let uri = "https://reports.test/1/kind.json";
+    let common = include_str!("../schemas/reports/1/common.json");
+    let schemas = ExternalSchemas::new([
+        ExternalSchema {
+            uri: uri.into(),
+            document: schema,
+        },
+        ExternalSchema {
+            uri: "https://reports.test/1/common.json".into(),
+            document: JsonValue::parse(common).unwrap(),
+        },
+    ])
     .unwrap();
     let prepared = schemas
         .prepare(
@@ -881,7 +897,21 @@ fn versioned_reports_and_both_published_data_schemas_validate_real_values() {
     let schema = include_str!("../schemas/reports/1/kind.json");
     for report in [&listing, &descriptor, &none] {
         assert!(schema_accepts(JsonValue::parse(schema).unwrap(), report));
+        // Every report ends with its run's warnings (choice 76).
+        let mut without: Value = serde_json::from_str(report.text()).unwrap();
+        without.as_object_mut().unwrap().remove("warnings").unwrap();
+        assert!(!schema_accepts(
+            JsonValue::parse(schema).unwrap(),
+            &value(&without)
+        ));
     }
+    // A listing marks a preview kind, and no other.
+    let mut unmarked: Value = serde_json::from_str(listing.text()).unwrap();
+    unmarked["kinds"][0]["preview"] = json!(false);
+    assert!(!schema_accepts(
+        JsonValue::parse(schema).unwrap(),
+        &value(&unmarked)
+    ));
     let source = descriptor.get("sourceData").unwrap().to_owned();
     let binding = descriptor.get("bindingData").unwrap().to_owned();
     for d in [

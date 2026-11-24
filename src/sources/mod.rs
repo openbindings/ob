@@ -13,6 +13,7 @@ use crate::{
     json::{self, Json},
     kinds::{Provider, Registry},
     obi::{self, Loaded},
+    output::{Warning, Warnings},
     text::{self, hint_document},
 };
 use clap::ArgMatches;
@@ -199,22 +200,21 @@ pub(crate) fn handles(id: CommandId) -> bool {
 pub(crate) type Installed<'a> =
     &'a dyn Fn(Option<&[String]>) -> std::result::Result<Registry, crate::obi::Problem>;
 
-pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
+pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     let mut output = Output::default();
     // Asked once the document is read, only the delegates that could decide
     // which provider serves the kinds the command consults are asked.
     let installed = |kinds: Option<&[String]>| {
         let job = (id == CommandId::SourcePull).then_some("pull");
         match kinds {
-            Some(kinds) if flag(m, "quiet") => {
-                crate::installed_kinds::quiet_registry_for_kinds(job, kinds)
+            Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds, warnings),
+            None if id == CommandId::SourcePull => {
+                crate::installed_kinds::registry_for("pull", warnings)
             }
-            Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds),
-            None if id == CommandId::SourcePull => crate::installed_kinds::registry_for("pull"),
-            None => crate::installed_kinds::registry(),
+            None => crate::installed_kinds::registry(warnings),
         }
     };
-    let status = execute(id, m, &installed, &mut output);
+    let status = execute(id, m, &installed, &mut output, warnings);
     output.emit(&mut io::stdout().lock(), &mut io::stderr().lock())?;
     Ok(status.code())
 }
@@ -224,8 +224,9 @@ pub(crate) fn execute(
     m: &ArgMatches,
     installed: Installed<'_>,
     io: &mut Output,
+    warnings: &Warnings,
 ) -> Status {
-    match dispatch(id, m, installed, io) {
+    match dispatch(id, m, installed, io, warnings) {
         Ok(s) => s,
         Err(e) => {
             io.discard_out();
@@ -245,6 +246,7 @@ fn dispatch(
     m: &ArgMatches,
     installed: Installed<'_>,
     io: &mut Output,
+    warnings: &Warnings,
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
@@ -278,8 +280,8 @@ fn dispatch(
     };
     let registry = || installed(kinds.as_deref()).map_err(Error::from);
     match id {
-        SourceAdd => add::run(&loaded, doc, m, &registry()?, io),
-        SourcePull => pull::run(&loaded, doc, m, &registry()?, io),
+        SourceAdd => add::run(&loaded, doc, m, &registry()?, io, warnings),
+        SourcePull => pull::run(&loaded, doc, m, &registry()?, io, warnings),
         _ => Err(Error::usage("unknown source command")),
     }
 }

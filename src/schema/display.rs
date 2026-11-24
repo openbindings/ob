@@ -1,5 +1,5 @@
 use super::{Result, schema_member};
-use crate::{obi::Loaded, text};
+use crate::{obi::Loaded, output::Warnings, text};
 use openbindings::{Document, JsonKind, JsonRef};
 use std::io::{self, Write};
 
@@ -96,12 +96,13 @@ pub(super) fn show(
     key: &str,
     as_json: bool,
     mut out: impl Write,
+    warnings: &Warnings,
 ) -> Result<()> {
     let schema = schema_member(loaded, doc, key)?.value;
     if !as_json {
         let referenced = schema_shape(schema).then(|| referenced_at(doc, key));
         if let Some((_, Some(warning))) = &referenced {
-            crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
+            warnings.warn(warning.clone());
         }
         writeln!(out, "{}\n", text::visible(key))?;
         let Some((referenced, _)) = referenced else {

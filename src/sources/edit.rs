@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 
-pub(super) type Fields = Vec<(&'static str, Json)>;
+pub(super) type Fields = json::Members;
 pub(super) type Change = (String, Option<JsonValue>);
 pub(super) struct Plan {
     pub doc: Document,
@@ -90,6 +90,8 @@ pub(super) struct Finish {
     pub summary: String,
     pub forgotten: Vec<String>,
     pub stored: Vec<(String, openbindings_context::Context)>,
+    /// What the command warns of, after the guard.
+    pub warnings: Vec<Warning>,
     /// Next-step hints, printed after the summary of an edit that wrote.
     pub hints: Vec<String>,
 }
@@ -100,6 +102,7 @@ impl Finish {
             summary,
             forgotten: vec![],
             stored: vec![],
+            warnings: vec![],
             hints: vec![],
         }
     }
@@ -113,15 +116,17 @@ pub(super) fn finish(
     plan: Plan,
     mut result: Finish,
     io: &mut Output,
+    warnings: &Warnings,
 ) -> Result<()> {
     let changed = plan.changed();
     let dry = flag(m, "dry-run");
     let path = one(m, "obi");
     // Warnings follow the summary (STYLE S2): the guard's, about examples
-    // the change makes fail, and a dry run's, about context it would remove.
-    let mut warnings = Vec::new();
+    // the change makes fail, a dry run's, about context it would remove, and
+    // the command's own.
+    let mut found = Vec::new();
     if changed {
-        warnings = crate::documents::Guard::named(command).check(loaded, &plan.doc)?;
+        found = crate::documents::Guard::named(command).check(loaded, &plan.doc)?;
     }
     if dry && path != "-" {
         // A dry run removes nothing, but says what the edit would remove.
@@ -133,8 +138,9 @@ pub(super) fn finish(
         if !would.is_empty() {
             result.fields.push(("contextRemoved", Json::Bool(true)));
         }
-        warnings.extend(would);
+        found.extend(would);
     }
+    found.append(&mut result.warnings);
     if !dry {
         if path == "-" {
             io.out().write_all(plan.doc.as_bytes())?;
@@ -152,6 +158,9 @@ pub(super) fn finish(
             }
         }
     }
+    for warning in found {
+        warnings.add(warning);
+    }
     // The result, then the summary: what the edit did, or what a dry run
     // would do or that it changes nothing (STYLE S10), as every edit orders
     // them; then the warnings and hints (STYLE S2).
@@ -163,7 +172,7 @@ pub(super) fn finish(
             Json::Array(plan.patch),
             result.fields,
         );
-        json::write(&mut io.out(), &report)?;
+        json::report(&mut io.out(), report, warnings)?;
     } else if dry && changed {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
@@ -175,9 +184,7 @@ pub(super) fn finish(
     if !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
     }
-    for line in warnings {
-        writeln!(io.err(), "{line}")?;
-    }
+    warnings.print(&mut io.err())?;
     if !dry {
         for hint in result.hints {
             crate::output::diagnostic(&mut io.err(), "hint", hint)?;

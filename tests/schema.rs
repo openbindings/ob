@@ -10,6 +10,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const DATE: &str = "https://schemas.example.com/common/date.json";
 const DATE_SCHEMA: &str = include_str!("fixtures/schema/date.json");
@@ -30,7 +33,9 @@ fn ob(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .unwrap()
         .write_all(stdin.as_bytes())
         .unwrap();
-    child.wait_with_output().unwrap()
+    let output = child.wait_with_output().unwrap();
+    warnings::check(&output.stdout, &output.stderr);
+    output
 }
 fn dir() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
@@ -240,6 +245,42 @@ fn structured_reports_satisfy_their_published_schema() {
     ));
 }
 
+/// Choice 76: every report schema requires the run's warnings, by the one
+/// definition the reports share.
+#[test]
+fn every_report_schema_requires_the_runs_warnings() {
+    fn reports(schema: &Value, found: &mut Vec<Value>) {
+        if schema["properties"]["formatVersion"].is_object() {
+            found.push(schema.clone());
+        }
+        let nested: Vec<&Value> = match schema {
+            Value::Object(members) => members.values().collect(),
+            Value::Array(items) => items.iter().collect(),
+            _ => vec![],
+        };
+        for value in nested {
+            reports(value, found);
+        }
+    }
+    let mut found = Vec::new();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
+    for file in fs::read_dir(dir).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        reports(&parse(&text), &mut found);
+    }
+    // source add's and source pull's are source-edit.json's, and kind has
+    // three.
+    assert_eq!(found.len(), 12);
+    for report in found {
+        assert_eq!(
+            report["properties"]["warnings"],
+            json!({"$ref": "common.json#/$defs/warnings"})
+        );
+        let required = report["required"].as_array().unwrap();
+        assert!(required.contains(&json!("warnings")), "{report}");
+    }
+}
+
 /// validate and fmt have a report schema each, as every report does
 /// (section 5), which documents every member and value set they print: each
 /// conclusion, outcome and reason, kind and example results, value results
@@ -285,13 +326,16 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
         r#"{"openbindings":"0.2.0","operations":{}}"#,
     );
     let validator = |file: &str, src: &str| {
-        let uri = format!("https://reports.test/1/{file}");
-        ExternalSchemas::new([ExternalSchema {
-            uri: uri.clone(),
-            document: JsonValue::parse(src).unwrap(),
-        }])
+        let uri = |file: &str| format!("https://reports.test/1/{file}");
+        let common = include_str!("../schemas/reports/1/common.json");
+        ExternalSchemas::new([(file, src), ("common.json", common)].map(|(file, src)| {
+            ExternalSchema {
+                uri: uri(file),
+                document: JsonValue::parse(src).unwrap(),
+            }
+        }))
         .unwrap()
-        .prepare(&uri, &DefaultEvaluator::new())
+        .prepare(&uri(file), &DefaultEvaluator::new())
         .unwrap()
     };
     let validate = validator(
@@ -392,8 +436,8 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
     // A value outside a value set, or a member the schema does not
     // document, fails.
     for doctored in [
-        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m"}}]}"#,
-        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"},"extra":1}]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m"}}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"},"extra":1}],"warnings":[]}"#,
     ] {
         assert!(matches!(
             validate.evaluate(&JsonValue::parse(doctored).unwrap()),
@@ -401,8 +445,8 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
         ));
     }
     for doctored in [
-        r#"{"formatVersion":1,"documents":[{"document":"x","change":"modified","applied":false}]}"#,
-        r#"{"formatVersion":1,"documents":[{"document":"x","change":"changed"}]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","change":"modified","applied":false}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","change":"changed"}],"warnings":[]}"#,
     ] {
         assert!(matches!(
             fmt.evaluate(&JsonValue::parse(doctored).unwrap()),

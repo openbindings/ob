@@ -8,6 +8,7 @@ use super::{
 use crate::{
     json::{Json, quoted},
     kinds::Registry,
+    output::{Warning, Warnings},
     text::visible,
 };
 use clap::ArgMatches;
@@ -107,7 +108,7 @@ fn admit(
     jobs_to_check: impl Iterator<Item = String>,
     delegate: &str,
     given: &str,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Warning>> {
     let mut warnings = Vec::new();
     for j in jobs_to_check {
         warnings.extend(jobs::admit(&row.document, (delegate, given), &j)?);
@@ -123,7 +124,7 @@ bindings of a kind it invokes built in, which ob kind lists";
 /// Refuse, calling nothing, a job ob could not call this delegate for, by
 /// ob's own built-in support (choice 74). Then warn when ob could never ask
 /// it to describe a kind all the same.
-fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Result<Vec<String>> {
+fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Result<Vec<Warning>> {
     reach(document, jobs, Rc::new(crate::kinds::registry()))
 }
 /// [reachability] with `builtins` as ob's built-in support: each job by
@@ -135,7 +136,7 @@ pub(super) fn reach(
     document: &ConformantDocument,
     jobs: &BTreeSet<String>,
     builtins: Rc<Registry>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Warning>> {
     let delegate = Delegate::new(String::new(), document.clone(), builtins.clone());
     super::runtime()?.block_on(async {
         for job in jobs {
@@ -152,12 +153,16 @@ pub(super) fn reach(
         Ok(delegate
             .unreachable(DESCRIBE_KIND)
             .await
-            .map(|cause| format!("ob cannot ask this delegate to describe a kind: {cause}"))
+            .map(|cause| {
+                Warning::new(format!(
+                    "ob cannot ask this delegate to describe a kind: {cause}"
+                ))
+            })
             .into_iter()
             .collect())
     })
 }
-fn warn(answer: Answer, admission: Vec<String>, reachability: Vec<String>) -> Answer {
+fn warn(answer: Answer, admission: Vec<Warning>, reachability: Vec<Warning>) -> Answer {
     let unreachable = !reachability.is_empty();
     let answer = answer.warnings(admission.into_iter().chain(reachability).collect());
     if unreachable {
@@ -167,7 +172,7 @@ fn warn(answer: Answer, admission: Vec<String>, reachability: Vec<String>) -> An
     }
 }
 
-pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
+pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<Answer> {
     let settings = Settings {
         jobs: job_set(args, "job", ADD)?,
         preferences: preferences(args, ADD)?,
@@ -185,13 +190,13 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     }
     settings.validate()?;
     let given = super::arg(args, "delegate-obi")?;
-    let (document, name) = read::document(given, ADD, "<delegate-obi>")?;
+    let (document, name) = read::document(given, ADD, "<delegate-obi>", warnings)?;
     let mut row = Registration {
         id: String::new(),
         settings,
         document,
     };
-    let warnings = admit(&row, row.settings.jobs.iter().cloned(), &name, given)?;
+    let admission = admit(&row, row.settings.jobs.iter().cloned(), &name, given)?;
     let unreachable = reachability(&row.document, &row.settings.jobs)?;
     let store = Store::create()?;
     row.id = store.allocate()?;
@@ -203,7 +208,7 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
     };
     Ok(warn(
         single(json, &row, &row.id).summary(summary),
-        warnings,
+        admission,
         unreachable,
     ))
 }
@@ -312,5 +317,5 @@ pub(super) fn list(json: bool) -> Result<Answer> {
     } else {
         Answer::text(super::table(&rows, &[3, 3, 3]))
     };
-    Ok(answer.warnings(warnings))
+    Ok(answer.warnings(warnings.into_iter().map(Warning::from).collect()))
 }

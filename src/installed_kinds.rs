@@ -1,12 +1,15 @@
 //! Acquire per-user delegate advertisements only for commands that need a provider.
-use crate::{install, kinds, obi::Problem};
-pub(crate) fn registry() -> Result<kinds::Registry, Problem> {
-    installed(None, None)
+use crate::{install, kinds, obi::Problem, output::Warnings};
+pub(crate) fn registry(warnings: &Warnings) -> Result<kinds::Registry, Problem> {
+    installed(None, None, warnings)
 }
 /// Ask only the delegates registered for one job: a command that only
 /// pulls, or only invokes, has no use for the others' answers.
-pub(crate) fn registry_for(job: &'static str) -> Result<kinds::Registry, Problem> {
-    installed(Some(job), None)
+pub(crate) fn registry_for(
+    job: &'static str,
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    installed(Some(job), None, warnings)
 }
 /// The registry for a command that consults only the `wanted` kinds: a delegate whose
 /// answer cannot change which provider serves any of them is not asked, so
@@ -15,19 +18,9 @@ pub(crate) fn registry_for(job: &'static str) -> Result<kinds::Registry, Problem
 pub(crate) fn registry_for_kinds(
     job: Option<&'static str>,
     wanted: &[String],
+    warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    installed(job, Some(wanted))
-}
-/// [registry_for_kinds] for a run that prints no warnings (-q, R11): a
-/// delegate that cannot be asked is skipped without one.
-pub(crate) fn quiet_registry_for_kinds(
-    job: Option<&'static str>,
-    wanted: &[String],
-) -> Result<kinds::Registry, Problem> {
-    let builtin = kinds::registry();
-    install::runtime()?
-        .block_on(install::resolve::installed(builtin, job, Some(wanted)))
-        .map(|(registry, _warnings)| registry)
+    installed(job, Some(wanted), warnings)
 }
 /// The registry for one job and the kinds a command consults, for a
 /// command already running asynchronously: ob invoke asks its delegates
@@ -35,8 +28,9 @@ pub(crate) fn quiet_registry_for_kinds(
 pub(crate) async fn registry_within(
     job: &'static str,
     wanted: &[String],
+    warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    asked(Some(job), Some(wanted)).await
+    asked(Some(job), Some(wanted), warnings).await
 }
 /// What ob kind <kind> consults: the registry, with every registered
 /// delegate asked, and what ob would use for pull and invoke on the kind.
@@ -44,12 +38,12 @@ pub(crate) async fn registry_within(
 /// why, and whether it might have ranked above the provider chosen.
 pub(crate) fn survey(
     kind: &str,
+    warnings: &Warnings,
 ) -> Result<(kinds::Registry, Vec<install::resolve::Choice>), Problem> {
-    let (registry, jobs, warnings) =
+    let (registry, jobs, found) =
         install::runtime()?.block_on(install::resolve::survey(kinds::registry(), kind))?;
-    let mut err = std::io::stderr().lock();
-    for warning in warnings {
-        let _ = crate::output::diagnostic(&mut err, "warning", warning);
+    for warning in found {
+        warnings.warn(warning);
     }
     Ok((registry, jobs))
 }
@@ -67,16 +61,23 @@ pub(crate) fn source_kinds(document: openbindings::JsonRef<'_>) -> Vec<String> {
     kinds.dedup();
     kinds
 }
-fn installed(job: Option<&str>, wanted: Option<&[String]>) -> Result<kinds::Registry, Problem> {
-    install::runtime()?.block_on(asked(job, wanted))
+fn installed(
+    job: Option<&str>,
+    wanted: Option<&[String]>,
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    install::runtime()?.block_on(asked(job, wanted, warnings))
 }
 /// A delegate that cannot be asked is skipped with a warning naming it and
 /// why, whichever command asked (ob delegate --help states the rule).
-async fn asked(job: Option<&str>, wanted: Option<&[String]>) -> Result<kinds::Registry, Problem> {
-    let (registry, warnings) = install::resolve::installed(kinds::registry(), job, wanted).await?;
-    let mut err = std::io::stderr().lock();
-    for warning in warnings {
-        let _ = crate::output::diagnostic(&mut err, "warning", warning);
+async fn asked(
+    job: Option<&str>,
+    wanted: Option<&[String]>,
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    let (registry, found) = install::resolve::installed(kinds::registry(), job, wanted).await?;
+    for warning in found {
+        warnings.warn(warning);
     }
     Ok(registry)
 }
