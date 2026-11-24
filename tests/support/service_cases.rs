@@ -2473,13 +2473,15 @@ fn a_context_word_without_an_at_sign_says_how_to_read_a_file() {
     let d = Dir::new();
     fs::write(d.path("ctx.json"), r#"{"apiKey":"k"}"#).unwrap();
     let file = "hint: to read a file, put @ before its path\n";
-    for (word, json) in [
+    for (word, syntax) in [
         ("ctx.json", false),
         (r#"{"apiKey":"s3cret-word"}"#, true),
         ("null", true),
+        // An empty value names no file either (choice 75).
+        ("", true),
     ] {
         let hint = |command: &str| {
-            if json {
+            if syntax {
                 format!("hint: ob {command} --help shows the syntax\n")
             } else {
                 file.to_owned()
