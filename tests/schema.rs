@@ -10,6 +10,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const DATE: &str = "https://schemas.example.com/common/date.json";
 const DATE_SCHEMA: &str = include_str!("fixtures/schema/date.json");
@@ -30,7 +33,9 @@ fn ob(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .unwrap()
         .write_all(stdin.as_bytes())
         .unwrap();
-    child.wait_with_output().unwrap()
+    let output = child.wait_with_output().unwrap();
+    warnings::check(&output.stdout, &output.stderr);
+    output
 }
 fn dir() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()

@@ -129,11 +129,10 @@ impl Session {
             .unwrap();
         let output = child.wait_with_output().unwrap();
         let raw = String::from_utf8(output.stdout).unwrap();
+        let stdout = raw.strip_prefix("\nrunning 1 test\n").unwrap_or(&raw);
+        crate::warnings::check(stdout.as_bytes(), &output.stderr);
         Reply {
-            stdout: raw
-                .strip_prefix("\nrunning 1 test\n")
-                .unwrap_or(&raw)
-                .into(),
+            stdout: stdout.into(),
             stderr: String::from_utf8(output.stderr).unwrap(),
             code: output.status.code().unwrap_or(-1),
         }

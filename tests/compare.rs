@@ -8,6 +8,9 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
 const DELETE: &str = "acme.tasks.deleteTask";
@@ -92,6 +95,7 @@ fn checked(output: Output, code: i32, argv: &[&str]) -> Output {
         stdout(&output),
         stderr(&output)
     );
+    warnings::check(&output.stdout, &output.stderr);
     output
 }
 fn stdout(o: &Output) -> &str {

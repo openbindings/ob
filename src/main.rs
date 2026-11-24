@@ -34,6 +34,9 @@ mod syntax;
 mod text;
 mod validate;
 mod values;
+#[cfg(test)]
+#[path = "../tests/support/warnings.rs"]
+mod warnings;
 
 use clap::error::ErrorKind;
 use command_id::CommandId;

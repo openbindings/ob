@@ -8,6 +8,9 @@ use openbindings_source_pull::{PullRequest, SourcePullerExt};
 use serde_json::{Value, json};
 use std::process::{Command, Output};
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const KIND: &str = "example.openapi@1";
 const LIST: &str = "KIND                SUPPORTS               PROVIDER\nexample.openapi@1   check, pull, invoke    built in (preview)\n";
 const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
@@ -15,14 +18,16 @@ const ARTIFACT: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 /// ob with no registrations: a per-user state directory that holds none,
 /// never the user's own.
 fn ob(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ob"))
+    let output = Command::new(env!("CARGO_BIN_EXE_ob"))
         .env(
             "OB_CONFIG_DIR",
             std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
         )
         .args(args)
         .output()
-        .unwrap()
+        .unwrap();
+    warnings::check(&output.stdout, &output.stderr);
+    output
 }
 fn out(args: &[&str]) -> String {
     let result = ob(args);

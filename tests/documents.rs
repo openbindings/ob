@@ -9,6 +9,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const TASKS: &str = include_str!("fixtures/validate/tasks.obi.json");
 const ACME: &str = include_str!("fixtures/validate/acme-tasks.obi.json");
 const DRAFT: &str = include_str!("fixtures/validate/draft.obi.json");
@@ -44,7 +47,9 @@ impl Dir {
             .unwrap()
             .write_all(stdin.as_ref())
             .unwrap();
-        child.wait_with_output().unwrap()
+        let output = child.wait_with_output().unwrap();
+        warnings::check(&output.stdout, &output.stderr);
+        output
     }
 }
 trait Check {

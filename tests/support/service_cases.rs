@@ -158,7 +158,8 @@ impl Run {
         let out = s
             .strip_prefix("\nrunning 1 test\n")
             .unwrap_or_else(|| panic!("test harness: {s}"))
-            .into();
+            .to_owned();
+        crate::warnings::check(out.as_bytes(), &o.stderr);
         Self {
             code: o.status.code().unwrap_or(-1),
             out,

@@ -10,6 +10,9 @@ use std::{
     thread,
 };
 
+#[path = "support/warnings.rs"]
+mod warnings;
+
 const INVOKE: &str = include_str!("../src/install/contracts/invoke.json");
 const PULL: &str = include_str!("../src/install/contracts/pull.json");
 
@@ -41,6 +44,7 @@ impl Install {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        warnings::check(&output.stdout, &output.stderr);
         output
     }
     fn input(&self, args: &[&str], input: &[u8], code: i32) -> Output {
@@ -59,6 +63,7 @@ impl Install {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        warnings::check(&output.stdout, &output.stderr);
         output
     }
     fn json(&self, args: &[&str]) -> Value {
