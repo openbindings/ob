@@ -77,7 +77,13 @@
           "properties": {
             "code": {
               "description": "ob's code for the error where it has one, an open string.",
-              "type": "string"
+              "type": "string",
+              "examples": [
+                "ERR_DOCUMENT_NON_CONFORMANT",
+                "ERR_UNSUPPORTED_VERSION",
+                "ERR_DOCUMENT_UNREADABLE",
+                "ERR_DOCUMENT_CHANGED"
+              ]
             },
             "message": {
               "type": "string"

@@ -43,32 +43,12 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
             }
             Err(Error::Output(e)) => return Err(Error::Output(e)),
             Err(failure) => {
-                // The JSON entry holds the error's sentence and, where it
-                // has one, its code; the text, its whole error.
-                let (status, code, message, printed) = match failure {
-                    Error::Problem(problem) => {
-                        let printed = problem.printed();
-                        (problem.status, problem.code, problem.message, printed)
-                    }
-                    Error::Command(status, message) => {
-                        let first = message.lines().next().unwrap_or_default().to_owned();
-                        (status, "", first, message)
-                    }
-                    Error::Output(_) => unreachable!("an output error ends the run"),
-                };
-                crate::output::diagnostic(&mut io::stderr().lock(), "error", printed)?;
+                let failed = Failed::of(failure);
+                crate::output::diagnostic(&mut io::stderr().lock(), "error", &failed.printed)?;
                 if let Some(report) = &mut report {
-                    let mut error = Vec::new();
-                    if !code.is_empty() {
-                        error.push(("code", Json::string(code)));
-                    }
-                    error.push(("message", Json::string(message)));
-                    report.entry(Json::Object(vec![
-                        ("document", Json::string(path.as_str())),
-                        ("error", Json::Line(error)),
-                    ]))?;
+                    report.entry(failed.json(path))?;
                 }
-                status
+                failed.status
             }
         };
         result = result.and(status);
@@ -85,6 +65,45 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
         )?;
     }
     Ok(result)
+}
+
+/// A document fmt could not format: its error's whole text, and for the JSON
+/// entry its sentence and, where it has one, its code.
+struct Failed {
+    status: Status,
+    code: &'static str,
+    message: String,
+    printed: String,
+}
+impl Failed {
+    fn of(failure: Error) -> Self {
+        match failure {
+            Error::Problem(problem) => Self {
+                status: problem.status,
+                code: problem.code,
+                printed: problem.printed(),
+                message: problem.message,
+            },
+            Error::Command(status, message) => Self {
+                status,
+                code: "",
+                message: message.lines().next().unwrap_or_default().to_owned(),
+                printed: message,
+            },
+            Error::Output(_) => unreachable!("an output error ends the run"),
+        }
+    }
+    fn json(&self, path: &str) -> Json {
+        let mut error = Vec::new();
+        if !self.code.is_empty() {
+            error.push(("code", Json::string(self.code)));
+        }
+        error.push(("message", Json::string(&self.message)));
+        Json::Object(vec![
+            ("document", Json::string(path)),
+            ("error", Json::Line(error)),
+        ])
+    }
 }
 
 /// What fmt did with one document.
@@ -269,15 +288,27 @@ mod tests {
             } else {
                 fs::write(&file, SAVED).unwrap();
             }
-            let Err(Error::Command(status, message)) = one(path, loaded, false, &m, false) else {
+            let Err(failure) = one(path, loaded, false, &m, false) else {
                 panic!("fmt published over a save made while it ran");
             };
-            assert_eq!(status, Status::Refused);
+            let failed = Failed::of(failure);
+            assert_eq!(failed.status, Status::Refused);
             assert_eq!(
-                message,
+                failed.printed,
                 format!(
-                    "{path} changed after ob read it; nothing was written\nhint: run the same command again to start from the file as it is now"
+                    "{path} changed after ob read it; nothing was written (ERR_DOCUMENT_CHANGED)\nhint: run the same command again to start from the file as it is now"
                 )
+            );
+            // The JSON entry carries the code apart (choice 76).
+            let mut entry = Vec::new();
+            json::write(&mut entry, &failed.json(path)).unwrap();
+            let entry: serde_json::Value = serde_json::from_slice(&entry).unwrap();
+            assert_eq!(
+                entry["error"],
+                serde_json::json!({
+                    "code": "ERR_DOCUMENT_CHANGED",
+                    "message": format!("{path} changed after ob read it; nothing was written"),
+                })
             );
             assert_eq!(fs::read(&file).unwrap(), SAVED);
             assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
