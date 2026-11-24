@@ -1457,6 +1457,14 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         3,
     );
     let stderr = text(&refused.stderr);
+    // The sentence counts the reasons, which differ, so it names none.
+    assert!(
+        stderr.starts_with(
+            "error: cannot register for invoke: ob could not call 2 of the delegate's \
+             operations; nothing was registered (ERR_DELEGATE)\n"
+        ),
+        "{stderr}"
+    );
     assert!(stderr.contains(&format!("\n  {frames}, ")), "{stderr}");
     assert!(
         stderr.contains(
@@ -2041,16 +2049,16 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     assert_eq!(
         refusal(PULL, "pull"),
         format!(
-            "error: cannot register for pull: 2 operations have no binding ob would call them \
-             through; nothing was registered (ERR_DELEGATE)\n  \
+            "error: cannot register for pull: ob could not call 2 of the delegate's \
+             operations; nothing was registered (ERR_DELEGATE)\n  \
              no binding of {pull} {built_in}\n  no binding of {list} {built_in}\n{REACH}"
         )
     );
     assert_eq!(
         refusal(INVOKE, "invoke"),
         format!(
-            "error: cannot register for invoke: 2 operations have no binding ob would call them \
-             through; nothing was registered (ERR_DELEGATE)\n  \
+            "error: cannot register for invoke: ob could not call 2 of the delegate's \
+             operations; nothing was registered (ERR_DELEGATE)\n  \
              no binding of openbindings.binding-invoker.invokeBinding {built_in}\n  \
              no binding of {list} {built_in}\n{REACH}"
         )
@@ -2090,8 +2098,8 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     assert_eq!(
         refusal(&twice.to_string(), "pull"),
         format!(
-            "error: cannot register for pull: 2 operations have no binding ob would call them \
-             through; nothing was registered (ERR_DELEGATE)\n  no binding of {pull} {built_in}\n  \
+            "error: cannot register for pull: ob could not call 2 of the delegate's \
+             operations; nothing was registered (ERR_DELEGATE)\n  no binding of {pull} {built_in}\n  \
              more than one binding of {list} {built_in}, and nothing chooses between them\n{REACH}"
         )
     );
@@ -2370,6 +2378,31 @@ fn registration_views_follow_the_list_form() {
     // S12: the retained OBI keeps every token, laid out at its depth.
     let listed = text(&s.call(&["delegate", "list", "-F", "json"], 0).stdout).to_owned();
     assert!(tokens(&listed).contains(&tokens(&doc.to_string())));
+}
+
+#[cfg(unix)]
+#[test]
+fn completion_scripts_complete_ob_whatever_the_binary_is_called() {
+    // A copy under another name, such as a versioned build, writes the
+    // same scripts: they complete ob, and clap would otherwise name every
+    // subcommand's case after the file the shell ran (e2e8 install seat).
+    let s = Install::new();
+    let renamed = s.0.join("ob-renamed");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ob"), &renamed).unwrap();
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let expected = s.call(&["completion", shell], 0).stdout;
+        let output = Command::new(&renamed)
+            .current_dir(&s.0)
+            .env("OB_CONFIG_DIR", s.0.join("config"))
+            .args(["completion", shell])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{shell}");
+        assert!(
+            output.stdout == expected,
+            "{shell}: the script names the binary"
+        );
+    }
 }
 
 #[test]

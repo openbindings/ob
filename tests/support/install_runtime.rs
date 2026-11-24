@@ -1069,7 +1069,7 @@ fn registration_refuses_a_job_whose_only_route_executes() {
     assert_eq!(
         refusal.text(),
         format!(
-            "cannot register for pull: 2 operations have no binding ob would call them through; \
+            "cannot register for pull: ob could not call 2 of the delegate's operations; \
              nothing was registered (ERR_DELEGATE)\n  {PULL_SOURCE} {ran}\n  \
              openbindings.kind-descriptor.listKinds {ran}"
         )

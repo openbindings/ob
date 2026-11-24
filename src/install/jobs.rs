@@ -53,7 +53,8 @@ pub(super) struct Uncallable {
 /// value each way per call, so even a call with no input is two values too
 /// many for it (choice 74). Registering calls nothing: this reads the OBI
 /// and ob's own built-in support. One operation's reason is the error's
-/// sentence; two are each a detail line under it.
+/// sentence; two are each a detail line under a sentence that counts them,
+/// whatever each reason is.
 pub(super) async fn callable(
     delegate: &Delegate,
     builtins: &Registry,
@@ -88,7 +89,7 @@ pub(super) async fn callable(
         [reason] => (format!("cannot register for {job}: {reason}"), Vec::new()),
         many => (
             format!(
-                "cannot register for {job}: {} operations have no binding ob would call them through",
+                "cannot register for {job}: ob could not call {} of the delegate's operations",
                 many.len()
             ),
             reasons,
