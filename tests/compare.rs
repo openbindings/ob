@@ -1868,6 +1868,72 @@ fn compat_side_headers_follow_their_lines_class() {
     let out = f.run(&["merge", "a", "b"], 3);
     assert!(stderr(&out).contains(lines), "{}", stderr(&out));
 }
+/// Where a slot only references a named schema, the position an undecided
+/// row names lies inside that schema, so the judge-by-hand hint shows it,
+/// `ob show <doc> schemas/<key>`, in place of the operation, whose view
+/// shows only the reference (choice 74, e2e7-contracts F3). A reference
+/// with annotations beside it stands for its target too, as the issue's
+/// locations read it; slots that reference different schemas, or none,
+/// name the operation.
+#[test]
+fn judging_by_hand_shows_the_named_schema_a_slot_only_references() {
+    let f = Files::new();
+    let token = |pattern: bool| {
+        let mut t = json!({"type":"string"});
+        if pattern {
+            t["pattern"] = json!("^t_");
+        }
+        json!({"type":"object","properties":{"accessToken":t}})
+    };
+    let side = |pattern: bool, output: Value| {
+        json!({"openbindings":"0.2.0","schemas":{"Token":token(pattern)},
+            "operations":{"mint":{"output":output}}})
+    };
+    let reference = json!({"$ref":"#/schemas/Token"});
+    // Two operations that reference the same schemas share one hint.
+    let mut a = side(true, reference.clone());
+    a["operations"]["refresh"] = json!({"output": reference});
+    let mut b = side(false, reference.clone());
+    b["operations"]["refresh"] = json!({"output": reference});
+    f.two(a, b);
+    let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 4);
+    assert_eq!(
+        stdout(&out)
+            .matches("    output: pattern is outside the profile, at /properties/accessToken\n")
+            .count(),
+        2,
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the two schemas:\n    ob show a schemas/Token\n    ob show b schemas/Token\n"
+    );
+    // The shared contract states the schema in the operation.
+    f.two(
+        side(
+            true,
+            json!({"$ref":"#/schemas/Token","description":"A token."}),
+        ),
+        side(false, token(false)),
+    );
+    let out = f.run(&["compat", "a", "b"], 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the schema and the operation:\n    ob show a schemas/Token\n    ob show b mint\n"
+    );
+    // Two slots that reference two schemas.
+    let both = |pattern: bool| {
+        json!({"openbindings":"0.2.0","schemas":{"Token":token(pattern),"Request":token(pattern)},
+            "operations":{"mint":{"input":{"$ref":"#/schemas/Request"},"output":reference}}})
+    };
+    f.two(both(true), both(false));
+    let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the two operations:\n    ob show a mint\n    ob show b mint\n"
+    );
+}
 /// The output says the profile's reasons in plain words: documents in place
 /// of "candidate" and "target", and no code name such as outside-profile as
 /// prose, in the text and the JSON detail alike (e2e3-contracts C3). An

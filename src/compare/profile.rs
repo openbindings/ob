@@ -861,6 +861,17 @@ fn schema_at<'s>(
     }
 }
 
+/// The key of the named schema an operation's slot only references, such as
+/// `Token` for `{"$ref": "#/schemas/Token"}`. The slot stands for that
+/// schema (see `schema_at`), so every position an issue of the slot names
+/// lies inside it, where the issue's locations point.
+pub(super) fn referenced(side: &Side, operation: &str, slot: &str) -> Option<String> {
+    let operation = side.doc.operation(operation)?;
+    let (_, at) = schema_at((side, &operation), slot, "")?;
+    let key = at.strip_prefix("/schemas/")?;
+    (!key.contains('/')).then(|| key.replace("~1", "/").replace("~0", "~"))
+}
+
 /// For a position naming a property (`<object>/properties/<name>`), the
 /// literal object schema an operation's slot holds there (see
 /// `schema_at`), and the property's name.

@@ -492,6 +492,26 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     )
 }
 
+/// What to show to judge an undecided row by hand in one document, and the
+/// `ob show` command: the named schema its slots only reference, where
+/// every position the row names lies (choice 74), or else the operation.
+fn judged(side: &Side, operand: &str, entry: &Entry, key: Option<&str>) -> (&'static str, String) {
+    let key = key.unwrap_or_default();
+    let slots: BTreeSet<&str> = entry.row.issues.iter().filter_map(|i| i.slot).collect();
+    let schemas: BTreeSet<_> = slots
+        .into_iter()
+        .map(|slot| referenced(side, key, slot))
+        .collect();
+    let (what, part) = match Vec::from_iter(schemas).as_slice() {
+        [Some(schema)] => ("schema", format!("schemas/{schema}")),
+        _ => ("operation", key.to_owned()),
+    };
+    (
+        what,
+        format!("ob show {operand} {}", text::visible(&text::shell(&part))),
+    )
+}
+
 /// The next step after a result that is not compatible. An unbound
 /// operation is checked both ways by default, and the rows say whose
 /// callers each side breaks. When only the consumed side (callers of <obi>
@@ -499,7 +519,8 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
 /// realized asks the narrower question a new version is often checked for:
 /// whether <obi> serves the callers of <shared-contract> (J31). The hint
 /// names that question, so it hides no break the default found. Any other
-/// undecided pair is judged by hand, with the two operations side by side.
+/// undecided pair is judged by hand, with the two operations side by side,
+/// or the named schemas their slots only reference.
 fn undecided_hints(
     args: &ArgMatches,
     sides: (&Side, &Side),
@@ -530,11 +551,22 @@ fn undecided_hints(
             // Each row already names the position and, where the documents
             // say, the cause. What is left is the judgement, also between
             // two versions of a document (e2e3-contracts).
-            hints.push(format!(
-                "to judge by hand, compare the two operations:\n    ob show {obi} {}\n    ob show {shared} {}",
-                text::visible(&text::shell(entry.row.provided.as_deref().unwrap_or_default())),
-                text::visible(&text::shell(&entry.row.required))
-            ));
+            let ours = judged(provided, &obi, entry, entry.row.provided.as_deref());
+            let theirs = judged(required, &shared, entry, Some(&entry.row.required));
+            let what = if ours.0 == theirs.0 {
+                format!("the two {}s", ours.0)
+            } else {
+                format!("the {} and the {}", ours.0, theirs.0)
+            };
+            // Rows that reference the same two schemas share one next step
+            // (STYLE S6).
+            let hint = format!(
+                "to judge by hand, compare {what}:\n    {}\n    {}",
+                ours.1, theirs.1
+            );
+            if !hints.contains(&hint) {
+                hints.push(hint);
+            }
         }
     }
     if realized {
