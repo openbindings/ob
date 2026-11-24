@@ -2460,7 +2460,7 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_that_carries_an_alias
         .code(0);
     assert!(
         r.stderr.contains(
-            "  (proposal, breaking; createNote carries the alias acme.notes.createNote, acme.notes.other)\nno change; 1 proposal left as it is\n"
+            "  (proposal, breaking; createNote carries the aliases acme.notes.createNote, acme.notes.other)\nno change; 1 proposal left as it is\n"
         ),
         "{}",
         r.stderr

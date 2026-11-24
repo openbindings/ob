@@ -105,9 +105,15 @@ impl Reliance<'_> {
                 format!("{operation} is also realized by {}", keys.join(", "))
             }
             Self::Consumed(keys) => format!("{operation} is consumed by {}", keys.join(", ")),
-            Self::Named(aliases) => {
-                format!("{operation} carries the alias {}", aliases.join(", "))
-            }
+            Self::Named(aliases) => format!(
+                "{operation} carries the {} {}",
+                if aliases.len() == 1 {
+                    "alias"
+                } else {
+                    "aliases"
+                },
+                aliases.join(", ")
+            ),
             Self::Unbound(source) => format!("{operation} has no binding through {source}"),
         }
     }
