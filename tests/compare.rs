@@ -397,7 +397,12 @@ fn syntax_selection_help_and_remedy_quoting() {
             stderr(&out)
         );
     }
-    f.run(&["merge", "https://foo.invalid", "b"], 2);
+    // A usage error ends with the syntax hint, as bundle's, init's and
+    // fmt's refusals of a URL do (STYLE S4; e2e8-provider C5).
+    assert_eq!(
+        stderr(&f.run(&["merge", "https://foo.invalid", "b"], 2)),
+        "error: the document to change must be a path or -\nhint: ob merge --help shows the syntax\n"
+    );
     f.run(&["merge", "-", "b", "-F", "json"], 2);
     let local = "my docs' copy";
     f.json(local, doc(json!({})));

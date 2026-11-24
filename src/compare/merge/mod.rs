@@ -176,7 +176,10 @@ struct Merge<'a> {
 pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     let path = arg(args, "obi");
     if obi::is_url(path) {
-        return Err(trouble("the document to change must be a path or -"));
+        // A usage error ends with the syntax hint (STYLE S4).
+        return Err(trouble(
+            "the document to change must be a path or -\nhint: ob merge --help shows the syntax",
+        ));
     }
     let mut reader = obi::Reader::default();
     let ours = Side::load(
