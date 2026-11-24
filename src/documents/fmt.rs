@@ -19,7 +19,9 @@ pub(super) fn run(m: &ArgMatches) -> Result<Status> {
     let mut result = Status::Done;
     let mut listed = false;
     for path in paths {
-        let status = match one(path, several, m, report.is_some()) {
+        let done =
+            storage::read(path).and_then(|loaded| one(path, loaded, several, m, report.is_some()));
+        let status = match done {
             Ok(done) => {
                 listed |= done.listed;
                 if let Some(report) = &mut report {
@@ -114,9 +116,9 @@ fn url_refusal(path: &str, canonical: bool) -> Error {
     }
 }
 
-fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
+/// Format the document read from `path`.
+fn one(path: &str, loaded: obi::Loaded, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
     let writing = !m.get_flag("canonical") && !m.get_flag("check") && !m.get_flag("dry-run");
-    let (loaded, _lock) = storage::read(path, writing)?;
     let doc = loaded
         .validation
         .document()
@@ -154,8 +156,13 @@ fn one(path: &str, several: bool, m: &ArgMatches, json: bool) -> Result<Done> {
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
         writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))?;
-    } else if writing && (changed || path == "-") {
+    } else if writing && path == "-" {
         storage::write(path, after.as_bytes(), true)?;
+    } else if writing && changed {
+        // Only if the file still holds what was read, as every edit
+        // publishes: an editor's save made meanwhile is kept, and the
+        // format refused (R5, STYLE S4).
+        storage::replace(path, &loaded.text, after.as_bytes())?;
     }
     // Every edit says what it did, or with --dry-run what it would do, as
     // fmt does when it formats (R5, STYLE S7 and S10), the document named
@@ -226,5 +233,54 @@ impl Changes {
         ]
         .into_iter()
         .filter_map(|(changed, token)| changed.then_some(token))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const READ: &[u8] = b"{\n  \"operations\": {},\n  \"openbindings\": \"0.2.0\"\n}\n";
+    const SAVED: &[u8] =
+        b"{\n  \"operations\": {},\n  \"openbindings\": \"0.2.0\",\n  \"name\": \"Saved\"\n}\n";
+
+    /// An editor saves the document while ob fmt formats what it read,
+    /// in place or by renaming a new file over it, and takes no lock to
+    /// do so. fmt refuses, as every edit refuses that race (STYLE S4),
+    /// and the save survives (R5; e2e8-ci F1).
+    #[test]
+    fn a_save_made_while_fmt_runs_is_kept_and_the_format_refused() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let file = temp.path().join("doc.obi.json");
+        let path = file.to_str().unwrap();
+        let mut command = crate::commands::root();
+        let mut m = command
+            .try_get_matches_from_mut(["ob", "fmt", path])
+            .unwrap();
+        let (_, m) = m.remove_subcommand().unwrap();
+        for rename in [false, true] {
+            fs::write(&file, READ).unwrap();
+            let loaded = storage::read(path).unwrap();
+            if rename {
+                let new = temp.path().join("new");
+                fs::write(&new, SAVED).unwrap();
+                fs::rename(&new, &file).unwrap();
+            } else {
+                fs::write(&file, SAVED).unwrap();
+            }
+            let Err(Error::Command(status, message)) = one(path, loaded, false, &m, false) else {
+                panic!("fmt published over a save made while it ran");
+            };
+            assert_eq!(status, Status::Refused);
+            assert_eq!(
+                message,
+                format!(
+                    "{path} changed after ob read it; nothing was written\nhint: run the same command again to start from the file as it is now"
+                )
+            );
+            assert_eq!(fs::read(&file).unwrap(), SAVED);
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
     }
 }
