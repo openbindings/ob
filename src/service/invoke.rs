@@ -374,8 +374,8 @@ async fn execute(
     }
     let mut context = call.context().await?;
     // Preflight is advisory: the live call's challenge decides. Ask it first
-    // only for --preflight, or at a terminal before reading streamed input,
-    // so what it predicts is acquired before the stream is consumed.
+    // only for --preflight, or at a terminal before streamed input is sent,
+    // so what it predicts is acquired before the rest of the stream is read.
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
     if opts.preflight || streamed && prompt::interactive() {
         let predicted = call.preflight(&invoker, control, &mut context).await;
@@ -711,26 +711,30 @@ impl Call<'_> {
             )
         })
     }
-    /// The members stored for the source that the call carried, which ob
-    /// context set would drop: it stores a whole object in place of what is
-    /// stored, where the terminal path adds to it.
-    fn stored_members(&self, context: Option<&Context>) -> Option<String> {
+    /// What ob context set, storing a whole object in place of what is
+    /// stored, where the terminal path adds to it, would drop of the context
+    /// the call carried; nothing when the call carried none that is stored.
+    fn dropped(&self, ch: &ContextChallenge, context: Option<&Context>) -> Option<Dropped> {
         if self.opts.context.is_some() {
             return None;
         }
-        kept_members(context?)
+        Dropped::of(context?, ch)
     }
     /// The ob context set command that stores what the source needs; it
     /// replaces the stored object, so it names the stored members to keep.
-    fn set_stores(&self, members: Option<String>) -> String {
+    fn set_stores(&self, dropped: Option<Dropped>) -> String {
         let set = format!(
             "ob context set {} {} -",
             copyable(self.opts.doc),
             text::shell(self.binding.source_key())
         );
-        match members {
-            Some(members) => {
-                format!("{set} stores it in place of the stored object, so include {members}")
+        match dropped {
+            Some(dropped) => {
+                let include = dropped
+                    .keep()
+                    .map(|members| format!(", so include {members}"))
+                    .unwrap_or_default();
+                format!("{set} stores it in place of the stored object{include}")
             }
             None => format!("{set} stores it"),
         }
@@ -899,13 +903,17 @@ impl Call<'_> {
             }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ => {
-                // ob context set replaces the stored object: keep what it holds.
-                let keep = self
-                    .stored_members(context)
-                    .map(|members| {
-                        format!(", plus {members}, since set replaces the stored object")
-                    })
-                    .unwrap_or_default();
+                // ob context set replaces the stored object: keep what it
+                // holds that this challenge does not ask for again.
+                let keep = match self.dropped(ch, context) {
+                    Some(dropped) => match dropped.keep() {
+                        Some(members) => {
+                            format!(", plus {members}, since set replaces the stored object")
+                        }
+                        None => ", in place of the stored object".into(),
+                    },
+                    None => String::new(),
+                };
                 format!(
                     "supply it with ob context set {} {} - (an object the schema above describes{keep}), or for one call with --context @FILE",
                     copyable(self.opts.doc),
@@ -927,7 +935,7 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None => self.set_stores(self.stored_members(context)),
+                    None => self.set_stores(self.dropped(ch, context)),
                 };
                 format!(
                     "{} --preflight prints what to supply; {supply}",
@@ -979,7 +987,7 @@ impl Call<'_> {
             if prompt::confirm(&question, true).await? {
                 context::stored_message(&store.merge(&key, &value)?, self.opts.doc, &key.source)?;
             } else {
-                self.unstored(&store, &key)?;
+                self.unstored(&store, &key, ch)?;
             }
         }
         context::merged(context, &value)
@@ -988,9 +996,14 @@ impl Call<'_> {
     /// for a call and --preflight alike: say so, since the next call needs
     /// it again, and give the command that stores it (e2e5 consumer F4).
     /// What the store holds now decides the members the command must keep.
-    fn unstored(&self, store: &store::Store, key: &store::Key) -> Result<()> {
-        let members = match store.lookup(key)? {
-            store::Lookup::Found(stored) => kept_members(&stored),
+    fn unstored(
+        &self,
+        store: &store::Store,
+        key: &store::Key,
+        ch: &ContextChallenge,
+    ) -> Result<()> {
+        let dropped = match store.lookup(key)? {
+            store::Lookup::Found(stored) => Dropped::of(&stored, ch),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
         };
         let mut err = io::stderr().lock();
@@ -1002,21 +1015,38 @@ impl Call<'_> {
                 text::visible(&key.source)
             ),
         )?;
-        crate::output::diagnostic(&mut err, "hint", self.set_stores(members))?;
+        crate::output::diagnostic(&mut err, "hint", self.set_stores(dropped))?;
         Ok(())
     }
 }
-/// The members of stored context a hint names: ob context set stores a
-/// whole object in place of what is stored, so they must be given again.
-fn kept_members(context: &Context) -> Option<String> {
-    let names: Vec<_> = context::members(context)
-        .into_iter()
-        .map(|(name, _)| text::visible(&name).into_owned())
-        .collect();
-    match names.as_slice() {
-        [] => None,
-        [one] => Some(format!("the stored member {one}")),
-        _ => Some(format!("the stored members {}", names.join(", "))),
+/// A stored object that ob context set would replace.
+struct Dropped {
+    /// Its members that the challenge's schema does not describe, which the
+    /// object stored in its place must hold again: a member the schema
+    /// describes is one the challenge asks for, whatever is stored for it. A
+    /// schema that names no members decides nothing, so it keeps them all.
+    members: Vec<String>,
+}
+impl Dropped {
+    /// Nothing when `stored` has no members to drop.
+    fn of(stored: &Context, ch: &ContextChallenge) -> Option<Self> {
+        let stored = context::members(stored);
+        let described = prompt::described(ch);
+        (!stored.is_empty()).then(|| Self {
+            members: stored
+                .into_iter()
+                .filter(|(name, _)| !described.contains(name))
+                .map(|(name, _)| text::visible(&name).into_owned())
+                .collect(),
+        })
+    }
+    /// The members to keep, as a hint names them, if there are any.
+    fn keep(&self) -> Option<String> {
+        match self.members.as_slice() {
+            [] => None,
+            [one] => Some(format!("the stored member {one}")),
+            names => Some(format!("the stored members {}", names.join(", "))),
+        }
     }
 }
 
@@ -1257,6 +1287,50 @@ mod tests {
             };
             assert_eq!(error.hints, hints);
         }
+    }
+
+    /// The stored members a hint says to keep are those the challenge's
+    /// schema does not describe, in any of its alternatives; a schema that
+    /// names no members keeps them all (choice 75).
+    #[test]
+    fn a_hint_keeps_only_the_stored_members_a_challenge_does_not_describe() {
+        let keep = |schema: &str, stored: &str| {
+            let value = |text: &str| JsonValue::parse(text).unwrap();
+            let challenge = format!(r#"{{"message":"m","schema":{schema}}}"#);
+            let challenge = ContextChallenge::try_from(value(&challenge)).unwrap();
+            let stored = Context::try_from(value(stored)).unwrap();
+            Dropped::of(&stored, &challenge).map(|dropped| dropped.keep())
+        };
+        let both = r#"{"token":1,"zone":2}"#;
+        let zone = || Some(Some("the stored member zone".to_owned()));
+        for schema in [
+            r#"{"properties":{"token":{}}}"#,
+            r#"{"required":["token"]}"#,
+            r#"{"oneOf":[{"properties":{"key":{}}},{"anyOf":[{"required":["token"]}]}]}"#,
+            r#"{"allOf":[true,{"properties":{"token":{}}}]}"#,
+            r##"{"$defs":{"a b":{"required":["token"]}},"oneOf":[{"$ref":"#/$defs/a%20b"},{"$ref":"#"}]}"##,
+        ] {
+            assert_eq!(keep(schema, both), zone(), "{schema}");
+        }
+        // Every stored member is asked for again.
+        let schema = r#"{"properties":{"token":{}},"required":["zone"]}"#;
+        assert_eq!(keep(schema, both), Some(None));
+        // A member named inside a member's own schema is not described.
+        let schema = r#"{"properties":{"token":{"properties":{"zone":{}}}}}"#;
+        assert_eq!(keep(schema, both), zone());
+        // Nothing to compare: each stored member is named, as before.
+        for schema in [
+            "{}",
+            r#"{"minProperties":1,"required":"token"}"#,
+            r##"{"$ref":"#/no"}"##,
+        ] {
+            assert_eq!(
+                keep(schema, both),
+                Some(Some("the stored members token, zone".into())),
+                "{schema}"
+            );
+        }
+        assert_eq!(keep(schema, "{}"), None);
     }
 
     /// --timeout bounds everything the command waits on: a delegate that

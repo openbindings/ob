@@ -479,6 +479,16 @@ fn usage_errors_are_obs_own_lines() {
             vec!["show", "x", "y", "json"],
             "error: ob show takes no further argument \"json\"\nhint: did you mean -F json?\n",
         ),
+        // A value placed after ob invoke's operation is never repeated,
+        // since it may be a secret; the line says how one is given.
+        (
+            vec!["invoke", "x", "createTask", r#"{"secret":"s3cret"}"#],
+            "error: ob invoke takes no further argument; a value to send is given with --input\nhint: ob invoke --help shows the syntax\n",
+        ),
+        (
+            vec!["invoke", "x", "createTask", "--yes", "--", "-s3cret"],
+            "error: ob invoke takes no further argument; a value to send is given with --input\nhint: ob invoke --help shows the syntax\n",
+        ),
     ] {
         let (code, stdout, stderr) = stderr_of(&args);
         assert_eq!(code, Some(2), "{args:?}: {stderr}");

@@ -560,6 +560,33 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n"), "{}", r.err);
+    // A member the challenge asked for is not one to keep (choice 75).
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"private-old"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\n",
+    );
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-new"),
+            ("count: ", "2"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
+    assert!(
+        r.err
+            .ends_with("hint: ob context set echo s - stores it in place of the stored object\n"),
+        "{}",
+        r.err
+    );
 }
 
 #[test]
@@ -909,6 +936,8 @@ fn interrupt_preserves_committed_output_and_emits_a_terminal_error() {
         .command(&["invoke", "echo", "echo", "--input", "-", "--frames"])
         .spawn()
         .unwrap();
+    // The first value, which ob reads before it opens the call (choice 75).
+    child.stdin.as_mut().unwrap().write_all(b"1 ").unwrap();
     let mut reader = next_output(&mut child);
     let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
@@ -954,7 +983,10 @@ fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
     );
     d.echo("echo", "fixture.echo", "");
     // The call opened before the input proved unreadable: it may have taken effect.
-    let invalid_stream = d.run(&["invoke", "echo", "echo", "--input", "-", "--frames"], "[");
+    let invalid_stream = d.run(
+        &["invoke", "echo", "echo", "--input", "-", "--frames"],
+        "1 [",
+    );
     assert_eq!(invalid_stream.code, 1);
     assert!(
         invalid_stream
@@ -1297,11 +1329,28 @@ fn verification_occurs_on_the_side_that_actually_delivers_a_value() {
             &[&args[..], &["--input", "-", "--frames"]].concat(),
             r#""b""#,
         );
-        assert_eq!(streamed.code, 1);
+        assert_eq!(streamed.code, 3);
         assert!(streamed.out.contains("ERR_SCHEMA_UNRESOLVED"));
         assert!(streamed.err.contains("input schema"));
         d.run(&args, "").exact(0, "", "using binding b\n");
     }
+    // A later streamed value gets its verdict, or none, during the call.
+    d.echo(
+        "echo",
+        "fixture.echo",
+        r#""input":{"type":["integer","string"],"pattern":"(?<=a)b"}"#,
+    );
+    let later = d.run(
+        &[&args[..], &["--input", "-", "--frames"]].concat(),
+        r#"1 "b""#,
+    );
+    assert_eq!(later.code, 1, "{}", later.err);
+    assert!(later.out.contains("ERR_SCHEMA_UNRESOLVED"));
+    assert!(
+        later.err.contains("input 2 gets no verdict"),
+        "{}",
+        later.err
+    );
     d.echo("echo", "fixture.echo", "");
     d.run(
         &[&args[..], &["--input", "-1", "--input", "-2.500e+3"]].concat(),
@@ -1970,6 +2019,145 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
         "using binding b\nerror: output 2 fails the output schema of echo; the call may have taken effect (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the value is not an integer\n",
     );
 }
+/// The first value from -, a pipe or a device is read and checked before the
+/// call opens, as an inline value is (choice 75): one that is not JSON is
+/// bad input (exit 2), one that fails or gets no verdict is refused (exit 3),
+/// and nothing was sent. A later value is checked during the call (exit 1).
+#[test]
+fn the_first_streamed_value_is_checked_before_the_call_opens() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    let echo = |extra: &[&str], stdin: &str| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, stdin)
+    };
+    let fails = |n: usize| {
+        format!(
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n"
+        )
+    };
+    echo(&["--input", "-"], "\"x\" 1").exact(3, "", &fails(1));
+    echo(&["--input", "0", "--input", "-"], "\"x\"").exact(3, "", &fails(2));
+    echo(&["--input", "-", "--preflight"], "\"x\"").exact(3, "", &fails(1));
+    echo(&["--input", "-", "--frames"], "\"x\"").exact(
+        3,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_OPERATION_VALIDATION_FAILED\"}}\n",
+        &fails(1),
+    );
+    // What is not JSON sends nothing either, and has no code or frame; a
+    // value the input ends inside is not JSON.
+    echo(&["--input", "-", "--frames"], " {x").exact(
+        2,
+        "",
+        "error: --input is not JSON: expected a quoted object member name at byte 2\n",
+    );
+    let ended = echo(&["--input", "-"], "[1,");
+    assert_eq!((ended.code, ended.out.as_str()), (2, ""), "{}", ended.err);
+    assert!(
+        ended.err.starts_with("error: --input is not JSON: "),
+        "{}",
+        ended.err
+    );
+    // With no value at all, the call opens and its input closes at once.
+    for nothing in ["", " \n\n"] {
+        echo(&["--input", "-"], nothing).exact(0, "", "using binding b\n");
+    }
+    // Every value is sent once, in order, whatever was read to find the
+    // first; a later one keeps its byte, from the start of the stream.
+    let spaces = " ".repeat(30_000);
+    echo(&["--input", "-"], &format!("{spaces}1 2\n{spaces}3")).exact(
+        0,
+        "1\n2\n3\n",
+        "using binding b\n",
+    );
+    let later = echo(&["--input", "-"], &format!("{spaces}1 {{x"));
+    assert_eq!(later.code, 1);
+    assert_eq!(
+        later.err,
+        "using binding b\nerror: --input is not JSON: expected a quoted object member name at byte 30003; ob cancelled the call, which may have taken effect (ERR_CANCELLED)\n"
+    );
+    // A value too long for one read is found whole.
+    let long = format!("\"{}\"", "x".repeat(30_000));
+    echo(&["--input", "-"], &long).exact(3, "", &fails(1));
+    d.echo("echo", "fixture.echo", "");
+    echo(&["--input", "-"], &format!("{long} 2")).exact(
+        0,
+        &format!("{long}\n2\n"),
+        "using binding b\n",
+    );
+    // The deadline covers the wait for the first value.
+    let mut child = d
+        .command(&["invoke", "echo", "echo", "--input", "-", "--timeout", "1s"])
+        .spawn()
+        .unwrap();
+    let held = child.stdin.take();
+    Run::from_output(child.wait_with_output().unwrap()).exact(
+        1,
+        "",
+        "error: the deadline for the call passed (ERR_CANCELLED)\n",
+    );
+    drop(held);
+    // Before the binding is asked what it needs: the value's failure is the
+    // answer, never the challenge.
+    d.echo("challenge", "fixture.echo", r#""input":{"type":"integer"}"#);
+    echo(&["--input", "-"], "\"x\"").exact(3, "", &fails(1));
+    #[cfg(unix)]
+    terminal(
+        &d,
+        &["invoke", "echo", "echo", "--input", "-"],
+        &[("", "\"x\"")],
+    )
+    .exact(3, "", &format!("\"x\"\n{}", fails(1)));
+}
+/// A pipe or a device given as @FILE is read as - is, its first value before
+/// the call opens; a stream that ends with no value leaves the first value to
+/// the next one.
+#[cfg(unix)]
+#[test]
+fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
+    let d = Dir::new();
+    d.echo("echo", "fixture.echo", r#""input":{"type":"integer"}"#);
+    assert!(
+        Command::new("mkfifo")
+            .arg(d.path("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let piped = |extra: &[&str], text: &'static str| {
+        let path = d.path("pipe");
+        let writer = std::thread::spawn(move || fs::write(path, text).unwrap());
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        let run = d.run(&args, "");
+        writer.join().unwrap();
+        run
+    };
+    let fails = |n: usize| {
+        format!(
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n"
+        )
+    };
+    piped(&["--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
+    piped(&["--input", "1", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(2));
+    piped(&["--input", "@pipe"], "]").exact(
+        2,
+        "",
+        "error: --input file pipe is not JSON: expected a JSON value at byte 0\n",
+    );
+    piped(&["--input", "@pipe"], "1 2").exact(0, "1\n2\n", "using binding b\n");
+    piped(&["--input", "-", "--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
+    let later = piped(&["--input", "@pipe"], "1 \"x\"");
+    assert_eq!(
+        (later.code, later.out.as_str()),
+        (1, "1\n"),
+        "{}",
+        later.err
+    );
+    d.run(&["invoke", "echo", "echo", "--input", "@/dev/null"], "")
+        .exact(0, "", "using binding b\n");
+}
 /// A binding's failure names the binding and relays the kind's message after
 /// a colon (STYLE S4), with or without --frames; a refusal, which promises no
 /// effect, exits 3 rather than 1.
@@ -2285,13 +2473,15 @@ fn a_context_word_without_an_at_sign_says_how_to_read_a_file() {
     let d = Dir::new();
     fs::write(d.path("ctx.json"), r#"{"apiKey":"k"}"#).unwrap();
     let file = "hint: to read a file, put @ before its path\n";
-    for (word, json) in [
+    for (word, syntax) in [
         ("ctx.json", false),
         (r#"{"apiKey":"s3cret-word"}"#, true),
         ("null", true),
+        // An empty value names no file either (choice 75).
+        ("", true),
     ] {
         let hint = |command: &str| {
-            if json {
+            if syntax {
                 format!("hint: ob {command} --help shows the syntax\n")
             } else {
                 file.to_owned()
@@ -2673,7 +2863,32 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     assert!(r.err.ends_with(
         "hint: supply it with ob context set echo s - (an object the schema above describes, plus the stored members region, zone, since set replaces the stored object), or for one call with --context @FILE\n"
     ), "{}", r.err);
+    // A member the challenge's schema describes is asked for again, so it is
+    // not one to keep, whatever is stored for it (choice 75).
+    d.echo("pin", "fixture.echo", "");
+    for (stored, invoke, preflight) in [
+        (
+            r#"{"pin":null,"extra":"x"}"#,
+            ", so include the stored member extra",
+            ", plus the stored member extra, since set replaces the stored object",
+        ),
+        (r#"{"pin":null}"#, "", ", in place of the stored object"),
+    ] {
+        let set = d.run(&["context", "set", "echo", "s", "-"], stored);
+        assert_eq!(set.code, 0, "{}", set.err);
+        d.run(&["invoke", "echo", "echo"], "").exact(
+            3,
+            "",
+            &format!("using binding b\nerror: b needs different context for s: Unlock the device. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object{invoke}\n"),
+        );
+        let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(r.err.ends_with(&format!(
+            "hint: supply it with ob context set echo s - (an object the schema above describes{preflight}), or for one call with --context @FILE\n"
+        )), "{}", r.err);
+    }
     // Context given for the one call is not what set would replace.
+    d.echo("challenge", "fixture.echo", "");
     fs::write(d.path("one.json"), r#"{"region":"eu"}"#).unwrap();
     let r = d.run(&["invoke", "echo", "echo", "--context", "@one.json"], "");
     assert!(!r.err.contains("stored member"), "{}", r.err);

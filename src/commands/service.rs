@@ -40,19 +40,19 @@ Input: each --input is sent in order; then ob closes the input.
 
 Checks: each input value is checked against the input schema before it is
 sent, and each output value against the output schema as it arrives; a
-side with no schema is not checked. Inline values and a file's values are
-all checked before ob asks for context or opens the call: one that is not
-JSON is bad input (exit 2), and one that fails, or whose check gives no
-verdict, is refused (exit 3); either way nothing is sent. A value from -,
-a pipe or a device is checked as it is read, after the call opened: one
-that fails ends the call with ERR_OPERATION_VALIDATION_FAILED, one with no
-verdict with ERR_SCHEMA_UNRESOLVED, and the call may have taken effect
-(exit 1), even at the first value, which itself is not sent. An output
-value that fails or gets no verdict ends the call the same way. ob never
-fetches a schema: when the input or output schema refers, even indirectly,
-to one the document does not contain, ob refuses before sending
-(ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command that
-embeds them, through ob show for a document read from a URL.
+side with no schema is not checked. Inline values, a file's values and the
+first value from -, a pipe or a device are checked before ob asks for
+context or opens the call: one that is not JSON is bad input (exit 2), and
+one that fails, or whose check gives no verdict, is refused (exit 3);
+either way nothing is sent. A later value from -, a pipe or a device is
+checked as it is read, after the call opened: one that fails ends the call
+with ERR_OPERATION_VALIDATION_FAILED, one with no verdict with
+ERR_SCHEMA_UNRESOLVED, and the call may have taken effect (exit 1). An
+output value that fails or gets no verdict ends the call the same way.
+ob never fetches a schema: when the input or output schema refers, even
+indirectly, to one the document does not contain, ob refuses before
+sending (ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command
+that embeds them, through ob show for a document read from a URL.
 
 Errors: an error's message goes to standard error and, when the failure
 has a code, ends with it: one the interfaces define for the call, such as
@@ -98,7 +98,8 @@ CONTEXT_REQUIRED, before any output or effect, with a message and the
 schema of what to supply. At a terminal ob asks for it, offers to store
 the answer, and tries again; otherwise it stops (exit 3) and gives the ob
 context set command, or --context for one call. Since set replaces what is
-stored, the hint names the stored members to keep.
+stored, the hint names the stored members the challenge does not ask for,
+to keep.
 
 Before a call that runs something the source's or the binding's data
 names, such as a command, ob says what a call under the kind does, as
@@ -174,23 +175,24 @@ Exit status:
        knows of is missing
   1    the call began but did not complete, and may have taken effect:
        the operation reported an error, an output value failed or got
-       no verdict, an input value from -, a pipe or a device did
+       no verdict, a later input value from -, a pipe or a device did
        either, or the deadline passed; or no OBI is published at the
        origin given (nothing was sent)
   2    nothing was sent: bad arguments (such as --frames with
        --preflight, or inline JSON as --context), no <operation> (ob
        lists the operations), a name or binding key that identifies
        nothing, no binding ob can invoke, a file that does not exist,
-       input ob cannot read, a document ob could not read before the
-       deadline, or a service the binding could not reach
+       input ob cannot read, a first value from - that is not JSON, a
+       document ob could not read before the deadline, or a service the
+       binding could not reach
   3    refused, with no effect: ob refused before sending (the document
        does not conform, an external schema, an inline or file input
-       value that failed, a call that executes not confirmed, missing
-       context ob cannot ask for, or several bindings, or several
-       through the source named, and none chosen), or the binding
-       answered CONTEXT_REQUIRED or ERR_REFUSED (output printed before
-       ERR_REFUSED stays printed); with --preflight, also a requirement
-       ob cannot ask for, or ERR_REFUSED
+       value, or a first value from -, that failed, a call that executes
+       not confirmed, missing context ob cannot ask for, or several
+       bindings, or several through the source named, and none chosen), or
+       the binding answered CONTEXT_REQUIRED or ERR_REFUSED (output
+       printed before ERR_REFUSED stays printed); with --preflight, also a
+       requirement ob cannot ask for, or ERR_REFUSED
   4    with --preflight: the binding could not answer
   130  cancelled (Ctrl-C)
   See 'ob help exit-codes'."####;
@@ -552,7 +554,8 @@ responses map onto its output (declared error statuses are outputs).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in ob delegate --help: the only one that supports the
-kind, the higher preference, built-in support first at equal preference,
+kind (where a delegate could not be asked, the only one that answered for
+it), the higher preference, built-in support first at equal preference,
 or the earlier registration. A delegate that could not be asked is
 named, with whether its preference might have ranked it first.
 

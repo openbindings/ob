@@ -29,14 +29,15 @@ fn input_reference(value: &str) -> bool {
 /// A context value, which may hold a secret, comes only from `-` or `@FILE`
 /// (R9, R10): any other word given as `label` is refused, never repeated,
 /// since it may be the secret itself. For a word that may be a path, the
-/// hint says how to read a file (item 32); a JSON value names no file, so
-/// it gets the syntax hint any other usage error does (STYLE S4, S6).
+/// hint says how to read a file (item 32); a JSON value or an empty one
+/// names no file, so it gets the syntax hint any other usage error does
+/// (STYLE S4, S6).
 fn context_reference(label: &str, value: Option<&str>) -> Result<(), String> {
     match value {
         Some(value) if !input_reference(value) => {
             let mut message =
                 format!("{label} takes @FILE or -; context values stay off the command line");
-            if openbindings::JsonValue::parse(value).is_err() {
+            if !value.is_empty() && openbindings::JsonValue::parse(value).is_err() {
                 message.push_str("\nhint: to read a file, put @ before its path");
             }
             Err(message)
@@ -594,6 +595,19 @@ fn close<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
         })
 }
 
+/// One argument more than `path` takes. After ob invoke's operation it can
+/// only be meant as a value to send, so it is never repeated, as no value
+/// is, since it may be a secret; the line says how a value is given.
+fn no_further_argument(path: &str, arg: &str) -> String {
+    if CommandId::from_path(path) == Some(CommandId::Invoke) {
+        return format!("{path} takes no further argument; a value to send is given with --input");
+    }
+    format!(
+        "{path} takes no further argument {}",
+        crate::json::quoted(arg)
+    )
+}
+
 /// The parser's error, said in ob's words (STYLE S4).
 pub(crate) fn parser_error<S: AsRef<str>>(
     root: &Command,
@@ -621,13 +635,7 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         // After `--` every word is an argument, so the word is one too many
         // and no option is suggested for it.
         ErrorKind::UnknownArgument if !in_help && after_options(&path, leaf, words, &arg) => {
-            Usage::syntax(
-                format!(
-                    "{path} takes no further argument {}",
-                    crate::json::quoted(&arg)
-                ),
-                &path,
-            )
+            Usage::syntax(no_further_argument(&path, &arg), &path)
         }
         // After `--`, a word of ob help's that starts with - is a name too.
         ErrorKind::UnknownArgument if in_help && help_names(words).contains(&arg.as_str()) => {
@@ -637,10 +645,7 @@ pub(crate) fn parser_error<S: AsRef<str>>(
             unknown_option(&path, leaf, &typed_argument(words, &arg))
         }
         ErrorKind::UnknownArgument => {
-            let message = format!(
-                "{path} takes no further argument {}",
-                crate::json::quoted(&arg)
-            );
+            let message = no_further_argument(&path, &arg);
             // A word one of the command's options takes as a value, such
             // as invoke for --job: the option was left out.
             match option_taking(leaf, &arg) {
