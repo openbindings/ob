@@ -350,6 +350,8 @@ Examples:
 
 Exit status:
   0    stored, or no change
+  1    no OBI is published at the origin given as <obi>; nothing was
+       stored
   2    bad arguments, such as inline JSON as <value>, a file that does not
        exist, or input that is not a JSON object; <obi> cannot be read, or
        has no source <source>; nothing was stored
@@ -419,6 +421,8 @@ Examples:
 
 Exit status:
   0    listed, including when nothing is stored
+  1    nothing is stored, and no OBI is published at the origin given as
+       <obi>
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
        has no source <source>
   3    refused: nothing is stored, and <obi> declares a version outside
@@ -473,6 +477,8 @@ Examples:
 
 Exit status:
   0    removed, or already absent
+  1    nothing is stored, and no OBI is published at the origin given as
+       <obi>
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
        has no source <source>
   3    refused: nothing is stored, and <obi> declares a version outside

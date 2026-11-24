@@ -193,6 +193,23 @@ fn j1_j30_discovery_and_direct_urls() {
         "{}",
         none.err
     );
+    // R1 and STYLE S13: an origin that publishes no OBI is the definite
+    // answer 1 for every command, the context commands too.
+    for args in [
+        &["context", "set", "https://www.example.com", "httpApi", "-"][..],
+        &["context", "list", "https://www.example.com"][..],
+        &["context", "remove", "https://www.example.com", "httpApi"][..],
+    ] {
+        let r = d.run(args, "{}");
+        assert_eq!(r.code, 1, "{args:?}: {}", r.err);
+        assert!(
+            r.err
+                .starts_with("error: no OBI is published at https://www.example.com")
+                && r.err.contains("(ERR_NO_OBI_PUBLISHED)"),
+            "{args:?}: {}",
+            r.err
+        );
+    }
     let gated = d.run(&["invoke", "https://partners.example.com", "listTasks"], "");
     assert_eq!(gated.code, 2, "{}", gated.err);
     assert!(

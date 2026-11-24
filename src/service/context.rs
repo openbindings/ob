@@ -72,17 +72,13 @@ fn key(doc: &str, source: &str) -> Result<Key> {
         .ok_or_else(|| Error::usage("source entry has no readable kind"))?;
     Key::new(doc, source, kind, entry.get("data"))
 }
-/// The document `doc`, read as every context command reads one: a document
-/// ob cannot read is an error (exit 2), and one it refuses keeps that
-/// refusal's status.
+/// The document `doc`, read as every context command reads one, each
+/// failure keeping its own status and code, as every other command's read
+/// does (R1, R8): a document ob cannot read is exit 2, an origin that
+/// publishes no OBI the definite answer 1, a refusal 3, a cancellation 130.
 fn read(doc: &str) -> Result<Loaded> {
     document_name(doc)?;
-    load(doc).map_err(|mut e| {
-        if e.status != 3 {
-            e.status = 2;
-        }
-        e
-    })
+    load(doc)
 }
 /// The source entry `source` of the document `doc` read as `loaded`: a key
 /// the document does not have is an error, with its likely correction or
