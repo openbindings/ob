@@ -811,7 +811,11 @@ fn apply(
                 map,
                 key,
                 operation: (map == "bindings")
-                    .then(|| plan.doc.value().at(&format!("{}/operation", label(map, key))))
+                    .then(|| {
+                        plan.doc
+                            .value()
+                            .at(&format!("{}/operation", label(map, key)))
+                    })
                     .flatten()
                     .and_then(JsonRef::as_str),
             })

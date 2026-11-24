@@ -29,7 +29,11 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool) -> Result<()> {
     if map == "schemas" {
         // A key that names no schema of a readable map is refused as a
         // missing key of any map is, with what it may have meant.
-        if parts.root().get("schemas").is_none_or(|m| m.members().is_some()) {
+        if parts
+            .root()
+            .get("schemas")
+            .is_none_or(|m| m.members().is_some())
+        {
             parts.entry(map, &key, noun, form)?;
         }
         return Ok(crate::schema::show(parts.loaded, &key, json)?);

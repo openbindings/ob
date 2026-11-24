@@ -608,7 +608,11 @@ fn a_conflict_over_an_operation_says_which_schemas_differ_and_offers_no_hand_bin
         "{}",
         r.stderr
     );
-    assert!(s.json("n.json")["bindings"].get("completeTask.httpApi").is_none());
+    assert!(
+        s.json("n.json")["bindings"]
+            .get("completeTask.httpApi")
+            .is_none()
+    );
 }
 
 #[test]

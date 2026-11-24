@@ -270,14 +270,26 @@ fn a_name_for_another_part_is_suggested_and_never_taken() {
     let w = Work::new();
     for (part, error, hint) in [
         ("Task", "no operation named \"Task\"", "schemas/Task"),
-        ("httpApi", "no operation named \"httpApi\"", "sources/httpApi"),
+        (
+            "httpApi",
+            "no operation named \"httpApi\"",
+            "sources/httpApi",
+        ),
         (
             "createTask.http",
             "no operation named \"createTask.http\"",
             "bindings/createTask.http",
         ),
-        ("#/schemas/Task", "no part named \"#/schemas/Task\"", "schemas/Task"),
-        ("/schemas/Task", "no part named \"/schemas/Task\"", "schemas/Task"),
+        (
+            "#/schemas/Task",
+            "no part named \"#/schemas/Task\"",
+            "schemas/Task",
+        ),
+        (
+            "/schemas/Task",
+            "no part named \"/schemas/Task\"",
+            "schemas/Task",
+        ),
         (
             "schemas/Task/properties/title",
             "no schema named \"Task/properties/title\"",
@@ -309,7 +321,9 @@ fn a_name_for_another_part_is_suggested_and_never_taken() {
     let out = w.run(&["show", "tasks.obi.json", "bindings/createTask"]);
     status(&out, 2);
     assert!(
-        stderr(&out).starts_with("error: no binding named \"createTask\" in tasks.obi.json; it has 4 bindings\n"),
+        stderr(&out).starts_with(
+            "error: no binding named \"createTask\" in tasks.obi.json; it has 4 bindings\n"
+        ),
         "{}",
         stderr(&out)
     );

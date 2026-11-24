@@ -433,7 +433,15 @@ fn grammar_stdin_and_filters() {
     // how to read a file without repeating the word.
     for args in [
         vec!["pull", "doc", "--context", "ctx.json"],
-        vec!["add", "doc", "t", "--kind", "test@1", "--context", "ctx.json"],
+        vec![
+            "add",
+            "doc",
+            "t",
+            "--kind",
+            "test@1",
+            "--context",
+            "ctx.json",
+        ],
     ] {
         assert_eq!(
             s.cmd(&args).code(2).stderr,
@@ -1788,14 +1796,18 @@ fn report_lines_name_entries_and_say_what_is_left() {
         // (e2e2-contracts). The row says which schemas differ, and the
         // remedies are the editor's, never a binding written by hand
         // (item 27).
-        format!("s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n")
+        format!(
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nno change; 1 unmatched binding left; 1 conflict left out\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+        )
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
         (r.stdout.as_str(), r.stderr),
         (
             "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n",
-            format!("{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n")
+            format!(
+                "{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n"
+            )
         )
     );
 }
@@ -1811,7 +1823,9 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert!(r.stdout.ends_with("\nfound 1 conflict\n"), "{}", r.stdout);
     assert!(
-        r.stdout.contains("\n  conflict    operations/op (input and output schemas differ): The source offers"),
+        r.stdout.contains(
+            "\n  conflict    operations/op (input and output schemas differ): The source offers"
+        ),
         "{}",
         r.stdout
     );
@@ -2185,7 +2199,11 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     // x, through another source, realizes op: --apply leaves b, and the
     // hints say exactly that.
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    assert!(r.stdout.ends_with("\nfound 2 stale entries\n"), "{}", r.stdout);
+    assert!(
+        r.stdout.ends_with("\nfound 2 stale entries\n"),
+        "{}",
+        r.stdout
+    );
     assert_eq!(
         r.stderr,
         "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
@@ -2234,11 +2252,12 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
         report["sources"][0]["affected"],
         json!([{"entry":"bindings/b","operation":"op","bindings":["x"],"dependencies":["calls"]}])
     );
-    assert_eq!(report["sources"][0]["appliedProposals"], json!(["bindings/c"]));
+    assert_eq!(
+        report["sources"][0]["appliedProposals"],
+        json!(["bindings/c"])
+    );
     // Named, it is applied, with the warning naming what relies on op.
-    let r = s
-        .cmd(&["pull", "doc", "s", "--apply=bindings/b"])
-        .code(0);
+    let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
         "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
