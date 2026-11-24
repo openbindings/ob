@@ -144,6 +144,7 @@ pub(super) fn run(
     m: &ArgMatches,
     registry: &Registry,
     io: &mut Output,
+    warnings: &Warnings,
 ) -> Result<Status> {
     let keys = source_keys(doc, m)?;
     let all = !m.contains_id("key");
@@ -244,16 +245,19 @@ pub(super) fn run(
     let (fields, mut notes, summary) = report::render(&rows, m, &mut rendered)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
+        for warning in std::mem::take(&mut notes.warnings) {
+            warnings.add(warning);
+        }
         if one(m, "format") == "json" {
-            json::write(
+            json::report(
                 &mut io.out(),
-                &Json::Object(vec![
-                    ("formatVersion", Json::Number(1)),
+                vec![
                     ("document", Json::string(one(m, "obi"))),
                     ("change", Json::string("no-change")),
                     ("applied", Json::Bool(false)),
                     ("sources", fields),
-                ]),
+                ],
+                warnings,
             )?;
         } else {
             io.append(rendered);
@@ -261,12 +265,14 @@ pub(super) fn run(
                 crate::output::summary(&mut report::report(io, m), &summary)?;
             }
         }
+        warnings.print(&mut io.err())?;
     } else {
         data::warn(&rows, &plan.doc, loaded, m, &mut notes);
         result.fields.push(("sources", fields));
         result.summary = summary;
+        result.warnings = std::mem::take(&mut notes.warnings);
         let mut edit = Output::default();
-        edit::finish("pull", loaded, m, plan, result, &mut edit)?;
+        edit::finish("pull", loaded, m, plan, result, &mut edit, warnings)?;
         let (out, err) = edit.split();
         io.append(out);
         io.append(rendered);

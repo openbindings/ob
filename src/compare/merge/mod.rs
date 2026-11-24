@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use crate::{
-    json::Json,
+    json::{Json, Members},
     output::{self, Tense},
 };
 use openbindings::{Binding, JsonRef, JsonValue};
@@ -29,10 +29,8 @@ struct Edits {
     bindings_skipped: Vec<(String, &'static str)>,
     /// Each replaced operation's sentence, by the operation's entry path.
     messages: Vec<(String, Replaced)>,
-    /// The guard's lines for the examples the merge makes fail, each
-    /// warning followed by its problems, printed before the other warnings.
-    examples: Vec<String>,
-    warnings: Vec<String>,
+    /// The guard's, for the examples the merge makes fail, then the others.
+    warnings: Vec<Warning>,
     hints: BTreeSet<String>,
     conflicts: Vec<Conflict>,
     /// The fields of a replaced entry that its replacement does not have,
@@ -178,7 +176,7 @@ struct Merge<'a> {
     choice: Choice,
     bindings: bool,
 }
-pub(super) fn run(args: &ArgMatches) -> Result<Status> {
+pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(args, "obi");
     if obi::is_url(path) {
         // A usage error ends with the syntax hint (STYLE S4).
@@ -186,7 +184,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             "the document to change must be a path or -\nhint: ob merge --help shows the syntax",
         ));
     }
-    let mut reader = obi::Reader::default();
+    let mut reader = obi::Reader::new(warnings);
     let ours = Side::load(
         &mut reader,
         path,
@@ -224,13 +222,13 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     edits.in_document_order(&result, from.doc.document());
     if !edits.maps.is_empty() {
         // Every edit warns about an example it makes fail in one form.
-        edits.examples =
+        edits.warnings =
             crate::documents::Guard::merge().example_warnings(&ours.doc, &checked, &ours.name);
     }
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
     }
-    finish(args, &merge, &edits, &result)
+    finish(args, &merge, &edits, &result, warnings)
 }
 
 impl Merge<'_> {
@@ -320,13 +318,13 @@ impl Merge<'_> {
             } else {
                 ("bindings", "they", "do")
             };
-            e.warnings.push(format!(
+            e.warnings.push(Warning::new(format!(
                 "{noun} {} may no longer match source {}, because --theirs changed {}; ob source pull {document} {} --check shows whether {pronoun} {verb}",
                 text::visible(&bindings.join(", ")),
                 text::visible(&source),
                 text::visible(&changes.join(", ")),
                 text::visible(&text::shell(&source))
-            ));
+            )));
         }
     }
     fn changed_contracts(&self, edits: &Edits, checked: &ConformantDocument) -> Vec<String> {
@@ -812,7 +810,13 @@ fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
     }
     Err(refused(error))
 }
-fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) -> Result<Status> {
+fn finish(
+    args: &ArgMatches,
+    merge: &Merge<'_>,
+    e: &Edits,
+    result: &Document,
+    warnings: &Warnings,
+) -> Result<Status> {
     let path = arg(args, "obi");
     let dry = args.get_flag("dry-run");
     let json = arg(args, "format") == "json";
@@ -832,8 +836,11 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
             crate::storage::replace(path, original.as_bytes(), result.as_bytes())?;
         }
     }
+    for warning in &e.warnings {
+        warnings.add(warning.clone());
+    }
     if let Some(report) = report {
-        report::write(report)?;
+        report::write(report, warnings)?;
     } else if dry && changed {
         let before = std::str::from_utf8(original.as_bytes())
             .map_err(|_| trouble("document is not UTF-8"))?;
@@ -844,12 +851,7 @@ fn finish(args: &ArgMatches, merge: &Merge<'_>, e: &Edits, result: &Document) ->
     // A dry run says what the merge would do, as the merge says what it did.
     crate::output::summary(&mut err, summary(e, changed, Tense::of(dry)))?;
     // Summary lines, then warnings, then hints (STYLE S2).
-    for line in &e.examples {
-        writeln!(err, "{line}")?;
-    }
-    for w in &e.warnings {
-        crate::output::diagnostic(&mut err, "warning", w)?;
-    }
+    warnings.print(&mut err)?;
     for hint in &e.hints {
         crate::output::diagnostic(&mut err, "hint", hint)?;
     }
@@ -994,7 +996,7 @@ fn edit_report(
     result: &Document,
     changed: bool,
     applied: bool,
-) -> Result<Json> {
+) -> Result<Members> {
     let changes = changes::differences(merge.ours.doc.document(), result)?;
     Ok(crate::json::edit_report(
         &merge.ours.name,

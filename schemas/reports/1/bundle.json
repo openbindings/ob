@@ -26,6 +26,9 @@
       "items": {
         "type": "string"
       }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
@@ -34,7 +37,8 @@
     "change",
     "applied",
     "patch",
-    "added"
+    "added",
+    "warnings"
   ],
   "additionalProperties": false
 }

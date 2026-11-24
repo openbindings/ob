@@ -1,5 +1,5 @@
 use super::{Problem, Result, bridge::Delegate, refused, trouble};
-use crate::{compare::Side, kinds::Registry, text::visible};
+use crate::{compare::Side, kinds::Registry, output::Warning, text::visible};
 use openbindings::{ConformantDocument, validate_document};
 use std::collections::BTreeMap;
 
@@ -153,7 +153,7 @@ pub(super) fn admit(
     document: &ConformantDocument,
     (delegate, argument): (&str, &str),
     job: &str,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Warning>> {
     let (_, contract) = JOBS
         .iter()
         .find(|(id, _)| *id == job)
@@ -212,15 +212,14 @@ pub(super) fn admit(
                 found.differences,
             ));
         } else if !found.undecided.is_empty() {
-            let details: String = found
-                .undecided
-                .iter()
-                .map(|line| format!("\n  {line}"))
-                .collect();
-            warnings.push(format!(
+            let mut warning = Warning::new(format!(
                 "could not establish compatibility of {named} with {name} for {job}; \
-                 accepting the delegate's correspondence claim{details}"
+                 accepting the delegate's correspondence claim"
             ));
+            for line in found.undecided {
+                warning.detail(line);
+            }
+            warnings.push(warning);
         }
     }
     // One operation is the error's sentence; several are each a detail

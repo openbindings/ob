@@ -40,7 +40,7 @@ impl Side {
         }
     }
     pub(super) fn load(
-        reader: &mut obi::Reader,
+        reader: &mut obi::Reader<'_>,
         arg: &str,
         edit: bool,
         operand: Operand,

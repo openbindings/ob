@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ob context list report, format version 1",
   "type": "object",
-  "required": ["formatVersion", "contexts"],
+  "required": ["formatVersion", "contexts", "warnings"],
   "properties": {
     "formatVersion": { "const": 1 },
     "contexts": {
@@ -23,6 +23,7 @@
           }
         }
       }
-    }
+    },
+    "warnings": { "$ref": "common.json#/$defs/warnings" }
   }
 }

@@ -1,6 +1,8 @@
 //! Shared text output for the CLI. Callers choose stdout or stderr and
 //! supply the content specific to the command.
+use crate::json::Json;
 use std::{
+    cell::{Cell, RefCell},
     fmt,
     io::{self, Write},
 };
@@ -41,6 +43,7 @@ impl Tense {
     }
 }
 
+/// An `error:` or `hint:` line. A `warning:` line is [`Warnings`]'s alone.
 pub(crate) fn diagnostic(
     out: &mut impl Write,
     label: &str,
@@ -59,6 +62,122 @@ pub(crate) fn error_line(message: &str, code: &str) -> String {
     } else {
         format!("{message} ({})", crate::text::visible(code))
     }
+}
+
+/// A warning (STYLE S5): its sentence, the detail lines that belong to it
+/// and the hints that explain it, none with its prefix or indent.
+#[derive(Clone, Debug)]
+pub(crate) struct Warning {
+    message: String,
+    details: Vec<String>,
+    hints: Vec<String>,
+}
+impl Warning {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            details: Vec::new(),
+            hints: Vec::new(),
+        }
+    }
+    pub(crate) fn detail(&mut self, line: impl Into<String>) {
+        self.details.push(line.into());
+    }
+    pub(crate) fn hints(mut self, hints: Vec<String>) -> Self {
+        self.hints = hints;
+        self
+    }
+    /// The `warning:` line, its details and its hints (STYLE S2).
+    fn print(&self, err: &mut impl Write) -> io::Result<()> {
+        writeln!(err, "warning: {}", self.message)?;
+        for detail in &self.details {
+            writeln!(err, "  {detail}")?;
+        }
+        for hint in &self.hints {
+            diagnostic(err, "hint", hint)?;
+        }
+        Ok(())
+    }
+    /// Its entry in a report, which has no hints (section 5).
+    fn json(&self) -> Json {
+        Json::Object(vec![
+            ("message", Json::string(&self.message)),
+            (
+                "details",
+                Json::Array(self.details.iter().map(Json::string).collect()),
+            ),
+        ])
+    }
+}
+impl From<String> for Warning {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
+/// The warnings of one run, in the order it prints them, made where the run
+/// starts and passed to whatever may warn. A warning has one way out: added
+/// here, it is printed as its line and is an entry of the JSON report, which
+/// [`crate::json`] writes only with these (section 5, choice 76). Added, it
+/// waits for [`Warnings::print`], so a report written before the line holds
+/// it already (STYLE S2).
+#[derive(Default)]
+pub(crate) struct Warnings {
+    quiet: bool,
+    added: RefCell<Vec<Warning>>,
+    printed: Cell<usize>,
+    reported: Cell<bool>,
+}
+impl Warnings {
+    /// With `quiet` (`-q`), a run prints no warning and no report (STYLE
+    /// S11), so it takes none.
+    pub(crate) fn new(quiet: bool) -> Self {
+        Self {
+            quiet,
+            ..Self::default()
+        }
+    }
+    /// Takes a warning, which [`Warnings::print`] prints.
+    pub(crate) fn add(&self, warning: impl Into<Warning>) {
+        debug_assert!(
+            !self.reported.get(),
+            "a warning added after the report is written is not in it"
+        );
+        if !self.quiet {
+            self.added.borrow_mut().push(warning.into());
+        }
+    }
+    /// Takes a warning a command prints as it goes, on standard error at
+    /// once: a closed standard error leaves nothing to tell.
+    pub(crate) fn warn(&self, warning: impl Into<Warning>) {
+        self.add(warning);
+        let _ = self.print(&mut io::stderr().lock());
+    }
+    /// Prints the warnings not printed yet, in order.
+    pub(crate) fn print(&self, err: &mut impl Write) -> io::Result<()> {
+        for warning in &self.added.borrow()[self.printed.get()..] {
+            self.printed.set(self.printed.get() + 1);
+            warning.print(err)?;
+        }
+        Ok(())
+    }
+    /// The last member of the run's report (section 5), complete: nothing
+    /// is added once it is taken.
+    pub(crate) fn report(&self) -> Json {
+        self.reported.set(true);
+        Json::Array(self.added.borrow().iter().map(Warning::json).collect())
+    }
+}
+
+/// The lines `warnings` print, for a test of what makes them.
+#[cfg(test)]
+pub(crate) fn lines(warnings: &[Warning]) -> Vec<String> {
+    let mut text = Vec::new();
+    for warning in warnings {
+        warning.print(&mut text).unwrap();
+    }
+    let text = String::from_utf8(text).unwrap();
+    text.lines().map(str::to_owned).collect()
 }
 
 /// Only padding is bounded. A long key or value still appears in full.

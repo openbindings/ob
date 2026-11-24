@@ -442,7 +442,7 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
     assert_eq!(result.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(result.stdout).unwrap(),
-        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": []\n}\n"
+        "{\n  \"formatVersion\": 1,\n  \"kind\": \"example.grpc@1\",\n  \"supports\": [],\n  \"warnings\": []\n}\n"
     );
     assert!(result.stderr.is_empty());
 }
@@ -511,6 +511,10 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         Some(json!([pull, invoke]))
     );
     assert_eq!(
+        reported.as_object_mut().unwrap().remove("warnings"),
+        Some(json!([]))
+    );
+    assert_eq!(
         reported,
         serde_json::from_slice::<Value>(d.value().value().bytes()).unwrap()
     );
@@ -520,7 +524,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
     assert_eq!(
         list,
-        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[]})
+        json!({"formatVersion":1,"kinds":[{"kind":KIND,"supports":[openbindings_kind_description::CHECK_SOURCE,openbindings_source_pull::PULL_SOURCE,openbindings_invocation::INVOKE_BINDING],"provider":"built-in","preview":true}],"unasked":[],"warnings":[]})
     );
 }
 
@@ -853,11 +857,18 @@ async fn unresolved_refs_streams_and_callbacks_are_explained_without_duplicate_b
 
 fn schema_accepts(schema: JsonValue, instance: &JsonValue) -> bool {
     use openbindings::{ExternalSchema, ExternalSchemas, ValueOutcome};
-    let uri = "urn:test:ob:kind-schema";
-    let schemas = ExternalSchemas::new([ExternalSchema {
-        uri: uri.into(),
-        document: schema,
-    }])
+    let uri = "https://reports.test/1/kind.json";
+    let common = include_str!("../schemas/reports/1/common.json");
+    let schemas = ExternalSchemas::new([
+        ExternalSchema {
+            uri: uri.into(),
+            document: schema,
+        },
+        ExternalSchema {
+            uri: "https://reports.test/1/common.json".into(),
+            document: JsonValue::parse(common).unwrap(),
+        },
+    ])
     .unwrap();
     let prepared = schemas
         .prepare(

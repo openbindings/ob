@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     kinds::{self, Provider, Registry},
+    output::Warning,
     validate,
 };
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
@@ -99,8 +100,12 @@ impl<'a> Options<'a> {
         cmd
     }
 }
-async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocument> {
-    let loaded = load_within(name, deadline.remaining())
+async fn conformant(
+    name: &str,
+    deadline: &Deadline,
+    warnings: &Warnings,
+) -> Result<ConformantDocument> {
+    let loaded = load_within(name, deadline.remaining(), warnings)
         .await
         .map_err(|mut e| {
             // An origin that publishes no OBI is a definite answer (R1, exit
@@ -134,6 +139,7 @@ async fn conformant(name: &str, deadline: &Deadline) -> Result<ConformantDocumen
 /// deadline and Ctrl-C cover.
 pub(super) fn run(
     m: &ArgMatches,
+    warnings: &Warnings,
     kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
 ) -> Result<u8> {
     let opts = Options::new(m);
@@ -169,7 +175,7 @@ pub(super) fn run(
                     deadline_error(opts.preflight)
                 })
             }
-            result = call(&opts, &deadline, kinds, &control) => result,
+            result = call(&opts, &deadline, kinds, &control, warnings) => result,
         }
     })
 }
@@ -178,10 +184,11 @@ async fn call(
     deadline: &Deadline,
     kinds: impl AsyncFnOnce(Vec<String>) -> Result<Registry>,
     control: &CancellationToken,
+    warnings: &Warnings,
 ) -> Result<u8> {
     // A deadline that passes now is a document ob could not read in time.
     deadline.reading.set(true);
-    let proof = conformant(opts.doc, deadline).await;
+    let proof = conformant(opts.doc, deadline, warnings).await;
     deadline.reading.set(false);
     let proof = proof?;
     if opts.operation.is_empty() {
@@ -223,7 +230,7 @@ async fn call(
     // Asked once the document is read, only the delegates that could decide
     // which provider serves one of its kinds are asked at all.
     let registry = kinds(crate::installed_kinds::source_kinds(proof.value())).await?;
-    execute(opts, op, &registry, control, deadline).await
+    execute(opts, op, &registry, control, deadline, warnings).await
 }
 /// The keys of the dependencies that consume the operation, in document order.
 fn consumers(op: &Operation) -> Vec<String> {
@@ -359,6 +366,7 @@ async fn execute(
     registry: &Registry,
     control: &CancellationToken,
     deadline: &Deadline,
+    warnings: &Warnings,
 ) -> Result<u8> {
     let invoker = DefaultOperationInvoker::new(
         registry,
@@ -397,6 +405,7 @@ async fn execute(
         binding,
         provider,
         deadline,
+        warnings,
         other_entry: Default::default(),
     };
     if !opts.preflight {
@@ -711,6 +720,7 @@ struct Call<'a> {
     binding: Binding,
     provider: &'a Provider,
     deadline: &'a Deadline,
+    warnings: &'a Warnings,
     /// The store holds context for this source, acquired for another entry.
     other_entry: Cell<bool>,
 }
@@ -758,11 +768,10 @@ impl Call<'_> {
     async fn context(&self) -> Result<Option<Context>> {
         if self.provider.origin() != "built-in" {
             if self.opts.context.is_some() {
-                writeln!(
-                    io::stderr(),
-                    "warning: --context is not sent to delegate {}, which acquires its own context",
+                self.warnings.warn(format!(
+                    "--context is not sent to delegate {}, which acquires its own context",
                     text::visible(self.provider.origin())
-                )?;
+                ));
             }
             return Ok(None);
         }
@@ -1088,16 +1097,12 @@ impl Call<'_> {
             store::Lookup::Found(stored) => Dropped::of(&stored, ch),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
         };
-        let mut err = io::stderr().lock();
-        crate::output::diagnostic(
-            &mut err,
-            "warning",
-            format_args!(
-                "the answer for source {} was not stored, so the next call needs it again",
-                text::visible(&key.source)
-            ),
-        )?;
-        crate::output::diagnostic(&mut err, "hint", self.set_stores(dropped))?;
+        let warning = Warning::new(format!(
+            "the answer for source {} was not stored, so the next call needs it again",
+            text::visible(&key.source)
+        ));
+        self.warnings
+            .warn(warning.hints(vec![self.set_stores(dropped)]));
         Ok(())
     }
 }
@@ -1351,7 +1356,10 @@ mod tests {
                 .try_get_matches_from(["ob", "invoke", doc.to_str().unwrap()])
                 .unwrap();
             let (_, invoke) = matches.subcommand().unwrap();
-            let error = run(invoke, async |_| Ok(Registry::default())).unwrap_err();
+            let error = run(invoke, &Warnings::default(), async |_| {
+                Ok(Registry::default())
+            })
+            .unwrap_err();
             assert_eq!(
                 (error.status, error.message, error.details),
                 (2, message, details.iter().map(|d| d.to_string()).collect())
@@ -1434,7 +1442,7 @@ mod tests {
             let matches = crate::commands::root().try_get_matches_from(args).unwrap();
             let (_, invoke) = matches.subcommand().unwrap();
             let started = Instant::now();
-            let error = run(invoke, async |_| {
+            let error = run(invoke, &Warnings::default(), async |_| {
                 std::future::pending::<Result<Registry>>().await
             })
             .unwrap_err();

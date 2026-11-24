@@ -1,5 +1,6 @@
 use super::*;
 use crate::obi::Loaded;
+use crate::output::Warnings;
 use crate::schema::{guard, inventory::Inventory};
 use crate::values::{Outcome, Side};
 use std::collections::HashMap;
@@ -87,8 +88,8 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
             path.to_str().unwrap(),
             false,
             false,
-            &mut out,
-            &mut err,
+            (&mut out, &mut err),
+            &Warnings::default(),
         )
         .unwrap();
         assert!(out.is_empty());
@@ -100,6 +101,7 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
             "date",
             true,
             &mut out,
+            &Warnings::default(),
         )
         .unwrap();
         assert_eq!(out, response.as_bytes());
@@ -388,7 +390,7 @@ fn guard_rejects_newly_broken_rules_and_warns_for_additional_violations() {
         .unwrap();
         let result = guard::check(&before, &c);
         if draft {
-            let warnings = result.unwrap();
+            let warnings = crate::output::lines(&result.unwrap());
             assert_eq!(warnings.len(), 1);
             assert!(
                 warnings[0].starts_with("warning: tasks.obi.json:")
@@ -435,8 +437,8 @@ fn dry_run_and_apply_emit_replayable_exact_patch_including_a_missing_schemas_map
             path.to_str().unwrap(),
             dry,
             true,
-            &mut out,
-            &mut err,
+            (&mut out, &mut err),
+            &Warnings::default(),
         )
         .unwrap();
         let report = JsonValue::parse(&out).unwrap();

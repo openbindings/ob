@@ -98,6 +98,32 @@
           }
         ]
       }
+    },
+    "warnings": {
+      "description": "The warnings of the run: one entry per warning: line it printed on standard error, in order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "description": "The line, without warning: and the space after it.",
+            "type": "string",
+            "minLength": 1
+          },
+          "details": {
+            "description": "Each detail line below it, without its indent.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "message",
+          "details"
+        ],
+        "additionalProperties": false
+      }
     }
   }
 }

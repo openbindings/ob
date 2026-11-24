@@ -43,9 +43,9 @@ impl<'a> Guard<'a> {
         self
     }
 
-    /// Judge `doc`, the edit of `before`. Ok holds the lines to print on
-    /// standard error once the edit is written: each warning and its hints.
-    pub(crate) fn check(&self, before: &Loaded, doc: &Document) -> Result<Vec<String>> {
+    /// Judge `doc`, the edit of `before`. Ok holds the warnings to give once
+    /// the edit is written.
+    pub(crate) fn check(&self, before: &Loaded, doc: &Document) -> Result<Vec<Warning>> {
         // Every edit refuses a document that declares no version, whichever
         // command composed the change (e2e2-newcomer).
         let argument = if before.name == "<stdin>" {
@@ -75,7 +75,7 @@ impl<'a> Guard<'a> {
         self.judge(before, &after)
     }
 
-    fn judge(&self, before: &Loaded, after: &Loaded) -> Result<Vec<String>> {
+    fn judge(&self, before: &Loaded, after: &Loaded) -> Result<Vec<Warning>> {
         let old = before.validation.report();
         let new = after.validation.report();
         // As ruled (R3): an edit may not break a rule the document met. A
@@ -96,7 +96,7 @@ impl<'a> Guard<'a> {
         for item in &earlier {
             *prior.entry(identity(item)).or_insert(0usize) += 1;
         }
-        let mut lines = Vec::new();
+        let mut warnings = Vec::new();
         let mut hinted = Hinted::new(before);
         for item in shown.iter().filter(|s| unmet(s.finding.status)) {
             if let Some(left) = prior.get_mut(&identity(item))
@@ -105,30 +105,21 @@ impl<'a> Guard<'a> {
                 *left -= 1;
                 continue;
             }
-            lines.push(format!(
-                "warning: {}",
-                self.line(item, &text::name(&after.name))
-            ));
-            lines.extend(
-                hinted
-                    .new_hints(item)
-                    .into_iter()
-                    .map(|h| format!("hint: {h}")),
-            );
+            let warning = Warning::new(self.line(item, &text::name(&after.name)));
+            warnings.push(warning.hints(hinted.new_hints(item)));
         }
         if new.findings_truncated {
-            lines.push(
-                "warning: the SDK reached its diagnostic limit; additional findings may be omitted"
-                    .to_owned(),
-            );
+            warnings.push(Warning::new(
+                "the SDK reached its diagnostic limit; additional findings may be omitted",
+            ));
         }
         if let (Some(old), Some(new)) = (
             before.validation.conformant(),
             after.validation.conformant(),
         ) {
-            self.examples(&old, (&new, &text::name(&after.name)), &mut lines);
+            self.examples(&old, (&new, &text::name(&after.name)), &mut warnings);
         }
-        Ok(lines)
+        Ok(warnings)
     }
 
     fn refusal(
@@ -230,19 +221,18 @@ impl<'a> Guard<'a> {
         )
     }
 
-    /// The lines for the examples a change of `old` into `new` makes fail,
-    /// each warning followed by its problems, as [`Guard::check`] gives
-    /// them: for ob merge, which judges rules itself. `name` is the
-    /// document as given, or `<stdin>`.
+    /// The warnings for the examples a change of `old` into `new` makes
+    /// fail, as [`Guard::check`] gives them: for ob merge, which judges
+    /// rules itself. `name` is the document as given, or `<stdin>`.
     pub(crate) fn example_warnings(
         &self,
         old: &ConformantDocument,
         new: &ConformantDocument,
         name: &str,
-    ) -> Vec<String> {
-        let mut lines = Vec::new();
-        self.examples(old, (new, &text::name(name)), &mut lines);
-        lines
+    ) -> Vec<Warning> {
+        let mut warnings = Vec::new();
+        self.examples(old, (new, &text::name(name)), &mut warnings);
+        warnings
     }
 
     /// The warnings for examples the edit makes fail; `name` is the edited
@@ -251,7 +241,7 @@ impl<'a> Guard<'a> {
         &self,
         old: &ConformantDocument,
         (new, name): (&ConformantDocument, &str),
-        lines: &mut Vec<String>,
+        warnings: &mut Vec<Warning>,
     ) {
         for op in new.operations() {
             let Some(examples) = op.examples().filter(|items| !items.is_empty()) else {
@@ -265,7 +255,7 @@ impl<'a> Guard<'a> {
                     (new, &op, name),
                     &examples,
                     side,
-                    lines,
+                    warnings,
                 );
             }
         }
@@ -277,7 +267,7 @@ impl<'a> Guard<'a> {
         (new, op, document): (&ConformantDocument, &Operation, &str),
         examples: &[Example],
         name: &str,
-        lines: &mut Vec<String>,
+        warnings: &mut Vec<Warning>,
     ) {
         let prepare: fn(&Operation) -> Side = if name == "input" {
             Side::input
@@ -302,13 +292,13 @@ impl<'a> Guard<'a> {
             // warned about at once, not first found by ob validate.
             let earlier = prior.and_then(|p| Some((p, value(&p.example(ex.key())?)?)));
             let Some((prior, was)) = earlier else {
-                lines.push(format!(
-                    "warning: example {} of {}: the {} added its {name} value, which fails the {name} schema",
+                let warning = format!(
+                    "example {} of {}: the {} added its {name} value, which fails the {name} schema",
                     text::visible(ex.key()),
                     text::visible(op.key()),
                     self.noun
-                ));
-                problems(side, &now, (new, document), lines);
+                );
+                warnings.push(failing(warning, side, &now, (new, document)));
                 continue;
             };
             if !matches!(
@@ -330,30 +320,32 @@ impl<'a> Guard<'a> {
                     self.noun
                 )
             };
-            lines.push(format!(
-                "warning: example {} of {}: {cause}",
+            let warning = format!(
+                "example {} of {}: {cause}",
                 text::visible(ex.key()),
                 text::visible(op.key())
-            ));
-            problems(side, &now, (new, document), lines);
+            );
+            warnings.push(failing(warning, side, &now, (new, document)));
         }
     }
 }
 
-/// Why a value fails: each problem at its line and column in the edited
-/// document and its place in the value, in the line ob validate --examples
-/// prints for the same example (draft J14).
-fn problems(
+/// The warning `message` with why the value fails: each problem at its line
+/// and column in the edited document and its place in the value, in the line
+/// ob validate --examples prints for the same example (draft J14).
+fn failing(
+    message: String,
     side: &Side,
     value: &JsonValue,
     (doc, document): (&ConformantDocument, &str),
-    lines: &mut Vec<String>,
-) {
+) -> Warning {
+    let mut warning = Warning::new(message);
     if let Outcome::Fails(problems) = side.check(value, doc) {
         for p in problems {
-            lines.push(format!("  {}", p.line(Some(document))));
+            warning.detail(p.line(Some(document)));
         }
     }
+    warning
 }
 
 /// Evidence that a rule does not hold, or could not be shown to.
@@ -451,6 +443,7 @@ fn identity<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::lines;
 
     fn loaded(text: &str) -> Loaded {
         obi::Versioned::from_bytes(text.as_bytes().to_vec())
@@ -488,9 +481,8 @@ mod tests {
         let after =
             Document::parse(r#"{"openbindings":"0.2.0","operations":{},"owner":1,"team":2}"#)
                 .unwrap();
-        let lines = Guard::named("pull").check(&before, &after).unwrap();
         assert_eq!(
-            lines,
+            lines(&Guard::named("pull").check(&before, &after).unwrap()),
             [
                 "warning: doc:1:51: OBI-02: \"team\" is not a field OpenBindings defines for the document (at /team)",
                 "hint: a field of your own is an extension, named with x- (spec §12), such as /x-team",
@@ -513,7 +505,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            Guard::named("pull").check(&before, &after).unwrap(),
+            lines(&Guard::named("pull").check(&before, &after).unwrap()),
             [
                 "warning: example e of o: the pull added its input value, which fails the input schema",
                 "  doc:1:170: additionalProperties: member \"notes\" is not allowed (at /notes)",
@@ -536,7 +528,7 @@ mod tests {
         let before = loaded(&schema(r#""notes":{},"#));
         let after = Document::parse(schema("")).unwrap();
         assert_eq!(
-            Guard::named("pull").check(&before, &after).unwrap(),
+            lines(&Guard::named("pull").check(&before, &after).unwrap()),
             [
                 "warning: example e of o: the pull changed the schema for its input value, which now fails the input schema",
                 "  doc:1:109: additionalProperties: member \"notes\" is not allowed (at /notes)",
@@ -577,7 +569,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            Guard::named("pull").check(&before, &after).unwrap(),
+            lines(&Guard::named("pull").check(&before, &after).unwrap()),
             [
                 "warning: doc:1:51: OBI-02: \"descripton\" is not a field OpenBindings defines for the document (at /descripton)",
                 "hint: did you mean description?",

@@ -85,12 +85,16 @@
     },
     "contextMoved": {
       "const": true
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
     "formatVersion",
     "document",
     "change",
-    "applied"
+    "applied",
+    "warnings"
   ]
 }

@@ -2,7 +2,7 @@
 //! input, or a URL, judged by the SDK's document validation. A URL is read
 //! by ob's one network policy (`network`): an origin at its well-known path,
 //! any other URL as given.
-use crate::{exit::Status, network, text};
+use crate::{exit::Status, network, output::Warnings, text};
 use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
 use std::{
     io::{self, Read},
@@ -107,20 +107,33 @@ impl Versioned {
     }
 }
 
-/// Reads document arguments; the network session starts with the first URL.
-/// A discovery read that warns says so on standard error as it reads,
-/// unless the command answers through its exit status alone (`-q`).
-#[derive(Default)]
-pub(crate) struct Reader {
-    network: network::Session,
-    quiet: bool,
+/// A document argument that is a path or `-`, read without fetching.
+pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
+    Ok(Versioned::from_bytes(local_bytes(argument)?))
 }
 
-impl Reader {
-    /// A reader that prints no warning, for `-q` (STYLE S11).
-    pub(crate) fn quiet(mut self, quiet: bool) -> Self {
-        self.quiet = quiet;
-        self
+fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
+    if argument == "-" {
+        admitted(io::stdin().lock())
+    } else {
+        std::fs::File::open(argument).and_then(admitted)
+    }
+    .map_err(|error| unreadable(argument, &error))
+}
+
+/// Reads document arguments; the network session starts with the first URL.
+/// A discovery read that warns does so as it reads.
+pub(crate) struct Reader<'a> {
+    network: network::Session,
+    warnings: &'a Warnings,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(warnings: &'a Warnings) -> Self {
+        Self {
+            network: network::Session::default(),
+            warnings,
+        }
     }
 
     pub(crate) fn read(&mut self, argument: &str) -> Result<Loaded, Problem> {
@@ -128,18 +141,17 @@ impl Reader {
     }
 
     pub(crate) fn versioned(&mut self, argument: &str) -> Result<Versioned, Problem> {
-        if is_url(argument) {
-            let served = self.network.document(argument)?;
-            if let Some(warning) = served.media_warning().filter(|_| !self.quiet) {
-                // A closed standard error leaves nothing to tell.
-                let _ = crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning);
-            }
-            return Ok(Versioned {
-                text: served.bytes,
-                validation: served.validation,
-            });
+        if !is_url(argument) {
+            return local(argument);
         }
-        Ok(Versioned::from_bytes(Self::local_bytes(argument)?))
+        let served = self.network.document(argument)?;
+        if let Some(warning) = served.media_warning() {
+            self.warnings.warn(warning);
+        }
+        Ok(Versioned {
+            text: served.bytes,
+            validation: served.validation,
+        })
     }
 
     /// The bytes an argument holds, read once and not judged, for the value
@@ -148,7 +160,7 @@ impl Reader {
     /// for an origin the document its well-known path serves (R1).
     pub(crate) fn bytes(&mut self, argument: &str) -> Result<Vec<u8>, Problem> {
         if !is_url(argument) {
-            return Self::local_bytes(argument);
+            return local_bytes(argument);
         }
         if network::is_origin(argument) {
             return Ok(self.versioned(argument)?.text.to_vec());
@@ -157,15 +169,6 @@ impl Reader {
             .network
             .get(argument, network::Purpose::Document)?
             .bytes)
-    }
-
-    fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
-        if argument == "-" {
-            admitted(io::stdin().lock())
-        } else {
-            std::fs::File::open(argument).and_then(admitted)
-        }
-        .map_err(|error| unreadable(argument, &error))
     }
 }
 

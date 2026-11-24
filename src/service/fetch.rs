@@ -37,7 +37,11 @@ pub(super) fn parse_url(s: &str) -> Result<Url> {
 
 /// Read a document by URL within what remains of a deadline, if one is set,
 /// for ob invoke, keeping each failure's code.
-pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded> {
+pub(super) async fn load(
+    name: &str,
+    timeout: Option<Duration>,
+    warnings: &Warnings,
+) -> Result<Loaded> {
     let started = Instant::now();
     let served = read(name, timeout)
         .await
@@ -48,7 +52,7 @@ pub(super) async fn load(name: &str, timeout: Option<Duration>) -> Result<Loaded
             _ => Problem::from(failure).into(),
         })?;
     if let Some(warning) = served.media_warning() {
-        crate::output::diagnostic(&mut io::stderr().lock(), "warning", warning)?;
+        warnings.warn(warning);
     }
     obi::Versioned {
         text: served.bytes,

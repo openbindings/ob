@@ -13,6 +13,7 @@ pub(super) fn run(
     m: &ArgMatches,
     registry: &Registry,
     io: &mut Output,
+    warnings: &Warnings,
 ) -> Result<Status> {
     let key = one(m, "key");
 
@@ -46,7 +47,15 @@ pub(super) fn run(
                 ],
                 "no change".into(),
             );
-            edit::finish("source add", loaded, m, Plan::new(doc), result, io)?;
+            edit::finish(
+                "source add",
+                loaded,
+                m,
+                Plan::new(doc),
+                result,
+                io,
+                warnings,
+            )?;
             return Ok(Status::Done);
         }
         if check.executes() {
@@ -82,6 +91,7 @@ pub(super) fn run(
         },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
+        warnings,
     )
 }
 /// A checked entry, and the description an author wrote for the entry it
@@ -301,6 +311,7 @@ fn write_checked(
     checked: Checked,
     acquired: Option<Context>,
     io: &mut Output,
+    warnings: &Warnings,
 ) -> Result<Status> {
     let path = one(m, "obi");
     let key = one(m, "key");
@@ -375,7 +386,7 @@ fn write_checked(
             }
         ));
     }
-    edit::finish("source add", loaded, m, plan, result, io)?;
+    edit::finish("source add", loaded, m, plan, result, io, warnings)?;
     Ok(Status::Done)
 }
 fn summary(verb: &str, key: &str, source: JsonRef<'_>) -> String {

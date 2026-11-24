@@ -110,9 +110,15 @@ const BRIDGE: &str = "fixture.bridge@1    pull, invoke           delegate d_0002
 async fn j26_j27_and_j29_list_only_the_built_in_kind() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
-        list(&kinds::registry(), false, &mut out, &mut err)
-            .await
-            .unwrap(),
+        list(
+            &kinds::registry(),
+            false,
+            &mut out,
+            &mut err,
+            &Warnings::default()
+        )
+        .await
+        .unwrap(),
         Status::Done
     );
     assert_eq!(out, format!("{HEADER}{BUILTIN}").as_bytes());
@@ -129,14 +135,18 @@ async fn the_list_adds_what_each_delegate_advertises_in_registration_order() {
     add(&mut reg, "fixture.queue@1", "d_0001", 0, None, false);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
-        list(&reg, false, &mut out, &mut err).await.unwrap(),
+        list(&reg, false, &mut out, &mut err, &Warnings::default())
+            .await
+            .unwrap(),
         Status::Done
     );
     assert_eq!(out, format!("{HEADER}{BUILTIN}{QUEUE}").as_bytes());
     assert!(err.is_empty());
     add(&mut reg, "fixture.bridge@1", "d_0002", 0, Some(0), false);
     let mut out = Vec::new();
-    list(&reg, false, &mut out, &mut Vec::new()).await.unwrap();
+    list(&reg, false, &mut out, &mut Vec::new(), &Warnings::default())
+        .await
+        .unwrap();
     assert_eq!(out, format!("{HEADER}{BUILTIN}{QUEUE}{BRIDGE}").as_bytes());
 }
 
@@ -150,7 +160,9 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
-        list(&reg, true, &mut out, &mut err).await.unwrap(),
+        list(&reg, true, &mut out, &mut err, &Warnings::default())
+            .await
+            .unwrap(),
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
@@ -172,9 +184,17 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     out.clear();
     err.clear();
     assert_eq!(
-        describe(&reg, &[], "unknown", false, &mut out, &mut err)
-            .await
-            .unwrap(),
+        describe(
+            &reg,
+            &[],
+            "unknown",
+            false,
+            &mut out,
+            &mut err,
+            &Warnings::default()
+        )
+        .await
+        .unwrap(),
         Status::NoVerdict
     );
     assert!(out.is_empty());
@@ -197,9 +217,17 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     add(&mut reg, k, "d_later", 0, Some(2), false);
     assert_eq!(reg.get(k).unwrap().origin(), "d_pull");
     let mut out = Vec::new();
-    describe(&reg, &[], k, true, &mut out, &mut Vec::new())
-        .await
-        .unwrap();
+    describe(
+        &reg,
+        &[],
+        k,
+        true,
+        &mut out,
+        &mut Vec::new(),
+        &Warnings::default(),
+    )
+    .await
+    .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["provider"], "d_pull");
     assert_eq!(v["pull"]["executes"], true);
@@ -213,7 +241,7 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     out.clear();
     let mut err = Vec::new();
     assert_eq!(
-        describe(&reg, &[], k, true, &mut out, &mut err)
+        describe(&reg, &[], k, true, &mut out, &mut err, &Warnings::default())
             .await
             .unwrap(),
         Status::NoVerdict
@@ -225,9 +253,17 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
         kinds::Cause::new("it did not answer", None),
     );
     assert_eq!(
-        describe(&reg, &[], k, true, &mut out, &mut Vec::new())
-            .await
-            .unwrap(),
+        describe(
+            &reg,
+            &[],
+            k,
+            true,
+            &mut out,
+            &mut Vec::new(),
+            &Warnings::default()
+        )
+        .await
+        .unwrap(),
         Status::Done
     );
     assert_eq!(
@@ -248,6 +284,7 @@ async fn a_description_keeps_its_paragraphs_and_execution_reads_plainly() {
         false,
         &mut out,
         &mut Vec::new(),
+        &Warnings::default(),
     )
     .await
     .unwrap();

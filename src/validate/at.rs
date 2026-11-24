@@ -21,11 +21,11 @@ use std::{io, sync::Arc};
 /// order, one entry each. A file ob cannot read is one error for all its
 /// entries; a pointer that identifies no one value is its entry's error.
 pub(super) fn check(
-    reader: &mut Reader,
+    reader: &mut Reader<'_>,
     argument: &str,
     pointers: &[String],
     wanted: &Wanted<'_>,
-    output: &mut Output,
+    output: &mut Output<'_>,
 ) -> io::Result<Status> {
     let carrier = match Carrier::read(reader, argument) {
         Ok(carrier) => carrier,
@@ -66,7 +66,7 @@ struct Carrier {
 impl Carrier {
     /// The file, under the admission limits a document is read under. A file
     /// that is not JSON, or passes one of them, is input ob cannot read.
-    fn read(reader: &mut Reader, argument: &str) -> Result<Self, Problem> {
+    fn read(reader: &mut Reader<'_>, argument: &str) -> Result<Self, Problem> {
         let bytes = reader.bytes(argument)?;
         let name = obi::shown_name(argument).into_owned();
         let value =

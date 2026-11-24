@@ -285,13 +285,16 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
         r#"{"openbindings":"0.2.0","operations":{}}"#,
     );
     let validator = |file: &str, src: &str| {
-        let uri = format!("https://reports.test/1/{file}");
-        ExternalSchemas::new([ExternalSchema {
-            uri: uri.clone(),
-            document: JsonValue::parse(src).unwrap(),
-        }])
+        let uri = |file: &str| format!("https://reports.test/1/{file}");
+        let common = include_str!("../schemas/reports/1/common.json");
+        ExternalSchemas::new([(file, src), ("common.json", common)].map(|(file, src)| {
+            ExternalSchema {
+                uri: uri(file),
+                document: JsonValue::parse(src).unwrap(),
+            }
+        }))
         .unwrap()
-        .prepare(&uri, &DefaultEvaluator::new())
+        .prepare(&uri(file), &DefaultEvaluator::new())
         .unwrap()
     };
     let validate = validator(
@@ -392,8 +395,8 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
     // A value outside a value set, or a member the schema does not
     // document, fails.
     for doctored in [
-        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m"}}]}"#,
-        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"},"extra":1}]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m"}}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"},"extra":1}],"warnings":[]}"#,
     ] {
         assert!(matches!(
             validate.evaluate(&JsonValue::parse(doctored).unwrap()),
@@ -401,8 +404,8 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
         ));
     }
     for doctored in [
-        r#"{"formatVersion":1,"documents":[{"document":"x","change":"modified","applied":false}]}"#,
-        r#"{"formatVersion":1,"documents":[{"document":"x","change":"changed"}]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","change":"modified","applied":false}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","change":"changed"}],"warnings":[]}"#,
     ] {
         assert!(matches!(
             fmt.evaluate(&JsonValue::parse(doctored).unwrap()),

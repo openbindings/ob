@@ -2,7 +2,7 @@ use super::{Error, Result, guard};
 use crate::{
     json::{self, Json},
     obi::Loaded,
-    output::{self, Tense},
+    output::{self, Tense, Warnings},
     text,
 };
 use openbindings::{Document, JsonRef};
@@ -62,11 +62,11 @@ pub(super) fn finish(
     path: &str,
     dry_run: bool,
     as_json: bool,
-    mut out: impl Write,
-    mut err: impl Write,
+    (mut out, mut err): (impl Write, impl Write),
+    warnings: &Warnings,
 ) -> Result<()> {
     let changed = !change.patch.is_empty();
-    let warnings = if changed {
+    let found = if changed {
         guard::check(loaded, &change)?
     } else {
         vec![]
@@ -77,6 +77,9 @@ pub(super) fn finish(
         } else if changed {
             crate::storage::replace(path, &loaded.text, change.doc.as_bytes())?;
         }
+    }
+    for warning in found {
+        warnings.add(warning);
     }
     // The result, then the summary, or what a dry run would do, then the
     // warnings (STYLE S2), as every edit orders them.
@@ -89,7 +92,7 @@ pub(super) fn finish(
             Json::Array(change.patch),
             change.fields,
         );
-        json::write(&mut out, &report)?;
+        json::report(&mut out, report, warnings)?;
     } else if changed && dry_run {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::trouble("cannot read original document text"))?;
@@ -100,9 +103,7 @@ pub(super) fn finish(
     }
     out.flush()?;
     output::summary(&mut err, summary)?;
-    for warning in warnings {
-        writeln!(err, "{warning}")?;
-    }
+    warnings.print(&mut err)?;
     Ok(())
 }
 

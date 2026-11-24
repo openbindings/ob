@@ -1597,6 +1597,18 @@ fn merge_warns_when_previously_satisfying_example_now_fails() {
     );
 }
 
+/// An OBI whose operation check takes a report `schema` as its input.
+/// Standalone report-schema fragments are relative to their schema resource:
+/// each keeps that identity when embedded, the definitions they share too.
+fn report_schema(mut schema: Value) -> Value {
+    let mut common: Value =
+        serde_json::from_str(include_str!("../schemas/reports/1/common.json")).unwrap();
+    schema["$id"] = json!("https://reports.test/1/report.json");
+    common["$id"] = json!("https://reports.test/1/common.json");
+    let mut obi = doc(json!({"check":{"input":schema}}));
+    obi["schemas"] = json!({"common": common});
+    obi
+}
 #[test]
 fn report_schemas_accept_real_reports() {
     let f = Files::sample();
@@ -1646,11 +1658,8 @@ fn report_schemas_accept_real_reports() {
     ] {
         let args = [&[command][..], &input, &["-F", "json"]].concat();
         let out = f.run(&args, status);
-        let mut schema: Value = serde_json::from_str(schema).unwrap();
-        // Standalone report-schema fragments are relative to their schema
-        // resource. Keep that resource identity when embedding it in an OBI.
-        schema["$id"] = json!("urn:openbindings:test:report");
-        f.json("schema", doc(json!({"check":{"input":schema}})));
+        let schema = serde_json::from_str(schema).unwrap();
+        f.json("schema", report_schema(schema));
         f.write("result", stdout(&out));
         f.run(
             &[
@@ -1695,10 +1704,8 @@ fn report_schemas_accept_real_reports() {
     assert!(r["operations"][0]["issues"][0].get("keyword").is_none());
     r["operations"][0]["issues"][0]["issue"] = json!("undecided");
     f.json("result", r);
-    let mut schema: Value =
-        serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
-    schema["$id"] = json!("urn:openbindings:test:report");
-    f.json("schema", doc(json!({"check":{"input":schema}})));
+    let schema = serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
+    f.json("schema", report_schema(schema));
     f.run(
         &[
             "validate",

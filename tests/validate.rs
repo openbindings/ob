@@ -189,7 +189,8 @@ const DRAFT_JSON: &str = r##"{
       ],
       "findingsTruncated": false
     }
-  ]
+  ],
+  "warnings": []
 }
 "##;
 
@@ -2110,7 +2111,8 @@ fn json_has_one_shape_and_quiet_prints_nothing() {
                         "message": "\"title\" is missing"
                     }]
                 }]
-            }]
+            }],
+            "warnings": []
         })
     );
     // e2e4-ci C2: every entry carries a conclusion, as a document that was
@@ -3040,13 +3042,17 @@ fn carrier() -> String {
 fn validate_report_schema()
 -> openbindings::PreparedSchema<openbindings_json_schema_evaluator::DefaultValidator> {
     let uri = "https://reports.test/1/validate.json";
-    openbindings::ExternalSchemas::new([openbindings::ExternalSchema {
-        uri: uri.to_owned(),
-        document: openbindings::JsonValue::parse(include_str!(
-            "../schemas/reports/1/validate.json"
-        ))
-        .unwrap(),
-    }])
+    let common = "https://reports.test/1/common.json";
+    openbindings::ExternalSchemas::new(
+        [
+            (uri, include_str!("../schemas/reports/1/validate.json")),
+            (common, include_str!("../schemas/reports/1/common.json")),
+        ]
+        .map(|(uri, schema)| openbindings::ExternalSchema {
+            uri: uri.to_owned(),
+            document: openbindings::JsonValue::parse(schema).unwrap(),
+        }),
+    )
     .unwrap()
     .prepare(
         uri,

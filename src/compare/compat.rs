@@ -1,5 +1,5 @@
 use super::{profile::*, *};
-use crate::json::Json;
+use crate::json::{Json, Members};
 use openbindings::Dependency;
 
 struct BindingRow {
@@ -322,8 +322,8 @@ fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
     )))
 }
 
-pub(super) fn run(args: &ArgMatches) -> Result<Status> {
-    let mut reader = obi::Reader::default().quiet(args.get_flag("quiet"));
+pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
+    let mut reader = obi::Reader::new(warnings);
     let compared = |placeholder| Operand {
         placeholder,
         consequence: "it cannot be compared",
@@ -378,7 +378,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
         return Ok(status);
     }
     if arg(args, "format") == "json" {
-        report::write(json(
+        let members = json(
             &provided,
             &required,
             &entries,
@@ -386,7 +386,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
             additional.as_deref(),
             dep.as_ref(),
             answer,
-        ))?;
+        );
+        report::write(members, warnings)?;
     } else {
         show(
             &provided,
@@ -604,9 +605,8 @@ fn json(
     additional: Option<&[String]>,
     dep: Option<&Dependency>,
     answer: Answer,
-) -> Json {
+) -> Members {
     let mut object = vec![
-        ("formatVersion", Json::Number(1)),
         ("document", Json::string(&provided.name)),
         ("sharedContract", Json::string(&required.name)),
         ("profile", Json::string(PROFILE)),
@@ -634,7 +634,7 @@ fn json(
         fields.push(("answer", Json::string(answer.as_str())));
         object.push(("dependency", Json::Object(fields)));
     }
-    Json::Object(object)
+    object
 }
 fn show(
     provided: &Side,

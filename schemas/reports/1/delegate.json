@@ -8,11 +8,15 @@
     },
     "delegate": {
       "$ref": "#/$defs/registration"
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
     "formatVersion",
-    "delegate"
+    "delegate",
+    "warnings"
   ],
   "$defs": {
     "registration": {

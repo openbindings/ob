@@ -200,7 +200,7 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
     }
     assert_eq!(
         s.json(&["delegate", "list"]),
-        json!({"formatVersion":1,"delegates":[]})
+        json!({"formatVersion":1,"delegates":[],"warnings":[]})
     );
     // J28's transcript: the bridge, its operations bound through the
     // built-in kind, is refused for invoke, and nothing is registered.
@@ -358,15 +358,22 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
 #[test]
 fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
     use openbindings::{ExternalSchema, ExternalSchemas, JsonValue, ValueOutcome};
-    let schemas = ExternalSchemas::new([ExternalSchema {
-        uri: "urn:test:ob:kind".into(),
-        document: JsonValue::parse(include_str!("../schemas/reports/1/kind.json")).unwrap(),
-    }])
+    const KIND: &str = "https://example.test/reports/1/kind.json";
+    let schemas = ExternalSchemas::new([
+        ExternalSchema {
+            uri: KIND.into(),
+            document: JsonValue::parse(include_str!("../schemas/reports/1/kind.json")).unwrap(),
+        },
+        ExternalSchema {
+            uri: "https://example.test/reports/1/common.json".into(),
+            document: JsonValue::parse(include_str!("../schemas/reports/1/common.json")).unwrap(),
+        },
+    ])
     .unwrap();
     let conforms = |report: &Value| {
         let schema = schemas
             .prepare(
-                "urn:test:ob:kind",
+                KIND,
                 &openbindings_json_schema_evaluator::DefaultEvaluator::new(),
             )
             .unwrap();
@@ -1533,11 +1540,16 @@ fn published_schemas_accept_the_actual_delegate_reports() {
         ),
     ];
     let uri = |name: &str| format!("https://example.test/reports/1/{name}.json");
-    let resources = ExternalSchemas::new(cases.iter().map(|(name, data, _)| ExternalSchema {
-        uri: uri(name),
-        document: JsonValue::parse(*data).unwrap(),
-    }))
-    .unwrap();
+    let common = include_str!("../schemas/reports/1/common.json");
+    let documents = cases.iter().map(|(name, data, _)| (*name, *data));
+    let resources =
+        ExternalSchemas::new(documents.chain([("common", common)]).map(|(name, data)| {
+            ExternalSchema {
+                uri: uri(name),
+                document: JsonValue::parse(data).unwrap(),
+            }
+        }))
+        .unwrap();
     for (name, _, report) in cases {
         let json = JsonValue::parse(report).unwrap();
         let schema = resources
@@ -1682,7 +1694,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     assert!(refused.stdout.is_empty());
     assert_eq!(
         s.json(&["delegate", "list"]),
-        json!({"formatVersion":1,"delegates":[]})
+        json!({"formatVersion":1,"delegates":[],"warnings":[]})
     );
     // A one-value built-in binding beside one only a delegate might carry:
     // a call would choose the built-in one, which cannot carry the frames.
@@ -2289,7 +2301,7 @@ fn an_unnamed_registration_is_summarized_by_its_id() {
 #[test]
 fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     let s = Install::new();
-    let none = json!({"formatVersion":1,"delegates":[]});
+    let none = json!({"formatVersion":1,"delegates":[],"warnings":[]});
     let pull = "openbindings.source-puller.pullSource";
     let list = "openbindings.kind-descriptor.listKinds";
     let built_in = "uses a kind this ob invokes built in";

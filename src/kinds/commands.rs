@@ -6,6 +6,7 @@ use crate::{
     },
     json::{self, Json},
     kinds::Registry,
+    output::Warnings,
     text::{self, visible},
 };
 use clap::ArgMatches;
@@ -28,14 +29,14 @@ const OPS: [(&str, &str); 3] = [
 /// delegate's answer is needed); given one, its description and, for pull
 /// and invoke, the provider ob would use and why (choice 68), for which
 /// every registered delegate is asked.
-pub(crate) fn run(args: &ArgMatches) -> io::Result<u8> {
+pub(crate) fn run(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let kind = args.get_one::<String>("kind");
     let installed = match kind {
-        Some(kind) => crate::installed_kinds::survey(kind),
-        None => crate::installed_kinds::registry().map(|r| (r, Vec::new())),
+        Some(kind) => crate::installed_kinds::survey(kind, warnings),
+        None => crate::installed_kinds::registry(warnings).map(|r| (r, Vec::new())),
     };
     let (registry, jobs) = match installed {
         Ok(found) => found,
@@ -50,10 +51,10 @@ pub(crate) fn run(args: &ArgMatches) -> io::Result<u8> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
     let status = match kind {
-        Some(kind) => {
-            runtime.block_on(describe(&registry, &jobs, kind, json, &mut out, &mut err))?
-        }
-        None => runtime.block_on(list(&registry, json, &mut out, &mut err))?,
+        Some(kind) => runtime.block_on(describe(
+            &registry, &jobs, kind, json, &mut out, &mut err, warnings,
+        ))?,
+        None => runtime.block_on(list(&registry, json, &mut out, &mut err, warnings))?,
     };
     Ok(status.code())
 }
@@ -90,6 +91,7 @@ async fn list(
     as_json: bool,
     out: &mut impl Write,
     err: &mut impl Write,
+    warnings: &Warnings,
 ) -> io::Result<Status> {
     let mut kinds = Vec::new();
     let mut unasked: Vec<_> = registry
@@ -145,8 +147,9 @@ async fn list(
     }
     // Assembling the registry already warned about its unasked delegates.
     for (id, cause) in &unasked[assembled..] {
-        crate::output::diagnostic(err, "warning", bridge::warning(id, cause))?;
+        warnings.add(bridge::warning(id, cause));
     }
+    warnings.print(err)?;
     if as_json {
         let rows = kinds
             .into_iter()
@@ -174,13 +177,13 @@ async fn list(
                 Json::Object(fields)
             })
             .collect();
-        json::write(
+        json::report(
             out,
-            &Json::Object(vec![
-                ("formatVersion", Json::Number(1)),
+            vec![
                 ("kinds", Json::Array(rows)),
                 ("unasked", Json::Array(unavailable)),
-            ]),
+            ],
+            warnings,
         )?;
     } else {
         let rows = kinds
@@ -221,6 +224,7 @@ async fn describe(
     as_json: bool,
     out: &mut impl Write,
     err: &mut impl Write,
+    warnings: &Warnings,
 ) -> io::Result<Status> {
     let req = match DescribeKindRequest::new(kind) {
         Ok(request) => request,
@@ -241,7 +245,7 @@ async fn describe(
                     preview: provider.preview(),
                     jobs,
                 };
-                render_description(out, &d, &about, as_json)?;
+                render_description(out, &d, &about, as_json, warnings)?;
                 return Ok(Status::Done);
             }
             Err(e) if provider.origin() != "built-in" => {
@@ -288,13 +292,13 @@ async fn describe(
         // not an error (S1, S13): the kind with nothing in its supports.
         // No verdict above is a failure to answer, so it prints none.
         if as_json {
-            json::write(
+            json::report(
                 out,
-                &Json::Object(vec![
-                    ("formatVersion", Json::Number(1)),
+                vec![
                     ("kind", Json::string(kind)),
                     ("supports", Json::Array(Vec::new())),
-                ]),
+                ],
+                warnings,
             )?;
         } else {
             writeln!(out, "{}\n\nSupports   none", visible(kind))?;
@@ -322,14 +326,16 @@ fn render_description(
     d: &KindDescription,
     about: &Provided<'_>,
     as_json: bool,
+    warnings: &Warnings,
 ) -> io::Result<()> {
     let (id, preview) = (about.id, about.preview);
     if as_json {
         writeln!(out, "{{\n  \"formatVersion\": 1,")?;
         for m in d.value().value().view().members().into_iter().flatten() {
+            // The members ob adds are its own alone.
             if matches!(
                 m.name.as_str(),
-                Some("formatVersion" | "provider" | "preview")
+                Some("formatVersion" | "provider" | "preview" | "jobs" | "warnings")
             ) {
                 continue;
             }
@@ -343,7 +349,7 @@ fn render_description(
         }
         let jobs = Json::Array(about.jobs.iter().map(Choice::report).collect());
         write!(out, ",\n  \"jobs\": {}", json::member_text(&jobs, 1))?;
-        writeln!(out, "\n}}")?;
+        write!(out, "{}", json::closing(warnings))?;
     } else {
         show_description(out, d, id, preview)?;
         // Last, the job rule applied to the kind (ob delegate --help).

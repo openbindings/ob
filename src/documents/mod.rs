@@ -18,6 +18,7 @@ use crate::{
     exit::Status,
     findings,
     obi::{self, Loaded},
+    output::{Warning, Warnings},
     text,
 };
 use clap::ArgMatches;
@@ -60,11 +61,11 @@ fn finish(result: Result<Status>) -> io::Result<Status> {
         Err(Error::Output(error)) => Err(error),
     }
 }
-pub(crate) fn run(id: CommandId, m: &ArgMatches) -> io::Result<u8> {
+pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     finish(match id {
         CommandId::Init => init(m),
-        CommandId::Fmt => fmt::run(m),
-        CommandId::Show => show::run(m),
+        CommandId::Fmt => fmt::run(m, warnings),
+        CommandId::Show => show::run(m, warnings),
         _ => unreachable!("document command dispatch"),
     })
     .map(Status::code)

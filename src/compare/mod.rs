@@ -6,7 +6,13 @@ mod merge;
 mod profile;
 mod report;
 
-use crate::{command_id::CommandId, exit::Status, findings, obi, text, validate};
+use crate::{
+    command_id::CommandId,
+    exit::Status,
+    findings, obi,
+    output::{Warning, Warnings},
+    text, validate,
+};
 use clap::ArgMatches;
 use openbindings::{Conformance, ConformantDocument, Document, Evidence, Operation};
 use std::{
@@ -48,10 +54,10 @@ fn operations(args: &ArgMatches) -> impl Iterator<Item = &str> {
         .flatten()
         .map(String::as_str)
 }
-pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
+pub(crate) fn run(id: CommandId, args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     let result = match id {
-        CommandId::Compat => compat::run(args),
-        CommandId::Merge => merge::run(args),
+        CommandId::Compat => compat::run(args, warnings),
+        CommandId::Merge => merge::run(args, warnings),
         _ => unreachable!("two-document command dispatch"),
     };
     match result {
@@ -70,7 +76,7 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches) -> io::Result<u8> {
         }
     }
 }
-fn read(reader: &mut obi::Reader, argument: &str) -> Result<obi::Loaded> {
+fn read(reader: &mut obi::Reader<'_>, argument: &str) -> Result<obi::Loaded> {
     Ok(reader.read(argument)?)
 }
 

@@ -41,7 +41,13 @@ fn fixture_cli() {
     }
     assert!(sources::handles(id));
     let mut output = sources::Output::default();
-    let status = sources::execute(id, m, &|_| Ok(kinds::registry()), &mut output);
+    let status = sources::execute(
+        id,
+        m,
+        &|_| Ok(kinds::registry()),
+        &mut output,
+        &crate::output::Warnings::default(),
+    );
     output
         .emit(&mut std::io::stdout().lock(), &mut std::io::stderr().lock())
         .unwrap();

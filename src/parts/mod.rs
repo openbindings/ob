@@ -4,7 +4,7 @@
 mod document;
 mod show;
 
-use crate::{exit::Status, findings::Place, obi, text};
+use crate::{exit::Status, findings::Place, obi, output::Warnings, text};
 use document::Parts;
 use openbindings::JsonRef;
 use std::io::{self, Write};
@@ -16,8 +16,10 @@ pub(crate) fn show(
     argument: &str,
     part: &str,
     json: bool,
+    warnings: &Warnings,
 ) -> crate::error::Result<()> {
-    let shown = Parts::new(loaded, argument).and_then(|parts| show::run(&parts, part, json));
+    let shown =
+        Parts::new(loaded, argument).and_then(|parts| show::run(&parts, part, json, warnings));
     match shown {
         Ok(()) => Ok(()),
         // A closed standard output stops the view and is no error.

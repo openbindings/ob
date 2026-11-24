@@ -67,22 +67,25 @@ pub(super) fn warn(
             if rejected.is_empty() {
                 continue;
             }
-            let mut warning = format!(
+            let mut warning = Warning::new(format!(
                 "{}: the pull {verb} {noun} data that fails {}'s schema",
                 text::visible(label),
                 text::visible(&row.kind)
-            );
+            ));
             for (value, message) in rejected {
                 let place = findings::Place::new(written.as_bytes(), &value.location());
                 let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                 // No document holds the lines of a dry run's result.
-                if flag(m, "dry-run") {
-                    warning.push_str("\n  ");
+                let within = if flag(m, "dry-run") {
+                    String::new()
                 } else {
                     let name = text::name(&loaded.name);
-                    warning.push_str(&format!("\n  {name}:{}:{}: ", place.line, place.column));
-                }
-                warning.push_str(&format!("{} (at {pointer})", text::visible(&message)));
+                    format!("{name}:{}:{}: ", place.line, place.column)
+                };
+                warning.detail(format!(
+                    "{within}{} (at {pointer})",
+                    text::visible(&message)
+                ));
             }
             notes.warn(warning);
         }

@@ -16,6 +16,7 @@ use crate::{
     command_id::CommandId,
     json::quoted,
     obi::{self, Loaded, Problem},
+    output::Warnings,
     text,
 };
 use clap::ArgMatches;
@@ -40,29 +41,30 @@ pub(crate) fn no_core_dumps() {
     }
 }
 
-pub(crate) fn run(id: CommandId, m: &ArgMatches) -> Option<io::Result<u8>> {
+pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<io::Result<u8>> {
     if id == CommandId::Invoke {
         // The delegates registered for invoke are asked under the call's
         // deadline, so --timeout bounds them too.
-        let result = invoke::run(m, async |kinds: Vec<String>| {
-            crate::installed_kinds::registry_within("invoke", &kinds)
+        let result = invoke::run(m, warnings, async |kinds: Vec<String>| {
+            crate::installed_kinds::registry_within("invoke", &kinds, warnings)
                 .await
                 .map_err(Error::from)
         });
         return Some(finish(id, m, result));
     }
-    run_using(id, m, crate::kinds::Registry::default)
+    run_using(id, m, crate::kinds::Registry::default, warnings)
 }
 
 pub(crate) fn run_using(
     id: CommandId,
     m: &ArgMatches,
     registry: impl FnOnce() -> crate::kinds::Registry,
+    warnings: &Warnings,
 ) -> Option<io::Result<u8>> {
     use CommandId::*;
     let result = match id {
-        Invoke => invoke::run(m, async |_| Ok(registry())),
-        ContextSet | ContextList | ContextRemove => context::run(id, m),
+        Invoke => invoke::run(m, warnings, async |_| Ok(registry())),
+        ContextSet | ContextList | ContextRemove => context::run(id, m, warnings),
         _ => return None,
     };
     Some(finish(id, m, result))
@@ -193,20 +195,24 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()?)
 }
-fn load(name: &str) -> Result<Loaded> {
-    let loaded = obi::Reader::default().read(name)?;
+fn load(name: &str, warnings: &Warnings) -> Result<Loaded> {
+    let loaded = obi::Reader::new(warnings).read(name)?;
     admit(name, loaded)
 }
 /// Read a document within what remains of a deadline, as ob invoke does,
 /// keeping each failure's code. A local file or standard
 /// input is read on a worker, so Ctrl-C and the deadline still end a read
 /// that blocks.
-async fn load_within(name: &str, timeout: Option<std::time::Duration>) -> Result<Loaded> {
+async fn load_within(
+    name: &str,
+    timeout: Option<std::time::Duration>,
+    warnings: &Warnings,
+) -> Result<Loaded> {
     let loaded = if obi::is_url(name) {
-        fetch::load(name, timeout).await?
+        fetch::load(name, timeout, warnings).await?
     } else {
         let path = name.to_owned();
-        read_on_worker(move || obi::Reader::default().read(&path).map_err(Error::from)).await?
+        read_on_worker(move || Ok(obi::local(&path)?.loaded(&path)?)).await?
     };
     admit(name, loaded)
 }

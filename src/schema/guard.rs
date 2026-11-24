@@ -1,11 +1,11 @@
 //! ob bundle's change is guarded as every change to a document is
 //! (documents::Guard).
 use super::{Result, edit::Change, schema_path};
-use crate::{findings, obi::Loaded, text};
+use crate::{findings, obi::Loaded, output::Warning, text};
 
 /// The shared guard (R3), told where the schemas the bundle fetched came
 /// from.
-pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<String>> {
+pub(super) fn check(before: &Loaded, change: &Change) -> Result<Vec<Warning>> {
     let locate = |shown: &findings::Shown<'_>| fetched(shown, change);
     let guard = crate::documents::Guard::named("bundle").locate(&locate);
     Ok(guard.check(before, &change.doc)?)
@@ -50,7 +50,7 @@ mod tests {
             .unwrap();
         let warnings = check(&original, &Change::new(after)).unwrap();
         assert_eq!(
-            warnings,
+            crate::output::lines(&warnings),
             [
                 "warning: example e of op: the bundle changed the schema for its input value, which now fails the input schema",
                 "  draft.obi:1:104: false: no value is allowed here (at /)",

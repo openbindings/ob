@@ -89,6 +89,9 @@
       "items": {
         "$ref": "#/$defs/location"
       }
+    },
+    "warnings": {
+      "$ref": "common.json#/$defs/warnings"
     }
   },
   "required": [
@@ -101,7 +104,8 @@
     "skipped",
     "bindingsSkipped",
     "replaced",
-    "aliasesAdded"
+    "aliasesAdded",
+    "warnings"
   ],
   "$defs": {
     "location": {
