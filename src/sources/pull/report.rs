@@ -412,8 +412,10 @@ fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String
 struct Totals {
     added: [usize; 3],
     applied: usize,
-    /// Applied proposals the kind judges breaking.
+    /// Applied proposals the kind judges breaking, and those it judges
+    /// dangerous.
     breaking: usize,
+    dangerous: usize,
     pruned: usize,
     /// Proposals not applied.
     left: usize,
@@ -431,11 +433,15 @@ impl Totals {
             *total += n;
         }
         self.applied += p.applied.len();
-        self.breaking += p
-            .proposals
-            .iter()
-            .filter(|q| q.breaking() && p.applied.contains(&q.label))
-            .count();
+        for q in &p.proposals {
+            if p.applied.contains(&q.label) {
+                match q.change {
+                    Some(Change::Breaking) => self.breaking += 1,
+                    Some(Change::Dangerous) => self.dangerous += 1,
+                    _ => {}
+                }
+            }
+        }
         self.pruned += p.pruned.len();
         self.left += p.proposals.len() - p.applied.len();
         for e in p.report.existing().into_iter().flatten() {
@@ -515,8 +521,14 @@ impl Totals {
                 if self.applied > 0 {
                     let mut applied =
                         format!("{} {}", tense.verb(APPLY), count(self.applied, "proposal"));
-                    if self.breaking > 0 {
-                        applied.push_str(&format!(" ({} breaking)", self.breaking));
+                    let classes: Vec<_> =
+                        [(self.breaking, "breaking"), (self.dangerous, "dangerous")]
+                            .into_iter()
+                            .filter(|(n, _)| *n > 0)
+                            .map(|(n, class)| format!("{n} {class}"))
+                            .collect();
+                    if !classes.is_empty() {
+                        applied.push_str(&format!(" ({})", classes.join(", ")));
                     }
                     parts.push(applied);
                 }

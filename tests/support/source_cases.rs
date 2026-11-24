@@ -2355,9 +2355,53 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
     let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
+        "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
+}
+
+/// Choice 75: the closing line counts the dangerous proposals applied beside
+/// the breaking ones, and says neither where there is none.
+#[test]
+fn the_closing_line_counts_the_breaking_and_dangerous_proposals_applied() {
+    let s = Session::new();
+    for (classes, line) in [
+        (
+            ["breaking", "dangerous"],
+            "applied 2 proposals (1 breaking, 1 dangerous)",
+        ),
+        (
+            ["dangerous", "dangerous"],
+            "applied 2 proposals (2 dangerous)",
+        ),
+        (
+            ["non-breaking", "dangerous"],
+            "applied 2 proposals (1 dangerous)",
+        ),
+        (["non-breaking", "non-breaking"], "applied 2 proposals"),
+    ] {
+        let existing: Vec<_> = ["b", "c"]
+            .iter()
+            .zip(classes)
+            .map(|(key, class)| json!({"binding":key,"status":"stale","change":class,"proposal":{"data":{"t":1}}}))
+            .collect();
+        s.put_result(
+            json!({"added":[],"exhaustive":true,"existing":existing}),
+            json!({}),
+        );
+        let mut d = s.doc();
+        d["bindings"]["c"] = json!({"source":"s","operation":"op"});
+        s.put("doc", &d.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+        assert!(
+            r.stderr
+                .ends_with(&format!("\nwould {}\n", line.replace("applied", "apply"))),
+            "{}",
+            r.stderr
+        );
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert!(r.stderr.ends_with(&format!("\n{line}\n")), "{}", r.stderr);
+    }
 }
 
 /// Item 14 of choice 75 (choice 59 revised; e2e8-newcomer F4): an alias is a

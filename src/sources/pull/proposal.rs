@@ -391,9 +391,6 @@ impl ProposalEdit {
             .map(|j| j.operation.as_str())
             .collect()
     }
-    pub fn breaking(&self) -> bool {
-        self.change == Some(Change::Breaking)
-    }
     /// The class a plain --apply leaves the proposal for, when it changes an
     /// operation others rely on: breaking, or dangerous, the Source Puller's
     /// class for a change a caller may fail on, and for one the kind cannot
