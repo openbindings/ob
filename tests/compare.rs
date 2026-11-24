@@ -130,7 +130,27 @@ fn j9_new_release_checks_only_the_old_operations() {
     f.next();
     let out = f.run(&["compat", "tasks-next.obi.json", "tasks.obi.json"], 1);
     assert_eq!(stdout(&out), include_str!("fixtures/compare/j9.txt"));
-    assert!(out.stderr.is_empty());
+    // notifications.send, which the document consumes, has no binding, so
+    // its row notes it, the verdict line counts it and the hints name the
+    // two ways to bind it: unbound means no bindings (choice 74), which the
+    // draft's J9 predates.
+    assert_eq!(
+        stderr(&out),
+        "hint: ob source pull tasks-next.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n"
+    );
+    let r = report(&f.run(
+        &[
+            "compat",
+            "tasks-next.obi.json",
+            "tasks.obi.json",
+            "-F",
+            "json",
+        ],
+        1,
+    ));
+    assert_eq!(r["operations"][3]["checkedAs"], json!(["consumed"]));
+    assert_eq!(r["operations"][3]["unbound"], true);
 }
 #[test]
 fn j31_pattern_boundary_is_no_verdict() {
@@ -849,6 +869,39 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
     let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
     assert!(!stdout(&out).contains("verdict:"), "{}", stdout(&out));
     assert!(!stdout(&out).contains("have no binding"));
+}
+
+/// JSON unbound is true when the operation has no bindings, whether or not
+/// a dependency consumes it, as the interfaces use the word, and the row
+/// note and the verdict line's count use the same test (choices 5, 74).
+/// --check-as keeps its own: it sets the check only for an operation with
+/// neither, so its hint is never offered for a consumed one.
+#[test]
+fn unbound_means_no_bindings_whether_or_not_a_dependency_consumes_it() {
+    let f = Files::new();
+    let mut a = doc(json!({"x":{"input":{"type":"string"}},"w":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    a["dependencies"] = json!({"d":{"operation":"x"}});
+    f.two(a, doc(json!({"x":{"input":{"type":"number"}}})));
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert!(
+        stdout(&out).contains(
+            "x                x           key             consumed     incompatible\n  \
+             x has no binding in a\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    assert!(
+        stdout(&out).ends_with("\nverdict: incompatible (1 incompatible; 1 has no binding)\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stderr(&out).contains("--check-as"), "{}", stderr(&out));
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    assert_eq!(r["operations"][0]["checkedAs"], json!(["consumed"]));
+    assert_eq!(r["operations"][0]["unbound"], true);
 }
 
 #[test]

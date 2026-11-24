@@ -7,7 +7,8 @@ completeTask         completeTask         key             realized     incompati
   this breaks callers of tasks.obi.json served by tasks-next.obi.json (checked as realized):
     input: tasks-next.obi.json requires "doneBy"; tasks.obi.json does not, at /
 notifications.send   notifications.send   key             consumed     compatible
+  notifications.send has no binding in tasks-next.obi.json
 
 not in tasks.obi.json: archiveTask
 
-verdict: incompatible (3 compatible, 1 incompatible)
+verdict: incompatible (3 compatible, 1 incompatible; 1 has no binding)

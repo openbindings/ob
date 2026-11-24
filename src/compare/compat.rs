@@ -82,11 +82,17 @@ struct Entry {
     remedies: Option<Remedies>,
     bindings: Vec<BindingRow>,
     serving: Option<Answer>,
-    /// The identified operation has no binding and no dependency names it.
+    /// The identified operation has no bindings, whether or not a
+    /// dependency consumes it, as the interfaces use the word (choices 5,
+    /// 74).
     unbound: bool,
+    /// The identified operation has neither bindings nor a dependency that
+    /// consumes it, so it is checked as --check-as says.
+    defaulted: bool,
     /// Unbound in a document with bindings, which describes software that
-    /// serves operations: one it does not serve, which the row notes
-    /// (choice 73). With --dependency, the bindings are listed instead.
+    /// serves operations: one it does not serve, which the row notes and the
+    /// verdict line counts (choices 73, 74). With --dependency, the bindings
+    /// are listed instead.
     unserved: bool,
 }
 impl Entry {
@@ -97,11 +103,14 @@ impl Entry {
         dep: Option<&Dependency>,
         args: &ArgMatches,
     ) -> Self {
-        let unbound = row
+        let operation = row
             .provided
             .as_deref()
-            .and_then(|key| doc.doc.operation(key))
-            .is_some_and(|op| roles.defaulted(&op));
+            .and_then(|key| doc.doc.operation(key));
+        let unbound = operation
+            .as_ref()
+            .is_some_and(|op| op.bindings().is_empty());
+        let defaulted = operation.as_ref().is_some_and(|op| roles.defaulted(op));
         let serves = doc
             .doc
             .document()
@@ -116,15 +125,11 @@ impl Entry {
             bindings: vec![],
             serving: None,
             unbound,
+            defaulted,
             unserved: unbound && serves && dep.is_none(),
         };
         if let Some(d) = dep {
-            if let Some(op) = result
-                .row
-                .provided
-                .as_deref()
-                .and_then(|key| doc.doc.operation(key))
-            {
+            if let Some(op) = &operation {
                 result.bindings = op
                     .bindings()
                     .into_iter()
@@ -545,7 +550,7 @@ fn undecided_hints(
             .issues
             .iter()
             .all(|i| i.role == Some(Role::Consumed));
-        if defaulted && entry.unbound && consumed_only {
+        if defaulted && entry.defaulted && consumed_only {
             realized = true;
         } else if entry.row.label() == "indeterminate" {
             // Each row already names the position and, where the documents

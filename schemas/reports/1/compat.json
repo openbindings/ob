@@ -58,6 +58,7 @@
             }
           },
           "unbound": {
+            "description": "True when the operation has no bindings, whether or not a dependency consumes it, as the interfaces use the word.",
             "type": "boolean"
           },
           "namesNotCarried": {
