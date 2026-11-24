@@ -240,9 +240,10 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
-    let lower = arg.get(..8).unwrap_or(arg).to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return Err(Error::usage("a URL cannot be edited; give a file or -").hint(syntax(id)));
+    // A URL is refused in the sentence every command that changes a
+    // document gives it (STYLE S4).
+    if obi::is_url(arg) {
+        return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
     }
     let loaded = document::read(arg)?;
     if id == SourcePull

@@ -51,17 +51,14 @@ impl Mode {
     }
 }
 
-/// Where the report's lines go: for --check in text, standard output, since
-/// they are the check's result (item 30); otherwise standard error, where
-/// every edit's summary goes, so standard output carries what an edit's
-/// does: the diff of a dry run, the JSON report, or the document filtered
-/// from standard input.
+/// Where the report's lines go: for --check, standard output, since they
+/// are the check's result (item 30), and with -F json the caller prints the
+/// JSON report there in their place; otherwise standard error, where every
+/// edit's summary goes, so standard output carries what an edit's does: the
+/// diff of a dry run, the JSON report, or the document filtered from
+/// standard input.
 pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
-    if flag(m, "check") && one(m, "format") != "json" {
-        io.out()
-    } else {
-        io.err()
-    }
+    if flag(m, "check") { io.out() } else { io.err() }
 }
 
 /// The report, in the same text in every mode: for each source a line with
@@ -611,7 +608,9 @@ impl Steps {
         // <data> stands for it. The copy is checked in a second step, after
         // &&, as the pull page's last example checks it (item 47): a pipe
         // would hand the check an empty document when the re-add fails.
-        if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
+        // The hint is the re-add's, so it is given only where ob source add
+        // can run, for a kind whose check this ob runs (e2e8-ci F3).
+        if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.re_add {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
                 text::visible(&row.key)

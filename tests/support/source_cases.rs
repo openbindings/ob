@@ -197,9 +197,16 @@ fn j11_check_drift() {
         r.stderr,
         "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
     );
+    // With -F json, the JSON report is the result, in the text report's
+    // place, and standard error keeps only the hints (STYLE S1: -F json
+    // changes standard output only).
     let r = s
         .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
         .code(1);
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
+    );
     let j = r.json();
     assert!(j.get("patch").is_none());
     assert_eq!(j["applied"], false);
@@ -770,12 +777,13 @@ fn a_pull_names_its_provider() {
     let sources = &r.json()["sources"];
     assert_eq!(sources[0]["provider"], "d_test");
     assert_eq!(sources[1]["provider"], "built-in");
+    let r = s.cmd(&["pull", "doc", "--check"]).code(0);
     assert!(
-        r.stderr.starts_with(
+        r.stdout.starts_with(
             "d   delegate@1   read in full, through delegate d_test\nt   test@1   read in full\n"
         ),
         "{}",
-        r.stderr
+        r.stdout
     );
 }
 #[test]
@@ -1970,7 +1978,11 @@ fn add_errors_name_the_value_and_the_way_out() {
         ),
         (
             vec!["add", "https://host/doc", "x", "--kind", "test@1"],
-            "error: a URL cannot be edited; give a file or -\nhint: ob source add --help shows the syntax\n",
+            "error: the document to change must be a path or -\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec!["pull", "HTTP://host/doc", "--check"],
+            "error: the document to change must be a path or -\nhint: ob source pull --help shows the syntax\n",
         ),
         (
             vec![
@@ -2335,6 +2347,45 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
             "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\n",
             "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> > <copy> && ob source pull <copy> s --check\n"
         )
+    );
+}
+
+/// e2e8-ci F3: the hint's route is a re-add, which ob source add refuses
+/// for a kind whose check this ob cannot run, so a passing check of such a
+/// kind gives no hint.
+#[test]
+fn a_passing_check_offers_no_re_add_that_source_add_refuses() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"pull@1","data":{}}}}"#,
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str()),
+        (
+            "s   pull@1   read in full, through delegate d_pull\nfound nothing stale, unmatched or in conflict\n",
+            ""
+        )
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "pull@1",
+            "--replace",
+            "--data",
+            "{}",
+        ])
+        .code(3);
+    assert!(
+        r.stderr.starts_with(
+            "error: this ob supports pull@1 only for pull, but adding a source needs the kind's check; nothing was written\n"
+        ),
+        "{}",
+        r.stderr
     );
 }
 
