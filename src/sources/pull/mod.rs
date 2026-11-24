@@ -43,8 +43,10 @@ struct Pulled {
     /// The titled form of the kind's source-data schema the source's data
     /// takes, by the kind's title, read for --check.
     form: Option<Form>,
-    /// Whether the document holds data for the source, read for --check.
-    holds_data: bool,
+    /// Whether a passing --check offers to re-add the source with other
+    /// data: the document holds data for it, and this ob runs the kind's
+    /// check, which ob source add needs.
+    re_add: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
     /// For each entry the latest report omits, in its order, which of an
@@ -69,7 +71,7 @@ struct Observed {
     acquired: Option<Context>,
     used: Option<Context>,
     form: Option<Form>,
-    holds_data: bool,
+    re_add: bool,
 }
 struct Skip(&'static str, Error);
 fn unreadable(error: Error) -> Skip {
@@ -239,7 +241,7 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
         acquired: stored,
         used,
         form,
-        holds_data,
+        re_add,
     } = observed;
     reserve(remaining, result.value().value().text().len())?;
     let report = result.report();
@@ -269,7 +271,7 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
         stored,
         used,
         form,
-        holds_data,
+        re_add,
         after: None,
         differs,
         applied: vec![],
@@ -477,7 +479,9 @@ fn observe(
     let source = doc
         .source(key)
         .ok_or_else(|| unreadable(Error::usage("missing source")))?;
-    let holds_data = source.value().get("data").is_some();
+    // ob source add refuses a kind whose description, from the provider
+    // pull uses too, has no check.
+    let re_add = source.value().get("data").is_some() && kind_description.check().is_some();
     let form = if flag(m, "check") {
         form(kind_description.source_data(), source.value().get("data"))
     } else {
@@ -512,7 +516,7 @@ fn observe(
                     acquired,
                     used,
                     form,
-                    holds_data,
+                    re_add,
                 });
             }
             Err(PullError::Provider(PullFailure::ContextRequired(c))) => {

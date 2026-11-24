@@ -2346,6 +2346,45 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
     );
 }
 
+/// e2e8-ci F3: the hint's route is a re-add, which ob source add refuses
+/// for a kind whose check this ob cannot run, so a passing check of such a
+/// kind gives no hint.
+#[test]
+fn a_passing_check_offers_no_re_add_that_source_add_refuses() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"pull@1","data":{}}}}"#,
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(0);
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str()),
+        (
+            "s   pull@1   read in full, through delegate d_pull\nfound nothing stale, unmatched or in conflict\n",
+            ""
+        )
+    );
+    let r = s
+        .cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            "pull@1",
+            "--replace",
+            "--data",
+            "{}",
+        ])
+        .code(3);
+    assert!(
+        r.stderr.starts_with(
+            "error: this ob supports pull@1 only for pull, but adding a source needs the kind's check; nothing was written\n"
+        ),
+        "{}",
+        r.stderr
+    );
+}
+
 #[test]
 fn a_pull_writes_additions_in_the_order_its_report_lists_them() {
     // e2e3-newcomer C11: the report listed the source's order, and the keys

@@ -21,6 +21,8 @@ pub(super) fn providers() -> Vec<Provider> {
         // Checked and pulled built in, invoked through a delegate.
         ("split@1", "built-in", true),
         ("split@1", "d_split", false),
+        // Pulled through a delegate, and neither checked nor invoked.
+        ("pull@1", "d_pull", true),
     ]
     .map(|(kind, origin, pulls)| {
         let roles = std::rc::Rc::new(Roles(kind, origin));
@@ -53,6 +55,9 @@ impl Roles {
             } else {
                 vec![openbindings_invocation::INVOKE_BINDING]
             };
+        }
+        if self.0 == "pull@1" {
+            return vec![PULL_SOURCE];
         }
         let mut ops = Vec::new();
         if self.0 != "example.mcp@1" {
