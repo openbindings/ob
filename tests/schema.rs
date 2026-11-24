@@ -17,6 +17,7 @@ const DATE_SCHEMA: &str = include_str!("fixtures/schema/date.json");
 fn ob(dir: &Path, args: &[&str], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
         .current_dir(dir)
+        .env("OB_CONFIG_DIR", dir.join("config"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -586,6 +587,7 @@ mod http {
             .map(|(args, _, _)| {
                 Command::new(env!("CARGO_BIN_EXE_ob"))
                     .current_dir(dir.path())
+                    .env("OB_CONFIG_DIR", dir.path().join("config"))
                     .args(args)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -646,6 +648,7 @@ mod http {
         assert_eq!(err, format!("{would}\n"));
         let terminal = Command::new("python3")
             .current_dir(dir.path())
+            .env("OB_CONFIG_DIR", dir.path().join("config"))
             .args([
                 "-c",
                 "import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)",
@@ -982,6 +985,10 @@ mod http {
 fn interrupting_bundle_returns_the_shells_cancelled_status_and_no_document() {
     use std::os::unix::process::ExitStatusExt;
     let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+        .env(
+            "OB_CONFIG_DIR",
+            std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
+        )
         .args(["bundle", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

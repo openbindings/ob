@@ -36,6 +36,7 @@ impl Work {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
             .args(args)
             .current_dir(self.path())
+            .env("OB_CONFIG_DIR", self.path().join("config"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

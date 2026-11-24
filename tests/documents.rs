@@ -943,6 +943,7 @@ fn concurrent_creators_publish_once() {
                 Command::new(env!("CARGO_BIN_EXE_ob"))
                     .args(args)
                     .current_dir(d.0.path())
+                    .env("OB_CONFIG_DIR", d.0.path().join("config"))
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1062,6 +1063,10 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
 fn non_utf8_document_argument_is_a_usage_error() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let output = Command::new(env!("CARGO_BIN_EXE_ob"))
+        .env(
+            "OB_CONFIG_DIR",
+            std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
+        )
         .arg("show")
         .arg(OsString::from_vec(vec![0xff]))
         .output()
@@ -1212,6 +1217,7 @@ fn init_creates_with_the_callers_umask() {
             env!("CARGO_BIN_EXE_ob"),
         ])
         .current_dir(d.0.path())
+        .env("OB_CONFIG_DIR", d.0.path().join("config"))
         .output()
         .unwrap();
     output.code(0);

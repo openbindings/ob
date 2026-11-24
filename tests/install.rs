@@ -1078,6 +1078,7 @@ foreach ($case in @(
             ));
             let run = Command::new("pwsh")
                 .current_dir(&s.0)
+                .env("OB_CONFIG_DIR", s.0.join("config"))
                 .env("PATH", std::env::join_paths(directories).unwrap())
                 .args(["-NoProfile", "-File", "check.ps1"])
                 .output()

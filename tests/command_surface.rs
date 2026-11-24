@@ -2,7 +2,12 @@ use std::process::Command;
 
 fn ob() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
-    command.env("NO_COLOR", "1");
+    command
+        .env(
+            "OB_CONFIG_DIR",
+            std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
+        )
+        .env("NO_COLOR", "1");
     command
 }
 

@@ -41,7 +41,11 @@ impl Dir {
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
-        command.args(args).current_dir(&self.0).env("NO_COLOR", "1");
+        command
+            .args(args)
+            .current_dir(&self.0)
+            .env("OB_CONFIG_DIR", self.0.join("config"))
+            .env("NO_COLOR", "1");
         command
     }
 

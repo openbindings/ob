@@ -40,6 +40,7 @@ impl Files {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ob"));
         cmd.current_dir(self.0.path())
             .args(argv)
+            .env("OB_CONFIG_DIR", self.0.path().join("config"))
             .env("NO_COLOR", "1");
         cmd
     }

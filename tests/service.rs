@@ -43,6 +43,10 @@ fn real_http_discovery_direct_path_redirect_and_no_credentials() {
     });
     for url in [origin.clone(), format!("{origin}/copy?download")] {
         let out = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .env(
+                "OB_CONFIG_DIR",
+                std::env::temp_dir().join(format!("ob-test-config-{}", std::process::id())),
+            )
             .args(["show", &url, "-F", "json"])
             .output()
             .unwrap();
