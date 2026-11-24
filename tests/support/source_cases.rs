@@ -1978,7 +1978,11 @@ fn add_errors_name_the_value_and_the_way_out() {
         ),
         (
             vec!["add", "https://host/doc", "x", "--kind", "test@1"],
-            "error: a URL cannot be edited; give a file or -\nhint: ob source add --help shows the syntax\n",
+            "error: the document to change must be a path or -\nhint: ob source add --help shows the syntax\n",
+        ),
+        (
+            vec!["pull", "HTTP://host/doc", "--check"],
+            "error: the document to change must be a path or -\nhint: ob source pull --help shows the syntax\n",
         ),
         (
             vec![
