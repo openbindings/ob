@@ -18,7 +18,7 @@ struct Bridge {
 impl Bridge {
     fn data(&self) -> serde_json::Value {
         let mut r = json!({"kind":self.kind,"description":"Bridge example.\r\n\r\nIt takes\nany string.","supports":[INVOKE_BINDING],
-        "invoke":{"description":"contacts the bridge","executes":false},"bindingData":{"type":"string"},"x-revision":23});
+        "invoke":{"description":"contacts the bridge","executes":false},"bindingData":{"type":"string"},"x-revision":23,"jobs":["its own"],"warnings":["its own"]});
         if self.pull {
             r["supports"] = json!([PULL_SOURCE, INVOKE_BINDING]);
             r["pull"] = json!({"description":"reads the bridge","executes":true});
@@ -232,6 +232,12 @@ async fn descriptor_selection_prefers_the_pull_job_then_prefers_builtin_at_an_eq
     assert_eq!(v["provider"], "d_pull");
     assert_eq!(v["pull"]["executes"], true);
     assert_eq!(v["x-revision"], 23);
+    // A member ob adds is ob's alone, whatever the description holds.
+    let text = std::str::from_utf8(&out).unwrap();
+    for member in ["\n  \"jobs\": []", "\n  \"warnings\": []\n}\n"] {
+        assert!(text.contains(member), "{text}");
+    }
+    assert!(!text.contains("its own"), "{text}");
     assert!(
         std::str::from_utf8(&out)
             .unwrap()
