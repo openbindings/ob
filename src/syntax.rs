@@ -27,14 +27,20 @@ fn input_reference(value: &str) -> bool {
     value == "-" || value.strip_prefix('@').is_some_and(|path| !path.is_empty())
 }
 /// A context value, which may hold a secret, comes only from `-` or `@FILE`
-/// (R9, R10): any other word given as `label` is refused, and the hint says
-/// how to read a file without repeating the word, which may be the secret
-/// itself (item 32).
+/// (R9, R10): any other word given as `label` is refused, never repeated,
+/// since it may be the secret itself. For a word that may be a path, the
+/// hint says how to read a file (item 32); a JSON value names no file, so
+/// it gets the syntax hint any other usage error does (STYLE S4, S6).
 fn context_reference(label: &str, value: Option<&str>) -> Result<(), String> {
     match value {
-        Some(value) if !input_reference(value) => Err(format!(
-            "{label} takes @FILE or -; context values stay off the command line\nhint: to read a file, put @ before its path"
-        )),
+        Some(value) if !input_reference(value) => {
+            let mut message =
+                format!("{label} takes @FILE or -; context values stay off the command line");
+            if openbindings::JsonValue::parse(value).is_err() {
+                message.push_str("\nhint: to read a file, put @ before its path");
+            }
+            Err(message)
+        }
         _ => Ok(()),
     }
 }

@@ -2226,18 +2226,32 @@ fn a_list_of_operations_none_of_which_has_a_binding_says_how_to_bind_them() {
 }
 /// Item 32: a context value given as a word, neither - nor @FILE, keeps
 /// its error, and the hint says how to read a file without repeating the
-/// word, which may be the secret itself (R10).
+/// word, which may be the secret itself (R10). A JSON value names no file,
+/// so it gets the syntax hint every usage error without a more specific
+/// one ends with (STYLE S4; e2e8-consumer F12).
 #[test]
 fn a_context_word_without_an_at_sign_says_how_to_read_a_file() {
     let d = Dir::new();
     fs::write(d.path("ctx.json"), r#"{"apiKey":"k"}"#).unwrap();
-    let hint = "hint: to read a file, put @ before its path\n";
-    for word in ["ctx.json", r#"{"apiKey":"s3cret-word"}"#] {
+    let file = "hint: to read a file, put @ before its path\n";
+    for (word, json) in [
+        ("ctx.json", false),
+        (r#"{"apiKey":"s3cret-word"}"#, true),
+        ("null", true),
+    ] {
+        let hint = |command: &str| {
+            if json {
+                format!("hint: ob {command} --help shows the syntax\n")
+            } else {
+                file.to_owned()
+            }
+        };
         d.invoke(&["listTasks", "--context", word]).exact(
             2,
             "",
             &format!(
-                "error: --context takes @FILE or -; context values stay off the command line\n{hint}"
+                "error: --context takes @FILE or -; context values stay off the command line\n{}",
+                hint("invoke")
             ),
         );
         d.run(&["context", "set", "tasks.obi.json", "httpApi", word], "")
@@ -2245,7 +2259,8 @@ fn a_context_word_without_an_at_sign_says_how_to_read_a_file() {
                 2,
                 "",
                 &format!(
-                    "error: <value> takes @FILE or -; context values stay off the command line\n{hint}"
+                    "error: <value> takes @FILE or -; context values stay off the command line\n{}",
+                    hint("context set")
                 ),
             );
     }
