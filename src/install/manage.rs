@@ -1,6 +1,6 @@
 use super::{
     Answer, Problem, Result,
-    bridge::Delegate,
+    bridge::{Delegate, Unasked},
     job, jobs, read,
     store::{Registration, Settings, Store},
     trouble,
@@ -118,16 +118,30 @@ fn admit(
 const UNREACHABLE: &str = "ob reaches a delegate only through a kind it invokes built in \
 without executing anything; ob kind lists the kinds this ob supports, and for what";
 
-/// Warn, calling nothing, when ob could never ask this delegate about kinds:
-/// each of listKinds and describeKind needs a binding that a built-in kind
-/// whose calls do not execute can carry.
-fn reachability(document: &ConformantDocument) -> Result<Vec<String>> {
+/// Refuse, calling nothing, a job ob could not call this delegate for: one
+/// where the job's operation, or listKinds, which choosing a delegate
+/// needs, has no binding of a kind ob invokes built in (choice 74). Then
+/// warn when ob could never ask it about kinds all the same: each of
+/// listKinds and describeKind needs a binding that a built-in kind whose
+/// calls do not execute can carry.
+fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Result<Vec<String>> {
     let delegate = Delegate::new(
         String::new(),
         document.clone(),
         Rc::new(crate::kinds::registry()),
     );
     super::runtime()?.block_on(async {
+        for job in jobs {
+            let mut unbound = Vec::new();
+            for op in [jobs::operation(job), LIST_KINDS] {
+                if let Some(Unasked::NoBinding(_)) = delegate.unreachable(op).await {
+                    unbound.push(op);
+                }
+            }
+            if !unbound.is_empty() {
+                return Err(jobs::uncallable(document, job, &unbound).hint(UNREACHABLE.into()));
+            }
+        }
         let mut warnings = Vec::new();
         for (op, question) in [
             (LIST_KINDS, "which kinds it supports"),
@@ -175,7 +189,7 @@ pub(super) fn add(args: &ArgMatches, json: bool) -> Result<Answer> {
         document,
     };
     let warnings = admit(&row, row.settings.jobs.iter().cloned(), &name, given)?;
-    let unreachable = reachability(&row.document)?;
+    let unreachable = reachability(&row.document, &row.settings.jobs)?;
     let store = Store::create()?;
     row.id = store.allocate()?;
     store.save(&row)?;

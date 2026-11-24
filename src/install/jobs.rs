@@ -1,5 +1,5 @@
-use super::{Result, refused, trouble};
-use crate::{compare::Side, text::visible};
+use super::{Problem, Result, refused, trouble};
+use crate::{compare::Side, exit::Status, text::visible};
 use openbindings::{ConformantDocument, validate_document};
 use std::collections::BTreeMap;
 
@@ -11,13 +11,64 @@ const JOBS: [(&str, &str); 2] = [
     ("invoke", include_str!("contracts/invoke.json")),
 ];
 
+/// The operation ob calls a delegate's `job` through: the Source Puller's
+/// pullSource for pull, the Binding Invoker's invokeBinding for invoke.
+pub(super) fn operation(job: &str) -> &'static str {
+    match job {
+        "pull" => openbindings_source_pull::PULL_SOURCE,
+        _ => openbindings_invocation::INVOKE_BINDING,
+    }
+}
+
+/// The delegate's operation that `accepted`, an accepted interface's key,
+/// identifies, named by its own key and, when that is another, the
+/// accepted key after it: `invoke (openbindings.binding-invoker.invokeBinding)`.
+fn named(document: &ConformantDocument, accepted: &str) -> String {
+    match document.resolve_operation(accepted) {
+        Some(operation) if operation.key() != accepted => {
+            format!("{} ({accepted})", visible(operation.key()))
+        }
+        _ => accepted.to_owned(),
+    }
+}
+
+/// Refuse a delegate ob could not call for `job`: no binding of each of
+/// `operations`, the job's operation or listKinds, which choosing a
+/// delegate needs, uses a kind ob invokes built in, and ob reaches a
+/// delegate through no other (ob delegate --help). One operation is the
+/// error's sentence; two are each a detail line under it.
+pub(super) fn uncallable(document: &ConformantDocument, job: &str, operations: &[&str]) -> Problem {
+    let built_in = "uses a kind this ob invokes built in; nothing was registered";
+    let (message, details) = match operations {
+        [operation] => (
+            format!(
+                "cannot register for {job}: no binding of {} {built_in}",
+                named(document, operation)
+            ),
+            Vec::new(),
+        ),
+        many => (
+            format!(
+                "cannot register for {job}: {} operations have no binding that {built_in}",
+                many.len()
+            ),
+            many.iter().map(|op| named(document, op)).collect(),
+        ),
+    };
+    let mut problem = Problem::new(Status::Refused, "ERR_DELEGATE", message);
+    problem.details = details;
+    problem
+}
+
 /// Refuse a delegate ob could never call for `job`: one whose operation that
 /// exchanges a stream of frames (Binding Invoker's invokeBinding: an open
 /// frame, then input frames and a close) is bound only through kinds ob
 /// knows carry one value each way per call, so even a call with no input
 /// is two values too many for them. A binding through a kind ob cannot
-/// judge, such as another delegate's, is not refused. Registering calls
-/// nothing: this reads the OBI and ob's own built-in support.
+/// judge, such as another delegate's, is not refused here; [uncallable]
+/// refuses an operation with no binding ob could call it through at all.
+/// Registering calls nothing: this reads the OBI and ob's own built-in
+/// support.
 pub(super) fn carriage(document: &ConformantDocument, job: &str) -> Result<()> {
     use openbindings_invocation::INVOKE_BINDING;
     if job != "invoke" {
@@ -35,12 +86,7 @@ pub(super) fn carriage(document: &ConformantDocument, job: &str) -> Result<()> {
     {
         return Ok(());
     }
-    let key = visible(operation.key());
-    let named = if operation.key() == INVOKE_BINDING {
-        key.into_owned()
-    } else {
-        format!("{key} ({INVOKE_BINDING})")
-    };
+    let named = named(document, INVOKE_BINDING);
     let keys = bindings
         .iter()
         .map(|b| visible(b.key()).into_owned())
@@ -170,11 +216,7 @@ pub(super) fn admit(
             Side::new(required.clone(), name.clone(), String::new(), "<interface>")
         });
         let found = crate::compare::realized(accepted, expected.key(), &provided, actual.key());
-        let named = if actual.key() == expected.key() {
-            visible(actual.key()).into_owned()
-        } else {
-            format!("{} ({})", visible(actual.key()), expected.key())
-        };
+        let named = named(document, expected.key());
         if !found.differences.is_empty() {
             incompatible.push((
                 format!("{named} is incompatible with {name}"),
