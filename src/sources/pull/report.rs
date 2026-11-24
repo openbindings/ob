@@ -50,6 +50,19 @@ impl Mode {
     }
 }
 
+/// Where the report's lines go: for --check in text, standard output, since
+/// they are the check's result (item 30); otherwise standard error, where
+/// every edit's summary goes, so standard output carries what an edit's
+/// does: the diff of a dry run, the JSON report, or the document filtered
+/// from standard input.
+pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
+    if flag(m, "check") && one(m, "format") != "json" {
+        io.out()
+    } else {
+        io.err()
+    }
+}
+
 /// The report, in the same text in every mode: for each source a line with
 /// its key, its kind and how it was read (or why it was skipped), then a row
 /// for each entry; and the one line that closes it. Returns the JSON
@@ -90,7 +103,11 @@ pub(super) fn render(
                 ("skipped", Json::string(*reason)),
                 ("message", Json::string(&e.message)),
             ]);
-            writeln!(io.err(), "{key:<width$}   {kind}   skipped: {}", e.message)?;
+            writeln!(
+                report(io, m),
+                "{key:<width$}   {kind}   skipped: {}",
+                e.message
+            )?;
             totals.skipped += 1;
             if matches!(*reason, "context-required" | "delegate-unavailable") {
                 for hint in &e.hints {
@@ -107,12 +124,16 @@ pub(super) fn render(
                 _ => String::new(),
             };
             writeln!(
-                io.err(),
+                report(io, m),
                 "{key:<width$}   {kind}   {}{through}",
                 completeness(p)
             )?;
             for (status, detail) in entries {
-                writeln!(io.err(), "  {status:<labels$}{}", text::visible(detail))?;
+                writeln!(
+                    report(io, m),
+                    "  {status:<labels$}{}",
+                    text::visible(detail)
+                )?;
             }
             totals.add(p, mode);
             warnings(&mut notes, row, p, m);
@@ -121,7 +142,7 @@ pub(super) fn render(
         sources.push(Json::Object(fields));
     }
     if rows.is_empty() {
-        writeln!(io.err(), "no sources to pull")?;
+        writeln!(report(io, m), "no sources to pull")?;
     }
     steps.write(&mut notes, m);
     let summary = if rows.is_empty() {
@@ -584,7 +605,9 @@ impl Steps {
         // follows the service or holds a copy is the kind's to say, and the
         // Kind Descriptor says it only in words, so the route is a purpose
         // the reader takes or leaves. ob reads no URL from the data, so
-        // <data> stands for it.
+        // <data> stands for it. The copy is checked in a second step, after
+        // &&, as the pull page's last example checks it (item 47): a pipe
+        // would hand the check an empty document when the re-add fails.
         if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.holds_data {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
@@ -598,7 +621,7 @@ impl Steps {
             }
             let doc = hint_document(one(m, "obi"));
             self.compared.push(format!(
-                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} | ob source pull - {key} --check",
+                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} > <copy> && ob source pull <copy> {key} --check",
                 text::shell(&row.kind)
             ));
         }

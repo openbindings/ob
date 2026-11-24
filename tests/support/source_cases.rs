@@ -181,17 +181,21 @@ const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target m
 fn j11_check_drift() {
     let s = Session::new();
     s.put("tasks.obi.json", SAMPLE);
-    // The report is on standard error in every mode, as an edit's summary
-    // is, closed by one line that counts what the check found; each next
-    // step is its own hint with its whole command (e2e2: one shape, one
-    // stream, one wording).
+    // The report has one shape in every mode, closed by one line that
+    // counts what the check found; each next step is its own hint with its
+    // whole command (e2e2: one shape, one wording). A check's text report
+    // is its result, so it is on standard output, and its hints stay on
+    // standard error (item 30).
     let r = s.cmd(&["pull", "tasks.obi.json", "--check"]).code(1);
-    assert_eq!(r.stdout, "");
+    assert_eq!(
+        r.stdout,
+        format!(
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\n"
+        )
+    );
     assert_eq!(
         r.stderr,
-        format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
-        )
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     let r = s
         .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
@@ -402,10 +406,11 @@ fn draft_shape_version_and_name_failures() {
 #[test]
 fn grammar_stdin_and_filters() {
     let s = Session::new();
+    // A check's text report is its result, on standard output (item 30).
     let r = s.stdin(&["pull", "-", "--check"], EMPTY).code(0);
     assert_eq!(
         (r.stdout.as_str(), r.stderr.as_str()),
-        ("", "no sources to pull\n")
+        ("no sources to pull\n", "")
     );
 
     for args in [
@@ -947,8 +952,9 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     assert_eq!(named.stderr, format!("error: {head} {why}\n{hint}"));
     assert_eq!(s.text("doc"), original);
     let bare = s.cmd(&["pull", "doc", "--check"]).code(4);
+    assert_eq!(bare.stderr, "");
     assert_eq!(
-        bare.stderr,
+        bare.stdout,
         format!(
             "d   delegate@1   skipped: {head} {why}\nfound nothing stale, unmatched or in conflict; 1 source skipped\n"
         )
@@ -1775,8 +1781,11 @@ fn report_lines_name_entries_and_say_what_is_left() {
     );
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
     assert_eq!(
-        r.stderr,
-        format!("s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n")
+        (r.stdout.as_str(), r.stderr),
+        (
+            "s   test@1   read in full\n  unmatched   bindings/b: target removed (gone)\n  conflict    operations/op (input schema differs): different contract\nfound 1 unmatched binding and 1 conflict\n",
+            format!("{CONFLICT_HINTS}hint: ob source pull doc s --prune removes the unmatched bindings\n")
+        )
     );
 }
 #[test]
@@ -1789,11 +1798,11 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
         "omitted":[{"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":{"type":"string"},"output":{"type":"string"}},"reasonCode":"c","message":"The source offers different input or output schemas under an existing name."}]});
     s.put_result(report, json!({}));
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    assert!(r.stderr.contains("\nfound 1 conflict\n"), "{}", r.stderr);
+    assert!(r.stdout.ends_with("\nfound 1 conflict\n"), "{}", r.stdout);
     assert!(
-        r.stderr.contains("\n  conflict    operations/op (input and output schemas differ): The source offers"),
+        r.stdout.contains("\n  conflict    operations/op (input and output schemas differ): The source offers"),
         "{}",
-        r.stderr
+        r.stdout
     );
     let j = s
         .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
@@ -2142,10 +2151,10 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     // x, through another source, realizes op: --apply leaves b, and the
     // hints say exactly that.
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    assert!(
-        r.stderr.ends_with("found 2 stale entries\nhint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"),
-        "{}",
-        r.stderr
+    assert!(r.stdout.ends_with("\nfound 2 stale entries\n"), "{}", r.stdout);
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     // With nothing else relying on op, --apply applies the breaking
     // proposal, and the row and the closing line still say it was breaking.
@@ -2153,11 +2162,9 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
     d["bindings"].as_object_mut().unwrap().remove("x");
     s.put("doc", &d.to_string());
     let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
-    assert!(
-        r.stderr
-            .ends_with("hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"),
-        "{}",
-        r.stderr
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(
         s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
@@ -2219,9 +2226,14 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
     let r = s
         .stdin(&["pull", "-", "s", "--check"], &s.text("doc"))
         .code(0);
+    // The report is the check's result, on standard output (item 30); the
+    // hint checks the re-added copy in a second step (item 47).
     assert_eq!(
-        r.stderr,
-        "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\nhint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> | ob source pull - s --check\n"
+        (r.stdout.as_str(), r.stderr.as_str()),
+        (
+            "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\n",
+            "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> > <copy> && ob source pull <copy> s --check\n"
+        )
     );
 }
 
