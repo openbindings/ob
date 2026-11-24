@@ -595,6 +595,19 @@ fn close<'a>(word: &str, names: &[&'a str]) -> Option<&'a str> {
         })
 }
 
+/// One argument more than `path` takes. After ob invoke's operation it can
+/// only be meant as a value to send, so it is never repeated, as no value
+/// is, since it may be a secret; the line says how a value is given.
+fn no_further_argument(path: &str, arg: &str) -> String {
+    if CommandId::from_path(path) == Some(CommandId::Invoke) {
+        return format!("{path} takes no further argument; a value to send is given with --input");
+    }
+    format!(
+        "{path} takes no further argument {}",
+        crate::json::quoted(arg)
+    )
+}
+
 /// The parser's error, said in ob's words (STYLE S4).
 pub(crate) fn parser_error<S: AsRef<str>>(
     root: &Command,
@@ -622,13 +635,7 @@ pub(crate) fn parser_error<S: AsRef<str>>(
         // After `--` every word is an argument, so the word is one too many
         // and no option is suggested for it.
         ErrorKind::UnknownArgument if !in_help && after_options(&path, leaf, words, &arg) => {
-            Usage::syntax(
-                format!(
-                    "{path} takes no further argument {}",
-                    crate::json::quoted(&arg)
-                ),
-                &path,
-            )
+            Usage::syntax(no_further_argument(&path, &arg), &path)
         }
         // After `--`, a word of ob help's that starts with - is a name too.
         ErrorKind::UnknownArgument if in_help && help_names(words).contains(&arg.as_str()) => {
@@ -638,10 +645,7 @@ pub(crate) fn parser_error<S: AsRef<str>>(
             unknown_option(&path, leaf, &typed_argument(words, &arg))
         }
         ErrorKind::UnknownArgument => {
-            let message = format!(
-                "{path} takes no further argument {}",
-                crate::json::quoted(&arg)
-            );
+            let message = no_further_argument(&path, &arg);
             // A word one of the command's options takes as a value, such
             // as invoke for --job: the option was left out.
             match option_taking(leaf, &arg) {
