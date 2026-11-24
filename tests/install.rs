@@ -351,6 +351,42 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     );
 }
 
+/// The reason for a provider where a delegate registered for the job, or
+/// one whose record ob cannot read, could not be asked: the only one that
+/// answered for the kind, since ob cannot say no other supports it. JSON
+/// keeps the part of the rule that decided (choice 75).
+#[test]
+fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_kind() {
+    let reasons = |s: &Install, pull: &str, invoke: &str| {
+        let page = s.call(&["kind", "example.openapi@1"], 0);
+        assert!(
+            text(&page.stdout).ends_with(&format!(
+                "\nJOB      PROVIDER   REASON\npull     built in   {pull}\ninvoke   built in   {invoke}\n"
+            )),
+            "{}",
+            text(&page.stdout)
+        );
+        let report = s.json(&["kind", "example.openapi@1"]);
+        for job in [0, 1] {
+            assert_eq!(report["jobs"][job]["provider"], "built-in");
+            assert_eq!(report["jobs"][job]["reason"], "only-supporter");
+        }
+    };
+    let supports = "the only one that supports the kind";
+    let answered = "the only one that answered for the kind";
+    let s = Install::new();
+    reasons(&s, supports, supports);
+    // Registered for pull alone, it is no candidate for invoke.
+    let id = s.seed("pull", &callable(PULL));
+    reasons(&s, answered, supports);
+    // A record ob cannot read does not say which jobs it is for.
+    let damaged = s.0.join(format!("config/delegates/{id}.obi"));
+    fs::write(&damaged, b"damaged").unwrap();
+    reasons(&s, answered, answered);
+    s.call(&["delegate", "remove", &id], 0);
+    reasons(&s, supports, supports);
+}
+
 #[test]
 fn describe_is_gone_and_the_version_has_one_line() {
     let s = Install::new();

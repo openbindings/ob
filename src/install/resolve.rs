@@ -250,15 +250,44 @@ impl Candidate {
         Json::Object(fields)
     }
 }
-fn reason(winner: &Candidate, runner: Option<&Candidate>) -> (&'static str, &'static str) {
-    match runner {
-        None => ("only-supporter", "the only one that supports the kind"),
-        Some(other) if winner.rank != other.rank => ("higher-preference", "the higher preference"),
-        _ if winner.provider == "built-in" => (
-            "built-in-at-tie",
-            "built-in support first at equal preference",
-        ),
-        _ => ("earlier-registration", "the earlier registration"),
+/// The part of the job's rule (ob delegate --help) that decided.
+#[derive(Clone, Copy)]
+enum Reason {
+    OnlySupporter,
+    HigherPreference,
+    BuiltInAtTie,
+    EarlierRegistration,
+}
+impl Reason {
+    /// Why `winner` is used, `runner` the next provider that answered that
+    /// it supports the kind.
+    fn new(winner: &Candidate, runner: Option<&Candidate>) -> Self {
+        match runner {
+            None => Self::OnlySupporter,
+            Some(other) if winner.rank != other.rank => Self::HigherPreference,
+            _ if winner.provider == "built-in" => Self::BuiltInAtTie,
+            _ => Self::EarlierRegistration,
+        }
+    }
+    /// The reason in ob kind's JSON report.
+    fn key(self) -> &'static str {
+        match self {
+            Self::OnlySupporter => "only-supporter",
+            Self::HigherPreference => "higher-preference",
+            Self::BuiltInAtTie => "built-in-at-tie",
+            Self::EarlierRegistration => "earlier-registration",
+        }
+    }
+    /// The reason in the jobs table. `unasked`: a delegate that could not
+    /// be asked might support the kind too (choice 75).
+    fn text(self, unasked: bool) -> &'static str {
+        match self {
+            Self::OnlySupporter if unasked => "the only one that answered for the kind",
+            Self::OnlySupporter => "the only one that supports the kind",
+            Self::HigherPreference => "the higher preference",
+            Self::BuiltInAtTie => "built-in support first at equal preference",
+            Self::EarlierRegistration => "the earlier registration",
+        }
     }
 }
 
@@ -270,10 +299,14 @@ pub(crate) struct Choice {
     /// Every provider considered, eligible or not, in rank order.
     candidates: Vec<Candidate>,
     /// The candidate ob uses, and the part of the rule that decided.
-    winner: Option<(usize, (&'static str, &'static str))>,
+    winner: Option<(usize, Reason)>,
+    /// Whether a delegate registered for the job could not be asked, or one
+    /// whose record ob cannot read, which may be registered for it.
+    unasked: bool,
 }
 impl Choice {
-    fn new(job: &'static str, mut candidates: Vec<Candidate>) -> Self {
+    /// `unread`: the record of some registration could not be read.
+    fn new(job: &'static str, mut candidates: Vec<Candidate>, unread: bool) -> Self {
         // Stable sort preserves built-in-first and registration order at ties.
         candidates.sort_by(|a, b| b.rank.compare(&a.rank));
         let mut eligible = candidates
@@ -282,8 +315,9 @@ impl Choice {
             .filter(|(_, c)| c.supported == Some(true));
         let winner = eligible
             .next()
-            .map(|(i, c)| (i, reason(c, eligible.next().map(|(_, c)| c))));
+            .map(|(i, c)| (i, Reason::new(c, eligible.next().map(|(_, c)| c))));
         Self {
+            unasked: unread || candidates.iter().any(|c| c.supported.is_none()),
             job,
             candidates,
             winner,
@@ -301,14 +335,12 @@ impl Choice {
     /// The job's row: the job, the provider ob would use, and why.
     pub(crate) fn row(&self) -> Vec<String> {
         let (provider, why) = match self.winner {
-            Some((index, (_, why))) => (self.candidates[index].label(), why),
-            None if self.candidates.iter().any(|c| c.supported.is_none()) => {
-                // A delegate that could not be asked might support it.
-                (
-                    "none".into(),
-                    "nothing that could be asked supports the kind",
-                )
-            }
+            Some((index, reason)) => (self.candidates[index].label(), reason.text(self.unasked)),
+            // A delegate that could not be asked might support it.
+            None if self.unasked => (
+                "none".into(),
+                "nothing that could be asked supports the kind",
+            ),
             None => ("none".into(), "nothing supports the kind"),
         };
         vec![self.job.into(), provider, why.into()]
@@ -317,10 +349,10 @@ impl Choice {
     /// (both absent when nothing supports the kind), and the candidates.
     pub(crate) fn report(&self) -> Json {
         let mut fields = vec![("job", Json::string(self.job))];
-        if let Some((index, (key, _))) = self.winner {
+        if let Some((index, reason)) = self.winner {
             fields.extend([
                 ("provider", Json::string(&self.candidates[index].provider)),
-                ("reason", Json::string(key)),
+                ("reason", Json::string(reason.key())),
             ]);
         }
         fields.push((
@@ -348,7 +380,8 @@ pub(crate) async fn survey(
     kind: &str,
 ) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
     let found = registrations(None)?;
-    let (mut registry, choices, warnings) = survey_rows(builtins, found.rows, kind).await?;
+    let unread = !found.unreadable.is_empty();
+    let (mut registry, choices, warnings) = survey_rows(builtins, found.rows, unread, kind).await?;
     for (id, why) in found.unreadable {
         registry.unavailable(id, why);
     }
@@ -358,9 +391,12 @@ pub(crate) async fn survey(
         found.warnings.into_iter().chain(warnings).collect(),
     ))
 }
+/// [survey] over `rows`, `unread` saying whether there are registrations
+/// beside them whose records could not be read.
 pub(super) async fn survey_rows(
     builtins: Registry,
     rows: Vec<Registration>,
+    unread: bool,
     kind: &str,
 ) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
     let shared = Rc::new(builtins.clone());
@@ -385,7 +421,7 @@ pub(super) async fn survey_rows(
             let candidates = std::iter::once(Candidate::builtin(&builtins, job, kind))
                 .chain(delegates)
                 .collect();
-            Choice::new(job, candidates)
+            Choice::new(job, candidates, unread)
         })
         .collect();
     let warnings = observations

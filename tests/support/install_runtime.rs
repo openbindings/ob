@@ -42,7 +42,7 @@ async fn choose(
     job: &str,
     kind: &str,
 ) -> (String, JsonValue, String) {
-    let (_, choices, warnings) = resolve::survey_rows(builtins, rows, kind)
+    let (_, choices, warnings) = resolve::survey_rows(builtins, rows, false, kind)
         .await
         .unwrap_or_else(|p| panic!("{}", p.text()));
     let choice = choices
@@ -87,6 +87,7 @@ fn the_job_rule_selects_the_advertised_bridge_byte_for_byte() {
         .block_on(resolve::survey_rows(
             install_fake::registry(local),
             rows,
+            false,
             "example.grpc@1",
         ))
         .unwrap_or_else(|p| panic!("{}", p.text()));
@@ -285,6 +286,68 @@ fn descriptor_and_job_roles_are_selected_independently() {
                 }
             }
         });
+}
+
+/// A delegate that answers while another could not be asked is the only one
+/// that answered, and a job nothing that answered supports says so, for the
+/// jobs the unasked delegate is registered for (choice 75).
+#[test]
+fn a_winning_delegate_beside_one_that_could_not_be_asked_is_the_only_one_that_answered() {
+    let grpc = registration(
+        "d_4e07",
+        "gRPC Bridge",
+        "0.4.0",
+        "example.grpc@1",
+        &[INVOKE_BINDING],
+        &["invoke"],
+    );
+    let mut silent = grpc.clone();
+    silent.id = "d_0001".into();
+    silent.document =
+        openbindings::validate_document(include_bytes!("../../src/install/contracts/invoke.json"))
+            .unwrap()
+            .conformant()
+            .unwrap();
+    for (jobs, pull, invoke) in [
+        (
+            &["invoke"][..],
+            "nothing supports the kind",
+            "the only one that answered for the kind",
+        ),
+        (
+            &["pull"],
+            "nothing that could be asked supports the kind",
+            "the only one that supports the kind",
+        ),
+    ] {
+        silent.settings.jobs = jobs.iter().map(|job| job.to_string()).collect();
+        let rows = vec![silent.clone(), grpc.clone()];
+        for (job, provider, why) in [
+            ("pull", "none", pull),
+            ("invoke", "d_4e07 (gRPC Bridge)", invoke),
+        ] {
+            let (table, report, _) =
+                runtime()
+                    .unwrap_or_else(|_| panic!("runtime"))
+                    .block_on(choose(
+                        install_fake::registry(Local::default()),
+                        rows.clone(),
+                        job,
+                        "example.grpc@1",
+                    ));
+            assert!(
+                table.ends_with(&format!("\n{job}   {provider:<8}   {why}\n")),
+                "{table}"
+            );
+            let reason = report
+                .at("/reason")
+                .and_then(|r| r.as_str().map(str::to_owned));
+            assert_eq!(
+                reason.as_deref(),
+                (job == "invoke").then_some("only-supporter")
+            );
+        }
+    }
 }
 
 #[test]
