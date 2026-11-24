@@ -508,6 +508,28 @@ fn usage_errors_are_obs_own_lines() {
             vec!["show", "x", "y", "json"],
             "error: ob show takes no further argument \"json\"\nhint: did you mean -F json?\n",
         ),
+        // Choice 76: ob invoke has no format to choose.
+        (
+            vec!["invoke", "x", "createTask", "-F", "json"],
+            "error: ob invoke takes no -F option\nhint: ob invoke prints JSON values; --frames prints every frame of the call\n",
+        ),
+        (
+            vec!["invoke", "x", "-Fjson", "createTask"],
+            "error: ob invoke takes no -F option\nhint: ob invoke prints JSON values; --frames prints every frame of the call\n",
+        ),
+        (
+            vec!["invoke", "x", "createTask", "--format=json"],
+            "error: ob invoke takes no --format option\nhint: ob invoke prints JSON values; --frames prints every frame of the call\n",
+        ),
+        (
+            vec!["context", "set", "x", "s", "-", "-F", "json"],
+            "error: ob context set takes no -F option\nhint: ob context set --help shows the syntax\n",
+        ),
+        // A check's answer is its exit status only with --check.
+        (
+            vec!["source", "pull", "x", "-q"],
+            "error: ob source pull takes -q only with --check\nhint: ob source pull --help shows the syntax\n",
+        ),
         // A value placed after ob invoke's operation is never repeated,
         // since it may be a secret; the line says how one is given.
         (

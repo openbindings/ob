@@ -2340,6 +2340,31 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
         "error: no source named \"nosuch\" in doc; it has 1 source\n  s\n"
     );
+    // A bare --apply takes no word, so the entry typed after it is read as a
+    // source, which no entry can name; any other word is a source's name.
+    for entry in ["schemas/Task", "bindings/existing", "sources/s"] {
+        for args in [&[][..], &["s"]] {
+            let r = s.cmd(&[&["pull", "doc"], args, &["--apply", entry]].concat());
+            assert_eq!(
+                r.code(2).stderr,
+                format!(
+                    "error: no source named \"{entry}\" in doc\nhint: did you mean --apply={entry}?\n"
+                )
+            );
+        }
+    }
+    for args in [
+        &["--apply", "operations/old"][..],
+        &["--apply=schemas/Task", "schemas/Task"],
+        &["schemas/Task"],
+    ] {
+        let r = s.cmd(&[&["pull", "doc"], args].concat()).code(2);
+        assert!(
+            r.stderr.ends_with(" in doc; it has 1 source\n  s\n"),
+            "{}",
+            r.stderr
+        );
+    }
     s.put("doc", EMPTY);
     assert_eq!(
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,

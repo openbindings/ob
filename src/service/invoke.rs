@@ -385,7 +385,13 @@ async fn execute(
                 "the selected kind cannot invoke",
             )
         })?;
-    let mut inputs = input::prepare(&opts.inputs, &op).await?;
+    let mut inputs = input::prepare(&opts.inputs, &op).await.map_err(|mut e| {
+        // A hint that says how to write the value is the next step already.
+        if e.code == "ERR_OPERATION_VALIDATION_FAILED" && e.hints.is_empty() {
+            e.hints.extend(input_hint(opts, &op));
+        }
+        e
+    })?;
     let call = Call {
         opts,
         binding,
@@ -436,7 +442,15 @@ async fn execute(
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 }
                 None => {
-                    let err = terminal(&error, false, &call.binding, call.provider);
+                    let carrier = call.provider.carrier(&error);
+                    let mut err = terminal(&error, false, &call.binding, carrier.as_ref());
+                    // The binding's own refusal of a call that gave it
+                    // nothing, not that of a delegate's binding, which
+                    // carries another operation's input.
+                    if error.code() == "ERR_REFUSED" && opts.inputs.is_empty() && carrier.is_none()
+                    {
+                        err.hints.extend(input_hint(opts, &op));
+                    }
                     return Err(call.other_bindings(err, &op, registry));
                 }
             },
@@ -444,6 +458,30 @@ async fn execute(
     }
 }
 
+/// The command that shows what the operation takes, when it states an input
+/// schema: the operation's view, or, where the input is only a reference to
+/// a schema of the document, that schema's.
+fn input_hint(opts: &Options<'_>, op: &Operation) -> Option<String> {
+    let input = op.input()?.json();
+    let mut members = input.view().members().into_iter().flatten();
+    let named = members
+        .next()
+        .filter(|m| members.next().is_none() && m.name.as_str() == Some("$ref"))
+        .and_then(|m| m.value.as_str()?.strip_prefix("#/schemas/"))
+        .filter(|key| op.document().schema(key).is_some());
+    let (part, what) = match named {
+        Some(key) => (
+            format!("schemas/{key}"),
+            format!("the input schema of {}", text::visible(op.key())),
+        ),
+        None => (op.key().to_owned(), "its input schema".to_owned()),
+    };
+    Some(format!(
+        "ob show {} {} shows {what}",
+        copyable(opts.doc),
+        text::shell(&part)
+    ))
+}
 /// The bindings --binding names, in order: each name is the key of one of
 /// the operation's bindings, or the key of a source through which the
 /// operation has exactly one binding, which it then names (choice 65).
@@ -861,11 +899,12 @@ impl Call<'_> {
                     return Ok(None);
                 }
                 Err(e) => {
+                    let carrier = self.provider.carrier(&e);
                     return Err(terminal(
                         &e,
                         self.opts.preflight,
                         &self.binding,
-                        self.provider,
+                        carrier.as_ref(),
                     ));
                 }
             };
@@ -1099,11 +1138,16 @@ impl Dropped {
 /// network failure, as ob show reports one (exit 2). A message
 /// the kind carries as its data, a JSON string, follows ob's sentence after a
 /// colon; other data is shown below it. A failure in carrying the call to
-/// a delegate names the delegate's own binding, whose kind governs the code.
-fn terminal(e: &InvocationError, preflight: bool, binding: &Binding, provider: &Provider) -> Error {
+/// a delegate, which `carrier` names, names the delegate's own binding, whose
+/// kind governs the code.
+fn terminal(
+    e: &InvocationError,
+    preflight: bool,
+    binding: &Binding,
+    carrier: Option<&kinds::Carrier>,
+) -> Error {
     let source = binding.source();
-    let carrier = provider.carrier(e);
-    let (b, kind) = match &carrier {
+    let (b, kind) = match carrier {
         Some(c) => (c.subject.as_str().into(), c.kind.as_str()),
         None => (text::visible(binding.key()), source.kind()),
     };
@@ -1131,7 +1175,7 @@ fn terminal(e: &InvocationError, preflight: bool, binding: &Binding, provider: &
         None => sentence,
     };
     // A delegate's answer that is not what its operation returns is named.
-    let message = match carrier.as_ref().and_then(|c| c.why.as_deref()) {
+    let message = match carrier.and_then(|c| c.why.as_deref()) {
         Some(why) => format!("{message}: {why}"),
         None => message,
     };

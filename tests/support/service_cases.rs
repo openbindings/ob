@@ -314,7 +314,7 @@ fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
         "{\"problem\":\"title must not be empty\"}\n",
         "using binding createTask.http\n",
     );
-    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\n");
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\nhint: ob show tasks.obi.json createTask shows its input schema\n");
     let r = d.invoke(&["listTasks"]);
     let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
     assert_eq!(
@@ -1988,7 +1988,7 @@ fn a_streamed_value_that_fails_says_which_value_and_where() {
     echo(&["--input", "\"x\""], "").exact(
         3,
         "",
-        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n",
     );
     let syntax = echo(&["--input", "-", "--frames"], "1 2 {x");
     assert_eq!(syntax.code, 1);
@@ -2034,7 +2034,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     };
     let fails = |n: usize| {
         format!(
-            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n"
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n"
         )
     };
     echo(&["--input", "-"], "\"x\" 1").exact(3, "", &fails(1));
@@ -2136,7 +2136,7 @@ fn a_pipe_given_as_a_file_has_its_first_value_checked_before_the_call_opens() {
     };
     let fails = |n: usize| {
         format!(
-            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n"
+            "error: input {n} fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n"
         )
     };
     piped(&["--input", "@pipe"], "\"x\"").exact(3, "", &fails(1));
@@ -2211,7 +2211,7 @@ fn input_values_are_numbered_one_way_and_unreadable_files_send_nothing() {
         d.run(&args, stdin)
     };
     fs::write(d.path("two.json"), "1 2\n").unwrap();
-    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n";
+    let late = "the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n";
     echo(&["--input", "@two.json", "--input", r#""x""#], "").exact(
         3,
         "",
@@ -2262,7 +2262,7 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
         d.run(&args, stdin)
     };
     fs::write(d.path("bad.json"), "1 \"x\" {").unwrap();
-    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\n";
+    let fails = "fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the string is not an integer\nhint: ob show echo echo shows its input schema\n";
     echo(&["--input", "@bad.json"], "").exact(3, "", &format!("error: input 2 {fails}"));
     echo(&["--input", "0", "--input", "@bad.json"], "").exact(
         3,
@@ -2293,6 +2293,77 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
     assert!(r.err.starts_with(
         "error: input 1 gives no verdict against the input schema of echo; nothing was sent (ERR_SCHEMA_UNRESOLVED)\n"
     ));
+}
+/// Choice 76: an input that fails before anything is sent, and a call given
+/// none that its binding refused, point to the operation's input schema, or,
+/// where the operation's input is only a reference to a schema of the
+/// document, to that one; unless another hint already says what to send.
+#[test]
+fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
+    let d = Dir::new();
+    let call = |args: &[&str]| d.run(&[&["invoke", "echo"], args].concat(), "");
+    let doc = |mode: &str, input: &str| {
+        let input = if input.is_empty() {
+            String::new()
+        } else {
+            format!(r#","input":{input}"#)
+        };
+        let text = format!(
+            r##"{{"openbindings":"0.2.0","operations":{{"echo":{{"aliases":["acme.echo"]{input}}}}},"schemas":{{"Task":{{"type":"object","required":["title"]}}}},"sources":{{"s":{{"kind":"fixture.echo"}}}},"bindings":{{"b":{{"source":"s","operation":"echo","data":"{mode}"}}}}}}"##
+        );
+        fs::write(d.path("echo"), &text).unwrap();
+        text
+    };
+    let operation = "hint: ob show echo echo shows its input schema\n";
+    let schema = "hint: ob show echo schemas/Task shows the input schema of echo\n";
+    for (input, hint) in [
+        (r#"{"type":"object","required":["title"]}"#, operation),
+        (r##"{"$ref":"#/schemas/Task"}"##, schema),
+        // Not a reference alone, and not to a schema of the map.
+        (r##"{"$ref":"#/schemas/Task","title":"A task"}"##, operation),
+        (
+            r##"{"$ref":"#/operations/echo/input/$defs/T","$defs":{"T":{"required":["title"],"type":"object"}}}"##,
+            operation,
+        ),
+    ] {
+        doc("echo", input);
+        for args in [&["echo"][..], &["acme.echo"]] {
+            call(&[args, &["--input", "{}"]].concat()).exact(
+                3,
+                "",
+                &format!("error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: required: \"title\" is missing\n{hint}"),
+            );
+        }
+        // The binding's refusal, when the call gave nothing.
+        let text = doc("refused-before-sending", input);
+        let refused = "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n";
+        call(&["echo"]).exact(3, "", &format!("{refused}{hint}"));
+        call(&["echo", "--input", r#"{"title":"Plan"}"#]).exact(3, "", refused);
+        // A document that cannot be read again is its placeholder (STYLE S6).
+        let r = d.run(&["invoke", "-", "echo"], &text);
+        r.exact(
+            3,
+            "",
+            &format!("{refused}{}", hint.replace("show echo ", "show <obi> ")),
+        );
+    }
+    // An operation that states no input schema has none to show, and a
+    // preflight, which sends no input, is told of none.
+    doc("refused-before-sending", "");
+    let r = call(&["echo"]);
+    assert!(!r.err.contains("hint: "), "{}", r.err);
+    doc("preflight-refused", r##"{"$ref":"#/schemas/Task"}"##);
+    call(&["echo", "--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
+    // The hint that gives the value itself is the next step already.
+    doc("echo", r#"{"type":"string"}"#);
+    let r = call(&["echo", "--input", "{}"]);
+    assert!(
+        r.err.ends_with(
+            "\nhint: the input of echo is the string itself, not an object holding it: --input '\"<text>\"'\n"
+        ) && r.err.matches("hint: ").count() == 1,
+        "{}",
+        r.err
+    );
 }
 /// ERR_BINDING_NOT_FOUND has one status however it arises (STYLE S13): a
 /// name that identifies no binding of the operation, a binding of another

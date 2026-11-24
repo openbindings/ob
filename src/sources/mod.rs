@@ -360,6 +360,17 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
         .and_then(|v| v.get(key))
         .ok_or_else(|| {
             let name = text::visible(obi::name(one(m, "obi")));
+            let message = format!("no source named {} in {name}", json::quoted(key));
+            // --apply takes an entry only after =, so one typed as the next
+            // word is read as a source's key, which holds no / (OBI-04).
+            let entry = key
+                .split_once('/')
+                .is_some_and(|(map, _)| matches!(map, "bindings" | "schemas" | "sources"));
+            if entry && many(m, "apply").contains(&"") {
+                let option = format!("--apply={key}");
+                return Error::usage(message)
+                    .hint(format!("did you mean {}?", text::shell(&option)));
+            }
             let keys: Vec<_> = entries(doc.value().view(), "sources")
                 .map(|(k, _)| k)
                 .collect();
@@ -370,11 +381,7 @@ fn entry<'a>(doc: &'a Document, m: &ArgMatches, key: &str) -> Result<JsonRef<'a>
                 names: &keys,
                 list: Some(list),
             };
-            unknown(
-                &format!("no source named {} in {name}", json::quoted(key)),
-                key,
-                &there,
-            )
+            unknown(&message, key, &there)
         })
 }
 /// A name that identifies nothing, in the form every such name takes
