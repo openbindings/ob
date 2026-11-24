@@ -146,7 +146,7 @@ pub(super) fn render(
     let summary = if rows.is_empty() {
         String::new()
     } else {
-        totals.line(mode)
+        totals.line(mode, many(m, "apply").contains(&""))
     };
     Ok((Json::Array(sources), notes, summary))
 }
@@ -425,10 +425,13 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     conflicts: usize,
+    /// Sources read, and sources skipped.
+    read: usize,
     skipped: usize,
 }
 impl Totals {
     fn add(&mut self, p: &Pulled, mode: Mode) {
+        self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
             *total += n;
         }
@@ -465,16 +468,19 @@ impl Totals {
     }
     /// The line that closes the report (STYLE S7): what was written, or
     /// would be, then what is left, so nothing left is hidden behind a
-    /// "no change". A check says what it found and what a pull would add.
-    fn line(&self, mode: Mode) -> String {
+    /// "no change". What a bare --apply leaves it held back, shared or
+    /// contested, for --apply=<entry>. A check says what it found and what a
+    /// pull would add.
+    fn line(&self, mode: Mode, bare_apply: bool) -> String {
         let count = crate::documents::count;
         let mut left = Vec::new();
         if mode != Mode::Check && self.left > 0 {
-            left.push(format!(
-                "{} left as {}",
-                count(self.left, "proposal"),
-                if self.left == 1 { "it is" } else { "they are" }
-            ));
+            let why = match self.left {
+                _ if bare_apply => "for --apply=<entry>",
+                1 => "as it is",
+                _ => "as they are",
+            };
+            left.push(format!("{} left {why}", count(self.left, "proposal")));
         }
         let entries = |n: usize, what: &str| {
             format!("{n} {what} {}", if n == 1 { "entry" } else { "entries" })
@@ -503,7 +509,10 @@ impl Totals {
         let mut parts = Vec::new();
         match mode {
             Mode::Check => {
-                parts.push(if found.is_empty() {
+                // A check that read no source found nothing out (STYLE S7).
+                parts.push(if self.read == 0 {
+                    "checked nothing".to_owned()
+                } else if found.is_empty() {
                     "found nothing stale, unmatched or in conflict".to_owned()
                 } else {
                     format!("found {}", series(&found))
@@ -817,7 +826,8 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> 
 }
 /// The remedy for a conflict, as the pull page lists them (item 27). When a
 /// proposal of the same pull writes what the item conflicts with, applying
-/// it lets the pull add the item, in the same run. An operation the item's
+/// it lets the same run pull again, which adds the item or names the next
+/// entry it meets: the conflict names one. An operation the item's
 /// identifiers identify is the author's to settle in the editor: the same
 /// operation takes the source's schemas, and the pull then reuses it; one
 /// that is not the source's takes another key. A binding written by hand is
@@ -839,7 +849,7 @@ fn conflict_remedy(
     if let Some(proposal) = proposal {
         if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
             notes.hint(format!(
-                "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then adds it",
+                "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then pulls again",
                 proposal.label,
                 text::visible(&item)
             ));

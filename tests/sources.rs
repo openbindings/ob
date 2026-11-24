@@ -267,7 +267,8 @@ fn a_source_that_cannot_be_read_says_why() {
              instead of serving the OpenAPI document. (example.openapi.acquisition)\n{hint}"
         )
     );
-    // A host nothing listens on.
+    // A host nothing listens on: what the kind reads is no next step there,
+    // so no hint names it (STYLE S6; panel g9, S6).
     let closed = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -276,7 +277,17 @@ fn a_source_that_cannot_be_read_says_why() {
         add(json!({"fetch": format!("http://{closed}/openapi.json")})),
         format!(
             "error: example.openapi@1 could not check the source: Could not connect to \
-             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n{hint}"
+             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
+        )
+    );
+    doc["sources"]["httpApi"]["data"]["origin"] = json!(format!("http://{closed}"));
+    s.put_json("missing.json", &doc);
+    let r = s.ob(&["source", "pull", "missing.json", "httpApi"]).code(2);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "error: example.openapi@1 could not read source httpApi: Could not connect to \
+             {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
         )
     );
 }
@@ -450,6 +461,74 @@ fn pulling_two_sources_that_share_a_schema_converges() {
     );
 }
 
+/// A conflict names one entry it meets, so its hint promises the proposal
+/// and the pull again, not the addition (STYLE S6): that run adds the item,
+/// or names the next entry it meets, with the hint for it (panel g9, S3).
+#[test]
+fn a_conflict_over_two_schemas_names_the_next_once_the_first_is_applied() {
+    let s = Session::new();
+    let api = |extra: Value, paths: Value| {
+        let mut doc = json!({"openapi":"3.1.0","info":{"title":"Tasks","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],
+            "paths":{"/tasks":{"post":operation("createTask")}},
+            "components":{"schemas":{
+                "Task":{"type":"object","properties":{"id":{"type":"string"}}},
+                "NewTask":{"type":"object","properties":{"title":{"type":"string"}}}}}});
+        for schema in ["Task", "NewTask"] {
+            let properties = &mut doc["components"]["schemas"][schema]["properties"];
+            for (name, value) in extra.as_object().unwrap() {
+                properties[name] = value.clone();
+            }
+        }
+        for (path, item) in paths.as_object().unwrap() {
+            doc["paths"][path] = item.clone();
+        }
+        doc.to_string()
+    };
+    embedded(&s, "c.json", &api(json!({}), json!({})));
+    replace_embedded(
+        &s,
+        "c.json",
+        &api(
+            json!({"note":{"type":"string"}}),
+            json!({"/tasks/current":{"put":operation("replaceTask")}}),
+        ),
+    );
+    let pull = |apply: &[&str]| {
+        s.ob(&[&["source", "pull", "c.json", "httpApi"], apply].concat())
+            .code(0)
+            .stderr
+    };
+    let hint = |schema: &str| {
+        format!(
+            "hint: ob source pull c.json httpApi --apply=schemas/{schema} applies the proposal operations/replaceTask needs, then pulls again\n"
+        )
+    };
+    let conflict =
+        |schema: &str| format!("  conflict    operations/replaceTask with schemas/{schema}: ");
+    let (one, two) = ("NewTask", "Task");
+    let first = pull(&[]);
+    assert!(
+        first.contains(&conflict(one)) && first.contains(&hint(one)) && !first.contains(&hint(two)),
+        "{first}"
+    );
+    let next = pull(&[&format!("--apply=schemas/{one}")]);
+    assert!(
+        next.contains(&conflict(two)) && next.contains(&hint(two)) && !next.contains(&hint(one)),
+        "{next}"
+    );
+    let last = pull(&[&format!("--apply=schemas/{two}")]);
+    assert!(
+        last.contains("  added       operations/replaceTask, bindings/replaceTask.httpApi\n")
+            && !last.contains("conflict"),
+        "{last}"
+    );
+}
+/// An OpenAPI operation that takes a NewTask and returns a Task.
+fn operation(id: &str) -> Value {
+    let body = |schema: &str| json!({"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}});
+    json!({"operationId":id,"requestBody":{"required":true,"content":body("NewTask")},"responses":{"200":{"description":"ok","content":body("Task")}}})
+}
+
 /// A formatted document holding httpApi with `description` embedded, pulled.
 fn embedded(s: &Session, file: &str, description: &str) {
     s.put(file, BASE);
@@ -501,7 +580,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     assert!(
         r.stdout.contains("\n  conflict    operations/searchTasks with schemas/Task: ")
             && !r.stderr.contains("warning: httpApi: conflict")
-            && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs, then adds it\n"),
+            && r.stderr.contains("\nhint: ob source pull c.json httpApi --apply=schemas/Task applies the proposal operations/searchTasks needs, then pulls again\n"),
         "{}",
         r.stderr
     );

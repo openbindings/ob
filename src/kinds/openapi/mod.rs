@@ -175,6 +175,11 @@ const UNREACHABLE: Problem = Problem(
 );
 const CONNECT: &str = "Could not connect to";
 
+/// Whether `code`, from a failure of `kind`, is [UNREACHABLE].
+pub(super) fn unreachable(kind: &str, code: &str) -> bool {
+    (kind, code) == (KIND, UNREACHABLE.0)
+}
+
 /// Where a request goes, as `host:port`, for messages: never the scheme's
 /// user information, path, query or fragment.
 fn authority(url: &str) -> String {
