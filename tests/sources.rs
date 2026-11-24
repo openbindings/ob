@@ -542,7 +542,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"),
+        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
         "{}",
         r.stderr
     );

@@ -720,15 +720,19 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
             conflict_remedy(notes, row, p, &loss, m);
             continue;
         }
-        let what = match loss.item().map(word) {
-            Some(item) => format!("{} {item}", loss.status().as_str()),
-            None => loss.status().as_str().to_owned(),
-        };
+        // The rule comes before the message: a final parenthesis would hold
+        // only a code (STYLE S4).
+        let mut what = loss.status().as_str().to_owned();
+        if let Some(item) = loss.item() {
+            what.push_str(&format!(" {}", word(item)));
+        }
+        if let Some(rule) = loss.rule() {
+            what.push_str(&format!(" under {}", word(rule)));
+        }
         notes.warn(format!(
-            "{key}: {}: {}{}",
+            "{key}: {}: {}",
             text::visible(&what),
-            text::visible(&word(loss.message())),
-            text::visible(&rule(&loss))
+            text::visible(&word(loss.message()))
         ));
     }
     for (report, _) in added(p) {
@@ -805,12 +809,11 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> 
         [slot] => what.push_str(&format!(" ({slot} schema differs)")),
         slots => what.push_str(&format!(" ({} schemas differ)", slots.join(" and "))),
     }
-    format!("{what}: {}{}", word(loss.message()), rule(loss))
-}
-fn rule(loss: &openbindings_source_pull::OmittedEntry) -> String {
-    loss.rule()
+    let rule = loss
+        .rule()
         .map(|r| format!(" ({})", word(r)))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    format!("{what}: {}{rule}", word(loss.message()))
 }
 /// The remedy for a conflict, as the pull page lists them (item 27). When a
 /// proposal of the same pull writes what the item conflicts with, applying

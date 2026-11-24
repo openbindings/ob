@@ -307,7 +307,7 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     let r = s.cmd(&["pull", file, "httpApi"]).code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings\nwarning: httpApi: excluded: Webhooks are not callable targets. (example.openapi@1 section 3)\n"
+        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"
     );
     let j = s
         .cmd(&["pull", file, "httpApi", "-F", "json"])
@@ -2359,6 +2359,26 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
         "s   test@1   read in full\n  applied     bindings/b: op's input: replaces the schema  (dangerous)\n  stale       bindings/c: new binding data  (proposal, non-breaking)\napplied 1 proposal (1 dangerous); 1 proposal left as it is\nwarning: the proposal for bindings/b changed op's input, which x also realizes and calls consumes; check that it still does\nhint: ob source pull doc s --apply applies every proposal, --apply=<entry> the named ones\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], false);
+}
+
+/// Choice 75 (item 43): an omitted item's warning gives the rule, when it has
+/// one, before the kind's message, since a final parenthesis holds a code.
+#[test]
+fn an_omitted_items_warning_gives_the_rule_before_the_message() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}],"omitted":[
+            {"status":"excluded","item":"operations/hook","rule":"test@1 section 3","reasonCode":"e","message":"Hooks are not callable."},
+            {"status":"excluded","rule":"test@1 section 4","reasonCode":"e","message":"Links are not callable."},
+            {"status":"invalid","item":"schemas/S","reasonCode":"i","message":"S is malformed."},
+            {"status":"implementation-unsupported","reasonCode":"u","message":"A protocol is not supported."}]}),
+        json!({}),
+    );
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  current     bindings/b\nno change\nwarning: s: excluded operations/hook under test@1 section 3: Hooks are not callable.\nwarning: s: excluded under test@1 section 4: Links are not callable.\nwarning: s: invalid schemas/S: S is malformed.\nwarning: s: implementation-unsupported: A protocol is not supported.\n"
+    );
 }
 
 /// Choice 75: the closing line counts the dangerous proposals applied beside
