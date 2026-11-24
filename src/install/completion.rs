@@ -3,10 +3,11 @@
 //! be attached with `=` is completed as a flag, a URL argument offers only
 //! the schemes ob reads, bash offers file names only where a file goes (a
 //! positional that takes a document or a path, or a value given as @FILE)
-//! and a positional's fixed values only at its place, and completes a value
-//! attached with `=` (`--format=json`) as its option's, and zsh still offers
-//! options after a repeatable positional and completes a value given as
-//! @FILE as bash does.
+//! and a positional's fixed values only at its place, completes a value
+//! attached with `=` (`--format=json`) as its option's, and quotes a file
+//! name and marks a directory itself where readline cannot (bash 3, which
+//! has no compopt, and after an @), and zsh still offers options after a
+//! repeatable positional and completes a value given as @FILE as bash does.
 use clap::{Command, ValueHint};
 use clap_complete::Shell;
 use serde::Serialize;
@@ -224,23 +225,75 @@ _ob_positional() {
     done
     echo "$n"
 }
-# File names for the word being completed, added to COMPREPLY.
-_ob_files() {
-    local f
-    while IFS= read -r f; do
-        [[ -n $f ]] && COMPREPLY+=("$f")
-    done < <(compgen -f -- "${cur}")
-    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
-        compopt -o filenames
-    fi
+# Sets _ob_word to file name $1, which compgen gave for the word being
+# completed, as the word to insert, as compopt -o filenames has readline
+# insert it: a directory, one of the names on the lines of $2, ends in /,
+# and the name is quoted for the shell, a leading ~ or ~user left to expand,
+# or, after a quote that opens the word, quoted for inside it, which
+# readline closes.
+_ob_quote() {
+    local name="$1" tilde="" q
+    [[ $2 == *$'\n'"$name"$'\n'* ]] && name="$name/"
+    # Each replacement is a variable: bash 3 keeps a quoted replacement's
+    # backslashes.
+    case ${COMP_WORDS[COMP_CWORD]} in
+        \'*)
+            q="'\\''"
+            _ob_word="${name//\'/$q}"
+            ;;
+        \"*)
+            q='\\'
+            name="${name//\\/$q}"
+            q='\"'
+            name="${name//\"/$q}"
+            q='\$'
+            name="${name//\$/$q}"
+            q='\`'
+            _ob_word="${name//\`/$q}"
+            ;;
+        *)
+            if [[ $name == \~* ]]; then
+                tilde="${name%%/*}"
+                name="${name#"$tilde"}"
+            fi
+            if [[ -n $name ]]; then
+                printf -v _ob_word '%s%q' "$tilde" "$name"
+            else
+                _ob_word="$tilde"
+            fi
+            ;;
+    esac
 }
-# File names after an @, for a value given as @FILE: the whole reply.
-_ob_at_files() {
-    local f
-    COMPREPLY=()
+# File names for the word being completed, added to COMPREPLY. bash 4 and
+# later have readline quote each and mark a directory (compopt -o
+# filenames); bash 3 has no compopt, so _ob_quote does.
+_ob_files() {
+    local f dirs _ob_word
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+        while IFS= read -r f; do
+            [[ -n $f ]] && COMPREPLY+=("$f")
+        done < <(compgen -f -- "${cur}")
+        compopt -o filenames
+        return
+    fi
+    dirs=$'\n'"$(compgen -d -- "${cur}")"$'\n'
     while IFS= read -r f; do
-        [[ -d $f ]] && f="$f/"
-        [[ -n $f ]] && COMPREPLY+=("@$f")
+        [[ -n $f ]] || continue
+        _ob_quote "$f" "$dirs"
+        COMPREPLY+=("$_ob_word")
+    done < <(compgen -f -- "${cur}")
+}
+# File names after an @, for a value given as @FILE: the whole reply. The
+# @ is no file name's, so readline must not quote the reply as one; each
+# name after it is quoted as _ob_quote words it, on every bash.
+_ob_at_files() {
+    local f dirs _ob_word
+    COMPREPLY=()
+    dirs=$'\n'"$(compgen -d -- "${cur#@}")"$'\n'
+    while IFS= read -r f; do
+        [[ -n $f ]] || continue
+        _ob_quote "$f" "$dirs"
+        COMPREPLY+=("@$_ob_word")
     done < <(compgen -f -- "${cur#@}")
     if [[ "${BASH_VERSINFO[0]}" -ge 4 && ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == */ ]]; then
         compopt -o nospace
