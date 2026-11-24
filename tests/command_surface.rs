@@ -578,8 +578,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "A finding's pointer is within the document (with ob validate --at, within the file), \
          and a value problem's within the value, while an example value's line, column and \
          offset give its place in the document.",
-        "and ob source pull's report, which is its summary, except with --check in text, \
-         where it is its result.",
+        "and ob source pull's report, which is its summary, except with --check, where it \
+         is its result.",
     ] {
         assert!(output.contains(said), "{said}");
     }

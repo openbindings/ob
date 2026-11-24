@@ -1,14 +1,13 @@
 Output
 
-Results go to standard output: a report, a table, a document, a value or
-a diff. error:, warning: and hint: lines go to standard error, and so do
-the one-line summary a change prints (formatted tasks.obi.json, no
-change), progress lines such as fetching <uri>, questions asked at a
-terminal, and ob source pull's report, which is its summary, except with
---check in text, where it is its result. Redirecting standard error
-(2>/dev/null) keeps only the result. A hint: line names a next step,
-such as a command to run or a name you may have meant; it is advice,
-never a requirement.
+Results go to standard output: a report, a table, a document, a value or a
+diff. error:, warning: and hint: lines go to standard error, and so do the
+one-line summary a change prints (formatted tasks.obi.json, no change),
+progress lines such as fetching <uri>, questions asked at a terminal, and
+ob source pull's report, which is its summary, except with --check, where
+it is its result. Redirecting standard error (2>/dev/null) keeps only the
+result. A hint: line names a next step, such as a command to run or a name
+you may have meant; it is advice, never a requirement.
 
 A command that stops with an error: line prints no result, in text or
 in JSON, so a script checks the exit status before it reads standard
