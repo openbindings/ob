@@ -176,8 +176,19 @@ fn every_discovery_read_warns_about_the_media_type_once() {
     assert!(stderr.starts_with(&warning), "{stderr}");
     assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
     // Two reads of the origin, two warnings; -q answers through the status.
+    // The sample's notifications.send has no binding, so compat's hint for
+    // it follows, the editor's alone for a URL (choice 74).
     let (code, stderr) = run(&["compat", &origin, &origin]);
-    assert_eq!((code, stderr), (Some(0), warning.repeat(2)));
+    assert_eq!(
+        (code, stderr),
+        (
+            Some(0),
+            format!(
+                "{}hint: write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n",
+                warning.repeat(2)
+            )
+        )
+    );
     assert_eq!(run(&["validate", "-q", &origin]), (Some(0), String::new()));
     assert_eq!(
         run(&["compat", "-q", &origin, &origin]),
