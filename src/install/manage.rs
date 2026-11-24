@@ -115,8 +115,10 @@ fn admit(
     Ok(warnings)
 }
 
-const UNREACHABLE: &str = "ob reaches a delegate only through a kind it invokes built in \
-without executing anything; ob kind lists the kinds this ob supports, and for what";
+/// What the delegate pages say of registering and of how ob reaches a
+/// delegate (ob delegate add --help, ob delegate --help).
+const UNREACHABLE: &str = "registering calls nothing; ob reaches a delegate only through \
+bindings of a kind it invokes built in, which ob kind lists";
 
 /// Refuse, calling nothing, a job ob could not call this delegate for: one
 /// where the job's operation, or listKinds, which choosing a delegate

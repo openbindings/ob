@@ -1385,7 +1385,8 @@ fn framed_elsewhere() -> Value {
 }
 /// The hint after delegate add warns or refuses because of how ob reaches
 /// a delegate.
-const REACH: &str = "hint: ob reaches a delegate only through a kind it invokes built in without executing anything; ob kind lists the kinds this ob supports, and for what\n";
+/// It says what the delegate pages say, in their words (choice 74).
+const REACH: &str = "hint: registering calls nothing; ob reaches a delegate only through bindings of a kind it invokes built in, which ob kind lists\n";
 /// A delegate OBI with every operation bound through the built-in OpenAPI
 /// kind, which carries one value each way per call.
 fn bound_through_openapi(contract: &str) -> Value {
@@ -2466,6 +2467,27 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "validate.json",
         ]
     );
+}
+
+/// delegate add's hint about how ob reaches a delegate uses the delegate
+/// pages' words, never words they do not use, such as "without executing"
+/// (choice 74).
+#[test]
+fn the_reach_hint_says_what_the_delegate_pages_say() {
+    let s = Install::new();
+    let page = |args: &[&str]| text(&s.call(args, 0).stdout).replace('\n', " ");
+    let (group, add) = (
+        page(&["delegate", "--help"]),
+        page(&["delegate", "add", "--help"]),
+    );
+    assert!(add.contains("Registering calls nothing."), "{add}");
+    assert!(
+        group.contains("through bindings of a kind ob invokes built in"),
+        "{group}"
+    );
+    assert!(REACH.starts_with("hint: registering calls nothing; "));
+    assert!(REACH.contains(" through bindings of a kind it invokes built in"));
+    assert!(!REACH.contains("execut") && !group.contains("without executing"));
 }
 
 /// The delegate page's sentence has one subject, ob delegate add, so both
