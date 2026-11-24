@@ -821,6 +821,45 @@ fn a_pull_names_its_provider() {
         r.stdout
     );
 }
+/// A check that could read no source found nothing out, so its closing line
+/// is no all clear; with one read, it says what it found there (STYLE S7;
+/// panel g9, S4).
+#[test]
+fn a_check_that_reads_no_source_says_it_checked_nothing() {
+    let s = Session::new();
+    let closing = |kinds: &[&str], args: &[&str], code: i32| {
+        let sources: serde_json::Map<_, _> = kinds
+            .iter()
+            .enumerate()
+            .map(|(n, kind)| (format!("s{n}"), json!({"kind":kind,"data":null})))
+            .collect();
+        let doc = json!({"openbindings":"0.2.0","operations":{},"sources":sources});
+        s.put("doc", &doc.to_string());
+        let r = s.cmd(&[&["pull", "doc"], args].concat()).code(code);
+        let report = if args.contains(&"--check") {
+            r.stdout
+        } else {
+            r.stderr
+        };
+        report.lines().last().unwrap_or_default().to_owned()
+    };
+    assert_eq!(
+        closing(&["unsupported"], &["--check"], 4),
+        "checked nothing; 1 source skipped"
+    );
+    assert_eq!(
+        closing(&["unsupported", "other"], &["--check"], 4),
+        "checked nothing; 2 sources skipped"
+    );
+    assert_eq!(
+        closing(&["unsupported", "test@1"], &["--check"], 4),
+        "found nothing stale, unmatched or in conflict; 1 source skipped"
+    );
+    assert_eq!(
+        closing(&["unsupported"], &[], 4),
+        "no change; 1 source skipped"
+    );
+}
 #[test]
 fn prune_and_check_use_the_role_completeness_test() {
     let s = Session::new();
@@ -1065,9 +1104,7 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     assert_eq!(bare.stderr, "");
     assert_eq!(
         bare.stdout,
-        format!(
-            "d   delegate@1   skipped: {head} {why}\nfound nothing stale, unmatched or in conflict; 1 source skipped\n"
-        )
+        format!("d   delegate@1   skipped: {head} {why}\nchecked nothing; 1 source skipped\n")
     );
     let j = s.cmd(&["pull", "doc", "-F", "json"]).code(4).json();
     assert_eq!(j["sources"][0]["skipped"], "unreadable");

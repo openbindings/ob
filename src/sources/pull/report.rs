@@ -425,10 +425,13 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     conflicts: usize,
+    /// Sources read, and sources skipped.
+    read: usize,
     skipped: usize,
 }
 impl Totals {
     fn add(&mut self, p: &Pulled, mode: Mode) {
+        self.read += 1;
         for (total, n) in self.added.iter_mut().zip(counts(p, mode)) {
             *total += n;
         }
@@ -503,7 +506,10 @@ impl Totals {
         let mut parts = Vec::new();
         match mode {
             Mode::Check => {
-                parts.push(if found.is_empty() {
+                // A check that read no source found nothing out (STYLE S7).
+                parts.push(if self.read == 0 {
+                    "checked nothing".to_owned()
+                } else if found.is_empty() {
                     "found nothing stale, unmatched or in conflict".to_owned()
                 } else {
                     format!("found {}", series(&found))
