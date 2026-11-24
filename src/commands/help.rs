@@ -65,13 +65,18 @@ const FULL_ROW: &str = "Print help (see a summary with '-h')";
 const SHORT_ROW: &str = "Print help (see more with '--help')";
 
 /// The sections a summary keeps, in the order the page gives them.
-const KEPT: [&str; 4] = ["Commands:", "Options:", "Examples:", "Exit status:"];
+const KEPT: [&str; 4] = ["Commands:", "Arguments:", "Options:", "Examples:"];
+
+/// The last line of a page's exit table, all a summary keeps of it
+/// (choice 76).
+const EXIT_POINTER: &str = "  See 'ob help exit-codes'.";
 
 /// What `-h` prints: the summary cut mechanically from the full page,
-/// so there is one text to maintain (choice 42). It keeps the title, the
-/// usage, the first paragraph, a group's commands, the options, examples
-/// and exit statuses, and a group's closing pointer; never the arguments
-/// or the later paragraphs, which only `--help` prints.
+/// so there is one text to maintain (choices 42 and 76). It keeps the
+/// title, the usage, the first paragraph, a group's commands, the
+/// arguments, options and examples, the pointer to ob help exit-codes that
+/// ends a page's exit table, and a group's closing pointer; never the exit
+/// table or the later paragraphs, which only `--help` prints.
 pub(crate) fn summary(page: &str) -> String {
     let lines: Vec<&str> = page.trim_end().lines().collect();
     let mut at = 0;
@@ -88,6 +93,8 @@ pub(crate) fn summary(page: &str) -> String {
         if KEPT.contains(&line) {
             let body = lines[at..end].join("\n");
             blocks.push(body.trim_end().replace(FULL_ROW, SHORT_ROW));
+        } else if lines[at..end].contains(&EXIT_POINTER) {
+            blocks.push(EXIT_POINTER.to_owned());
         } else if line.starts_with("Run '") {
             blocks.push(line.to_owned());
         }

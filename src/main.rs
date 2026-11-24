@@ -432,7 +432,7 @@ fn fixed_hint<'a>(args: &'a [Cow<'_, str>]) -> Option<(&'a str, Cow<'static, str
 }
 
 /// `-h` prints the summary cut from the command's page (usage, first
-/// paragraph, commands, options, examples, exit status); `--help` and
+/// paragraph, commands, arguments, options, examples); `--help` and
 /// `ob help <command>` print the whole page.
 fn short_help(root: &clap::Command, args: &[Cow<'_, str>]) -> Option<String> {
     if !args.iter().take_while(|s| *s != "--").any(|s| s == "-h") {

@@ -45,7 +45,11 @@ fn help_and_version_work_without_a_document() {
     )
     .unwrap();
     assert!(short.len() < long.len());
-    assert!(short.contains("Exit status:") && long.contains("Exit status:"));
+    // The summary says what the arguments are, and points to the exit
+    // statuses the page lists (choice 76).
+    assert!(short.contains("\nArguments:\n  <obi> "));
+    assert!(!short.contains("Exit status:") && long.contains("Exit status:"));
+    assert!(short.ends_with("\n\n  See 'ob help exit-codes'.\n"));
     assert!(long.contains("  - Proposals: a binding") && !short.contains("  - Proposals:"));
     // The version line names the specification release and revision this
     // ob applies, which CI records (choice 3).
