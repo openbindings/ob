@@ -35,15 +35,11 @@ fn regular(meta: &fs::Metadata) -> io::Result<()> {
     }
 }
 
-pub(crate) fn read(path: &str, writing: bool) -> Result<(obi::Loaded, Option<Handle>)> {
-    if path == "-" || !writing {
-        return Ok((versioned(path)?.loaded(path)?, None));
-    }
-    let failure = |e: io::Error| unreadable(path, &e);
-    let lock = lock_current(path).map_err(failure)?;
-    let bytes = obi::admitted(lock.as_file()).map_err(failure)?;
-    let loaded = obi::Versioned::from_bytes(bytes).loaded(path)?;
-    Ok((loaded, Some(lock)))
+/// A document argument that is a path or `-`, read and judged, with no
+/// lock held: an editor takes none, so a lock would not keep its save
+/// out. A change planned from the bytes read publishes through [replace].
+pub(crate) fn read(path: &str) -> Result<obi::Loaded> {
+    Ok(versioned(path)?.loaded(path)?)
 }
 
 /// A document argument that is a path or `-`, read without fetching.
