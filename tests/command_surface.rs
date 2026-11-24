@@ -585,9 +585,26 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
          offset give its place in the document.",
         "and ob source pull's report, which is its summary, except with --check, where it \
          is its result.",
+        // The exit status is the run's answer, and an entry's conclusion is
+        // conformance and nothing more (choice 75).
+        "JSON carries every fact the text shows. The exit status is the run's answer (ob help \
+         exit-codes): a validate entry's conclusion is whether the document meets the rules, \
+         whatever examples, values or kind data fail beside it.",
     ] {
         assert!(output.contains(said), "{said}");
     }
+    // The interfaces topic names every command a name that identifies no
+    // operation is a coded failure in (choice 75).
+    let (_, interfaces, _) = run_in(path, &["help", "interfaces"]);
+    let interfaces = interfaces.replace('\n', " ");
+    assert!(
+        interfaces.contains(
+            "A name that identifies no operation, given to ob invoke, ob show, ob compat, ob \
+             merge or ob validate --operation, is the Operation Invoker's \
+             ERR_OPERATION_NOT_FOUND."
+        ),
+        "{interfaces}"
+    );
     let (code, stdout, stderr) = run_in(path, &["show", "nofile.json", "-F", "json"]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
     assert!(stderr.starts_with("error: "));
@@ -602,7 +619,7 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "ERR_DOCUMENT_UNREADABLE"
     );
     assert_eq!(report["documents"][1]["conclusion"], "conformant");
-    let (_, stdout, _) = run_in(
+    let (code, stdout, _) = run_in(
         path,
         &[
             "validate",
@@ -618,6 +635,8 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         ],
     );
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(code, Some(1));
+    assert_eq!(report["documents"][0]["conclusion"], "conformant");
     assert_eq!(report["documents"][0]["results"][1]["index"], 1);
     assert_eq!(
         report["documents"][0]["results"][1]["problems"][0]["location"]["pointer"],
