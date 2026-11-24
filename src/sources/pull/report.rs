@@ -146,7 +146,7 @@ pub(super) fn render(
     let summary = if rows.is_empty() {
         String::new()
     } else {
-        totals.line(mode)
+        totals.line(mode, many(m, "apply").contains(&""))
     };
     Ok((Json::Array(sources), notes, summary))
 }
@@ -468,16 +468,19 @@ impl Totals {
     }
     /// The line that closes the report (STYLE S7): what was written, or
     /// would be, then what is left, so nothing left is hidden behind a
-    /// "no change". A check says what it found and what a pull would add.
-    fn line(&self, mode: Mode) -> String {
+    /// "no change". What a bare --apply leaves it held back, shared or
+    /// contested, for --apply=<entry>. A check says what it found and what a
+    /// pull would add.
+    fn line(&self, mode: Mode, bare_apply: bool) -> String {
         let count = crate::documents::count;
         let mut left = Vec::new();
         if mode != Mode::Check && self.left > 0 {
-            left.push(format!(
-                "{} left as {}",
-                count(self.left, "proposal"),
-                if self.left == 1 { "it is" } else { "they are" }
-            ));
+            let why = match self.left {
+                _ if bare_apply => "for --apply=<entry>",
+                1 => "as it is",
+                _ => "as they are",
+            };
+            left.push(format!("{} left {why}", count(self.left, "proposal")));
         }
         let entries = |n: usize, what: &str| {
             format!("{n} {what} {}", if n == 1 { "entry" } else { "entries" })
