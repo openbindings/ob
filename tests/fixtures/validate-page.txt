@@ -110,17 +110,17 @@ value for a side with no schema leaves the run with no verdict.
 
 -q prints no report, warning or hint and answers through the exit status;
 an error that stops a check still prints its error: line. -F json prints
-one report whose documents array holds one entry per document (and
-pointer, which at gives), in the order given, even for one, each with a
-conclusion (see 'ob help output'); a finding with a did-you-mean carries
-suggestion. A conformant document's entry lists the external schemas it
-references in externalSchemas, and counts what fails: example values in
-failingExampleValues, without --examples, and sources and bindings in
-failingKindData, without --kinds (0 when none); kinds adds one result per
-source and binding, examples one per example value. A no-verdict result
-carries reason, the SDK's category (an open set, such as limit-exceeded; a
-script treats one it does not know as no verdict), and code, the SDK's
-detail code, such as pattern-search-work-limit.
+one report whose documents array holds one entry per document, or with
+--at one per pointer, named in its at member, in the order given, even for
+one, each with a conclusion (see 'ob help output'); a finding with a
+did-you-mean carries suggestion. A conformant document's entry lists the
+external schemas it references in externalSchemas, and counts what fails:
+example values in failingExampleValues, without --examples, and sources
+and bindings in failingKindData, without --kinds (0 when none); kinds adds
+one result per source and binding, examples one per example value. A
+no-verdict result carries reason, the SDK's category (an open set, such as
+limit-exceeded; a script treats one it does not know as no verdict), and
+code, the SDK's detail code, such as pattern-search-work-limit.
 
 Arguments:
   <obi>...    The documents: paths, - for standard input, or URLs; with
