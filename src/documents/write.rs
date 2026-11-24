@@ -3,9 +3,10 @@
 //! takes its place in ob's field order. Each written value takes the layout
 //! ob fmt gives it in its role, in the document's own whitespace (Style),
 //! and a part already so laid out that a write reaches into is laid out
-//! again, so a formatted document stays formatted. An object or array a
-//! removal empties closes up. Every other byte stays as it was. Each kind of
-//! change is one snapshot, so a large pull costs a few admissions.
+//! again, so a formatted document stays formatted. In a document on one
+//! line, all of it goes on that line, as jq -c writes it. An object or array
+//! a removal empties closes up. Every other byte stays as it was. Each kind
+//! of change is one snapshot, so a large pull costs a few admissions.
 use super::{Error, Result, layout, layout::Expanded};
 use crate::{json::quoted, text};
 use openbindings::{Document, Edit, JsonKind, JsonRef, JsonValue};
@@ -93,11 +94,17 @@ fn short_escapes(value: &JsonValue) -> Option<JsonValue> {
 /// Whitespace to lay a document out in: an indent unit, a line ending, and
 /// the containers laid out one member or element to a line where ob's
 /// packing would put them on one line. ob fmt lays a whole document out in
-/// its own (`of`), and every edit what it writes, so the two never differ.
+/// its own (`of`), and every edit what it writes, so the two never differ,
+/// except in a document on one line, which only ob fmt lays out anew.
 pub(crate) struct Style {
     pub(crate) indent: String,
     pub(crate) newline: &'static str,
     pub(crate) expanded: Expanded,
+    /// The document has no line break between its first byte and its last,
+    /// as jq -c writes one: an edit writes into it on that line, with no
+    /// whitespace of its own, so a file of one-line documents stays one
+    /// (choice 76).
+    pub(crate) one_line: bool,
 }
 
 impl Style {
@@ -131,6 +138,7 @@ impl Style {
             indent,
             newline,
             expanded: layout::expanded(root, bytes),
+            one_line: !root.text().contains(['\n', '\r']),
         }
     }
 }
@@ -143,6 +151,7 @@ impl Default for Style {
             indent: "  ".to_owned(),
             newline: "\n",
             expanded: Expanded::default(),
+            one_line: false,
         }
     }
 }
@@ -325,7 +334,7 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
             splices.replace(object, laid(&doc, object, container.view(), &path, style)?);
             continue;
         }
-        let (end, sep, colon) = siblings(&doc, object);
+        let (end, sep, colon) = siblings(&doc, object, style);
         let mut column = end.1;
         let mut raw = String::new();
         for (i, (key, value)) in members.iter().enumerate() {
@@ -351,16 +360,27 @@ fn insert(doc: &Document, changes: &[Change], style: &Style) -> Result<Document>
 }
 
 /// Where a new last member goes, as (byte offset, column); the separator
-/// before the first member; and the text between its name and value.
-fn siblings<'a>(doc: &'a Document, object: JsonRef<'a>) -> ((usize, usize), &'a str, &'a str) {
+/// before the first member; and the text between its name and value. A
+/// document on one line takes neither's whitespace.
+fn siblings<'a>(
+    doc: &'a Document,
+    object: JsonRef<'a>,
+    style: &Style,
+) -> ((usize, usize), &'a str, &'a str) {
     let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
     let mut members = object.members().expect("an object");
     let first = members.next().expect("a nonempty object");
     let last = members.last().unwrap_or(first).value;
     let open = object.location().byte_offset + 1;
-    let sep = &source[open..first.name.location().byte_offset];
-    let colon = &source[first.name.location().byte_offset + first.name.text().len()
-        ..first.value.location().byte_offset];
+    let name = first.name.location().byte_offset;
+    let (sep, colon) = if style.one_line {
+        ("", ":")
+    } else {
+        (
+            &source[open..name],
+            &source[name + first.name.text().len()..first.value.location().byte_offset],
+        )
+    };
     let end = last.location().byte_offset + last.text().len();
     let column = advance(
         text::column(doc.as_bytes(), &last.location()) - 1,
@@ -379,12 +399,16 @@ fn root_member(doc: &Document, key: &str, value: &JsonValue, style: &Style) -> R
         splices.replace(root, laid(doc, root, whole.view(), &[], style)?);
         return splices.apply();
     }
-    let (end, sep, colon) = siblings(doc, root);
+    let (end, sep, colon) = siblings(doc, root, style);
     if let Some(next) = layout::next_root_field(root, key) {
         let source = std::str::from_utf8(doc.as_bytes()).expect("admitted UTF-8");
         let start = next.location().byte_offset;
         let prefix = &source[..start];
-        let gap = &prefix[prefix.trim_end_matches([' ', '\t', '\r', '\n']).len()..];
+        let gap = if style.one_line {
+            ""
+        } else {
+            &prefix[prefix.trim_end_matches([' ', '\t', '\r', '\n']).len()..]
+        };
         let lead = format!("{}{colon}", quoted(key));
         let column = advance(text::column(doc.as_bytes(), &next.location()) - 1, &lead);
         splices.insert(start, format!("{lead}{},{gap}", lay(column, true)?));
@@ -472,6 +496,40 @@ impl<'a> Splices<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every kind of change to a document on one line keeps to it (choice
+    /// 76): a value replaced, members added to a map, to an empty map and to
+    /// the root, before the field ob's order puts after them, and a removal,
+    /// which empties a map or leaves its siblings as they were.
+    #[test]
+    fn a_change_to_a_document_on_one_line_keeps_to_it() {
+        let doc = Document::parse(
+            r#"{"openbindings":"0.2.0","operations":{"a":{"tags":[ 1 ],"deprecated":true},"b":{}},"sources":{"s":{"kind":"k"}},"bindings":{},"x-z":[ ]}"#,
+        )
+        .unwrap();
+        let value = |text: &str| Some(JsonValue::parse(text).unwrap());
+        let change = |path: &str, value: Option<JsonValue>| (path.to_owned(), value);
+        let changed = write(
+            &doc,
+            &[
+                change("/description", value("\"one  line\"")),
+                change("/operations/a/input", value("{\n  \"type\": \"string\"\n}")),
+                change("/operations/b", value("{ \"output\": { \"a\": [ 1 ] } }")),
+                change("/operations/c", value("{}")),
+                change("/sources/s", None),
+                change(
+                    "/bindings/y",
+                    value("{ \"source\": \"s\", \"operation\": \"a\" }"),
+                ),
+                change("/schemas", value("{ \"T\" : { } }")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            std::str::from_utf8(changed.as_bytes()).unwrap(),
+            r#"{"openbindings":"0.2.0","description":"one  line","operations":{"a":{"tags":[ 1 ],"deprecated":true,"input":{"type":"string"}},"b":{"output":{"a":[1]}},"c":{}},"sources":{},"bindings":{"y":{"operation":"a","source":"s"}},"schemas":{"T":{}},"x-z":[ ]}"#
+        );
+    }
 
     #[test]
     fn control_escapes_take_their_short_forms_and_nothing_else_changes() {

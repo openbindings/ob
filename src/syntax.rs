@@ -144,6 +144,9 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         Fmt => {
+            if on(m, "quiet") && !on(m, "check") {
+                return usage("ob fmt takes -q only with --check");
+            }
             if on(m, "canonical") && (on(m, "check") || on(m, "dry-run")) {
                 let other = if on(m, "check") {
                     "--check"

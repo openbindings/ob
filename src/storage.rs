@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::{obi, text};
+use crate::{exit::Status, obi, text};
 use same_file::Handle;
 use std::{
     fs,
@@ -83,7 +83,7 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
         }
         match write(path, bytes, false) {
             // Another creator just won. Lock and replace the published file.
-            Err(Error::Command(crate::exit::Status::Refused, _)) => {
+            Err(Error::Command(Status::Refused, _)) => {
                 // A dangling symlink also occupies an entry with no openable file.
                 if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
                     return write(path, bytes, true);
@@ -218,7 +218,9 @@ pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
 
 /// Lock `path` for a change planned from `old`, unless its bytes changed
 /// meanwhile: then the change is refused, naming the file as given, and
-/// running the command again plans it from what the file holds now.
+/// running the command again plans it from what the file holds now. A
+/// script runs it again for this refusal alone, so it has a code of its own
+/// (choice 76).
 pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Handle> {
     let file = lock_current(path).map_err(|e| unreadable(path, &e))?;
     let mut current = Vec::new();
@@ -226,10 +228,16 @@ pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Handle> {
         .take(old.len() as u64 + 1)
         .read_to_end(&mut current)?;
     if current != old {
-        let name = text::name(path);
-        return Err(Error::refused(format!(
-            "{name} changed after ob read it; nothing was written\nhint: run the same command again to start from the file as it is now"
-        )));
+        return Err(obi::Problem::new(
+            Status::Refused,
+            "ERR_DOCUMENT_CHANGED",
+            format!(
+                "{} changed after ob read it; nothing was written",
+                text::name(path)
+            ),
+        )
+        .hint("run the same command again to start from the file as it is now".into())
+        .into());
     }
     Ok(file)
 }

@@ -121,13 +121,20 @@ mod tests {
             let outcomes = [a.join().unwrap(), b.join().unwrap()];
             assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
             let err = outcomes.into_iter().find_map(|r| r.err()).unwrap();
-            // The file as given, what was not done, and the way on (STYLE
-            // S4, S6; e2e6-ci F7).
+            // The file as given, what was not done, its code (choice 76) and
+            // the way on (STYLE S4, S6; e2e6-ci F7), as every edit prints a
+            // problem.
             let name = path.to_str().unwrap();
-            assert!(
-                matches!(&err, Error::Command(status, message) if *status == crate::exit::Status::Refused
-                    && *message == format!("{name} changed after ob read it; nothing was written\nhint: run the same command again to start from the file as it is now")),
-                "{err:?}"
+            let Error::Problem(problem) = err else {
+                panic!("{err:?}");
+            };
+            assert_eq!(problem.status, crate::exit::Status::Refused);
+            assert_eq!(problem.code, "ERR_DOCUMENT_CHANGED");
+            assert_eq!(
+                problem.printed(),
+                format!(
+                    "{name} changed after ob read it; nothing was written (ERR_DOCUMENT_CHANGED)\nhint: run the same command again to start from the file as it is now"
+                )
             );
         });
         assert!(matches!(

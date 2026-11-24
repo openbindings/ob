@@ -106,6 +106,43 @@ fn j18_fetches_the_resolved_uri_preserves_every_reference_and_decides_the_value(
     }
 }
 
+/// A copy embedded in a document on one line goes on that line, with no
+/// whitespace of its own, and so do the $id and the alias ob gives it; every
+/// other byte stays (choice 76).
+#[test]
+fn a_copy_embedded_in_a_document_on_one_line_stays_on_it() {
+    const SERVED: &str = "https://test/served.json";
+    let reference = format!(r##"{{"$ref":"{DATE}"}}"##);
+    for (schemas, embedded) in [
+        ("", r#""schemas":{"#),
+        (
+            r#","schemas":{"T": { "type": "string" }}"#,
+            r#""schemas":{"T": { "type": "string" },"#,
+        ),
+    ] {
+        let original = format!(
+            "{{\"openbindings\":\"0.2.0\",\"operations\":{{\"a\":{{\"input\":{reference}}}}}{schemas}}}\n"
+        );
+        let before = load(&original);
+        let doc = before.validation.document().unwrap();
+        let change = plan(doc, "one.json", &[], |_| {
+            Ok(Fetched {
+                uri: SERVED.to_owned(),
+                bytes: b"{\n  \"type\": \"string\",\n  \"enum\": [ 1.0, \"a b\" ]\n}\n".to_vec(),
+            })
+        })
+        .unwrap();
+        let text = std::str::from_utf8(change.doc.as_bytes()).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                r##"{{"openbindings":"0.2.0","operations":{{"a":{{"input":{reference}}}}},{embedded}"date":{{"$id":"{DATE}","$ref":"{SERVED}"}},"served":{{"$id":"{SERVED}","type":"string","enum":[1.0,"a b"]}}}}}}"##
+            ) + "\n"
+        );
+        assert!(guard::check(&before, &change).unwrap().is_empty());
+    }
+}
+
 /// Choice 72: bundle reads external as ob validate does, a schema neither the
 /// document nor ob holds. A reference to a JSON Schema meta-schema ob holds,
 /// even through a fragment that identifies nothing, is left as it is and

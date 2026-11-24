@@ -502,16 +502,16 @@ Each pair is checked the way <obi> uses its operation:
              or it breaks the callers of <obi> served by an
              implementation of <shared-contract>
 
-An operation with both bindings and dependencies is checked both ways; one
-with neither, as --check-as says: realized, consumed, or both (the
+An operation with both bindings and dependencies is checked both ways;
+one with neither, as --check-as says: realized, consumed, or both (the
 default). A row that is not compatible says, per side, whose callers its
-definite differences break, then whose its undecided ones may. A side for
-which either operation states no schema is not compared, and where only
-one states it, the row says so: output not compared: new.obi.json states
-no output schema. In an <obi> with bindings, a row notes an operation with
-no binding that no dependency consumes, with hints to pull or write one,
-and the verdict line counts them: compatible (4 compatible; 3 have no
-binding). A binding is a declaration, so the verdict stays.
+definite differences break, then whose its undecided ones may. A side
+for which either operation states no schema is not compared, and where
+only one states it, the row says so: output not compared: new.obi.json
+states no output schema. In an <obi> with bindings, a row notes an
+operation with no binding that no dependency consumes, with hints to
+pull or write one. The verdict line counts both, and stays: compatible
+(4 compatible; 1 slot not compared; 3 have no binding).
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json
@@ -582,12 +582,12 @@ source's kind is the same string as one of them. A dependency without
 kinds accepts every kind.
 
 An operation serves when it has a binding that meets the kinds and its
-comparison is compatible. It cannot serve when no binding meets the
-kinds, or when the comparison is incompatible. Otherwise it gives no
-verdict. A dependency needs one realization, so the answer is yes (exit
-0) when some operation serves; no verdict (exit 4) when none serves and
-some gives no verdict; and no (exit 1) otherwise, including when no
-operation corresponds.
+comparison is compatible; the answer says which slots were not compared.
+It cannot serve when no binding meets the kinds, or when the comparison
+is incompatible. Otherwise it gives no verdict. A dependency needs one
+realization, so the answer is yes (exit 0) when some operation serves;
+no verdict (exit 4) when none serves and some gives no verdict; and no
+(exit 1) otherwise, including when no operation corresponds.
 
 With -F json, the report adds dependency (its key, its operation, its
 kinds when stated, and answer: serves, cannot-serve or no-verdict, which
@@ -736,9 +736,10 @@ that the incoming operation's key or one of its aliases identifies):
   - an identical entry is left as it is;
   - an operation whose input and output schemas are already compatible
     with the incoming one's, checked as ob compat checks them (one with
-    neither bindings nor dependencies both ways), is skipped as already
-    compatible;
-  - anything else, an indeterminate comparison included, is a conflict.
+    neither bindings nor dependencies both ways), and that states each
+    schema the incoming one states, is skipped as already compatible;
+  - anything else, an indeterminate comparison and a schema only <from>
+    states included, is a conflict.
     ob lists every conflict and writes nothing, unless you choose a side:
     --ours keeps what <obi> has, --theirs takes what <from> has.
 
@@ -771,13 +772,13 @@ they go through, unless --no-bindings, when the two operations are
 compatible both ways: <obi>'s as a realization of <from>'s, and <from>'s
 as a realization of <obi>'s. A binding claims to carry out <from>'s
 operation; attached to <obi>'s, it must take <obi>'s inputs and stay
-inside <obi>'s outputs, which only the second comparison establishes.
-When that comparison is not compatible, merge brings no binding for the
-operation, says so, and hints --theirs, which takes <from>'s schemas, or
-writing the binding in your editor. Binding and source keys that collide
-follow the conflict rules above. Every binding merge brings in for an
-operation matched by alias, copied with it under --theirs or brought in
-this way, is written to name <obi>'s key. What a
+inside <obi>'s outputs, which only the second comparison establishes,
+and only for a slot both state or neither does. Otherwise merge brings
+no binding for the operation, says so, and hints --theirs, which takes
+<from>'s schemas, or writing the binding in your editor. Binding and
+source keys that collide follow the conflict rules above. Every binding
+merge brings in for an operation matched by alias, copied with it under
+--theirs or brought in this way, is written to name <obi>'s key. What a
 binding's data refers to is read under its source's kind: merge copies
 the data as it is and follows nothing inside it.
 
@@ -791,16 +792,16 @@ change instead of writing it.
 A summary on standard error says what was added, what was skipped as
 already compatible, which bindings were not brought, which entries were
 replaced, and which aliases were added, and with --dry-run what would be
-(would add operation acme.tasks.deleteTask). With -F json, the report adds
-them as five arrays: added (the locations of the entries added, the
+(would add operation acme.tasks.deleteTask). With -F json, the report
+adds them as five arrays: added (the locations of the entries added, the
 bindings and sources brought for operations <obi> already had included),
 skipped (the keys of the operations skipped as already compatible),
 bindingsSkipped (the locations in <from> of the bindings not brought,
-because their operation is compatible one way only), replaced (the
-locations of the entries replaced) and aliasesAdded (the locations of
-the aliases added to operations <obi> already had, by --theirs).
-When there is nothing to bring in, the result is "no
-change".
+because their operation is compatible one way only, or a slot only one
+document states was not compared), replaced (the locations of the
+entries replaced) and aliasesAdded (the locations of the aliases added
+to operations <obi> already had, by --theirs). When there is nothing to
+bring in, the result is "no change".
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input
@@ -980,6 +981,13 @@ pub(super) fn cmd_fmt() -> Command {
         "check",
         "Change nothing; exit 1 if any file would change",
     ))
+    .arg(
+        boolean(
+            "quiet",
+            "With --check, print nothing; answer through the exit status",
+        )
+        .short('q'),
+    )
     .arg(boolean(
         "canonical",
         "Print the RFC 8785 form of one document",
@@ -1033,27 +1041,29 @@ the order they had. Map entries (operations, sources, bindings and the
 other maps) keep their order, and so do the members of schemas, data and
 every other value.
 
-ob init writes two spaces, with objects and arrays on one line where they
-fit. The other commands that change a document (ob merge, ob bundle,
-ob source add and ob source pull) do not reformat it: they lay out only
-what they insert, in its whitespace as above, and keep every other byte
-(see 'ob help documents'). ob fmt is what makes a whole document
-consistent and puts its fields in ob's order.
+ob init writes two spaces, with objects and arrays on one line where
+they fit. The other commands that change a document (ob merge, ob
+bundle, ob source add and ob source pull) do not reformat it: they lay
+out only what they insert, in its whitespace as above, or into a
+document on one line, on that line, and keep every other byte (see 'ob
+help documents'). ob fmt is what makes a whole document consistent and
+puts its fields in ob's order.
 
 Values are kept exactly: every number and string keeps its spelling, so
 1.0 stays 1.0 and 1e3 stays 1e3. Formatting never changes a value.
 
---check changes nothing: it prints the name of each file that would change,
-with a hint that --dry-run shows each change, and exits 1 if any would.
+--check changes nothing: it prints the name of each file that would
+change, with a hint that --dry-run shows each change, and exits 1 if any
+would; -q prints none of it, and answers through the exit status.
 --dry-run writes nothing and prints each change as a unified diff.
-Together, --check --dry-run prints the diffs and exits 1 if any file would
-change, as black --check --diff does. Without --check, a summary on
-standard error says what happened to each document, as every change does:
-formatted <document> and what changed, as in formatted tasks.obi.json
-(field order), (whitespace) or (field order and whitespace); or no change
-(no change to <document> when several are given). --dry-run says would
-format. Give - as <obi> to format standard input to standard output; at
-most one <obi> may be -.
+Together, --check --dry-run prints the diffs and exits 1 if any file
+would change, as black --check --diff does. Without --check, a summary
+on standard error says what happened to each document, as every change
+does: formatted <document> and what changed, as in formatted
+tasks.obi.json (field order), (whitespace) or (field order and
+whitespace); or no change (no change to <document> when several are
+given). --dry-run says would format. Give - as <obi> to format standard
+input to standard output; at most one <obi> may be -.
 
 -F json prints, in place of the names or diffs, one report whose documents
 array holds an entry for each document, in the order given, as
@@ -1087,6 +1097,8 @@ Arguments:
 
 Options:
       --check              Change nothing; exit 1 if any file would change
+  -q, --quiet              With --check, print nothing; answer through the
+                           exit status
       --canonical          Print the RFC 8785 form of one document
       --dry-run            Write nothing; print the change
   -F, --format <format>    Output format: text, or json for a report of

@@ -193,6 +193,28 @@ impl Location {
         })
     }
 }
+/// A slot only one of the two operations states a schema for, once for the
+/// pair, however many sides it is checked as.
+pub(super) struct NotCompared {
+    pub slot: &'static str,
+    /// The document whose operation states none.
+    pub document: String,
+    /// Whether that is the operation of `provided`, so `required`'s alone
+    /// states a schema.
+    pub by_provided: bool,
+}
+impl NotCompared {
+    /// The slot's line: `output not compared: new.obi.json states no output
+    /// schema`.
+    pub fn line(&self) -> String {
+        format!(
+            "{} not compared: {} states no {} schema",
+            self.slot,
+            text::visible(&self.document),
+            self.slot
+        )
+    }
+}
 pub(super) struct Row {
     /// The shared contract operation's key.
     pub required: String,
@@ -206,10 +228,10 @@ pub(super) struct Row {
     /// `provided` carries neither as its key nor as an alias: one carried
     /// name is the claim (spec 5.1), so these are a note, never an issue.
     pub not_carried: Vec<String>,
-    /// Each slot only one of the two operations states a schema for, and
-    /// the document that states none: the profile skips it with no finding
-    /// (README, "Suppression"), so it is a note, never an issue.
-    pub not_compared: Vec<(&'static str, String)>,
+    /// Each slot only one of the two operations states a schema for: the
+    /// profile skips it with no finding (README, "Suppression"), so it is a
+    /// note, never an issue.
+    pub not_compared: Vec<NotCompared>,
     pub roles: Vec<Role>,
     pub verdict: Verdict,
     pub issues: Vec<Issue>,
@@ -239,16 +261,6 @@ impl Row {
         } else {
             name(self.verdict)
         }
-    }
-    /// A line for each slot only one operation states a schema for:
-    /// `output not compared: new.obi.json states no output schema`.
-    pub fn not_compared_lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.not_compared.iter().map(|(slot, document)| {
-            format!(
-                "{slot} not compared: {} states no {slot} schema",
-                text::visible(document)
-            )
-        })
     }
     pub fn checked_as(&self) -> String {
         self.roles
@@ -357,20 +369,26 @@ struct Pair<'a> {
     candidate: Operation,
 }
 impl Pair<'_> {
-    /// Each slot exactly one operation states a schema for, with the
-    /// document whose operation states none.
-    fn unstated(&self) -> Vec<(&'static str, String)> {
+    /// Each slot exactly one operation states a schema for.
+    fn unstated(&self) -> Vec<NotCompared> {
         ["input", "output"]
             .into_iter()
             .filter_map(|slot| {
-                match (
+                let (required, provided) = (
                     self.target.value().get(slot).is_some(),
                     self.candidate.value().get(slot).is_some(),
-                ) {
-                    (true, false) => Some((slot, self.provided.name.clone())),
-                    (false, true) => Some((slot, self.required.name.clone())),
-                    _ => None,
-                }
+                );
+                (required != provided).then(|| NotCompared {
+                    slot,
+                    document: if provided {
+                        self.required
+                    } else {
+                        self.provided
+                    }
+                    .name
+                    .clone(),
+                    by_provided: !provided,
+                })
             })
             .collect()
     }
@@ -517,7 +535,9 @@ pub(crate) fn realized(required: &Side, key: &str, provided: &Side, candidate: &
     };
     Realized {
         differences: lines(true).collect(),
-        undecided: lines(false).chain(row.not_compared_lines()).collect(),
+        undecided: lines(false)
+            .chain(row.not_compared.iter().map(NotCompared::line))
+            .collect(),
     }
 }
 

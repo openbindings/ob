@@ -245,6 +245,9 @@ struct Writer<'a> {
     /// The containers laid out one member or element to a line wherever
     /// they hold any, as the document lays them out (write::Style).
     expanded: Expanded,
+    /// Everything on one line, with no whitespace between the tokens, as
+    /// what an edit writes into a document on one line is (write::Style).
+    one_line: bool,
 }
 impl<'a> Writer<'a> {
     fn new(indent: &'a str, line_ending: &'a str, column: usize) -> Self {
@@ -255,6 +258,7 @@ impl<'a> Writer<'a> {
             output: String::new(),
             base: 0,
             expanded: Expanded::default(),
+            one_line: false,
         }
     }
     /// A layout past the byte limit is a result ob declines (exit 3), as
@@ -290,7 +294,7 @@ enum Action {
 }
 
 /// A whole document in `style`, its fields in ob's order, ending with a
-/// line ending.
+/// line ending: one on one line is laid out anew, in the style's indent.
 pub(crate) fn format(doc: &Document, style: &Style) -> Result<String> {
     whole(doc, style, Order::Ob)
 }
@@ -311,7 +315,8 @@ fn whole(doc: &Document, style: &Style, order: Order) -> Result<String> {
 
 /// A fragment in a document's own indent unit and line ending, with its
 /// objects or arrays one member or element to a line where most of the
-/// document lays them out so.
+/// document lays them out so; or on the one line of a document that has no
+/// other.
 pub(crate) fn fragment_in(
     value: JsonRef<'_>,
     path: &[&str],
@@ -322,6 +327,7 @@ pub(crate) fn fragment_in(
     let role = path.iter().fold(Role::Root, |role, key| role.child(key));
     let mut out = Writer::new(&style.indent, style.newline, column);
     out.expanded = style.expanded;
+    out.one_line = style.one_line;
     render(&mut out, value, role, path.len(), comma, Order::Ob)?;
     Ok(out.output)
 }
@@ -379,13 +385,14 @@ fn render(
                     })?;
                     continue;
                 }
-                let expanded = n.role.expand()
-                    || out.column + n.width + usize::from(comma) > 80
-                    || if object {
-                        out.expanded.objects
-                    } else {
-                        out.expanded.arrays
-                    };
+                let expanded = !out.one_line
+                    && (n.role.expand()
+                        || out.column + n.width + usize::from(comma) > 80
+                        || if object {
+                            out.expanded.objects
+                        } else {
+                            out.expanded.arrays
+                        });
                 out.put(if object { "{" } else { "[" })?;
                 stack.push(Action::Close(depth, object, expanded));
                 for j in n.children.clone().rev() {
@@ -401,19 +408,19 @@ fn render(
                 let key = nodes[i].key;
                 if expanded {
                     out.newline(depth)?;
-                } else if !first || key.is_some() {
+                } else if !out.one_line && (!first || key.is_some()) {
                     out.put(" ")?;
                 }
                 if let Some(k) = key {
                     out.put(k)?;
-                    out.put(": ")?;
+                    out.put(if out.one_line { ":" } else { ": " })?;
                 }
                 stack.push(Action::Value(i, depth, !last));
             }
             Action::Close(depth, object, expanded) => {
                 if expanded {
                     out.newline(depth)?;
-                } else if object {
+                } else if object && !out.one_line {
                     out.put(" ")?;
                 }
                 out.put(if object { "}" } else { "]" })?;
