@@ -73,9 +73,55 @@ struct Observed {
     form: Option<Form>,
     re_add: bool,
 }
-struct Skip(&'static str, Error);
+/// Why a source was not pulled: the reason a skipped row's JSON gives, and
+/// the error a pull of that source alone fails with, boxed so that a result
+/// carrying a skip stays small. Where that error is a refusal that
+/// says what it left unwritten, `cause` is its message without that, which
+/// a skipped row prints, since a pull of every source still writes what the
+/// others give.
+struct Skip {
+    reason: &'static str,
+    error: Box<Error>,
+    cause: Option<String>,
+}
+impl Skip {
+    fn new(reason: &'static str, error: Error) -> Self {
+        Self {
+            reason,
+            error: Box::new(error),
+            cause: None,
+        }
+    }
+    /// A source this ob cannot pull, refused when it is named with its
+    /// cause and the consequence the pull page's exit 3 row gives, joined
+    /// as STYLE S2 joins one.
+    fn refusal(reason: &'static str, cause: String, consequence: &str) -> Self {
+        Self {
+            reason,
+            error: Box::new(Error::refuse(format!("{cause}{consequence}"))),
+            cause: Some(cause),
+        }
+    }
+    fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.error.hints.push(hint.into());
+        self
+    }
+    /// The error a pull of the named source fails with.
+    fn error(self) -> Error {
+        *self.error
+    }
+    /// The skipped row a pull of every source keeps: the reason, and the
+    /// error with its cause alone.
+    fn row(self) -> (&'static str, Error) {
+        let mut error = *self.error;
+        if let Some(cause) = self.cause {
+            error.message = cause;
+        }
+        (self.reason, error)
+    }
+}
 fn unreadable(error: Error) -> Skip {
-    Skip("unreadable", error)
+    Skip::new("unreadable", error)
 }
 
 // One command retains checked results from several independent role calls. Also
@@ -145,11 +191,13 @@ pub(super) fn run(
                 }
                 row.pulled = Some(pulled);
             }
-            Err(Skip(reason, e)) if all && e.status != Status::Cancelled && reason != "refused" => {
-                row.skipped = Some((reason, e));
+            Err(skip)
+                if all && skip.error.status != Status::Cancelled && skip.reason != "refused" =>
+            {
+                row.skipped = Some(skip.row());
                 status = status.and(Status::NoVerdict);
             }
-            Err(Skip(_, e)) => return Err(e),
+            Err(skip) => return Err(skip.error()),
         }
         rows.push(row);
     }
@@ -388,7 +436,7 @@ fn repull(
             m,
             rt,
         )
-        .map_err(|Skip(_, e)| e)?;
+        .map_err(Skip::error)?;
         reserve(remaining, observed.result.value().value().text().len())?;
         let mut additions = Additions::after_apply(&observed.result, observed.full.document(), m)?;
         additions.apply(plan)?;
@@ -533,13 +581,13 @@ fn observe(
                     )
                 };
                 let v = prompt::challenge(&c, provider, key, hint)
-                    .map_err(|e| Skip("context-required", e))?;
+                    .map_err(|e| Skip::new("context-required", e))?;
                 if builtin {
                     acquired = Some(v.clone());
                 }
                 ctx = Some(v);
             }
-            Err(PullError::Cancelled) => return Err(Skip("cancelled", Error::cancelled())),
+            Err(PullError::Cancelled) => return Err(Skip::new("cancelled", Error::cancelled())),
             Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
             Err(PullError::Provider(PullFailure::Operational(e))) => {
                 return Err(unreadable(failed(
@@ -570,7 +618,7 @@ fn observe(
 /// where the SDK locates it; the source could not be read.
 fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationError) -> Skip {
     let why = match error {
-        PullValidationError::Cancelled => return Skip("cancelled", Error::cancelled()),
+        PullValidationError::Cancelled => return Skip::new("cancelled", Error::cancelled()),
         PullValidationError::Relationship(e) => {
             let mut why = contradiction(e.kind(), &text::visible(key));
             if let Some(pointer) = e.pointer() {
@@ -637,7 +685,7 @@ fn refused_result(key: &str, provider: &Provider, report: &openbindings::Validat
     if id != "built-in" {
         error = error.hint(crate::install::bridge::registration_hint(id));
     }
-    Skip("refused", error)
+    Skip::new("refused", error)
 }
 /// The document relationship a pull result contradicts, in the Source
 /// Puller's terms, said after "its <op> answer ". `key` is the source.
@@ -678,11 +726,12 @@ fn unsupported(registry: &Registry, kind: &str) -> Skip {
     let kind_text = text::visible(kind);
     let unasked = registry.unasked();
     if unasked.is_empty() {
-        return Skip(
+        return Skip::refusal(
             "unsupported-kind",
-            Error::refuse(format!("this ob does not support {kind_text} for pull"))
-                .hint("ob kind shows the kinds it supports, and for what"),
-        );
+            format!("this ob does not support {kind_text} for pull"),
+            "; nothing was written",
+        )
+        .hint("ob kind shows the kinds it supports, and for what");
     }
     let ids: Vec<String> = unasked
         .iter()
@@ -693,17 +742,18 @@ fn unsupported(registry: &Registry, kind: &str) -> Skip {
     } else {
         "delegates"
     };
-    Skip(
+    Skip::refusal(
         "delegate-unavailable",
-        Error::refuse(format!(
+        format!(
             "nothing that could be asked supports {kind_text} for pull; {noun} {} could not be asked",
             edit::series(&ids)
-        ))
-        .hint(format!(
-            "ob kind {} shows each candidate",
-            text::shell(kind)
-        )),
+        ),
+        ", so nothing was written",
     )
+    .hint(format!(
+        "ob kind {} shows each candidate",
+        text::shell(kind)
+    ))
 }
 /// The one titled alternative of the kind's source-data schema (`oneOf` or
 /// `anyOf`) that the source's data satisfies, in the kind's own words. ob

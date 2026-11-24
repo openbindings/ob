@@ -14,16 +14,21 @@ use std::{
 
 use crate::kinds::{Provider, Registry};
 struct Fixture(&'static str);
+/// The sessions' installation, which invokes example.openapi@1 built in
+/// and supports no other kind of tasks.obi.json (example.mcp@1 has no
+/// provider), beside the test-only fixture kinds. fixture.delegate is
+/// invoked through delegate d_91c2, a registration an earlier ob wrote and
+/// this ob's delegate add refuses (choice 74): it tests ob's handling of an
+/// invoke delegate and stands for no session.
 pub(super) fn registry() -> Registry {
     let mut registry = Registry::default();
     for kind in [
         "example.openapi@1",
-        "example.mcp@1",
         "fixture.echo",
         "fixture.exec",
         "fixture.delegate",
     ] {
-        let origin = if matches!(kind, "example.mcp@1" | "fixture.delegate") {
+        let origin = if kind == "fixture.delegate" {
             "d_91c2"
         } else {
             "built-in"
@@ -136,7 +141,7 @@ impl BindingInvoker for Fixture {
             {
                 return Err(InvocationError::challenge(challenge()));
             }
-            if matches!(self.0, "example.mcp@1" | "fixture.delegate") && mode != "late-challenge" {
+            if self.0 == "fixture.delegate" && mode != "late-challenge" {
                 assert!(r.context.is_none(), "delegate received host context");
             }
             match mode.as_str() {

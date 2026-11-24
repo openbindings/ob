@@ -483,16 +483,7 @@ fn selection_error(
             if all.is_empty() {
                 err.message.push_str(&format!("; {key} has no bindings"));
             } else {
-                let own: Vec<_> = all
-                    .iter()
-                    .filter(|b| registry.can_invoke(b.source().kind()))
-                    .map(|b| opts.retry(b.key()))
-                    .collect();
-                if own.is_empty() {
-                    err.hints
-                        .push("ob kind shows the kinds this ob supports, and for what".into());
-                }
-                err.hints.extend(own);
+                err.hints = next_calls(registry, &all, opts);
             }
             return err;
         }
@@ -521,6 +512,7 @@ fn selection_error(
         return err;
     }
     if code != "ERR_BINDING_SELECTION_REQUIRED" {
+        let mut details = Vec::new();
         let consumers = consumers(op);
         let message = if all.is_empty() && !consumers.is_empty() {
             // A dependency is where the described software calls the
@@ -539,12 +531,32 @@ fn selection_error(
         } else if named.is_empty() {
             format!("{key} has no binding this ob can invoke")
         } else {
-            format!("this ob cannot invoke any of the named bindings of {key}")
+            // Every name is one of the operation's bindings by now, each
+            // counted once however often and by whichever key it was named.
+            let mut chosen: Vec<Binding> = Vec::new();
+            for b in named
+                .iter()
+                .filter_map(|n| all.iter().find(|b| b.key() == n))
+            {
+                if !chosen.iter().any(|c| c.key() == b.key()) {
+                    chosen.push(b.clone());
+                }
+            }
+            if let [one] = chosen.as_slice() {
+                format!(
+                    "this ob cannot invoke {}, whose kind is {}",
+                    text::visible(one.key()),
+                    text::visible(one.source().kind())
+                )
+            } else {
+                details = binding_rows(registry, &chosen);
+                format!("this ob cannot invoke any of the named bindings of {key}")
+            }
         };
         let mut err = Error::new(NO_BINDING, code, message);
+        err.details = details;
         if !all.is_empty() {
-            err.hints
-                .push("ob kind shows the kinds this ob supports, and for what".into());
+            err.hints = next_calls(registry, &all, opts);
         }
         return err;
     }
@@ -563,6 +575,21 @@ fn selection_error(
     err.details = binding_rows(registry, &candidates);
     err.hints = candidates.iter().map(|b| opts.retry(b.key())).collect();
     err
+}
+/// The next step after naming no binding this ob can invoke: the call
+/// again through each of the operation's bindings it can invoke (STYLE S6),
+/// or, with none, ob kind, which lists what it can.
+fn next_calls(registry: &Registry, all: &[Binding], opts: &Options<'_>) -> Vec<String> {
+    let calls: Vec<_> = all
+        .iter()
+        .filter(|b| registry.can_invoke(b.source().kind()))
+        .map(|b| opts.retry(b.key()))
+        .collect();
+    if calls.is_empty() {
+        vec!["ob kind shows the kinds this ob supports, and for what".into()]
+    } else {
+        calls
+    }
 }
 /// One detail row per binding: its key, source and kind, and what is
 /// shown but never used to choose (preference, deprecation) or how ob

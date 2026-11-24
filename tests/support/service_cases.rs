@@ -286,29 +286,26 @@ fn j22_preflight_context_storage_replacement_and_masking() {
     .exact(0, LIST, "using binding listTasks.http\n");
     assert_eq!(d.invoke(&["listTasks", "--preflight"]).code, 3);
 }
+/// J21, then J23, which continues it, in the sessions' installation: this
+/// ob invokes example.openapi@1 built in and nothing else, so createTask's
+/// binding createTask.mcp, of kind example.mcp@1, is one it cannot invoke.
 #[test]
-fn j21_j23_selection_validation_frames_and_delegate() {
+fn j21_j23_selection_validation_frames_and_unsupported_bindings() {
     let d = Dir::new();
     d.store();
     let input = r#"{"title":"Plan"}"#;
-    d.invoke(&["createTask","--input",input]).exact(3,"","error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http   httpApi     example.openapi@1   preference 10\n  createTask.mcp    mcpServer   example.mcp@1       through delegate d_91c2\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.mcp --input '{\"title\":\"Plan\"}'\n");
-    d.invoke(&[
-        "createTask",
-        "--binding",
-        "createTask.http",
-        "--input",
-        input,
-    ])
-    .exact(
+    // J21: the operation's only binding this ob can invoke carries the
+    // call; createTask.mcp is passed over without a word.
+    d.invoke(&["createTask", "--input", input]).exact(
         0,
         "{\"id\":\"t_2\",\"title\":\"Plan\",\"done\":false}\n",
         "using binding createTask.http\n",
     );
-    d.invoke(&["createTask","--binding","createTask.http","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","using binding createTask.http\n");
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":"Review the plan"}"#,"--frames"]).exact(0,"{\"kind\":\"output\",\"value\":{\"id\":\"t_3\",\"title\":\"Review the plan\",\"done\":false}}\n{\"kind\":\"complete\"}\n","using binding createTask.http\n");
     d.invoke(&[
         "createTask",
         "--binding",
-        "createTask.http",
+        "httpApi",
         "--input",
         r#"{"title":""}"#,
     ])
@@ -317,7 +314,7 @@ fn j21_j23_selection_validation_frames_and_delegate() {
         "{\"problem\":\"title must not be empty\"}\n",
         "using binding createTask.http\n",
     );
-    d.invoke(&["createTask","--binding","createTask.http","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\n");
+    d.invoke(&["createTask","--binding","httpApi","--input",r#"{"title":5}"#]).exact(3,"","error: input 1 fails the input schema of createTask; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /title: type: 5 is not a string\n");
     let r = d.invoke(&["listTasks"]);
     let rows: Vec<serde_json::Value> = serde_json::from_str(&r.out).unwrap();
     assert_eq!(
@@ -326,41 +323,17 @@ fn j21_j23_selection_validation_frames_and_delegate() {
             .collect::<Vec<_>>(),
         ["Plan the release", "Plan", "Review the plan"]
     );
-    d.invoke(&[
-        "createTask",
-        "--binding",
-        "createTask.mcp",
-        "--input",
-        input,
-    ])
-    .exact(
-        0,
-        "{\"id\":\"t_4\",\"title\":\"Plan\",\"done\":false}\n",
-        "using binding createTask.mcp\n",
-    );
-    d.invoke(&[
-        "createTask",
-        "--binding",
-        "createTask.mcp",
-        "--binding",
-        "createTask.http",
-        "--input",
-        input,
-    ])
-    .exact(
-        0,
-        "{\"id\":\"t_5\",\"title\":\"Plan\",\"done\":false}\n",
-        "using binding createTask.mcp\n",
-    );
-    d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
-    // A source's key names the operation's one binding through that source
-    // (choice 65), alone or in an ordered list.
+    // J23: a source's key names the operation's one binding through that
+    // source (choice 65), and ob never falls back to one not named.
+    // The error names the binding and its kind, and its hint is the call
+    // through the binding this ob can invoke (STYLE S6).
     d.invoke(&["createTask", "--binding", "mcpServer", "--input", input])
         .exact(
-            0,
-            "{\"id\":\"t_6\",\"title\":\"Plan\",\"done\":false}\n",
-            "using binding createTask.mcp\n",
+            2,
+            "",
+            "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\n",
         );
+    // An ordered list passes over only bindings ob cannot invoke.
     d.invoke(&[
         "createTask",
         "--binding",
@@ -372,9 +345,10 @@ fn j21_j23_selection_validation_frames_and_delegate() {
     ])
     .exact(
         0,
-        "{\"id\":\"t_7\",\"title\":\"Plan\",\"done\":false}\n",
-        "using binding createTask.mcp\n",
+        "{\"id\":\"t_4\",\"title\":\"Plan\",\"done\":false}\n",
+        "using binding createTask.http\n",
     );
+    d.invoke(&["createTask","--binding","createTask.htp","--input",input]).exact(2,"","error: createTask has no binding named \"createTask.htp\" (ERR_BINDING_NOT_FOUND)\nhint: did you mean createTask.http?\n");
     // Several bindings through the source named: ob lists them and stops.
     let mut doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(d.path("tasks.obi.json")).unwrap()).unwrap();
@@ -385,6 +359,35 @@ fn j21_j23_selection_validation_frames_and_delegate() {
         "",
         "error: createTask has 2 bindings through source httpApi; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke tasks.obi.json createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke tasks.obi.json createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
     );
+}
+/// Several bindings ob can invoke, one through a delegate: without
+/// --binding ob lists them, the delegate named in its row, and stops; an
+/// ordered list uses the first it can invoke, though a later one could be
+/// invoked too; a source's key names its one binding. The delegate is a
+/// test-only registration this ob's delegate add refuses (choice 74), so
+/// the test stands for no session.
+#[test]
+fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
+    let d = Dir::new();
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"s":{"kind":"fixture.echo"},"remote":{"kind":"fixture.delegate"}},"bindings":{"b":{"source":"s","operation":"echo","data":"echo"},"b.remote":{"source":"remote","operation":"echo","data":"echo","preference":3}}}"#,
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["invoke", "two", "echo"];
+        args.extend(extra);
+        args.extend(["--input", "1"]);
+        d.run(&args, "")
+    };
+    run(&[]).exact(
+        3,
+        "",
+        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input 1\nhint: ob invoke two echo --binding b.remote --input 1\n",
+    );
+    run(&["--binding", "b.remote", "--binding", "b"]).exact(0, "1\n", "using binding b.remote\n");
+    run(&["--binding", "remote", "--binding", "s"]).exact(0, "1\n", "using binding b.remote\n");
+    run(&["--binding", "s", "--binding", "remote"]).exact(0, "1\n", "using binding b\n");
 }
 #[test]
 fn j18_reachable_external_refuses_before_context_and_dispatch() {
@@ -748,11 +751,7 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
         "typo",
     ]);
     assert_eq!(unknown.code, 2);
-    fs::write(
-        d.path("tasks.obi.json"),
-        TASKS.replace("example.mcp@1", "unknown"),
-    )
-    .unwrap();
+    // createTask.mcp's kind, example.mcp@1, is one this ob cannot invoke.
     d.store();
     d.invoke(&[
         "createTask",
@@ -771,7 +770,57 @@ fn ordered_list_checks_its_tail_and_skips_only_unsupported_kinds() {
     d.invoke(&["createTask", "--binding", "createTask.mcp"]).exact(
         2,
         "",
-        "error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
+        "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\n",
+    );
+}
+/// e2e8 (r8-sessions finding 4): one binding named is worded as one, and
+/// several as several, each listed with its source and kind; the hints are
+/// the calls through the operation's bindings this ob can invoke, or, when
+/// it can invoke none, ob kind.
+#[test]
+fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
+    let d = Dir::new();
+    let mut doc: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    doc["sources"]["grpcApi"] = serde_json::json!({"kind": "example.grpc@1"});
+    doc["bindings"]["createTask.grpc"] =
+        serde_json::json!({"operation": "createTask", "source": "grpcApi"});
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    let call = "hint: ob invoke tasks.obi.json createTask --binding createTask.http\n";
+    // The same binding named twice, by its source and by its key, is one.
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "mcpServer",
+        "--binding",
+        "createTask.mcp",
+    ])
+    .exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\n{call}"),
+    );
+    d.invoke(&[
+        "createTask",
+        "--binding",
+        "createTask.grpc",
+        "--binding",
+        "mcpServer",
+    ])
+    .exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke any of the named bindings of createTask (ERR_BINDING_NOT_FOUND)\n  createTask.grpc   grpcApi     example.grpc@1\n  createTask.mcp    mcpServer   example.mcp@1\n{call}"),
+    );
+    // With no binding this ob can invoke, ob kind is the next step.
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask.http");
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask", "--binding", "mcpServer"]).exact(
+        2,
+        "",
+        "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
     );
 }
 
@@ -1838,11 +1887,13 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
 #[test]
 fn copyable_commands_name_standard_input_by_its_placeholder() {
     let d = Dir::new();
-    d.run(&["invoke", "-", "createTask", "--input", r#"{"title":"Plan"}"#], TASKS)
+    let mut two: serde_json::Value = serde_json::from_str(TASKS).unwrap();
+    two["bindings"]["createTask.http2"] = two["bindings"]["createTask.http"].clone();
+    d.run(&["invoke", "-", "createTask", "--input", r#"{"title":"Plan"}"#], &two.to_string())
         .exact(
             3,
             "",
-            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http   httpApi     example.openapi@1   preference 10\n  createTask.mcp    mcpServer   example.mcp@1       through delegate d_91c2\nhint: ob invoke <obi> createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke <obi> createTask --binding createTask.mcp --input '{\"title\":\"Plan\"}'\n",
+            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke <obi> createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke <obi> createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
         );
     d.run(&["invoke", "-", "listTasks"], TASKS).exact(
         3,
@@ -2428,7 +2479,7 @@ fn service_errors_say_where_the_problem_is_and_what_to_do() {
     d.invoke(&["createTask", "--binding", "listTasks.http"]).exact(
         2,
         "",
-        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\nhint: ob invoke tasks.obi.json createTask --binding createTask.mcp\n",
+        "error: listTasks.http is a binding of listTasks, not of createTask (ERR_BINDING_NOT_FOUND)\nhint: ob invoke tasks.obi.json createTask --binding createTask.http\n",
     );
     fs::write(d.path("ci-context.json"), r#"{"other":"fixture"}"#).unwrap();
     d.invoke(&["listTasks", "--context", "@ci-context.json"]).exact(

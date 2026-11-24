@@ -161,7 +161,7 @@ fn combined() -> Value {
 }
 
 #[test]
-fn j28_advertise_register_inspect_and_resolve() {
+fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
     let s = Install::new();
     // The delegate group states the jobs, the interfaces each accepts and
     // the job rule, which ob delegate jobs printed (choice 70, as revised
@@ -202,8 +202,51 @@ fn j28_advertise_register_inspect_and_resolve() {
         s.json(&["delegate", "list"]),
         json!({"formatVersion":1,"delegates":[]})
     );
-    // Seeded: this ob refuses every invoke registration, as no kind it
-    // invokes built in carries invokeBinding's frames (choice 74).
+    // J28's transcript: the bridge, its operations bound through the
+    // built-in kind, is refused for invoke, and nothing is registered.
+    let empty = "ID   INTERFACE   JOBS   PREFERENCES\n";
+    assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), empty);
+    let mut bridge = bound_through_openapi(INVOKE);
+    let bindings: serde_json::Map<String, Value> = bridge["bindings"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(op, b)| {
+            (
+                format!("{}.http", op.rsplit('.').next().unwrap()),
+                b.clone(),
+            )
+        })
+        .collect();
+    bridge["bindings"] = bindings.into();
+    bridge["name"] = "gRPC Bridge".into();
+    let refused = s.input(
+        &["delegate", "add", "-", "--job", "invoke"],
+        bridge.to_string().as_bytes(),
+        3,
+    );
+    assert_eq!(
+        (text(&refused.stdout), text(&refused.stderr)),
+        (
+            "",
+            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses example.openapi@1, which carries one value each way per call; nothing was registered (ERR_DELEGATE)\n"
+        )
+    );
+    assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), empty);
+    assert_eq!(
+        text(&s.call(&["kind", "example.grpc@1"], 1).stdout),
+        "example.grpc@1\n\nSupports   none\n"
+    );
+}
+
+/// Invoke registrations an earlier ob wrote, which this ob's delegate add
+/// refuses as no kind it invokes built in carries invokeBinding's frames
+/// (choice 74): ob delegate list shows them, and ob kind <kind> applies the
+/// job rule to every candidate, naming each that could not be asked. They
+/// stand for no session.
+#[test]
+fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
+    let s = Install::new();
     let mut doc: Value = serde_json::from_str(INVOKE).unwrap();
     doc["name"] = "MCP Bridge".into();
     doc["version"] = "1.2.0".into();
@@ -219,9 +262,10 @@ fn j28_advertise_register_inspect_and_resolve() {
     let grpc = s.seed("invoke", &doc.to_string());
     assert_ne!(mcp, grpc);
     // ob kind <kind> applies the job rule to every candidate (choice 68).
-    // The shipping stand-in has no bootstrap invoker, so neither delegate
-    // can be asked; the J28 table itself is exercised with the test-only
-    // host.
+    // Neither delegate can be asked, since their listKinds is bound through
+    // no kind this ob invokes built in; the job table with an advertising
+    // bridge is exercised with the test-only host
+    // (the_job_rule_selects_the_advertised_bridge_byte_for_byte).
     let result = s.call(&["kind", "example.openapi@1", "-F", "json"], 0);
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(

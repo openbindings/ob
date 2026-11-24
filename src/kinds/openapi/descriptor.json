@@ -137,7 +137,7 @@
       "target": {
         "type": "string",
         "title": "The operation in the document",
-        "description": "# and a JSON Pointer to the path item and method, such as #/paths/~1tasks~1{id}/get",
+        "description": "A JSON Pointer to the path item and method, after #, such as #/paths/~1tasks~1{id}/get",
         "examples": [
           "#/paths/~1tasks~1{id}/get"
         ],
