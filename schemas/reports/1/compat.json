@@ -58,6 +58,7 @@
             }
           },
           "unbound": {
+            "description": "True when the operation has no bindings, whether or not a dependency consumes it, as the interfaces use the word.",
             "type": "boolean"
           },
           "namesNotCarried": {
@@ -109,6 +110,10 @@
                     "unresolved",
                     "comparison-error"
                   ]
+                },
+                "keyword": {
+                  "description": "On an outside-profile issue, the keyword the profile left undecided, such as pattern or additionalProperties, where the detail names it.",
+                  "type": "string"
                 },
                 "checkedAs": {
                   "enum": [

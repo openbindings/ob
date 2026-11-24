@@ -135,6 +135,9 @@ pub(super) fn status(verdict: Verdict) -> Status {
 
 pub(super) struct Issue {
     pub kind: &'static str,
+    /// On an outside-profile issue, the keyword the profile left undecided,
+    /// where the detail names the one: `pattern`, `additionalProperties`.
+    pub keyword: Option<&'static str>,
     /// The slot compared, input or output; none for a missing operation.
     pub slot: Option<&'static str>,
     /// The position the profile names, as a JSON Pointer into the slot's
@@ -333,6 +336,7 @@ impl Row {
                     Verdict::Indeterminate,
                     Issue {
                         kind: "comparison-error",
+                        keyword: None,
                         slot: Some(slot),
                         pointer: None,
                         role: Some(role),
@@ -415,6 +419,7 @@ pub(super) fn interface(
             row.verdict = Verdict::Incompatible;
             row.issues.push(Issue {
                 kind: "missing",
+                keyword: None,
                 slot: None,
                 pointer: None,
                 role: None,
@@ -630,13 +635,7 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     let reason = c.reason().unwrap_or("the profile supplied no reason");
     let flow = Flow::new(slot, pair, role);
     let (pointer, rest) = position(reason);
-    let at = |sentence: String| {
-        if pointer.is_empty() {
-            sentence
-        } else {
-            format!("{sentence}, at {pointer}")
-        }
-    };
+    let at = |sentence: String| located(sentence, &pointer);
     // The profile's reason in plain words, then what about the property
     // there explains it, when the documents say.
     let plain = || {
@@ -650,21 +649,28 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
         }
         at(sentence)
     };
-    let (kind, detail) = if c.verdict() == Verdict::Incompatible {
+    let (kind, detail, keyword) = if c.verdict() == Verdict::Incompatible {
         let kind = if slot == "input" {
             "input-incompatible"
         } else {
             "output-incompatible"
         };
-        (kind, plain())
+        (kind, plain(), None)
     } else {
-        let detail = boundary_wording(slot, reason, pair)
+        // The keyword the words name as the one left undecided, which JSON
+        // carries on an outside-profile issue (choice 74).
+        let (detail, keyword) = boundary_wording(slot, reason, pair)
+            .map(|(detail, keyword)| (detail, Some(keyword)))
             .or_else(|| {
                 let text = forbidden(slot, &pointer, &flow)?;
-                Some(at(format!("{text}; the profile does not decide this")))
+                Some((
+                    at(format!("{text}; the profile does not decide this")),
+                    Some("additionalProperties"),
+                ))
             })
-            .unwrap_or_else(plain);
-        (c.finding().unwrap_or("unresolved"), detail)
+            .unwrap_or_else(|| (plain(), None));
+        let kind = c.finding().unwrap_or("unresolved");
+        (kind, detail, keyword.filter(|_| kind == "outside-profile"))
     };
     // The same position in each operation's slot, where each document
     // states it: the target's first, as the row names it.
@@ -680,6 +686,7 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
     .collect();
     Issue {
         kind,
+        keyword,
         slot: Some(slot),
         pointer: Some(pointer),
         role: Some(role),
@@ -859,6 +866,17 @@ fn schema_at<'s>(
             _ => return None,
         };
     }
+}
+
+/// The key of the named schema an operation's slot only references, such as
+/// `Token` for `{"$ref": "#/schemas/Token"}`. The slot stands for that
+/// schema (see `schema_at`), so every position an issue of the slot names
+/// lies inside it, where the issue's locations point.
+pub(super) fn referenced(side: &Side, operation: &str, slot: &str) -> Option<String> {
+    let operation = side.doc.operation(operation)?;
+    let (_, at) = schema_at((side, &operation), slot, "")?;
+    let key = at.strip_prefix("/schemas/")?;
+    (!key.contains('/')).then(|| key.replace("~1", "/").replace("~0", "~"))
 }
 
 /// For a position naming a property (`<object>/properties/<name>`), the
@@ -1209,8 +1227,10 @@ fn undecided(why: &str) -> String {
 /// directly present and its cause is unambiguous: a sole outside-profile
 /// keyword, or a `oneOf`, which stops the profile at any position where the
 /// schemas differ (rule 0a; e2e4-dogfood F2). The SDK's reason names the
-/// position, never the keyword, so ob reads the schemas there.
-fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String> {
+/// position, never the keyword, so ob reads the schemas there, and returns
+/// the keyword it names with the words.
+fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String, &'static str)> {
+    const OUTSIDE: [&str; 4] = ["pattern", "maxProperties", "not", "uniqueItems"];
     let (pointer, reason) = position(reason);
     if reason != "outside-profile: differing position has no profile decision rule" {
         return None;
@@ -1224,10 +1244,11 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
         let (position, _) = schema_at(operation, slot, &pointer)?;
         for m in position.members()? {
             let key = m.name.as_str()?;
+            if let Some(keyword) = OUTSIDE.into_iter().find(|k| *k == key) {
+                outside.insert(keyword);
+                continue;
+            }
             match key {
-                "pattern" | "maxProperties" | "not" | "uniqueItems" => {
-                    outside.insert(key);
-                }
                 // Normalization keeps a oneOf as written (an allOf it may
                 // merge away, so an authored allOf names no cause).
                 "oneOf" => unions.push(text::visible(&operation.0.name)),
@@ -1239,21 +1260,25 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<String>
             }
         }
     }
-    let why = match (outside.len(), unions.as_slice()) {
-        (1, []) => format!("{} is outside the profile", outside.first()?),
-        (0, [one]) => {
-            format!("{one} uses oneOf, which the profile does not decide where the schemas differ")
-        }
-        (0, [_, _]) => {
-            "both use oneOf, which the profile does not decide where the schemas differ".into()
-        }
+    let (why, keyword) = match (outside.first(), outside.len(), unions.as_slice()) {
+        (Some(keyword), 1, []) => (format!("{keyword} is outside the profile"), *keyword),
+        (None, _, [one]) => (
+            format!("{one} uses oneOf, which the profile does not decide where the schemas differ"),
+            "oneOf",
+        ),
+        (None, _, [_, _]) => (
+            "both use oneOf, which the profile does not decide where the schemas differ".into(),
+            "oneOf",
+        ),
         _ => return None,
     };
-    Some(if pointer.is_empty() {
-        why
-    } else {
-        format!("{why}, at {pointer}")
-    })
+    Some((located(why, &pointer), keyword))
+}
+
+/// A difference in words, then where it was found in the slot's schema,
+/// its root included: `at /` (choice 74).
+fn located(sentence: String, pointer: &str) -> String {
+    format!("{sentence}, at {}", text::pointer_text(pointer))
 }
 
 pub(super) fn identity(

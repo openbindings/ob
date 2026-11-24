@@ -33,7 +33,7 @@
           "checkedAs": "realized",
           "slot": "output",
           "pointer": "",
-          "detail": "alternative 2 of tasks.obi.json's output has no compatible alternative in acme-tasks.obi.json's",
+          "detail": "alternative 2 of tasks.obi.json's output has no compatible alternative in acme-tasks.obi.json's, at /",
           "locations": [
             { "document": "acme-tasks.obi.json", "pointer": "/operations/acme.tasks.listTasks/output", "line": 19, "column": 17, "offset": 550 },
             { "document": "tasks.obi.json", "pointer": "/operations/listTasks/output", "line": 29, "column": 17, "offset": 873 }
@@ -55,13 +55,13 @@
       ],
       "remedies": [
         {
+          "remedy": "alias",
+          "alias": "acme.tasks.deleteTask"
+        },
+        {
           "remedy": "merge",
           "command": "ob merge tasks.obi.json acme-tasks.obi.json --operation acme.tasks.deleteTask --no-bindings",
           "argv": ["ob", "merge", "tasks.obi.json", "acme-tasks.obi.json", "--operation", "acme.tasks.deleteTask", "--no-bindings"]
-        },
-        {
-          "remedy": "alias",
-          "alias": "acme.tasks.deleteTask"
         }
       ]
     }

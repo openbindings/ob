@@ -51,16 +51,21 @@ impl Merge {
         report::command(&self.argv, &self.placeholders)
     }
 }
-/// A missing operation's two ways to be served (choice 19): the merge that
-/// copies it in, and the published name an operation that already does the
-/// job claims by carrying it among its aliases, written in the editor.
+/// A missing operation's two ways to be answered (choices 19, 74): first
+/// the published name an operation that already does the job claims by
+/// carrying it among its aliases, written in the editor; then the merge
+/// that copies its declaration in, which serves no caller until it is bound.
 struct Remedies {
-    merge: Merge,
     alias: String,
+    merge: Merge,
 }
 impl Remedies {
     fn json(&self) -> Json {
         Json::Array(vec![
+            Json::Object(vec![
+                ("remedy", Json::string("alias")),
+                ("alias", Json::string(&self.alias)),
+            ]),
             Json::Object(vec![
                 ("remedy", Json::string("merge")),
                 ("command", Json::string(self.merge.command())),
@@ -68,10 +73,6 @@ impl Remedies {
                     "argv",
                     report::strings(self.merge.argv.iter().map(String::as_str)),
                 ),
-            ]),
-            Json::Object(vec![
-                ("remedy", Json::string("alias")),
-                ("alias", Json::string(&self.alias)),
             ]),
         ])
     }
@@ -81,11 +82,19 @@ struct Entry {
     remedies: Option<Remedies>,
     bindings: Vec<BindingRow>,
     serving: Option<Answer>,
-    /// The identified operation has no binding and no dependency names it.
+    /// The identified operation has no bindings, whether or not a
+    /// dependency consumes it, as the interfaces use the word (choices 5,
+    /// 74).
     unbound: bool,
-    /// Unbound in a document with bindings, which describes software that
-    /// serves operations: one it does not serve, which the row notes
-    /// (choice 73). With --dependency, the bindings are listed instead.
+    /// The identified operation has neither bindings nor a dependency that
+    /// consumes it, so it is checked as --check-as says.
+    defaulted: bool,
+    /// Defaulted in a document with bindings, which describes software that
+    /// serves operations: one it does not serve, which the row notes, the
+    /// verdict line counts and the hints offer to bind (choices 73, 74). A
+    /// consumed operation is checked as the document's own call, where a
+    /// binding plays no part, so it is none of these. With --dependency, the
+    /// bindings are listed instead.
     unserved: bool,
 }
 impl Entry {
@@ -96,11 +105,14 @@ impl Entry {
         dep: Option<&Dependency>,
         args: &ArgMatches,
     ) -> Self {
-        let unbound = row
+        let operation = row
             .provided
             .as_deref()
-            .and_then(|key| doc.doc.operation(key))
-            .is_some_and(|op| roles.defaulted(&op));
+            .and_then(|key| doc.doc.operation(key));
+        let unbound = operation
+            .as_ref()
+            .is_some_and(|op| op.bindings().is_empty());
+        let defaulted = operation.as_ref().is_some_and(|op| roles.defaulted(op));
         let serves = doc
             .doc
             .document()
@@ -115,15 +127,11 @@ impl Entry {
             bindings: vec![],
             serving: None,
             unbound,
-            unserved: unbound && serves && dep.is_none(),
+            defaulted,
+            unserved: defaulted && serves && dep.is_none(),
         };
         if let Some(d) = dep {
-            if let Some(op) = result
-                .row
-                .provided
-                .as_deref()
-                .and_then(|key| doc.doc.operation(key))
-            {
+            if let Some(op) = &operation {
                 result.bindings = op
                     .bindings()
                     .into_iter()
@@ -170,8 +178,8 @@ impl Entry {
             .to_vec();
             let placeholders = if shared == "-" { vec![3] } else { vec![] };
             result.remedies = Some(Remedies {
-                merge: Merge { argv, placeholders },
                 alias: result.row.published.clone(),
+                merge: Merge { argv, placeholders },
             });
         }
         result
@@ -256,6 +264,9 @@ impl Entry {
 /// An issue in JSON: what the text line says, with its parts as members.
 fn issue(i: &Issue) -> Json {
     let mut fields = vec![("issue", Json::string(i.kind))];
+    if let Some(keyword) = i.keyword {
+        fields.push(("keyword", Json::string(keyword)));
+    }
     if let Some(role) = i.role {
         fields.push(("checkedAs", Json::string(role_name(role))));
     }
@@ -398,47 +409,85 @@ pub(super) fn run(args: &ArgMatches) -> Result<Status> {
     for hint in undecided_hints(args, (&provided, &required), &entries, dep.is_some()) {
         writeln!(err, "hint: {hint}")?;
     }
-    if let Some(hint) = binding_hint(&entries) {
+    for hint in binding_hints(args, &entries) {
         writeln!(err, "hint: {hint}")?;
     }
     Ok(status)
 }
 
-/// The next step for the operations a document with bindings does not
-/// serve: one hint, however many rows note one (STYLE S6), since writing a
-/// binding is the same step for each.
-fn binding_hint(entries: &[Entry]) -> Option<String> {
-    let unserved: Vec<&str> = entries
+/// The identified operations a document with bindings does not serve, each
+/// once, in the rows' order, although several published names may identify
+/// one: the rows note them, the verdict line counts them (choice 74) and the
+/// hints name the step.
+fn unserved(entries: &[Entry]) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    entries
         .iter()
         .filter(|e| e.unserved)
         .filter_map(|e| e.row.provided.as_deref())
-        .collect();
-    let step = match unserved.as_slice() {
-        [] => return None,
-        [one] => format!("write a binding for {} in your editor", text::visible(one)),
-        _ => "write a binding in your editor for each operation that has none".into(),
-    };
-    Some(format!("{step}; ob help obi shows the smallest binding"))
+        .filter(|key| seen.insert(*key))
+        .collect()
 }
 
-/// The two ways to serve the missing operations, as their remedies give
-/// them (J8). Several missing operations share the two hints, so the lines
-/// do not grow with their number (e2e4-newcomer C-n, e2e4-contracts F8):
-/// one command copies them all in, which a user can shorten, and the claim
-/// is the same edit for each. Each JSON entry keeps its own.
+/// The two ways to bind the operations a document with bindings does not
+/// serve, each hint once however many rows note one (STYLE S6), since the
+/// step is the same for each (choice 74). A pull binds an operation a source
+/// offers to the document's operation whose key or alias identifies it with
+/// equal schemas (the pull's "reused"), so it comes first; a document with
+/// bindings always has a source (OBI-07). A pull changes the document, which
+/// a URL cannot be (R1), so a URL is given the editor alone.
+fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
+    let (pull, editor) = match unserved(entries).as_slice() {
+        [] => return vec![],
+        [one] => (
+            "binds it when a source offers it under one of its names".to_owned(),
+            format!("write a binding for {} in your editor", text::visible(one)),
+        ),
+        _ => (
+            "binds each operation that has none when a source offers it under one of its names"
+                .into(),
+            "write a binding in your editor for each operation that has none".into(),
+        ),
+    };
+    let editor = format!("{editor}; ob help obi shows the smallest binding");
+    let obi = arg(args, "obi");
+    if obi::is_url(obi) {
+        return vec![editor];
+    }
+    vec![
+        format!("ob source pull {} {pull}", validate::operand(obi, "<obi>")),
+        format!("or {editor}"),
+    ]
+}
+
+/// The two ways to answer the missing operations, in their remedies' order
+/// (J8; choice 74): the claim, then the copy of the declaration, which still
+/// needs a binding to serve a caller. Several missing operations share the
+/// two hints, so the lines do not grow with their number (e2e4-newcomer
+/// C-n, e2e4-contracts F8): the claim is the same edit for each, and one
+/// command copies them all in, which a user can shorten. Each JSON entry
+/// keeps its own.
 fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     let missing: Vec<&Remedies> = entries.iter().filter_map(|e| e.remedies.as_ref()).collect();
     let [first, rest @ ..] = missing.as_slice() else {
         return Ok(());
     };
     if rest.is_empty() {
-        writeln!(err, "hint: copy it in: {}", first.merge.command())?;
+        writeln!(
+            err,
+            "hint: claim it for an operation that already does the job: add {} to its aliases",
+            text::visible(&first.alias)
+        )?;
         return writeln!(
             err,
-            "hint: or claim it for an operation that already does the job: add {} to its aliases",
-            text::visible(&first.alias)
+            "hint: or copy in its declaration, then bind it: {}",
+            first.merge.command()
         );
     }
+    writeln!(
+        err,
+        "hint: claim each for an operation that already does the job: add its published name to that operation's aliases"
+    )?;
     // `ob merge <obi> <shared-contract>`, and which of those is a placeholder.
     let head = &first.merge.argv[..4];
     let mut all = head.to_vec();
@@ -448,12 +497,28 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     all.push("--no-bindings".into());
     writeln!(
         err,
-        "hint: copy them in:\n    {}",
+        "hint: or copy in their declarations, then bind them:\n    {}",
         report::command(&all, &first.merge.placeholders)
-    )?;
-    writeln!(
-        err,
-        "hint: or claim each for an operation that already does the job: add its published name to that operation's aliases"
+    )
+}
+
+/// What to show to judge an undecided row by hand in one document, and the
+/// `ob show` command: the named schema its slots only reference, where
+/// every position the row names lies (choice 74), or else the operation.
+fn judged(side: &Side, operand: &str, entry: &Entry, key: Option<&str>) -> (&'static str, String) {
+    let key = key.unwrap_or_default();
+    let slots: BTreeSet<&str> = entry.row.issues.iter().filter_map(|i| i.slot).collect();
+    let schemas: BTreeSet<_> = slots
+        .into_iter()
+        .map(|slot| referenced(side, key, slot))
+        .collect();
+    let (what, part) = match Vec::from_iter(schemas).as_slice() {
+        [Some(schema)] => ("schema", format!("schemas/{schema}")),
+        _ => ("operation", key.to_owned()),
+    };
+    (
+        what,
+        format!("ob show {operand} {}", text::visible(&text::shell(&part))),
     )
 }
 
@@ -464,7 +529,8 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
 /// realized asks the narrower question a new version is often checked for:
 /// whether <obi> serves the callers of <shared-contract> (J31). The hint
 /// names that question, so it hides no break the default found. Any other
-/// undecided pair is judged by hand, with the two operations side by side.
+/// undecided pair is judged by hand, with the two operations side by side,
+/// or the named schemas their slots only reference.
 fn undecided_hints(
     args: &ArgMatches,
     sides: (&Side, &Side),
@@ -489,17 +555,28 @@ fn undecided_hints(
             .issues
             .iter()
             .all(|i| i.role == Some(Role::Consumed));
-        if defaulted && entry.unbound && consumed_only {
+        if defaulted && entry.defaulted && consumed_only {
             realized = true;
         } else if entry.row.label() == "indeterminate" {
             // Each row already names the position and, where the documents
             // say, the cause. What is left is the judgement, also between
             // two versions of a document (e2e3-contracts).
-            hints.push(format!(
-                "to judge by hand, compare the two operations:\n    ob show {obi} {}\n    ob show {shared} {}",
-                text::visible(&text::shell(entry.row.provided.as_deref().unwrap_or_default())),
-                text::visible(&text::shell(&entry.row.required))
-            ));
+            let ours = judged(provided, &obi, entry, entry.row.provided.as_deref());
+            let theirs = judged(required, &shared, entry, Some(&entry.row.required));
+            let what = if ours.0 == theirs.0 {
+                format!("the two {}s", ours.0)
+            } else {
+                format!("the {} and the {}", ours.0, theirs.0)
+            };
+            // Rows that reference the same two schemas share one next step
+            // (STYLE S6).
+            let hint = format!(
+                "to judge by hand, compare {what}:\n    {}\n    {}",
+                ours.1, theirs.1
+            );
+            if !hints.contains(&hint) {
+                hints.push(hint);
+            }
         }
     }
     if realized {
@@ -638,10 +715,17 @@ fn show(
     } else {
         counts.join(", ")
     };
+    // The operations the rows note as having no binding, after the counts:
+    // a binding is a declaration, so the verdict stays (choice 74).
+    let unbound = match unserved(entries).len() {
+        0 => String::new(),
+        1 => "; 1 has no binding".into(),
+        n => format!("; {n} have no binding"),
+    };
     // With --dependency the answer decides, so it is the one result line;
     // each row still shows its own verdict (and JSON keeps the summary).
     if dep.is_none() {
-        writeln!(out, "\nverdict: {} ({count})", name(verdict))?;
+        writeln!(out, "\nverdict: {} ({count}{unbound})", name(verdict))?;
     }
     if let Some(d) = dep {
         writeln!(out)?;

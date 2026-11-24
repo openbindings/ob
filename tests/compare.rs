@@ -130,7 +130,22 @@ fn j9_new_release_checks_only_the_old_operations() {
     f.next();
     let out = f.run(&["compat", "tasks-next.obi.json", "tasks.obi.json"], 1);
     assert_eq!(stdout(&out), include_str!("fixtures/compare/j9.txt"));
-    assert!(out.stderr.is_empty());
+    // notifications.send, which the document consumes, has no binding: it
+    // is checked as the document's own call, so no note, count or hint, while
+    // JSON unbound means no bindings (choice 74).
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    let r = report(&f.run(
+        &[
+            "compat",
+            "tasks-next.obi.json",
+            "tasks.obi.json",
+            "-F",
+            "json",
+        ],
+        1,
+    ));
+    assert_eq!(r["operations"][3]["checkedAs"], json!(["consumed"]));
+    assert_eq!(r["operations"][3]["unbound"], true);
 }
 #[test]
 fn j31_pattern_boundary_is_no_verdict() {
@@ -148,6 +163,7 @@ fn j31_pattern_boundary_is_no_verdict() {
     let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 4);
     let issues = &report(&out)["operations"][2]["issues"];
     assert_eq!(issues[0]["issue"], "outside-profile");
+    assert_eq!(issues[0]["keyword"], "pattern");
     assert_eq!(issues[0]["slot"], "input");
     assert_eq!(issues[0]["pointer"], "/properties/id");
     assert_eq!(
@@ -209,11 +225,12 @@ fn j17_copy_and_claim_preview_preserve_bytes() {
         stdout(&out),
         include_str!("fixtures/compare/j17-checked.txt")
     );
-    // The copy has no binding yet: the row notes it, and one hint names
-    // the step (choice 73).
+    // The copy has no binding yet: the row notes it (choice 73), and the
+    // hints name a pull, then the editor (choice 74).
     assert_eq!(
         stderr(&out),
-        "hint: write a binding for acme.tasks.deleteTask in your editor; ob help obi shows the smallest binding\n"
+        "hint: ob source pull tasks.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for acme.tasks.deleteTask in your editor; ob help obi shows the smallest binding\n"
     );
     assert_eq!(stderr(&f.run(&cmd, 0)), "no change\n");
 }
@@ -395,7 +412,11 @@ fn syntax_selection_help_and_remedy_quoting() {
         1,
     ));
     assert_eq!(r["operations"].as_array().unwrap().len(), 1);
-    let rem = &r["operations"][0]["remedies"][0];
+    assert_eq!(
+        r["operations"][0]["remedies"][0],
+        json!({"remedy": "alias", "alias": "operation"})
+    );
+    let rem = &r["operations"][0]["remedies"][1];
     assert_eq!(rem["remedy"], "merge");
     assert_eq!(rem["argv"][2], local);
     assert_eq!(rem["argv"][6], "--no-bindings");
@@ -404,10 +425,6 @@ fn syntax_selection_help_and_remedy_quoting() {
             .as_str()
             .unwrap()
             .contains("'my docs'\\'' copy'")
-    );
-    assert_eq!(
-        r["operations"][0]["remedies"][1],
-        json!({"remedy": "alias", "alias": "operation"})
     );
     let r = report(&f.stdin(
         &["compat", "-", "b", "-F", "json"],
@@ -746,9 +763,10 @@ fn operations_no_published_name_identifies_are_listed_apart() {
 }
 
 /// In a document with bindings, an operation with none is one it does not
-/// serve: the row says so with the operation as its subject, and one hint
-/// names the step, whatever the number of rows. Verdict and exit status
-/// stay; JSON keeps unbound.
+/// serve: the row says so with the operation as its subject, and the hints
+/// name the two ways to bind it, a pull, which binds what a source offers
+/// under one of its names, then the editor, each once whatever the number
+/// of rows (choice 74). Verdict and exit status stay; JSON keeps unbound.
 #[test]
 fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     let f = Files::notes();
@@ -765,12 +783,22 @@ fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     assert!(!stdout(&out).contains("getNote has no binding"));
     assert_eq!(
         stderr(&out),
-        "hint: write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
+        "hint: ob source pull svc.obi.json binds it when a source offers it under one of its names\n\
+         hint: or write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 0));
     assert_eq!(r["operations"][1]["unbound"], true);
     assert!(f.run(&[&cmd[..], &["-q"]].concat(), 0).stderr.is_empty());
-    // Two unbound rows, one hint.
+    // A document on standard input is pulled as its placeholder (STYLE S6).
+    let out = f.stdin(&["compat", "-", "old.obi.json"], NOTES_SVC, 0);
+    assert!(
+        stderr(&out).starts_with(
+            "hint: ob source pull <obi> binds it when a source offers it under one of its names\n"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    // Two unbound rows, one hint each.
     let mut a = doc(json!({"x":{},"y":{},"z":{}}));
     a["sources"] = json!({"s":{"kind":"k"}});
     a["bindings"] = json!({"x.s":{"operation":"x","source":"s"}});
@@ -779,12 +807,100 @@ fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     assert_eq!(stdout(&out).matches(" has no binding in a\n").count(), 2);
     assert_eq!(
         stderr(&out),
-        "hint: write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n"
+        "hint: ob source pull a binds each operation that has none when a source offers it under one of its names\n\
+         hint: or write a binding in your editor for each operation that has none; ob help obi shows the smallest binding\n"
     );
     // A document with no bindings serves nothing yet: no note, no hint.
     let out = f.run(&["compat", "new.obi.json", "old.obi.json"], 0);
     assert!(!stdout(&out).contains("has no binding"));
     assert!(out.stderr.is_empty());
+}
+
+/// In a document with bindings, the verdict line counts the identified
+/// operations that have none, each once, after the profile's counts, which
+/// with the exit status stay the profile's (choice 74). A document with no
+/// bindings at all, such as a contract beside its next version, prints no
+/// count, and with --dependency the answer line replaces the verdict line.
+#[test]
+fn the_verdict_line_counts_the_operations_with_no_binding() {
+    let f = Files::sample();
+    let merge = [
+        "merge",
+        "tasks.obi.json",
+        "acme-tasks.obi.json",
+        "--operation",
+        DELETE,
+        "--no-bindings",
+    ];
+    f.run(&merge, 0);
+    let out = f.run(&["compat", "tasks.obi.json", "acme-tasks.obi.json"], 1);
+    assert!(
+        stdout(&out).ends_with(
+            "\nverdict: incompatible (2 compatible, 1 incompatible; 1 has no binding)\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    // x carries the names of p and q, so two rows note it and it counts once.
+    let mut a = doc(json!({"x":{"aliases":["p","q"]},"y":{},"z":{},"w":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    f.two(a, doc(json!({"p":{},"q":{},"y":{},"z":{}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    assert_eq!(stdout(&out).matches("  x has no binding in a\n").count(), 2);
+    assert!(
+        stdout(&out).ends_with("\nverdict: compatible (4 compatible; 3 have no binding)\n"),
+        "{}",
+        stdout(&out)
+    );
+    f.two(doc(json!({"p":{},"q":{}})), doc(json!({"p":{},"q":{}})));
+    let out = f.run(&["compat", "a", "b"], 0);
+    assert!(stdout(&out).ends_with("\nverdict: compatible (2 compatible)\n"));
+    let mut a = doc(json!({"x":{},"w":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    let mut b = doc(json!({"x":{}}));
+    b["dependencies"] = json!({"d":{"operation":"x"}});
+    f.two(a, b);
+    let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
+    assert!(!stdout(&out).contains("verdict:"), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("have no binding"));
+}
+
+/// JSON unbound is true when the operation has no bindings, whether or not
+/// a dependency consumes it, as the interfaces use the word (choices 5, 74).
+/// The row note, the verdict line's count and the hints to bind cover only
+/// an operation with no binding that no dependency consumes: a consumed one
+/// is checked as the document's own call, where a binding plays no part.
+/// --check-as keeps the same test, so its hint is never offered for a
+/// consumed one either.
+#[test]
+fn unbound_means_no_bindings_whether_or_not_a_dependency_consumes_it() {
+    let f = Files::new();
+    let mut a = doc(json!({"x":{"input":{"type":"string"}},"w":{}}));
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
+    a["dependencies"] = json!({"d":{"operation":"x"}});
+    f.two(a, doc(json!({"x":{"input":{"type":"number"}}})));
+    let out = f.run(&["compat", "a", "b"], 1);
+    assert!(
+        stdout(&out).contains(
+            "x                x           key             consumed     incompatible\n  \
+             this breaks callers of a served by b (checked as consumed):\n"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("has no binding"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).ends_with("\nverdict: incompatible (1 incompatible)\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
+    assert_eq!(r["operations"][0]["checkedAs"], json!(["consumed"]));
+    assert_eq!(r["operations"][0]["unbound"], true);
 }
 
 #[test]
@@ -995,14 +1111,14 @@ fn merge_lists_independent_conflicts_and_never_swaps_a_sources_data() {
         "error: 2 conflicts between a and b, so nothing was written
   x in b conflicts with x in a
     this breaks callers of b served by a (checked as realized):
-      input: a does not allow the type \"string\", which b allows
+      input: a does not allow the type \"string\", which b allows, at /
     this breaks callers of a served by b (checked as consumed):
-      input: b does not allow the type \"number\", which a allows
+      input: b does not allow the type \"number\", which a allows, at /
   y in b conflicts with y in a
     this breaks callers of b served by a (checked as realized):
-      output: a may produce the type \"null\", which b does not allow
+      output: a may produce the type \"null\", which b does not allow, at /
     this breaks callers of a served by b (checked as consumed):
-      output: b may produce the type \"boolean\", which a does not allow
+      output: b may produce the type \"boolean\", which a does not allow, at /
 hint: keep what a has with --ours, or take what b has with --theirs
 "
     );
@@ -1315,6 +1431,7 @@ fn report_schemas_accept_real_reports() {
     );
     let mut r = report(&out);
     assert_eq!(r["operations"][0]["issues"][0]["issue"], "unresolved");
+    assert!(r["operations"][0]["issues"][0].get("keyword").is_none());
     r["operations"][0]["issues"][0]["issue"] = json!("undecided");
     f.json("result", r);
     let mut schema: Value =
@@ -1562,6 +1679,16 @@ fn http_origin_discovery_and_direct_document_urls() {
         }
         server_thread.join().unwrap();
     }
+    // A pull cannot change a document read from a URL (R1), so an
+    // operation with no binding is given the editor's hint alone.
+    let (url, server_thread) = server("/svc", 200, NOTES_SVC.into());
+    f.write("old.obi.json", NOTES_OLD);
+    let out = f.run(&["compat", &format!("{url}/svc"), "old.obi.json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "hint: write a binding for revoke in your editor; ob help obi shows the smallest binding\n"
+    );
+    server_thread.join().unwrap();
 }
 
 #[test]
@@ -1703,21 +1830,23 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     let out = f.stdin(&["compat", "tasks.obi.json", "-", "-F", "json"], ACME, 1);
     let r = report(&out);
     let remedies = &r["operations"][2]["remedies"];
-    assert_eq!(remedies[0]["argv"][3], "<shared-contract>");
+    assert_eq!(remedies[1]["argv"][3], "<shared-contract>");
     assert_eq!(
-        remedies[0]["command"],
+        remedies[1]["command"],
         "ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings"
     );
     assert_eq!(
         stderr(&out),
-        "hint: copy it in: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\nhint: or claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases\n"
+        "hint: claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases\n\
+         hint: or copy in its declaration, then bind it: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\n"
     );
 }
 
 /// Several missing operations share the two hints, so they do not grow
-/// with their number (e2e4-newcomer C-n, e2e4-contracts F8): one command
-/// copies them all in, and it runs; the other says the claim, the same
-/// edit for each. Each JSON entry keeps its own two remedies (choice 19).
+/// with their number (e2e4-newcomer C-n, e2e4-contracts F8): the first says
+/// the claim, the same edit for each; then one command copies all their
+/// declarations in, and it runs. Each JSON entry keeps its own two
+/// remedies, the alias first (choices 19, 74).
 #[test]
 fn several_missing_operations_share_two_hints() {
     let f = Files::new();
@@ -1725,20 +1854,20 @@ fn several_missing_operations_share_two_hints() {
     let out = f.run(&["compat", "a", "b"], 1);
     assert_eq!(
         stderr(&out),
-        "hint: copy them in:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n\
-         hint: or claim each for an operation that already does the job: add its published name to that operation's aliases\n"
+        "hint: claim each for an operation that already does the job: add its published name to that operation's aliases\n\
+         hint: or copy in their declarations, then bind them:\n    ob merge a b --operation x --operation y --operation z --no-bindings\n"
     );
     let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
     for (i, name) in ["x", "y", "z"].iter().enumerate() {
         assert_eq!(
             r["operations"][i]["remedies"],
             json!([
+                {"remedy": "alias", "alias": name},
                 {
                     "remedy": "merge",
                     "command": format!("ob merge a b --operation {name} --no-bindings"),
                     "argv": ["ob", "merge", "a", "b", "--operation", name, "--no-bindings"]
-                },
-                {"remedy": "alias", "alias": name}
+                }
             ])
         );
     }
@@ -1784,13 +1913,79 @@ fn compat_side_headers_follow_their_lines_class() {
                 "additionalProperties":false},
             "output":{"type":"integer"}}})),
     );
-    let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
+    let lines = "  this breaks callers of b served by a (checked as realized):\n    output: a may produce the type \"string\", which b does not allow, at /\n  this may break callers of b served by a (checked as realized):\n    input: b requires the property \"a\", which a forbids with additionalProperties: false; the profile does not decide this, at /properties/a\n";
     let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 1);
     assert!(stdout(&out).contains(lines), "{}", stdout(&out));
     // merge checks x, which neither document binds, both ways, compat's
     // default (choice 5): the realized lines are compat's.
     let out = f.run(&["merge", "a", "b"], 3);
     assert!(stderr(&out).contains(lines), "{}", stderr(&out));
+}
+/// Where a slot only references a named schema, the position an undecided
+/// row names lies inside that schema, so the judge-by-hand hint shows it,
+/// `ob show <doc> schemas/<key>`, in place of the operation, whose view
+/// shows only the reference (choice 74, e2e7-contracts F3). A reference
+/// with annotations beside it stands for its target too, as the issue's
+/// locations read it; slots that reference different schemas, or none,
+/// name the operation.
+#[test]
+fn judging_by_hand_shows_the_named_schema_a_slot_only_references() {
+    let f = Files::new();
+    let token = |pattern: bool| {
+        let mut t = json!({"type":"string"});
+        if pattern {
+            t["pattern"] = json!("^t_");
+        }
+        json!({"type":"object","properties":{"accessToken":t}})
+    };
+    let side = |pattern: bool, output: Value| {
+        json!({"openbindings":"0.2.0","schemas":{"Token":token(pattern)},
+            "operations":{"mint":{"output":output}}})
+    };
+    let reference = json!({"$ref":"#/schemas/Token"});
+    // Two operations that reference the same schemas share one hint.
+    let mut a = side(true, reference.clone());
+    a["operations"]["refresh"] = json!({"output": reference});
+    let mut b = side(false, reference.clone());
+    b["operations"]["refresh"] = json!({"output": reference});
+    f.two(a, b);
+    let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 4);
+    assert_eq!(
+        stdout(&out)
+            .matches("    output: pattern is outside the profile, at /properties/accessToken\n")
+            .count(),
+        2,
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the two schemas:\n    ob show a schemas/Token\n    ob show b schemas/Token\n"
+    );
+    // The shared contract states the schema in the operation.
+    f.two(
+        side(
+            true,
+            json!({"$ref":"#/schemas/Token","description":"A token."}),
+        ),
+        side(false, token(false)),
+    );
+    let out = f.run(&["compat", "a", "b"], 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the schema and the operation:\n    ob show a schemas/Token\n    ob show b mint\n"
+    );
+    // Two slots that reference two schemas.
+    let both = |pattern: bool| {
+        json!({"openbindings":"0.2.0","schemas":{"Token":token(pattern),"Request":token(pattern)},
+            "operations":{"mint":{"input":{"$ref":"#/schemas/Request"},"output":reference}}})
+    };
+    f.two(both(true), both(false));
+    let out = f.run(&["compat", "a", "b", "--check-as", "realized"], 4);
+    assert_eq!(
+        stderr(&out),
+        "hint: to judge by hand, compare the two operations:\n    ob show a mint\n    ob show b mint\n"
+    );
 }
 /// The output says the profile's reasons in plain words: documents in place
 /// of "candidate" and "target", and no code name such as outside-profile as
@@ -1846,14 +2041,15 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     let out = f.run(&["compat", "n", "s", "--check-as", "realized"], 1);
     assert!(
         stdout(&out)
-            .contains("\n    input: n does not allow the type \"string\", which s allows\n"),
+            .contains("\n    input: n does not allow the type \"string\", which s allows, at /\n"),
         "{}",
         stdout(&out)
     );
     let out = f.run(&["compat", "o", "s", "--check-as", "realized"], 1);
     assert!(
-        stdout(&out)
-            .contains("\n    output: o may produce the type \"object\", which s does not allow\n"),
+        stdout(&out).contains(
+            "\n    output: o may produce the type \"object\", which s does not allow, at /\n"
+        ),
         "{}",
         stdout(&out)
     );
@@ -1863,7 +2059,7 @@ fn compat_text_names_documents_and_gives_a_next_step_for_no_verdict() {
     ));
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "o may produce the type \"object\", which s does not allow"
+        "o may produce the type \"object\", which s does not allow, at /"
     );
     // Both documents have the same pointers: an error names the one it is in.
     f.json(
@@ -2065,7 +2261,7 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     let out = f.run(&cmd, 1);
     assert!(
         stdout(&out).contains(
-            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a allows only strings\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects\n"
+            "\n    input: b's input states no type of its own, so the profile reads it as allowing every type; a allows only strings, at /\n    output: a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects, at /\n"
         ),
         "{}",
         stdout(&out)
@@ -2080,6 +2276,73 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
         "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x"
+    );
+}
+/// An outside-profile issue carries keyword, the keyword the profile left
+/// undecided, where the words name it (choice 74, owner item 2): a sole
+/// keyword outside the profile, a oneOf, or additionalProperties: false
+/// against a property the other side declares, which the profile's Objects
+/// rule leaves undecided. Where the words name none, nor does the JSON, and
+/// an unresolved issue has none.
+#[test]
+fn outside_profile_issues_carry_the_keyword_left_undecided() {
+    let f = Files::new();
+    let issue = |a: Value, b: Value| {
+        f.two(
+            doc(json!({"get":{"input":a}})),
+            doc(json!({"get":{"input":b}})),
+        );
+        let r = report(&f.run(
+            &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
+            4,
+        ));
+        r["operations"][0]["issues"][0].clone()
+    };
+    let string = json!({"type":"string"});
+    let i = issue(json!({"type":"string","pattern":"^t_"}), string.clone());
+    assert_eq!(
+        (&i["issue"], &i["keyword"]),
+        (&json!("outside-profile"), &json!("pattern"))
+    );
+    let i = issue(
+        json!({"type":"object","properties":{},"additionalProperties":false}),
+        json!({"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false}),
+    );
+    assert_eq!(i["keyword"], "additionalProperties", "{i}");
+    assert!(
+        i["detail"]
+            .as_str()
+            .unwrap()
+            .contains("forbids with additionalProperties: false"),
+        "{i}"
+    );
+    let i = issue(
+        json!({"oneOf":[string.clone(),{"type":"null"}]}),
+        string.clone(),
+    );
+    assert_eq!(i["keyword"], "oneOf", "{i}");
+    // Two keywords outside the profile at the position: the words name
+    // neither, so neither does the JSON.
+    let i = issue(
+        json!({"type":"string","pattern":"^t_","not":{"const":"x"}}),
+        string.clone(),
+    );
+    assert_eq!(i["issue"], "outside-profile");
+    assert!(i.get("keyword").is_none(), "{i}");
+    // keyword follows issue, as section 5 lists them.
+    f.two(
+        doc(json!({"get":{"input":{"type":"string","pattern":"^t_"}}})),
+        doc(json!({"get":{"input":string}})),
+    );
+    let out = f.run(
+        &["compat", "a", "b", "--check-as", "realized", "-F", "json"],
+        4,
+    );
+    assert!(
+        stdout(&out)
+            .contains("\"issue\": \"outside-profile\",\n          \"keyword\": \"pattern\",\n"),
+        "{}",
+        stdout(&out)
     );
 }
 /// A oneOf stops the profile at a position where the schemas differ (rule
@@ -2099,7 +2362,7 @@ fn compat_names_a_oneof_boundary() {
     let out = f.run(&cmd, 4);
     assert!(
         stdout(&out).contains(&line(
-            "b uses oneOf, which the profile does not decide where the schemas differ"
+            "b uses oneOf, which the profile does not decide where the schemas differ, at /"
         )),
         "{}",
         stdout(&out)
@@ -2126,7 +2389,7 @@ fn compat_names_a_oneof_boundary() {
     let out = f.run(&cmd, 4);
     assert!(
         stdout(&out).contains(&line(
-            "the schemas differ in a way the profile does not decide"
+            "the schemas differ in a way the profile does not decide, at /"
         )),
         "{}",
         stdout(&out)
@@ -2489,7 +2752,7 @@ fn hints_for_standard_input_name_the_placeholder() {
     let out = f.stdin(&["merge", "-", "pi", "--operation", "p"], &ours, 3);
     assert!(
         stderr(&out).contains(
-            "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows\n"
+            "\n  this breaks callers of pi served by <stdin> (checked as realized):\n    input: <stdin> does not allow the type \"integer\", which pi allows, at /\n"
         ),
         "{}",
         stderr(&out)

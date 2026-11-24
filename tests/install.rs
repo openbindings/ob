@@ -320,11 +320,11 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     for (bad, difference) in [
         (
             json!({"input": {"type":"null"}}),
-            "input: <stdin> does not allow the type \"object\", which Kind Descriptor 0.1.0 allows",
+            "input: <stdin> does not allow the type \"object\", which Kind Descriptor 0.1.0 allows, at /",
         ),
         (
             json!({"output": {"type":"string"}}),
-            "output: <stdin> may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow",
+            "output: <stdin> may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow, at /",
         ),
     ] {
         let mut changed = doc.clone();
@@ -548,10 +548,10 @@ fn an_admission_refusal_names_every_difference_in_compats_words() {
         text(&refused.stderr),
         "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts\n  \
          openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1.0\n    \
-         output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow\n  \
+         output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow, at /\n  \
          openbindings.source-puller.pullSource is incompatible with Source Puller 0.1.0\n    \
-         input: toy.obi.json does not allow the type \"object\", which Source Puller 0.1.0 allows\n    \
-         output: toy.obi.json may produce the type \"number\", which Source Puller 0.1.0 does not allow\n"
+         input: toy.obi.json does not allow the type \"object\", which Source Puller 0.1.0 allows, at /\n    \
+         output: toy.obi.json may produce the type \"number\", which Source Puller 0.1.0 does not allow, at /\n"
     );
     assert!(refused.stdout.is_empty());
     assert_eq!(s.json(&["delegate", "list"])["delegates"], json!([]));

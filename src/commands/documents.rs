@@ -508,25 +508,27 @@ definite differences break, then whose its undecided ones may. A side for
 which either operation states no schema is not compared, and where only
 one states it, the row says so: output not compared: new.obi.json states
 no output schema. In an <obi> with bindings, a row notes an operation with
-no binding, with a hint to write one.
+no binding that no dependency consumes, with hints to pull or write one,
+and the verdict line counts them: compatible (4 compatible; 3 have no
+binding). A binding is a declaration, so the verdict stays.
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json
 old.obi.json. An operation renamed with its old key kept as an alias still
 corresponds, and a row names each published name it no longer carries,
-such as a dropped alias. An unbound contract's operations are checked both
-ways by default: as realized, whether the new version serves existing
-callers; as consumed, whether existing implementations serve callers of
-the new one. When only the second fails, a hint gives --check-as realized,
-which asks the first alone.
+such as a dropped alias. A contract that neither realizes nor consumes its
+operations is checked both ways by default: as realized, whether the new
+version serves existing callers; as consumed, whether existing
+implementations serve callers of the new one. When only the second fails,
+a hint gives --check-as realized, which asks the first alone.
 
 An operation of the shared contract that no operation of <obi> carries is
 missing, and counts as incompatible: it breaks the callers of
 <shared-contract> served by <obi>, even if removed on purpose. When <obi>
-is a path, two hints give the ways to serve the missing operations: copy
-them in with the command below, or claim a name in your editor by adding
-it to the aliases of an operation that does the job, a claim ob compat
-then checks.
+is a path, two hints give the ways to answer it: claim the name in your
+editor by adding it to the aliases of an operation that does the job, a
+claim ob compat then checks; or copy in its declaration, which serves no
+caller until you bind it:
 
   ob merge <obi> <shared-contract> --operation <name> --no-bindings
 
@@ -543,25 +545,25 @@ external schema, which ob never fetches) ob reports as error, apart from
 indeterminate, naming the cause; it counts as indeterminate does. Each
 difference is said in plain words, at the JSON Pointer where it was found,
 with its cause where the documents give one; an indeterminate pair's hint
-shows the two operations, to judge by hand.
+shows the two operations, or the named schemas a slot only references, to
+judge by hand.
 
 With -F json, the report adds profileVersion and additionalOperations, the
-keys of the operations listed after the table (omitted with --operation or
---dependency). Each identified operation's entry adds unbound, true when
-it has neither bindings nor a dependency; namesNotCarried, the published
-names it does not carry; and notCompared, each slot only one document
-states a schema for, with the document that states none. Each issue is
-missing, input-incompatible, output-incompatible (the profile's
-input_incompatible and output_incompatible), outside-profile, unresolved
-or comparison-error, with checkedAs (the side, as above), slot (input or
-output), pointer (the position as a JSON Pointer into the slot's schema,
-"" at its root), detail (the words the text prints) and locations: where
-each document states that position, or where the shared contract states a
-missing operation, each a location (ob help output) with the document's
-name. A missing operation's entry lists both ways as remedies: remedy
-merge, with command (quoted for the shell) and argv (its arguments,
-ob first, each placeholder an element of its own), or remedy alias, with
-alias, the published name to add to an operation's aliases.
+keys listed after the table (omitted with --operation or --dependency).
+An identified operation's entry adds unbound, true when it has no
+bindings; namesNotCarried, the published names it does not carry; and
+notCompared, each slot only one document states a schema for, with the
+document that states none. Each issue is missing, input-incompatible,
+output-incompatible (the profile's input_incompatible and
+output_incompatible), outside-profile (with keyword, the keyword left
+undecided), unresolved or comparison-error, with checkedAs (the side),
+slot (input or output), pointer (into the slot's schema, "" at its root),
+detail (the text's words) and locations: where each document states that
+position, or the shared contract a missing operation, each a location
+(ob help output) with the document's name. A missing operation's remedies
+are remedy alias, with alias, the name to add to an operation's aliases,
+then remedy merge, with command (quoted for the shell) and argv (its
+arguments, ob first, each placeholder an element of its own).
 
 --dependency checks a candidate for a dependency; <shared-contract> is
 then the document that declares the dependency, and <obi> the candidate,
@@ -589,13 +591,12 @@ With -F json, the report adds dependency (its key, its operation, its
 kinds when stated, and answer: serves, cannot-serve or no-verdict, which
 decides the exit status), and each operation's entry adds serving (the
 same three values) and its bindings (key, source, kind, meetsKinds). The
-top-level verdict stays the profile's summary of the comparisons, which
-is not the dependency's answer: scripts read dependency.answer, and the
-text prints the answer line in place of the verdict line. There are no
-merge hints or remedies here: they would edit the candidate. The check
-reads only the two documents; whether this ob can invoke such a binding
-is a question for ob kind <kind>. --dependency does not combine with
---operation or --check-as.
+top-level verdict stays the profile's summary of the comparisons, which is
+not the dependency's answer: scripts read dependency.answer, and the text
+prints the answer line in place of the verdict line. There are no merge
+hints or remedies here: they would edit the candidate. The check reads
+only the two documents (ob kind <kind> says whether this ob can invoke a
+binding), and does not combine with --operation or --check-as.
 
 Both documents must conform (ob help documents), and at most one argument
 may be -. -q prints no report, warning or hint and answers through the
@@ -638,10 +639,9 @@ Exit status:
        comparison is indeterminate or errored; with --dependency, no
        operation serves and none gives no verdict; or no OBI is
        published at an origin given
-  2    bad arguments, such as --dependency with --operation; a name,
-       file or URL that does not exist, such as a dependency key
-       <shared-contract> does not have; input ob cannot read; a network
-       failure
+  2    bad arguments, such as --dependency with --operation; a name
+       (such as a dependency key), file or URL that does not exist;
+       input ob cannot read; a network failure
   3    refused: a document is non-conformant or declares a version
        outside the 0.2 line
   4    indeterminate, a comparison that errored included, and nothing is
