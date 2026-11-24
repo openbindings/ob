@@ -89,10 +89,12 @@ struct Entry {
     /// The identified operation has neither bindings nor a dependency that
     /// consumes it, so it is checked as --check-as says.
     defaulted: bool,
-    /// Unbound in a document with bindings, which describes software that
-    /// serves operations: one it does not serve, which the row notes and the
-    /// verdict line counts (choices 73, 74). With --dependency, the bindings
-    /// are listed instead.
+    /// Defaulted in a document with bindings, which describes software that
+    /// serves operations: one it does not serve, which the row notes, the
+    /// verdict line counts and the hints offer to bind (choices 73, 74). A
+    /// consumed operation is checked as the document's own call, where a
+    /// binding plays no part, so it is none of these. With --dependency, the
+    /// bindings are listed instead.
     unserved: bool,
 }
 impl Entry {
@@ -126,7 +128,7 @@ impl Entry {
             serving: None,
             unbound,
             defaulted,
-            unserved: unbound && serves && dep.is_none(),
+            unserved: defaulted && serves && dep.is_none(),
         };
         if let Some(d) = dep {
             if let Some(op) = &operation {

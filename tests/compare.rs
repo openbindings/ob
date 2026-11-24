@@ -130,15 +130,10 @@ fn j9_new_release_checks_only_the_old_operations() {
     f.next();
     let out = f.run(&["compat", "tasks-next.obi.json", "tasks.obi.json"], 1);
     assert_eq!(stdout(&out), include_str!("fixtures/compare/j9.txt"));
-    // notifications.send, which the document consumes, has no binding, so
-    // its row notes it, the verdict line counts it and the hints name the
-    // two ways to bind it: unbound means no bindings (choice 74), which the
-    // draft's J9 predates.
-    assert_eq!(
-        stderr(&out),
-        "hint: ob source pull tasks-next.obi.json binds it when a source offers it under one of its names\n\
-         hint: or write a binding for notifications.send in your editor; ob help obi shows the smallest binding\n"
-    );
+    // notifications.send, which the document consumes, has no binding: it
+    // is checked as the document's own call, so no note, count or hint, while
+    // JSON unbound means no bindings (choice 74).
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
     let r = report(&f.run(
         &[
             "compat",
@@ -873,10 +868,12 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
 }
 
 /// JSON unbound is true when the operation has no bindings, whether or not
-/// a dependency consumes it, as the interfaces use the word, and the row
-/// note and the verdict line's count use the same test (choices 5, 74).
-/// --check-as keeps its own: it sets the check only for an operation with
-/// neither, so its hint is never offered for a consumed one.
+/// a dependency consumes it, as the interfaces use the word (choices 5, 74).
+/// The row note, the verdict line's count and the hints to bind cover only
+/// an operation with no binding that no dependency consumes: a consumed one
+/// is checked as the document's own call, where a binding plays no part.
+/// --check-as keeps the same test, so its hint is never offered for a
+/// consumed one either.
 #[test]
 fn unbound_means_no_bindings_whether_or_not_a_dependency_consumes_it() {
     let f = Files::new();
@@ -889,17 +886,18 @@ fn unbound_means_no_bindings_whether_or_not_a_dependency_consumes_it() {
     assert!(
         stdout(&out).contains(
             "x                x           key             consumed     incompatible\n  \
-             x has no binding in a\n"
+             this breaks callers of a served by b (checked as consumed):\n"
         ),
         "{}",
         stdout(&out)
     );
+    assert!(!stdout(&out).contains("has no binding"), "{}", stdout(&out));
     assert!(
-        stdout(&out).ends_with("\nverdict: incompatible (1 incompatible; 1 has no binding)\n"),
+        stdout(&out).ends_with("\nverdict: incompatible (1 incompatible)\n"),
         "{}",
         stdout(&out)
     );
-    assert!(!stderr(&out).contains("--check-as"), "{}", stderr(&out));
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
     let r = report(&f.run(&["compat", "a", "b", "-F", "json"], 1));
     assert_eq!(r["operations"][0]["checkedAs"], json!(["consumed"]));
     assert_eq!(r["operations"][0]["unbound"], true);

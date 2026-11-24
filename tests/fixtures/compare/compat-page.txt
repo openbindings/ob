@@ -36,9 +36,9 @@ definite differences break, then whose its undecided ones may. A side for
 which either operation states no schema is not compared, and where only
 one states it, the row says so: output not compared: new.obi.json states
 no output schema. In an <obi> with bindings, a row notes an operation with
-no binding, with hints to pull one from a source or write one in your
-editor, and the verdict line counts them, as in compatible (4 compatible;
-3 have no binding); a binding is a declaration, so the verdict stays.
+no binding that no dependency consumes, with hints to pull or write one,
+and the verdict line counts them: compatible (4 compatible; 3 have no
+binding). A binding is a declaration, so the verdict stays.
 
 Any OBI can serve as the shared contract. To check a new version of a
 document, compare the new with the old: ob compat new.obi.json
