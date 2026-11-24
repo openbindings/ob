@@ -1287,8 +1287,8 @@ hint: keep what a has with --ours, or take what b has with --theirs
 
 /// A kept operation brings <from>'s bindings only where the two operations
 /// are compatible both ways, which a slot only one of them states does not
-/// show (choices 40, 76): the binding is skipped, with the reason, and the
-/// hint of one that is compatible one way only.
+/// show (choices 40, 76): the binding is skipped, with the reason. --theirs
+/// would drop the schema only <obi> states, so the hint names the editor.
 #[test]
 fn a_slot_only_one_document_states_brings_no_binding() {
     let f = Files::new();
@@ -1352,9 +1352,7 @@ fn a_slot_only_one_document_states_brings_no_binding() {
     f.two(a, b);
     assert_eq!(
         stderr(&f.run(&cmd, 0)),
-        format!(
-            "no change; skipped binding op.s (compatible one way only); skipped operation op as already compatible\n{hint}"
-        )
+        "no change; skipped binding op.s (compatible one way only); skipped operation op as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
     );
 }
 
