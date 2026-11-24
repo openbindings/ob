@@ -258,7 +258,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<u8> {
-    let args: Vec<_> = std::env::args_os().collect();
+    let args = syntax::end_of_help_options(std::env::args_os().collect());
     // Only the preliminary command-name scan needs Unicode. Clap gets the original bytes.
     let words: Vec<_> = args
         .iter()

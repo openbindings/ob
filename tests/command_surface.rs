@@ -223,6 +223,35 @@ fn removed_service_commands_get_the_drafted_hint() {
     }
 }
 
+/// `--` ends ob help's options, as everywhere: the names after it are a
+/// topic or a command, printed as without it. A word after it that starts
+/// with - is a name, which nothing has.
+#[test]
+fn help_takes_double_dash_as_the_end_of_options() {
+    let page = |args: &[&str]| {
+        let output = ob().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (with, without) in [
+        (vec!["help", "--", "documents"], vec!["help", "documents"]),
+        (
+            vec!["help", "--", "source", "pull"],
+            vec!["help", "source", "pull"],
+        ),
+        (vec!["help", "--"], vec!["help"]),
+    ] {
+        assert_eq!(page(&with), page(&without), "{with:?}");
+    }
+    let (code, stdout, stderr) = stderr_of(&["help", "--", "-h"]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""));
+    assert_eq!(
+        stderr,
+        "error: ob help has no topic or command named \"-h\"\nhint: ob help lists them\n"
+    );
+}
+
 #[test]
 fn completion_scripts_are_real_and_do_not_offer_fixture_names() {
     for (shell, marker) in [
