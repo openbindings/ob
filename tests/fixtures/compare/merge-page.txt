@@ -99,7 +99,8 @@ change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
 already compatible, which bindings were not brought, which entries were
-replaced, and which aliases were added. With -F json, the report adds
+replaced, and which aliases were added, and with --dry-run what would be
+(would add operation acme.tasks.deleteTask). With -F json, the report adds
 them as five arrays: added (the locations of the entries added, the
 bindings and sources brought for operations <obi> already had included),
 skipped (the keys of the operations skipped as already compatible),
