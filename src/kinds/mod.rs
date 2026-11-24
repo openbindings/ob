@@ -40,7 +40,8 @@ pub use provider::{
 #[derive(Clone, Default)]
 pub struct Registry {
     providers: Vec<Provider>,
-    unasked: Vec<String>,
+    /// Each delegate that could not be asked, and why.
+    unasked: Vec<(String, String)>,
 }
 
 pub fn registry() -> Registry {
@@ -57,14 +58,21 @@ impl Registry {
         self.providers.push(provider);
     }
 
-    pub fn unavailable(&mut self, delegate: String) {
-        if !self.unasked.contains(&delegate) {
-            self.unasked.push(delegate);
+    /// Record that `delegate` could not be asked, and why, in ob's words.
+    pub fn unavailable(&mut self, delegate: String, cause: String) {
+        if !self.unasked.iter().any(|(id, _)| *id == delegate) {
+            self.unasked.push((delegate, cause));
         }
     }
 
-    pub fn unasked(&self) -> &[String] {
-        &self.unasked
+    /// The delegates that could not be asked, by registration ID.
+    pub fn unasked(&self) -> Vec<&str> {
+        self.unasked.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
+    /// Why each of [Registry::unasked] could not be asked, in its order.
+    pub fn causes(&self) -> Vec<&str> {
+        self.unasked.iter().map(|(_, why)| why.as_str()).collect()
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Provider> {
@@ -128,6 +136,6 @@ impl Registry {
     }
 
     fn answered(&self, p: &Provider) -> bool {
-        !self.unasked.iter().any(|id| id == p.origin())
+        !self.unasked.iter().any(|(id, _)| id == p.origin())
     }
 }

@@ -1266,7 +1266,7 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
     let topic = dir.run(&["help", "interfaces"]).stdout;
     assert!(
         topic.contains(
-            "An operation\nob validate --operation names that the document lacks is the Operation\nInvoker's ERR_OPERATION_NOT_FOUND, as in ob invoke."
+            "or ob validate --operation, is the Operation Invoker's\nERR_OPERATION_NOT_FOUND."
         ) && !topic.contains("ERR_UNKNOWN_OPERATION"),
         "{topic}"
     );

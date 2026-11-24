@@ -156,20 +156,25 @@ impl Store {
         let n = sequence(id)?;
         (id == format!("d_{n:04x}")).then(|| self.dir.join(format!("{id}.obi")))
     }
-    /// A registration to list. One that cannot be read is skipped with a
-    /// warning naming its file and the command that removes it: it must not
-    /// stop every other registration from being listed or asked.
-    pub fn listed(&self, id: &str, warnings: &mut Vec<String>) -> Option<Registration> {
+    /// A registration to list, none when there is no such record. One that
+    /// cannot be read is skipped with a warning naming its file and the
+    /// command that removes it, and answers why: it must not stop every
+    /// other registration from being listed or asked.
+    pub fn listed(
+        &self,
+        id: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<std::result::Result<Registration, String>> {
         let path = self.record(id)?;
         match self.load(id, &path) {
-            Ok(row) => Some(row),
+            Ok(row) => Some(Ok(row)),
             Err(Unreadable::Missing) => None,
             Err(failure) => {
+                let why = failure.reason(&path);
                 warnings.push(format!(
-                    "skipped registration {id}: {}; ob delegate remove {id} removes it",
-                    failure.reason(&path)
+                    "skipped registration {id}: {why}; ob delegate remove {id} removes it"
                 ));
-                None
+                Some(Err(why))
             }
         }
     }

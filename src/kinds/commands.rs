@@ -3,7 +3,7 @@ use crate::{
     install::resolve::{self, Choice},
     json::{self, Json},
     kinds::Registry,
-    text::visible,
+    text::{self, visible},
 };
 use clap::ArgMatches;
 use openbindings::{JsonRef, JsonValue};
@@ -88,13 +88,14 @@ async fn list(
     err: &mut impl Write,
 ) -> io::Result<Status> {
     let mut kinds = Vec::new();
-    let mut unasked = registry.unasked().to_vec();
+    let mut unasked = registry.unasked();
+    let assembled = unasked.len();
     // A descriptor advertises every kind it provides. Query it once per
     // registration even if multiple entries are installed for selection.
     let mut asked = std::collections::BTreeSet::new();
     for provider in registry.iter() {
         let id = provider.origin();
-        if unasked.iter().any(|unavailable| unavailable == id)
+        if unasked.contains(&id)
             || provider.summary().is_none() && id != "built-in" && !asked.insert(id)
         {
             continue;
@@ -109,7 +110,7 @@ async fn list(
             {
                 Ok(listed) => listed,
                 Err(_) if id != "built-in" => {
-                    unasked.push(id.into());
+                    unasked.push(id);
                     continue;
                 }
                 Err(_) => {
@@ -135,7 +136,7 @@ async fn list(
         }
     }
     // Assembling the registry already warned about its unasked delegates.
-    for id in &unasked[registry.unasked().len()..] {
+    for id in &unasked[assembled..] {
         writeln!(err, "warning: could not ask delegate {}", visible(id))?;
     }
     if as_json {
@@ -250,12 +251,26 @@ async fn describe(
             }
         }
     }
-    if !registry.unasked().is_empty() {
+    let unasked: Vec<_> = registry.unasked().into_iter().map(visible).collect();
+    if !unasked.is_empty() {
+        // The delegates that might support it, and why ob cannot say, in
+        // the words of the warning about each (S4).
         crate::output::diagnostic(
             err,
             "error",
-            format_args!("could not establish support for {}", visible(kind)),
+            format_args!(
+                "could not establish support for {}: {} {} could not be asked, {}",
+                visible(kind),
+                if unasked.len() == 1 {
+                    "delegate"
+                } else {
+                    "delegates"
+                },
+                text::series(&unasked, "and"),
+                registry.causes().join("; ")
+            ),
         )?;
+        crate::output::diagnostic(err, "hint", "ob delegate list shows the registrations")?;
         Ok(Status::NoVerdict)
     } else {
         // A definite no is a report, as validate's and compat's are, and
