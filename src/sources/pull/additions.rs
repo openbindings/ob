@@ -110,7 +110,7 @@ impl Additions {
                 .into_iter()
                 .find(|typed| typed.strip_prefix("bindings/").unwrap_or(typed) == *key)
                 .unwrap_or(key);
-            return Err(Error::usage(crate::names::unknown_part(
+            return Err(unnamed(crate::names::unknown_part(
                 &format!("no added binding named {}", json::quoted(key)),
                 typed,
                 "bindings",

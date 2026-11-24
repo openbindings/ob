@@ -226,6 +226,10 @@ pub(super) fn run(
     let mut result = Finish::new(vec![], String::new());
     apply(&mut rows, &mut plan, &original, m, &mut result)?;
     repull(&mut rows, &mut plan, registry, m, &rt, &mut remaining)?;
+    // -q, which only a check takes, answers through the exit status (R11).
+    if flag(m, "quiet") {
+        return Ok(status);
+    }
     // Buffer text until validation and publication succeed. The report is
     // the same text in every mode, on standard error as every edit's
     // summary is, or for --check, whose result it is, on standard output
@@ -520,7 +524,7 @@ fn observe(
                 .description()
                 .as_str()
                 .unwrap_or("the pull executes"),
-            flag(m, "yes"),
+            m,
         )
         .map_err(unreadable)?;
     }
@@ -877,7 +881,7 @@ fn apply(
                     .and_then(JsonRef::as_str),
             })
             .collect();
-        return Err(Error::usage(crate::names::unknown_part(
+        return Err(unnamed(crate::names::unknown_part(
             &format!("no proposal named {}", json::quoted(s)),
             s,
             "operations",

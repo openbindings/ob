@@ -75,12 +75,18 @@ pub(super) fn yes(label: &str) -> Result<bool> {
             "y" | "yes"
         ))
 }
-pub(super) fn consent(executes: bool, what: &str, yes_flag: bool) -> Result<()> {
+/// Confirm what executes, saying first what it does. A run that prints
+/// nothing (-q) still asks, and says what it asks about; with no question to
+/// ask, it says nothing.
+pub(super) fn consent(executes: bool, what: &str, m: &ArgMatches) -> Result<()> {
     if !executes {
         return Ok(());
     }
-    eprintln!("{}", text::visible(what));
-    if yes_flag || yes("Run it?")? {
+    let confirmed = flag(m, "yes");
+    if !flag(m, "quiet") || !confirmed && terminal() {
+        eprintln!("{}", text::visible(what));
+    }
+    if confirmed || yes("Run it?")? {
         Ok(())
     } else {
         Err(Error::refuse("execution was not confirmed")

@@ -177,6 +177,10 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         SourcePull => {
+            // Only a check's answer is its exit status (R11).
+            if on(m, "quiet") && !on(m, "check") {
+                return usage("ob source pull takes -q only with --check");
+            }
             if present(m, "add") && values(m, "key").len() != 1 {
                 return usage("--add requires exactly one source key");
             }

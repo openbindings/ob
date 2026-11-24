@@ -791,6 +791,9 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         report["sources"][0]["message"],
         "nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked"
     );
+    // With -q, not even the warning that names the delegate (R11).
+    let r = s.ob(&["source", "pull", "t.json", "--check", "-q"]).code(4);
+    assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", ""));
     // Named, the source is refused with the same cause, and the refusal
     // ends as the pull page's exit 3 row does (STYLE S4, S2).
     let r = s.ob(&["source", "pull", "t.json", "text"]).code(3);

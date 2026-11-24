@@ -60,7 +60,7 @@ pub(super) fn run(
             .description()
             .as_str()
             .unwrap_or("the source check executes"),
-        flag(m, "yes"),
+        m,
     )?;
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
         // A check that could not say what the data stands for cannot show

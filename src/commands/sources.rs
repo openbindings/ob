@@ -256,6 +256,13 @@ pub(super) fn cmd_source_pull() -> Command {
         "check",
         "Write nothing; exit 1 when anything is stale, unmatched or in conflict",
     ))
+    .arg(
+        boolean(
+            "quiet",
+            "With --check, print nothing; answer through the exit status",
+        )
+        .short('q'),
+    )
     .arg(text("context", "Context for this attempt").value_name("@FILE|-"))
     .arg(boolean("dry-run", "Write nothing; print the change"))
     .arg(format(&["text", "json"]))
@@ -311,7 +318,8 @@ What pull writes, and what it leaves to you:
     ignores) wherever it has a place for them, and warns of each it has no
     place for unless it carries the same itself, as a renamed property
     does. A proposal another source of the same run disputes is contested
-    and not applied; a pull of one source with --apply=<entry> chooses.
+    and not applied; a pull of one source with --apply=<entry> chooses. An
+    <entry> the source already offers as it is (current) is no change.
   - Removals: a binding that nothing the source offers corresponds to
     any more (unmatched) is listed and left; --prune removes it. ob
     never removes an operation; when one has no bindings left, the hint
@@ -323,55 +331,52 @@ What pull writes, and what it leaves to you:
 (exhaustive), left nothing out as unsupported and judged every existing
 entry; otherwise the pull is refused (exit 3), naming what was missing.
 
-The report has one shape and goes to standard error, or with --check,
-whose result it is, to standard output (with -F json, the JSON report
-takes its place): a line per source (its kind, whether it was read in
-full, exhaustive, and if not, why, and the delegate that pulled it, if one
-did), a row per entry, and one closing line, such as no change; 1 conflict
-left out, or added 1 operation; applied 2 proposals (1 breaking, 1
-dangerous). A proposal's row says in one line what changed, then the
-kind's judgment and, when ob compat's profile finds the operation as
-proposed incompatible with the operation as it is (not with any shared
-contract), that verdict too: (proposal, breaking; compat: incompatible
-with the current getPet); its applied row keeps both. The report lists
-what the source offers that pull did not represent (omitted), with the
-reason: a conflict, in its row, or, in a warning after the closing line, a
-rule of the kind, invalid in the source, or not supported by this ob's
-implementation of the kind. Pulling again changes nothing.
+The report goes to standard error, or with --check, whose result it is, to
+standard output (with -F json, the JSON report takes its place): a line per
+source (its kind, whether it was read in full, exhaustive, and if not, why,
+and the delegate that pulled it, if one did), a row per entry, and one
+closing line, such as no change; 1 conflict left out, or added 1 operation;
+applied 2 proposals (1 breaking, 1 dangerous). A proposal's row says in one
+line what changed, then the kind's judgment and, when ob compat's profile
+finds the operation as proposed incompatible with the operation as it is,
+that verdict too: (proposal, breaking; compat: incompatible with the current
+getPet); its applied row keeps both. The report lists what the source offers
+that pull left out (omitted), with the reason: a conflict, in its row, or,
+in a warning after the closing line, a rule of the kind, invalid in the
+source, or not supported by this ob's implementation of the kind. Pulling
+again changes nothing. Data a pull writes that its kind's own
+schema rejects gets a warning, not a refusal.
 
---check writes nothing: it runs the pull and exits 1 when anything is
-stale or unmatched, or an item is left out as a conflict, and its closing
-line says what it found. What a pull would add does not fail it, so a
-document that binds part of a source passes. An unassessed entry gives no
-verdict (exit 4), and so, in a pull that is not complete, does an
-unmatched one; a stale entry still fails, and a definite failure anywhere
-in the run outranks no verdict. --check compares the bindings with the
-source data the document holds, so for an embedded source it compares
-with that copy; to catch the API drifting, re-add the source first, as
-the last example and a passing --check's hint do (ob source add --help
-compares a kind's forms). --dry-run writes nothing and prints the unified
-diff of what a pull would apply; its rows and closing line say would.
+--check writes nothing: it runs the pull and exits 1 when anything is stale
+or unmatched, or an item is left out as a conflict, and its closing line
+says what it found; -q prints none of it. What a pull would add does not
+fail it, so a document that binds part of a source passes. An unassessed
+entry gives no verdict (exit 4), and so, in a pull that is not complete,
+does an unmatched one; a stale entry still fails, and a definite failure
+anywhere in the run outranks no verdict. --check compares the bindings with
+the source data the document holds: for an embedded source, that copy. To
+catch the API drifting, re-add the source first, as the last example does
+(ob source add --help compares a kind's forms). --dry-run writes nothing and
+prints the unified diff, its rows and closing line saying would.
 
 A kind may need context to read a source, such as a token: ob uses what is
-stored for the source's exact entry, or --context for this run in place of
-it, never merged (ob context --help); at a terminal it asks, and otherwise
-it stops (exit 3) and gives the ob context set command. When --apply
-changes the source entry itself, the old entry's stored context is not
-kept, and an answer acquired at a terminal is offered for storing only
-against the exact entry ob writes. A pull that runs something the source's
-data names, such as a server, is confirmed first, with what
-ob kind <kind> says the pull does; --yes answers for a script.
+stored for the source's exact entry, or --context in its place, never merged
+(ob context --help); at a terminal it asks, and otherwise it stops (exit 3)
+and gives the ob context set command. When --apply changes the source entry,
+its stored context is not kept, and an answer acquired at a terminal is
+offered for storing only against the entry ob writes. A pull that runs
+something the source's data names, such as a server, is confirmed first,
+with what ob kind <kind> says the pull does; --yes answers for a script.
 
-Pull relies on what the document means, so it refuses a document that is
-non-conformant or whose conformance is undetermined (exit 3), and never
-writes a result that violates a rule. Like every command that changes a
-document, it changes <obi> in place, or filters - to standard output (see
-'ob help documents'). With -F json, the report holds the patch applied
-and, per source, the kind's report exactly as returned (added, existing,
-omitted, exhaustive, limitation) and ob's members: provider (built-in or a
-delegate's ID), appliedProposals, pruned, affected, contested,
-compatibility, reportAfterApply (the pull made again after --apply),
-droppedAnnotations and skipped; with --check, there is no patch.
+Pull refuses a document that is non-conformant or undetermined (exit 3), and
+never writes a result that violates a rule. Like every command that changes
+a document, it changes <obi> in place, or filters - to standard output (see
+'ob help documents'). With -F json, the report holds the patch applied and,
+per source, the kind's report exactly as returned (added, existing, omitted,
+exhaustive, limitation) and ob's members: provider (built-in or a delegate's
+ID), appliedProposals, pruned, affected, contested, compatibility,
+reportAfterApply (the pull made again after --apply), droppedAnnotations and
+skipped; with --check, there is no patch.
 
 Arguments:
   <obi>    The document to change: a path, or - for standard input
@@ -389,6 +394,8 @@ Options:
                                pull
       --check                  Write nothing; exit 1 when anything is
                                stale, unmatched or in conflict
+  -q, --quiet                  With --check, print nothing; answer
+                               through the exit status
       --yes                    Run a pull that executes something without
                                asking
       --context <@FILE|->      Context for this run, a JSON object, in
@@ -427,9 +434,9 @@ Exit status:
        unassessed or in conflict
   1    with --check: something is stale, unmatched in a complete pull, or
        left out as a conflict
-  2    bad arguments, such as an --apply=<entry> that names no proposal;
-       a source key that identifies nothing; <obi> is a URL or cannot be
-       read; or a source named by <key> could not be read by its kind
+  2    bad arguments, such as an --apply=<entry> that names nothing the
+       source offers; a source key that identifies nothing; <obi> is a URL
+       or cannot be read; or a source named by <key> could not be read
   3    refused: the document does not conform or declares a version
        outside the 0.2 line; a named source this ob cannot pull, that
        needs context ob cannot ask for, or whose pull executes and was

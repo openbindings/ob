@@ -1158,6 +1158,79 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     assert_eq!(s.text("doc"), original);
 }
 
+/// R11, choice 76: a check with -q prints nothing on either stream and
+/// answers through the exit status; an error keeps its line and details,
+/// since it is no answer, without its hint; and without --check there is
+/// no question whose answer the status would be, so -q is refused.
+#[test]
+fn a_quiet_check_answers_through_the_exit_status() {
+    let s = Session::new();
+    let check = |status: i32, args: &[&str], stderr: &str| {
+        for format in [&[][..], &["-F", "json"]] {
+            let r = s
+                .cmd(&[&["pull", "doc", "--check", "-q"], args, format].concat())
+                .code(status);
+            assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("", stderr));
+        }
+    };
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    check(0, &[], "");
+    check(
+        2,
+        &["nosuch"],
+        "error: no source named \"nosuch\" in doc; it has 1 source\n  s\n",
+    );
+    // The did-you-mean is a hint, and -q prints none.
+    check(2, &["ss"], "error: no source named \"ss\" in doc\n");
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":1}}]}),
+        json!({}),
+    );
+    check(1, &[], "");
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"unassessed","reasonCode":"limit","message":"not read"}]}),
+        json!({}),
+    );
+    check(4, &[], "");
+    // A skipped source, and one whose pull executes, which nothing confirms.
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"e":{"kind":"empty@1"},"x":{"kind":"exec@1","data":null}}})
+            .to_string(),
+    );
+    check(4, &[], "");
+    check(4, &["--yes"], "");
+    check(0, &["x", "--yes"], "");
+    check(3, &["x"], "error: execution was not confirmed\n");
+    let before = s.text("doc");
+    for args in [&[][..], &["--dry-run"], &["--apply"], &["--check=false"]] {
+        let r = s.cmd(&[&["pull", "doc", "-q"], args].concat()).code(2);
+        assert_eq!(
+            (r.stdout.as_str(), r.stderr.as_str()),
+            (
+                "",
+                "error: ob source pull takes -q only with --check\nhint: ob source pull --help shows the syntax\n"
+            )
+        );
+    }
+    assert_eq!(s.text("doc"), before);
+}
+/// -q answers nothing for the user: a pull that executes still asks, saying
+/// what it runs, and so does one that needs context; nothing else prints.
+#[cfg(unix)]
+#[test]
+fn a_quiet_check_still_asks_what_it_must() {
+    let s = Session::new();
+    s.put(
+        "doc",
+        &json!({"openbindings":"0.2.0","operations":{},"sources":{"e":{"kind":"exec@1","data":null},"p":{"kind":"private@1","data":null}}})
+            .to_string(),
+    );
+    terminal(&s, "quiet");
+}
 #[test]
 fn fixtures_expose_only_the_registered_sdk_roles() {
     let r = kinds::registry();
