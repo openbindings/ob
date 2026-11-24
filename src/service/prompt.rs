@@ -2,7 +2,10 @@ use super::*;
 use openbindings::{ConformantDocument, ExternalSchema, ExternalSchemas, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_json_schema_evaluator::DefaultEvaluator;
-use std::io::{IsTerminal, Read};
+use std::{
+    collections::HashSet,
+    io::{IsTerminal, Read},
+};
 pub(super) fn interactive() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
@@ -186,6 +189,42 @@ pub(super) async fn acquire(
     }
     json.push('}');
     context::parse(json.as_bytes())
+}
+/// The members a challenge's schema describes: those named by `properties`
+/// or `required` in it, in any of its alternatives, or in a schema these
+/// refer to within it.
+pub(super) fn described(challenge: &ContextChallenge) -> HashSet<String> {
+    let schema = challenge.schema();
+    let root = schema.value().view();
+    let mut names = HashSet::new();
+    let mut followed = HashSet::new();
+    let mut pending = vec![root];
+    while let Some(schema) = pending.pop() {
+        let properties = schema.get("properties").and_then(JsonRef::members);
+        let required = schema.get("required").and_then(JsonRef::elements);
+        names.extend(
+            (properties.into_iter().flatten().map(|m| m.name))
+                .chain((required.into_iter().flatten()).filter(|v| v.as_string().is_some()))
+                .map(|name| name.as_str().unwrap_or_else(|| name.text()).to_owned()),
+        );
+        for keyword in ["oneOf", "anyOf", "allOf"] {
+            let branches = schema.get(keyword).and_then(JsonRef::elements);
+            pending.extend(branches.into_iter().flatten());
+        }
+        if let Some(reference) = schema.get("$ref").and_then(JsonRef::as_str)
+            && followed.insert(reference)
+        {
+            pending.extend(within(root, reference));
+        }
+    }
+    names
+}
+/// The value a reference `#` with a JSON Pointer identifies in `root`.
+fn within<'a>(root: JsonRef<'a>, reference: &str) -> Option<JsonRef<'a>> {
+    let pointer = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
+        .decode_utf8()
+        .ok()?;
+    root.at_pointer(&pointer.parse().ok()?)
 }
 /// A JSON Pointer reference token (RFC 6901).
 fn token(name: &str) -> String {

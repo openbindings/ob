@@ -560,6 +560,33 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n"), "{}", r.err);
+    // A member the challenge asked for is not one to keep (choice 75).
+    d.echo("pin", "fixture.echo", "");
+    d.run(
+        &["context", "set", "echo", "s", "-"],
+        r#"{"pin":"private-old"}"#,
+    )
+    .exact(
+        0,
+        "",
+        "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\n",
+    );
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-new"),
+            ("count: ", "2"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
+    assert!(
+        r.err
+            .ends_with("hint: ob context set echo s - stores it in place of the stored object\n"),
+        "{}",
+        r.err
+    );
 }
 
 #[test]
@@ -2834,7 +2861,32 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     assert!(r.err.ends_with(
         "hint: supply it with ob context set echo s - (an object the schema above describes, plus the stored members region, zone, since set replaces the stored object), or for one call with --context @FILE\n"
     ), "{}", r.err);
+    // A member the challenge's schema describes is asked for again, so it is
+    // not one to keep, whatever is stored for it (choice 75).
+    d.echo("pin", "fixture.echo", "");
+    for (stored, invoke, preflight) in [
+        (
+            r#"{"pin":null,"extra":"x"}"#,
+            ", so include the stored member extra",
+            ", plus the stored member extra, since set replaces the stored object",
+        ),
+        (r#"{"pin":null}"#, "", ", in place of the stored object"),
+    ] {
+        let set = d.run(&["context", "set", "echo", "s", "-"], stored);
+        assert_eq!(set.code, 0, "{}", set.err);
+        d.run(&["invoke", "echo", "echo"], "").exact(
+            3,
+            "",
+            &format!("using binding b\nerror: b needs different context for s: Unlock the device. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object{invoke}\n"),
+        );
+        let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(r.err.ends_with(&format!(
+            "hint: supply it with ob context set echo s - (an object the schema above describes{preflight}), or for one call with --context @FILE\n"
+        )), "{}", r.err);
+    }
     // Context given for the one call is not what set would replace.
+    d.echo("challenge", "fixture.echo", "");
     fs::write(d.path("one.json"), r#"{"region":"eu"}"#).unwrap();
     let r = d.run(&["invoke", "echo", "echo", "--context", "@one.json"], "");
     assert!(!r.err.contains("stored member"), "{}", r.err);

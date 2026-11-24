@@ -78,6 +78,11 @@ fn pin() -> ContextChallenge {
     ))
     .unwrap()
 }
+/// The value the challenge [`pin`] asks for under count.
+fn counted(req: &BindingRequest) -> Option<JsonValue> {
+    let context = req.context.as_ref()?.value().value();
+    context.get("count").map(|v| v.to_owned())
+}
 /// The built-in kind's code for a connection that could not be made, so
 /// nothing was sent.
 fn unreachable() -> InvocationError {
@@ -123,6 +128,7 @@ impl BindingInvoker for Fixture {
             {
                 Ok(needs(&r).then(challenge))
             }
+            "pin" => Ok(counted(&r).is_none().then(pin)),
             _ => Ok(None),
         };
         ready(outcome)
@@ -156,11 +162,7 @@ impl BindingInvoker for Fixture {
                     io.send(region).await?;
                 }
                 "pin" => {
-                    let Some(count) = r
-                        .context
-                        .as_ref()
-                        .and_then(|c| c.value().value().get("count").map(|v| v.to_owned()))
-                    else {
+                    let Some(count) = counted(&r) else {
                         return Err(InvocationError::challenge(pin()));
                     };
                     io.send(count).await?;
