@@ -101,24 +101,43 @@ fn add(
 }
 const HEADER: &str = "KIND                SUPPORTS               PROVIDER\n";
 const BUILTIN: &str = "example.openapi@1   check, pull, invoke    built in (preview)\n";
-const MCP: &str = "example.mcp@1       invoke                 delegate d_91c2\n";
-const GRPC: &str = "example.grpc@1      invoke                 delegate d_4e07\n";
+const QUEUE: &str = "fixture.queue@1     invoke                 delegate d_0001\n";
+const BRIDGE: &str = "fixture.bridge@1    pull, invoke           delegate d_0002\n";
 
+/// J26, J27 and J29: with no delegate registered, the list is what this ob
+/// has built in.
 #[tokio::test]
-async fn j26_j27_and_j28_list_advertised_providers() {
+async fn j26_j27_and_j29_list_only_the_built_in_kind() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(
+        list(&kinds::registry(), false, &mut out, &mut err)
+            .await
+            .unwrap(),
+        Status::Done
+    );
+    assert_eq!(out, format!("{HEADER}{BUILTIN}").as_bytes());
+    assert!(err.is_empty());
+}
+
+/// Each delegate's row is what its Kind Descriptor advertises, after the
+/// built-in kinds, in registration order. The invoke registration is a
+/// test-only role this ob's delegate add refuses (choice 74), so the test
+/// stands for no session.
+#[tokio::test]
+async fn the_list_adds_what_each_delegate_advertises_in_registration_order() {
     let mut reg = kinds::registry();
-    add(&mut reg, "example.mcp@1", "d_91c2", 0, None, false);
+    add(&mut reg, "fixture.queue@1", "d_0001", 0, None, false);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
         list(&reg, false, &mut out, &mut err).await.unwrap(),
         Status::Done
     );
-    assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}").as_bytes());
+    assert_eq!(out, format!("{HEADER}{BUILTIN}{QUEUE}").as_bytes());
     assert!(err.is_empty());
-    add(&mut reg, "example.grpc@1", "d_4e07", 0, None, false);
+    add(&mut reg, "fixture.bridge@1", "d_0002", 0, Some(0), false);
     let mut out = Vec::new();
     list(&reg, false, &mut out, &mut Vec::new()).await.unwrap();
-    assert_eq!(out, format!("{HEADER}{BUILTIN}{MCP}{GRPC}").as_bytes());
+    assert_eq!(out, format!("{HEADER}{BUILTIN}{QUEUE}{BRIDGE}").as_bytes());
 }
 
 #[tokio::test]

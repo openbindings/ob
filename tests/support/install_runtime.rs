@@ -1,5 +1,8 @@
 // Integration across the live SDK role boundary. These cases use the same
-// handlers as the executable but supply the fictional local kind from J28/J29.
+// handlers as the executable but supply a fictional local kind that carries
+// invokeBinding's frames, which no kind built into this ob does (choice 74),
+// so their invoke registrations are ones this ob's delegate add refuses and
+// they stand for no session.
 use super::*;
 use crate::install_fake::{self, Local};
 use openbindings::{ConformantDocument, JsonValue};
@@ -54,8 +57,10 @@ async fn choose(
         warnings.iter().map(|w| format!("warning: {w}\n")).collect(),
     )
 }
+/// The job rule picks, for invoke, the only registration whose Kind
+/// Descriptor advertises the kind, and prints its table byte for byte.
 #[test]
-fn session_j28_selects_the_advertised_bridge_byte_for_byte() {
+fn the_job_rule_selects_the_advertised_bridge_byte_for_byte() {
     let local = Local::default();
     let count = local.calls.clone();
     let rows = vec![
@@ -76,7 +81,7 @@ fn session_j28_selects_the_advertised_bridge_byte_for_byte() {
             &["invoke"],
         ),
     ];
-    // J28: ob kind example.grpc@1 | tail -3, and its invoke candidates.
+    // ob kind example.grpc@1 | tail -3, and its invoke candidates.
     let (_, choices, warnings) = runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(resolve::survey_rows(

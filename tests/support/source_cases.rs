@@ -349,14 +349,46 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
             r#"{"url":"https://api.example.com/mcp"}"#,
         ])
         .code(3);
-    // J13 refuses: adding a source needs its kind's check. The refusal says
-    // so in plain words and its hint gives the route that needs no check
-    // (e2e3-ci F10, e2e3-newcomer F2): the entry written in the editor,
-    // unchecked, and ob validate --kinds, which checks its data.
+    // J13: this ob supports example.mcp@1 for nothing, so the add refuses
+    // it and points to ob kind (J27).
     assert_eq!(
         r.stderr,
-        "error: this ob supports example.mcp@1 only for invoke, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: this ob supports no kind named \"example.mcp@1\"; nothing was written\nhint: ob kind shows the kinds it supports, and for what\n"
     );
+    // Written in the editor as tasks.obi.json's mcpServer is, the source is
+    // one the pull refuses when it is named.
+    let mut doc: Value = serde_json::from_str(&s.text(file)).unwrap();
+    doc["sources"]["mcpServer"] =
+        serde_json::from_str::<Value>(SAMPLE).unwrap()["sources"]["mcpServer"].clone();
+    s.put(file, &doc.to_string());
+    let before = s.text(file);
+    let r = s.cmd(&["pull", file, "mcpServer"]).code(3);
+    assert_eq!(
+        (r.stdout.as_str(), r.stderr.as_str()),
+        (
+            "",
+            "error: this ob does not support example.mcp@1 for pull\nhint: ob kind shows the kinds it supports, and for what\n"
+        )
+    );
+    assert_eq!(s.text(file), before);
+}
+/// A kind this ob supports only for invoke, through a delegate an earlier
+/// ob registered, cannot be added: adding a source needs the kind's check.
+/// The refusal says so in plain words and its hint gives the route that
+/// needs no check (e2e3-ci F10, e2e3-newcomer F2): the entry written in the
+/// editor, unchecked, and ob validate --kinds, which checks its data.
+#[test]
+fn a_kind_supported_only_for_invoke_is_refused_with_the_editor_route() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let r = s
+        .cmd(&["add", "doc", "s", "--kind", "invoke@1", "--data", "{}"])
+        .code(3);
+    assert_eq!(
+        r.stderr,
+        "error: this ob supports invoke@1 only for invoke, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+    );
+    assert_eq!(s.text("doc"), EMPTY);
 }
 #[test]
 fn j16_partial_apply_all_and_repull() {
@@ -1072,8 +1104,9 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
 #[test]
 fn fixtures_expose_only_the_registered_sdk_roles() {
     let r = kinds::registry();
-    let p = r.get("example.mcp@1").unwrap();
-    assert_eq!(p.origin(), "d_91c2");
+    assert!(r.get("example.mcp@1").is_none());
+    let p = r.get("invoke@1").unwrap();
+    assert_eq!(p.origin(), "d_invoke");
     assert!(p.invoker().is_some());
     assert!(p.puller().is_none());
     assert!(r.get("empty@1").unwrap().invoker().is_none());

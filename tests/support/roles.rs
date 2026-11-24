@@ -11,8 +11,10 @@ use std::future::{Ready, ready};
 pub(crate) struct Roles(&'static str, &'static str);
 pub(super) fn providers() -> Vec<Provider> {
     [
+        // The sessions' installation supports example.openapi@1 built in
+        // and nothing else: example.mcp@1, the kind of tasks.obi.json's
+        // mcpServer, has no provider here, as in the sessions.
         ("example.openapi@1", "built-in", true),
-        ("example.mcp@1", "d_91c2", false),
         ("test@1", "built-in", true),
         ("private@1", "built-in", true),
         ("delegate@1", "d_test", true),
@@ -23,6 +25,10 @@ pub(super) fn providers() -> Vec<Provider> {
         ("split@1", "d_split", false),
         // Pulled through a delegate, and neither checked nor invoked.
         ("pull@1", "d_pull", true),
+        // Invoked through a delegate, and neither checked nor pulled: a
+        // registration an earlier ob wrote, which this ob's delegate add
+        // refuses (choice 74), so it stands for no session.
+        ("invoke@1", "d_invoke", false),
     ]
     .map(|(kind, origin, pulls)| {
         let roles = std::rc::Rc::new(Roles(kind, origin));
@@ -60,13 +66,13 @@ impl Roles {
             return vec![PULL_SOURCE];
         }
         let mut ops = Vec::new();
-        if self.0 != "example.mcp@1" {
+        if self.0 != "invoke@1" {
             ops.push(CHECK_SOURCE);
         }
-        if !matches!(self.0, "example.mcp@1" | "empty@1") {
+        if !matches!(self.0, "invoke@1" | "empty@1") {
             ops.push(PULL_SOURCE);
         }
-        if self.0.starts_with("example.") {
+        if self.0.starts_with("example.") || self.0 == "invoke@1" {
             ops.push(openbindings_invocation::INVOKE_BINDING);
         }
         ops
