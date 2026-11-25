@@ -1426,7 +1426,7 @@ fn merge_theirs_reports_only_what_it_replaced() {
         ours(json!({"type":"number"})),
     );
     let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
-    assert_eq!(stderr(&out), "replaced schema T\n");
+    assert_eq!(stderr(&out), "replaced schema T, which get reaches\n");
     let r = report(&out);
     let replaced: Vec<_> = r["replaced"]
         .as_array()
@@ -1435,6 +1435,124 @@ fn merge_theirs_reports_only_what_it_replaced() {
         .map(|l| l["pointer"].clone())
         .collect();
     assert_eq!(replaced, vec![json!("/schemas/T")]);
+}
+/// An operation whose schemas --theirs changes, through a schema it replaces,
+/// is not skipped as already compatible: the clause of the schema names the
+/// operations that reach it (e2e9-steward 1). One whose schemas the merge
+/// leaves as they are still is, although it reaches another part of what the
+/// merge replaced.
+#[test]
+fn merge_theirs_names_the_operations_a_replaced_schema_changes() {
+    let f = Files::new();
+    // serde_json would sort the keys; the lists follow the document's order.
+    let with = |description: &str, new: &str, p: &str| {
+        format!(
+            r##"{{"openbindings":"0.2.0","operations":{{
+            "put":{{"description":"{description}","input":{{"$ref":"#/schemas/P/properties/id"}}}},
+            "list":{{"description":"{description}","output":{{"type":"array","items":{{"$ref":"#/schemas/P"}}}}}},
+            "get":{{"output":{{"$ref":"#/schemas/P"}}}}{new},
+            "other":{{"description":"{description}","output":{{"type":"string"}}}}}},
+            "schemas":{{"P":{{"type":"object",{p}}}}},
+            "dependencies":{{"d":{{"operation":"list"}}}}}}"##
+        )
+    };
+    f.write(
+        "a",
+        &with(
+            "ours",
+            "",
+            r#""properties":{"id":{"type":"string"}},"required":["id"]"#,
+        ),
+    );
+    f.write(
+        "b",
+        &with(
+            "theirs",
+            r##","new":{"output":{"$ref":"#/schemas/P"}}"##,
+            r#""properties":{"id":{"type":"string"},"n":{"type":"string"}},"required":["id","n"]"#,
+        ),
+    );
+    let dry = f.run(&["merge", "a", "b", "--theirs", "--dry-run"], 0);
+    assert_eq!(
+        stderr(&dry),
+        "would add operation new; would replace schema P, which put, list and get reach; would skip 2 operations as already compatible: put, other\n"
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "added operation new; replaced schema P, which put, list and get reach; skipped 2 operations as already compatible: put, other\n"
+    );
+    let r = report(&out);
+    assert_eq!(r["skipped"], json!(["put", "other"]));
+    assert_eq!(r["replaced"][0]["pointer"], "/schemas/P");
+    // Two schemas the same operation reaches share a clause.
+    let two = |t: &str| {
+        let mut d = doc(json!({
+            "get":{"input":{"$ref":"#/schemas/A"},"output":{"$ref":"#/schemas/B"}}}));
+        d["schemas"] = json!({"A":{"type":t},"B":{"type":t}});
+        d
+    };
+    f.two(two("string"), two("number"));
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced 2 schemas, which get reaches: A, B\n"
+    );
+}
+/// The bindings <from> has for an operation --ours keeps in a conflict are
+/// left out, and said to be (e2e9-steward 3), but not one <obi> already has,
+/// and none with --no-bindings.
+#[test]
+fn merge_ours_names_the_bindings_of_an_operation_kept_in_a_conflict() {
+    let f = Files::new();
+    f.write(
+        "a",
+        r#"{"openbindings":"0.2.0","operations":{
+        "mine":{"aliases":["pub"],"output":{"type":"string"}},"list":{}},
+        "sources":{"s":{"kind":"k"}},
+        "bindings":{"same.s":{"operation":"mine","source":"s"}}}"#,
+    );
+    f.write(
+        "b",
+        r#"{"openbindings":"0.2.0","operations":{
+        "pub":{"output":{"type":"number"}},"list":{"description":"Theirs."}},
+        "sources":{"s":{"kind":"k"}},
+        "bindings":{"z.s":{"operation":"pub","source":"s"},
+        "same.s":{"operation":"pub","source":"s"},
+        "a.s":{"operation":"pub","source":"s"},
+        "list.s":{"operation":"list","source":"s"}}}"#,
+    );
+    let dry = f.run(&["merge", "a", "b", "--ours", "--dry-run"], 0);
+    assert!(
+        stderr(&dry).starts_with("would add binding list.s; would skip 2 bindings (kept in a conflict): z.s, a.s; would skip operation list as already compatible\n"),
+        "{}",
+        stderr(&dry)
+    );
+    let out = f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "added binding list.s; skipped 2 bindings (kept in a conflict): z.s, a.s; skipped operation list as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
+    );
+    let left: Vec<_> = report(&out)["bindingsSkipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["pointer"].clone())
+        .collect();
+    assert_eq!(left, ["/bindings/z.s", "/bindings/a.s"]);
+    // Nothing else to bring in is still no change, and still said.
+    let again = f.run(&["merge", "a", "b", "--ours"], 0);
+    assert!(
+        stderr(&again)
+            .starts_with("no change; skipped 2 bindings (kept in a conflict): z.s, a.s; "),
+        "{}",
+        stderr(&again)
+    );
+    let none = f.run(&["merge", "a", "b", "--ours", "--no-bindings"], 0);
+    assert_eq!(
+        stderr(&none),
+        "no change; skipped operation list as already compatible\n"
+    );
 }
 /// A named-schema conflict with no side chosen hints --theirs only where
 /// --theirs would not refuse: when an operation outside the merge reaches
