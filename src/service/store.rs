@@ -421,10 +421,10 @@ impl Store {
     }
     fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
         let write = || failed(&self.dir, WRITE);
-        let mut temp = tempfile::NamedTempFile::new_in(&self.dir).map_err(write())?;
+        let temp = crate::storage::temporary(&self.dir, true).map_err(write())?;
         #[cfg(windows)]
         windows::private(&wide_path(temp.path()))?;
-        temp.write_all(bytes).map_err(write())?;
+        temp.as_file().write_all(bytes).map_err(write())?;
         temp.as_file().sync_all().map_err(write())?;
         temp.persist(self.dir.join(id))
             .map_err(|e| write()(e.error))?;

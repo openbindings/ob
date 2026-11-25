@@ -172,24 +172,17 @@ fn stage<'a>(path: &'a str, bytes: &[u8], over: Over) -> Result<Staged<'a>> {
             _ => {}
         }
     }
-    // The file whose permissions the new text takes: none for a new document.
+    // The file whose permissions the new text takes. Where there is none, a
+    // new document is subject to the caller's umask, as File::create leaves
+    // it, a dangling link's included; the copy of another stays private
+    // until it has the other's permissions.
     let model = if replace {
         fs::metadata(&dest).ok()
     } else {
         None
     };
-    let mut builder = Builder::new();
-    builder.prefix(".ob-");
-    #[cfg(unix)]
-    if !replace {
-        use std::os::unix::fs::PermissionsExt;
-        // Like File::create, leave a new document subject to the caller's umask.
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let mut temp = builder
-        .tempfile_in(parent)
-        .map_err(|e| no_sibling(path, &e, replace))?;
-    temp.write_all(bytes).map_err(failure)?;
+    let temp = temporary(parent, model.is_some()).map_err(|e| no_sibling(path, &e, replace))?;
+    temp.as_file().write_all(bytes).map_err(failure)?;
     if let Some(meta) = model {
         temp.as_file()
             .set_permissions(meta.permissions())
@@ -203,6 +196,25 @@ fn stage<'a>(path: &'a str, bytes: &[u8], over: Over) -> Result<Staged<'a>> {
         dest,
         temp,
         over,
+    })
+}
+
+/// A file in `dir` under a temporary name, its owner's alone when `private`,
+/// that goes when this does. It is opened here, and written through
+/// `as_file`, so that a failure is the system's, which `obi::reason` words:
+/// the library's own add the temporary file's path to the text.
+pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<NamedTempFile> {
+    Builder::new().prefix(".ob-").make_in(dir, |path| {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        options.open(path)
     })
 }
 

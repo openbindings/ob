@@ -1242,6 +1242,61 @@ fn init_creates_with_the_callers_umask() {
     );
 }
 
+/// So is one created over a dangling link, which has no file whose
+/// permissions it could take (e2e9-security L4).
+#[cfg(unix)]
+#[test]
+fn init_over_a_dangling_link_creates_with_the_callers_umask() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = Dir::new();
+    let mode = |name: &str| fs::symlink_metadata(d.0.path().join(name)).unwrap().mode() & 0o7777;
+    std::os::unix::fs::symlink("nowhere", d.0.path().join("link")).unwrap();
+    d.run(&["init", "new"], "").code(0);
+    d.run(&["init", "--force", "link"], "").code(0);
+    assert_eq!(mode("link"), mode("new"));
+    assert!(d.get("link").contains("openbindings"));
+    // A file that is there keeps its own.
+    let new = d.0.path().join("new");
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o600)).unwrap();
+    d.run(&["init", "--force", "new"], "").code(0);
+    assert_eq!(mode("new"), 0o600);
+}
+
+/// A write the system fails is worded as the system's, without its number or
+/// the temporary file's path, for a document and for stored context (STYLE
+/// S4; e2e9-operator 15).
+#[cfg(unix)]
+#[test]
+fn a_write_failure_is_in_plain_words() {
+    let d = Dir::new();
+    let tags = vec!["tag"; 2000];
+    let document = serde_json::json!({
+        "operations":{"a":{"tags":[],"description":tags.join(" ")}},"openbindings":"0.2.0",
+        "sources":{"s":{"kind":"k"}}})
+    .to_string();
+    d.put("doc.json", &document);
+    let context = serde_json::json!({"token": "x".repeat(8192)}).to_string();
+    d.put("context.json", &context);
+    let limited = |args: &[&str]| {
+        Command::new("sh")
+            .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$@""#, "sh"])
+            .arg(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .current_dir(d.0.path())
+            .env("OB_CONFIG_DIR", d.0.path().join("config"))
+            .output()
+            .unwrap()
+    };
+    let run = limited(&["fmt", "doc.json"]);
+    run.code(2);
+    assert_eq!(run.err(), "error: cannot write doc.json: file too large\n");
+    assert_eq!(d.get("doc.json"), document);
+    let run = limited(&["context", "set", "doc.json", "s", "@context.json"]);
+    run.code(2);
+    let first = run.err().lines().next().unwrap().to_owned();
+    assert!(first.ends_with("contexts: file too large"), "{first}");
+}
+
 // Round two (R5, STYLE S7, S10): fmt says "no change" as every other edit
 // does, one per document when it was given several; a dry run that changes
 // nothing says so too; --check stays a predicate.
