@@ -969,3 +969,51 @@ fn a_pull_that_undoes_a_rename_says_so() {
     let again = s.ob(&apply).code(0).stderr;
     assert!(!again.contains("references left"), "{again}");
 }
+
+/// The contested hint's steps settle the contest (choice 78): under names of
+/// their own, with the operation both sources bind split, each source's shape
+/// is held and a check passes.
+#[test]
+fn the_contested_hint_settles_the_contest() {
+    let s = Session::new();
+    let api = |title: &str, own: &str| {
+        let response = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Order"}}}}});
+        json!({"openapi":"3.1.0","info":{"title":title,"version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],
+            "paths":{"/orders":{"get":{"operationId":"listOrders","responses":response}}},
+            "components":{"schemas":{"Order":{"type":"object","properties":{"id":{"type":"string"},own:{"type":"string"}}}}}})
+    };
+    let add = |key: &str, own: &str| {
+        let data = json!({"artifact":api(key, own)}).to_string();
+        let kind = ["--kind", "example.openapi@1", "--replace", "--data", "-"];
+        let args = [&["source", "add", "c.json", key][..], &kind].concat();
+        s.ob_in(&args, &data).code(0);
+    };
+    s.put("c.json", BASE);
+    for key in ["billing", "orders"] {
+        add(key, "total");
+    }
+    s.ob(&["source", "pull", "c.json"]).code(0);
+    add("billing", "invoice");
+    add("orders", "status");
+    let check = ["source", "pull", "c.json", "--check"];
+    let r = s.ob(&check).code(1);
+    assert!(
+        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind; the names hold until a source's schema changes\n"),
+        "{}",
+        r.stderr
+    );
+    let mut doc = s.json("c.json");
+    for (key, own, schema, operation) in [
+        ("billing", "invoice", "Invoice", "listInvoices"),
+        ("orders", "status", "OrderLine", "listOrders"),
+    ] {
+        doc["schemas"][schema] = api(key, own)["components"]["schemas"]["Order"].clone();
+        doc["operations"][operation] = doc["operations"]["listOrders"].clone();
+        doc["operations"][operation]["output"] = json!({"$ref":format!("#/schemas/{schema}")});
+        doc["bindings"][format!("listOrders.{key}")]["operation"] = json!(operation);
+    }
+    doc["schemas"].as_object_mut().unwrap().remove("Order");
+    s.put_json("c.json", &doc);
+    let r = s.ob(&check).code(0);
+    assert!(!r.stderr.contains("contested"), "{}", r.stderr);
+}

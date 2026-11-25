@@ -65,9 +65,11 @@ pub(super) fn report<'a>(io: &'a mut Output, m: &ArgMatches) -> Stream<'a> {
 /// The report, in the same text in every mode: for each source a line with
 /// its key, its kind and how it was read (or why it was skipped), then a row
 /// for each entry; and the one line that closes it. Returns the JSON
-/// `sources`, the warnings and hints, and that closing line.
+/// `sources`, the warnings and hints, and that closing line. `doc` is the
+/// document the run writes, or the one a check leaves.
 pub(super) fn render(
     rows: &[Row],
+    doc: &Document,
     m: &ArgMatches,
     io: &mut Output,
 ) -> Result<(Json, Notes, String)> {
@@ -86,8 +88,11 @@ pub(super) fn render(
     let mut notes = Notes::default();
     let mut sources = Vec::new();
     let mut totals = Totals::default();
-    let mut steps = Steps::default();
     let mut contests = contests(rows);
+    let mut steps = Steps {
+        contested: Contested::find(rows, &contests, doc),
+        ..Steps::default()
+    };
     for (row, entries) in rows.iter().zip(&entries) {
         let mut fields = vec![
             ("source", Json::string(&row.key)),
@@ -642,8 +647,7 @@ struct Steps {
     /// what it offers is in them.
     offered: Vec<(String, bool)>,
     additions: Vec<String>,
-    /// Each contested schema, as a label.
-    contested: Vec<String>,
+    contested: Contested,
     /// Whether a plain --apply of the document as a dry run leaves it would
     /// hold back a proposal this run names.
     dry_held: bool,
@@ -682,6 +686,89 @@ impl Named {
                 }
             }
         }
+    }
+}
+/// The contested schemas, and what settles them.
+#[derive(Default)]
+struct Contested {
+    /// Each as a label.
+    schemas: Vec<String>,
+    /// Every source that contests one.
+    sources: BTreeSet<String>,
+    /// Each operation that reaches one and is bound through two or more of
+    /// the sources that contest it: under names of their own it can hold the
+    /// schema of only one.
+    split: BTreeSet<String>,
+}
+impl Contested {
+    fn find(rows: &[Row], contests: &BTreeMap<String, BTreeSet<String>>, doc: &Document) -> Self {
+        let mut found = Self::default();
+        let pulls = || {
+            rows.iter()
+                .filter_map(|row| Some((row, row.pulled.as_ref()?)))
+        };
+        let contested: Vec<_> = pulls()
+            .flat_map(|(_, p)| &p.proposals)
+            .filter(|item| item.label.starts_with("schemas/"))
+            .filter_map(|item| Some((item, contests.get(&item.label)?)))
+            .collect();
+        if contested.is_empty() {
+            return found;
+        }
+        // Each operation, with the sources that bind it in the document or,
+        // for a check, in what a pull would add.
+        let mut bound: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        for (_, binding) in super::entries(doc.value().view(), "bindings") {
+            let field = |name: &str| binding.get(name).and_then(JsonRef::as_str);
+            if let (Some(operation), Some(source)) = (field("operation"), field("source")) {
+                bound
+                    .entry(operation.to_owned())
+                    .or_default()
+                    .insert(source);
+            }
+        }
+        for (row, p) in pulls() {
+            for operation in proposal::binds(p) {
+                bound.entry(operation).or_default().insert(&row.key);
+            }
+        }
+        for (item, sources) in contested {
+            if !found.schemas.contains(&item.label) {
+                found.schemas.push(item.label.clone());
+            }
+            found.sources.extend(sources.iter().cloned());
+            for operation in item.affected.iter().map(|a| &a.operation) {
+                let through = bound.get(operation).into_iter().flatten();
+                let contesting = through.filter(|source| sources.contains(**source));
+                if contesting.count() > 1 {
+                    found.split.insert(operation.clone());
+                }
+            }
+        }
+        found
+    }
+    /// A pull of one source takes its shape of a contested schema and leaves
+    /// the others stale; under names of their own, every source's shape stays
+    /// until a source's schema changes, since a pull follows no rename
+    /// (choice 77, item 23; choice 78).
+    fn hint(&self) -> Option<String> {
+        if self.schemas.is_empty() {
+            return None;
+        }
+        let mut split = String::new();
+        if !self.split.is_empty() {
+            let operations: Vec<_> = self.split.iter().cloned().collect();
+            let bind = if self.sources.len() == 2 {
+                "both"
+            } else {
+                "several sources"
+            };
+            split = format!(", and split {}, which {bind} bind", few(&operations));
+        }
+        Some(format!(
+            "to settle {}, give each source's schema a name of its own in your editor{split}; the names hold until a source's schema changes",
+            few(&self.schemas)
+        ))
     }
 }
 /// Items as a sentence lists them, the first three and how many more.
@@ -731,10 +818,6 @@ impl Steps {
         let mut left = false;
         for item in &p.proposals {
             if !item.contested.is_empty() {
-                let label = &item.label;
-                if label.starts_with("schemas/") && !self.contested.contains(label) {
-                    self.contested.push(label.clone());
-                }
                 continue;
             }
             if p.applied.contains(&item.label) {
@@ -883,14 +966,8 @@ impl Steps {
         for step in held {
             notes.hint(apply(step));
         }
-        // A pull of one source takes its shape of a contested schema and
-        // leaves the others stale; under names of their own, every source's
-        // shape stays (choice 77, item 23).
-        if !self.contested.is_empty() {
-            notes.hint(format!(
-                "to settle {}, give each source's schema a name of its own in your editor",
-                few(&self.contested)
-            ));
+        if let Some(hint) = self.contested.hint() {
+            notes.hint(hint);
         }
         // What --apply leaves is named above it: each proposal it holds back
         // by its own hint, each contested one by its warning. One that a dry
