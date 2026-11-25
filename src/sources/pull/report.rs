@@ -125,8 +125,8 @@ pub(super) fn render(
             };
             writeln!(
                 report(io, m),
-                "{key:<width$}   {kind}   {}{through}",
-                completeness(p)
+                "{key:<width$}   {kind}   {}",
+                completeness(&p.report, &through)
             )?;
             for (status, detail) in entries {
                 writeln!(
@@ -238,11 +238,17 @@ fn verdict_name(verdict: openbindings_schema_comparison::Verdict) -> &'static st
         Verdict::Indeterminate => "indeterminate",
     }
 }
-fn completeness(p: &Pulled) -> String {
-    p.report.limitation().map_or_else(
-        || "read in full".into(),
-        |l| format!("read in part: {}", text::visible(&word(l.message()))),
-    )
+/// How a source was read: in full, or in part; through which delegate, if
+/// one pulled it; and the kind's words for what may be missing, which follow
+/// ob's after a colon (STYLE S4).
+pub(super) fn completeness(report: &PullReport, through: &str) -> String {
+    match report.limitation() {
+        None => format!("read in full{through}"),
+        Some(l) => format!(
+            "read in part{through}: {}",
+            text::visible(&word(l.message()))
+        ),
+    }
 }
 /// The additions of the pull and of a pull run again after applying, each
 /// set with its report rows.
@@ -886,6 +892,23 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
 fn latest(p: &Pulled) -> &PullReport {
     p.after.as_ref().map_or(&p.report, |a| &a.report)
 }
+/// An item the pull left out, other than as a conflict: what it is, and the
+/// kind's message. The rule comes before the message: a final parenthesis
+/// would hold only a code (STYLE S4).
+pub(super) fn omitted(loss: &openbindings_source_pull::OmittedEntry) -> String {
+    let mut what = loss.status().as_str().to_owned();
+    if let Some(item) = loss.item() {
+        what.push_str(&format!(" {}", word(item)));
+    }
+    if let Some(rule) = loss.rule() {
+        what.push_str(&format!(" under {}", word(rule)));
+    }
+    format!(
+        "{}: {}",
+        text::visible(&what),
+        text::visible(&word(loss.message()))
+    )
+}
 fn warnings(
     notes: &mut Notes,
     row: &Row,
@@ -900,20 +923,7 @@ fn warnings(
         if loss.status() == OmittedStatus::Conflict {
             continue;
         }
-        // The rule comes before the message: a final parenthesis would hold
-        // only a code (STYLE S4).
-        let mut what = loss.status().as_str().to_owned();
-        if let Some(item) = loss.item() {
-            what.push_str(&format!(" {}", word(item)));
-        }
-        if let Some(rule) = loss.rule() {
-            what.push_str(&format!(" under {}", word(rule)));
-        }
-        notes.warn(format!(
-            "{key}: {}: {}",
-            text::visible(&what),
-            text::visible(&word(loss.message()))
-        ));
+        notes.warn(format!("{key}: {}", omitted(&loss)));
     }
     for (report, _) in added(p) {
         for a in report.added() {

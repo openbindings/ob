@@ -183,7 +183,7 @@ pub(super) fn run(
         };
         match command.observe(kind, key, &proof, Run::First(explicit.as_ref())) {
             Ok(observed) => {
-                let mut pulled = stage(key, observed, m, &mut remaining)?;
+                let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
                 if flag(m, "check") {
                     status = status.and(verdict(&pulled.report));
                 } else {
@@ -296,7 +296,15 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
     }
     Ok(selected)
 }
-fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -> Result<Pulled> {
+/// What the run keeps of one pull; `adds` is whether a source pulled before
+/// it has additions.
+fn stage(
+    key: &str,
+    observed: Observed,
+    m: &ArgMatches,
+    adds: bool,
+    remaining: &mut usize,
+) -> Result<Pulled> {
     let Observed {
         result,
         full,
@@ -310,7 +318,15 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !report.is_complete() {
-        return Err(incomplete(key, &report));
+        let error = incomplete(key, &report);
+        let adds = adds
+            || Additions::select(&result, full.document(), m)
+                .is_ok_and(|additions| additions.counts(true) != [0, 0, 0]);
+        return Err(if adds {
+            error.hint("omit --prune to keep the additions")
+        } else {
+            error
+        });
     }
     let differs = differing(&report, full.document());
     let additions = Additions::select(&result, full.document(), m)?;
@@ -854,32 +870,35 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
     }
     found
 }
+/// --prune needs a complete pull: the refusal of one that is not, naming
+/// each thing missing from it (the Source Puller's complete pull), as the
+/// report's rows and warnings name them.
 fn incomplete(key: &str, report: &PullReport) -> Error {
-    let reason = if let Some(l) = report.limitation() {
-        word(l.message())
-    } else if let Some(row) = report
-        .existing()
-        .into_iter()
-        .flatten()
-        .find(|r| r.status() == ExistingStatus::Unassessed)
-    {
-        row.message()
-            .map(word)
-            .unwrap_or_else(|| "an entry was unassessed".into())
-    } else {
-        report
-            .omitted()
-            .into_iter()
-            .flatten()
-            .find(|r| r.status() == OmittedStatus::ImplementationUnsupported)
-            .map_or("an item is unsupported".into(), |r| word(r.message()))
-    };
-    Error::refuse(format!(
-        "cannot prune {}: {}",
-        text::visible(key),
-        text::visible(&reason)
-    ))
-    .hint("omit --prune to keep the additions")
+    let mut error = Error::refuse(format!(
+        "cannot prune {}: the pull is not complete; nothing was written",
+        text::visible(key)
+    ));
+    if report.limitation().is_some() {
+        error = error.detail(report::completeness(report, ""));
+    }
+    for entry in report.existing().into_iter().flatten() {
+        if entry.status() == ExistingStatus::Unassessed {
+            let (map, key) = proposal::target(&entry);
+            let message = entry.message().map(|m| format!(": {}", word(m)));
+            let code = entry.reason_code().map(|c| format!(" ({})", word(c)));
+            error = error.detail(text::visible(&format!(
+                "unassessed {map}/{key}{}{}",
+                message.unwrap_or_default(),
+                code.unwrap_or_default()
+            )));
+        }
+    }
+    for loss in report.omitted().into_iter().flatten() {
+        if loss.status() == OmittedStatus::ImplementationUnsupported {
+            error = error.detail(report::omitted(&loss));
+        }
+    }
+    error
 }
 /// What --check answers for one source: a stale entry, an unmatched one in
 /// a complete pull, or an item left out as a conflict is a definite no. A

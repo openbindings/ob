@@ -887,18 +887,55 @@ fn prune_and_check_use_the_role_completeness_test() {
     let s = Session::new();
     let removed =
         json!({"binding":"b","status":"unmatched","message":"target removed","reasonCode":"gone"});
-    for report in [
-        json!({"added":[],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},"existing":[removed]}),
-        json!({"added":[],"exhaustive":true,"omitted":[{"status":"implementation-unsupported","message":"unsupported protocol","reasonCode":"protocol"}],"existing":[removed]}),
-        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"unassessed","message":"missing permission","reasonCode":"auth"}]}),
+    for (report, missing) in [
+        (
+            json!({"added":[],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},"existing":[removed]}),
+            "read in part: page unavailable",
+        ),
+        (
+            json!({"added":[],"exhaustive":true,"omitted":[
+                {"status":"implementation-unsupported","message":"unsupported protocol","reasonCode":"protocol"},
+                {"status":"excluded","rule":"test@1 section 3","message":"not callable","reasonCode":"e"},
+                {"status":"implementation-unsupported","item":"operations/up","message":"unsupported body","reasonCode":"body"}],"existing":[removed]}),
+            "implementation-unsupported: unsupported protocol\n  implementation-unsupported operations/up: unsupported body",
+        ),
+        (
+            json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"unassessed","message":"missing permission","reasonCode":"auth"}]}),
+            "unassessed bindings/b: missing permission (auth)",
+        ),
+        (
+            json!({"added":[],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},
+                "omitted":[{"status":"implementation-unsupported","item":"operations/up","rule":"test@1 section 2","message":"unsupported body","reasonCode":"body"}],
+                "existing":[{"binding":"b","status":"unassessed","message":"missing permission","reasonCode":"auth"}]}),
+            "read in part: page unavailable\n  unassessed bindings/b: missing permission (auth)\n  implementation-unsupported operations/up under test@1 section 2: unsupported body",
+        ),
     ] {
         s.put_result(report, json!({}));
         let old = s.text("doc");
         s.cmd(&["pull", "doc", "s", "--check"]).code(4);
+        // The refusal names what was missing (the pull page), and has no
+        // hint where leaving --prune out would add nothing (e2e9-migrator F8).
         let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
-        assert!(r.stderr.contains("cannot prune"));
+        assert_eq!(
+            r.stderr,
+            format!(
+                "error: cannot prune s: the pull is not complete; nothing was written\n  {missing}\n"
+            )
+        );
         assert_eq!(s.text("doc"), old);
     }
+    s.put_result(
+        json!({"added":[{"binding":"n","operation":"new"}],"exhaustive":false,"limitation":{"code":"partial","message":"page unavailable"},"existing":[removed]}),
+        json!({"operations":{"new":{}},"bindings":{"n":{"operation":"new","source":"s"}}}),
+    );
+    let r = s.cmd(&["pull", "doc", "s", "--prune"]).code(3);
+    assert!(
+        r.stderr.ends_with(
+            "\n  read in part: page unavailable\nhint: omit --prune to keep the additions\n"
+        ),
+        "{}",
+        r.stderr
+    );
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[removed]}),
         json!({}),
@@ -3377,4 +3414,23 @@ fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
         {"binding":"c","status":"stale","change":"breaking","proposal":{"data":{"n":1},"input":{"type":"number"}}}]}}});
     s.put("doc", &doc.to_string());
     s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+}
+
+#[test]
+fn a_delegates_words_for_a_partial_read_follow_obs_after_a_colon() {
+    // e2e9-delegate C11: the delegate's words ran into ob's, "read in part:
+    // only first page, through delegate d_test" (STYLE S4).
+    let s = Session::new();
+    let limitation = json!({"code":"partial","message":"only first page"});
+    let doc = |kind: &str| json!({"openbindings":"0.2.0","operations":{},"sources":{"d":{"kind":kind,"data":{"result":{"additions":{},"report":{"added":[],"exhaustive":false,"limitation":limitation}}}}}});
+    s.put("doc", &doc("delegate@1").to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "d"]).code(0).stderr,
+        "d   delegate@1   read in part, through delegate d_test: only first page\nno change\n"
+    );
+    s.put("doc", &doc("test@1").to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "d"]).code(0).stderr,
+        "d   test@1   read in part: only first page\nno change\n"
+    );
 }
