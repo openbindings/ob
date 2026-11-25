@@ -698,6 +698,24 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
             "An interrupted change removes the temporary file (.ob- and a suffix) it was \
              writing beside the document; a killed one can leave it.",
         ),
+        // What a rename touches, what no check finds, and what a pull does
+        // (choice 78).
+        (
+            "obi",
+            "a schema each reference to it or into it, such as \"#/schemas/Task\" or \
+             \"#/schemas/Task/properties/id\", however its JSON Pointer is spelled (%20, ~1)",
+        ),
+        (
+            "obi",
+            "It cannot find one changed too many: an embedded source holds the names pulled \
+             from it, and examples and descriptions can hold the same words, so do not replace \
+             a name throughout the file.",
+        ),
+        (
+            "obi",
+            "when the source changes that schema, the pull proposes the source's name for it \
+             again, and its row says which references move.",
+        ),
     ] {
         let (_, page, _) = run_in(path, &["help", topic]);
         let page: Vec<_> = page.split_whitespace().collect();

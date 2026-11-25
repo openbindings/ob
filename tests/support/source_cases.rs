@@ -4044,7 +4044,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor; the names hold until a source's schema changes\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -4067,7 +4067,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     s.put("doc", &three.to_string());
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
-        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor; the names hold until a source's schema changes\n"),
         "{}",
         r.stderr
     );
@@ -4361,4 +4361,166 @@ fn context_an_add_asks_for_is_asked_as_invoke_asks() {
         s.doc()["sources"]["p"],
         json!({"kind":"alts@1","data":null})
     );
+}
+
+// Round fifteen: the rename fixes (choice 78; FIXQUEUE-R15.md).
+
+#[test]
+fn an_apply_warns_of_each_schema_it_leaves_with_no_references() {
+    let s = Session::new();
+    let to = |name: &str| json!({"$ref":format!("#/schemas/{name}")});
+    let stale = |binding: &str, output: Value| json!({"binding":binding,"status":"stale","change":"non-breaking","proposal":{"output":output}});
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        stale("b", json!({"anyOf":[to("New"),{"type":"null"}]})),
+        {"schema":"Holder","status":"stale","change":"non-breaking","proposal":{"schema":{"properties":{"a":to("New"),"c":{"type":"string"}}}}},
+        stale("p1", to("New")), stale("p2", to("New")), stale("p3", to("Other")), stale("p4", to("New")),
+    ]});
+    let mut doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"output":{"anyOf":[to("Renamed"),{"type":"null"}]}},"q1":{"output":to("Several")},"q2":{"output":to("Several")},"q3":{"output":to("Several/properties/x")},"q4":{"output":to("Several")}},
+        "schemas":{"Holder":{"properties":{"a":to("Renamed"),"c":to("Inlined")}},"Inlined":{"type":"string"},"Renamed":{},"Several":{"properties":{"x":{}}},"Unused":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"report":report,"additions":{"schemas":{"New":{},"Other":{}}}}}}},
+        "bindings":{"b":{"source":"s","operation":"op"}}});
+    for n in 1..5 {
+        doc["bindings"][format!("p{n}")] = json!({"source":"s","operation":format!("q{n}")});
+    }
+    let put = || s.put("doc", &doc.to_string());
+    put();
+    let warnings = |has: &str, applied: &str| {
+        format!(
+            "\nwarning: schemas/Inlined {has} no references left: schemas/Holder, {applied}, no longer names it\nwarning: schemas/Renamed {has} no references left: bindings/b and schemas/Holder, {applied}, name schemas/New\nwarning: schemas/Several {has} no references left: bindings/p1, bindings/p2, bindings/p3 and 1 more, {applied}, name schemas/New and schemas/Other\n"
+        )
+    };
+    // Its rows say what moves, so a check says no more.
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(!r.stderr.contains("no references left"), "{}", r.stderr);
+    assert!(
+        r.stdout.contains("  stale       bindings/b: op's output: changes anyOf: $ref #/schemas/Renamed becomes #/schemas/New  (proposal, non-breaking)\n"),
+        "{}",
+        r.stdout
+    );
+    // After the closing line, once a schema, in document order.
+    let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+    let closing = "would add 2 schemas; would apply 6 proposals";
+    assert!(
+        r.stderr.ends_with(&format!(
+            "{closing}{}",
+            warnings("would have", "as proposed")
+        )),
+        "{}",
+        r.stderr
+    );
+    // One that keeps a reference, or that had none, is not warned of.
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/b", "--dry-run"])
+        .code(0);
+    assert!(!r.stderr.contains("references left"), "{}", r.stderr);
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(
+        r.stderr.ends_with(&warnings("has", "as applied")),
+        "{}",
+        r.stderr
+    );
+    put();
+    let j = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    let messages: String = j["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| format!("\nwarning: {}", w["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(messages + "\n", warnings("has", "as applied"));
+}
+
+#[test]
+fn the_contested_hint_names_the_operations_to_split() {
+    let s = Session::new();
+    let to = |name: &str| json!({"$ref":format!("#/schemas/{name}")});
+    let source = |schemas: &[&str], shape: &str, bindings: &[&str], added: &[(&str, &str)]| {
+        let mut existing: Vec<_> = schemas
+            .iter()
+            .map(|name| json!({"schema":name,"status":"stale","change":"non-breaking","proposal":{"schema":{"type":shape}}}))
+            .collect();
+        existing.extend(
+            bindings
+                .iter()
+                .map(|b| json!({"binding":b,"status":"current"})),
+        );
+        let rows: Vec<_> = added
+            .iter()
+            .map(|(b, op)| json!({"binding":b,"operation":op,"reused":true}))
+            .collect();
+        json!({"kind":"test@1","data":{"result":{"additions":{"bindings":{}},"report":{"added":rows,"exhaustive":true,"existing":existing}}}})
+    };
+    let hint = |schemas: &str, split: &str| {
+        format!(
+            "\nhint: to settle {schemas}, give each source's schema a name of its own in your editor{split}; the names hold until a source's schema changes\n"
+        )
+    };
+    let said = |doc: &Value, args: &[&str], code: i32| {
+        s.put("doc", &doc.to_string());
+        let r = s.cmd(&[&["pull", "doc"], args].concat()).code(code);
+        r.stderr
+    };
+    // listOrders reaches Order through Page; getUser reaches neither, and
+    // getOrder is bound through one source alone.
+    let mut doc = json!({"openbindings":"0.2.0",
+        "operations":{"listOrders":{"output":to("Page")},"getOrder":{"output":to("Order")},"getUser":{"output":to("User")}},
+        "schemas":{"Item":{"type":"integer"},"Order":{"type":"integer"},"Page":{"items":to("Order")},"User":{}},
+        "sources":{"a":source(&["Order"], "string", &["la", "ga", "ua"], &[]),"b":source(&["Order"], "boolean", &["lb", "ub"], &[])},
+        "bindings":{"la":{"source":"a","operation":"listOrders"},"lb":{"source":"b","operation":"listOrders"},"ga":{"source":"a","operation":"getOrder"},"ua":{"source":"a","operation":"getUser"},"ub":{"source":"b","operation":"getUser"}}});
+    let both = hint("schemas/Order", ", and split listOrders, which both bind");
+    for (args, code) in [
+        (&["--check"][..], 1),
+        (&[], 0),
+        (&["--apply", "--dry-run"], 0),
+    ] {
+        let stderr = said(&doc, args, code);
+        assert!(stderr.contains(&both), "{stderr}");
+    }
+    // A check counts what a pull would add.
+    let mut reused = doc.clone();
+    reused["sources"]["b"] = source(&["Order"], "boolean", &["lb", "ub"], &[("gb", "getOrder")]);
+    reused["sources"]["b"]["data"]["result"]["additions"]["bindings"]["gb"] =
+        json!({"source":"b","operation":"getOrder"});
+    let split = hint(
+        "schemas/Order",
+        ", and split getOrder and listOrders, which both bind",
+    );
+    for (args, code) in [(&["--check"][..], 1), (&[], 0)] {
+        let stderr = said(&reused, args, code);
+        assert!(stderr.contains(&split), "{stderr}");
+    }
+    // An operation bound through one of them has nothing to split.
+    let mut apart = doc.clone();
+    apart["bindings"]["lb"]["operation"] = json!("getUser");
+    let stderr = said(&apart, &["--check"], 1);
+    assert!(stderr.contains(&hint("schemas/Order", "")), "{stderr}");
+    // More than two sources, and more than one schema, in one hint.
+    doc["sources"]["c"] = source(&["Order", "Item"], "null", &["ic"], &[]);
+    doc["sources"]["a"]["data"]["result"]["report"]["existing"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":{"type":"string"}}}));
+    for n in 1..4 {
+        doc["operations"][format!("item{n}")] = json!({"input":to("Item")});
+        doc["bindings"][format!("a{n}")] = json!({"source":"a","operation":format!("item{n}")});
+        doc["bindings"][format!("c{n}")] = json!({"source":"c","operation":format!("item{n}")});
+        for (source, binding) in [("a", format!("a{n}")), ("c", format!("c{n}"))] {
+            doc["sources"][source]["data"]["result"]["report"]["existing"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"binding":binding,"status":"current"}));
+        }
+    }
+    doc["bindings"]["ic"] = json!({"source":"c","operation":"getUser"});
+    let stderr = said(&doc, &["--check"], 1);
+    let several = hint(
+        "schemas/Order and schemas/Item",
+        ", and split item1, item2, item3 and 1 more, which several sources bind",
+    );
+    assert!(stderr.contains(&several), "{stderr}");
+    assert_eq!(stderr.matches("to settle").count(), 1, "{stderr}");
 }

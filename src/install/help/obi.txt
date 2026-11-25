@@ -69,10 +69,26 @@ puts fields in ob's order. The smallest pieces:
                  dependencies, naming an operation of the same document;
                  ob merge copies the provider's operation in
 
-To rename a part, change its key and every place that names it: a
-binding's or a dependency's operation, a binding's source, a schema
-reference; ob validate finds each one missed. Keeping an operation's old
-key among its aliases lets callers that know the old name still find it.
+To rename a part, change its key and every place that names it:
+
+  an operation   the operation of each binding and dependency, and each
+                 reference into it, such as "#/operations/getTask/input"
+  a schema       each reference to it or into it, such as "#/schemas/Task"
+                 or "#/schemas/Task/properties/id", however its JSON
+                 Pointer is spelled (%20, ~1)
+  a source       the source of each binding
+
+ob validate finds each one missed. It cannot find one changed too many:
+an embedded source holds the names pulled from it, and examples and
+descriptions can hold the same words, so do not replace a name
+throughout the file. jq can rename in operations, schemas, bindings and
+dependencies and leave sources alone, but it lays the whole file out
+anew, a layout ob fmt keeps, and a key that is already taken loses what
+it held. Keeping an operation's old key among its aliases lets callers
+that know the old name still find it. ob source pull does not follow a
+renamed schema: when the source changes that schema, the pull proposes
+the source's name for it again, and its row says which references move.
+
 Removing a part works the same way. A source renamed or changed by hand
 starts with no stored context (ob context --help). To claim a shared
 contract's operation for one of yours, add the contract's name to your

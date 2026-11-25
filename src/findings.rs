@@ -13,6 +13,7 @@ use openbindings::{
     ValueProblemDetails,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use std::collections::HashSet;
 
 /// A location as ob shows it: the SDK's pointer, line and byte offset, with
 /// the column counted in characters of the text the location refers to.
@@ -416,7 +417,8 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
 
 /// The one name close to the name a finding names that would meet its rule:
 /// for an OBI-02 field, a field the specification defines for that object
-/// and the object does not have; for OBI-06 and OBI-08, an operation key; for
+/// and the object does not have; for OBI-06 and OBI-08, an operation key, for
+/// OBI-06 one that no other binding through the binding's source realizes; for
 /// OBI-07, a source key; for OBI-12, a reference of the same form to a
 /// schema the document contains, and for OBI-11 and OBI-12, the reference to
 /// the schema one of another shape names, both of which [suggest] confirms.
@@ -425,9 +427,10 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
 fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
     let pointer = finding.location.as_ref()?.pointer.as_ref()?;
     let root = document.value().view();
-    let named = |map: &'static str| {
+    let named = |map: &'static str, taken: HashSet<&str>| {
         let name = root.at_pointer(pointer)?.as_str()?;
-        let close = crate::names::only_close(name, valid_keys(root, map))?;
+        let keys = valid_keys(root, map).filter(|key| !taken.contains(key));
+        let close = crate::names::only_close(name, keys)?;
         Some(Suggestion::new(close, Some((map, name))))
     };
     match (finding.rule, finding.code, finding.keyword) {
@@ -442,14 +445,41 @@ fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
                 None,
             ))
         }
-        ("OBI-06" | "OBI-08", "unknown-operation", _) => named("operations"),
-        ("OBI-07", "unknown-source", _) => named("sources"),
+        ("OBI-06", "unknown-operation", _) => {
+            let taken = realized_beside(root, pointer);
+            named("operations", taken.unwrap_or_default())
+        }
+        ("OBI-08", "unknown-operation", _) => named("operations", HashSet::new()),
+        ("OBI-07", "unknown-source", _) => named("sources", HashSet::new()),
         ("OBI-12", "reference-target", _) => {
             schema_suggestion(root, pointer).or_else(|| reshaped(root, pointer))
         }
         ("OBI-11", "reference-form", _) => reshaped(root, pointer),
         _ => None,
     }
+}
+
+/// The operations that other bindings through its source realize, for the
+/// binding whose operation `pointer` is. A name left behind by a rename is
+/// rarely one of these, and a binding that took it would realize that
+/// operation through the source a second time in a document that conforms, a
+/// mistake nothing could then find (choice 78).
+fn realized_beside<'a>(
+    root: openbindings::JsonRef<'a>,
+    pointer: &Pointer,
+) -> Option<HashSet<&'a str>> {
+    let at = segments(pointer)?;
+    let bindings = root.get("bindings")?;
+    let source = bindings.get(at.get(1)?)?.get("source")?.as_str()?;
+    let beside = bindings.members()?.filter(|binding| {
+        let through = binding.value.get("source").and_then(|s| s.as_str());
+        through == Some(source) && binding.name.as_str() != at.get(1).map(String::as_str)
+    });
+    Some(
+        beside
+            .filter_map(|binding| binding.value.get("operation")?.as_str())
+            .collect(),
+    )
 }
 
 /// The keys of the map `map` that meet OBI-04's grammar.

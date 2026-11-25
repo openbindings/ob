@@ -910,3 +910,107 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         r.stderr
     );
 }
+
+/// Choice 78: a pull follows its source, so it undoes a schema's rename, and
+/// says so: its rows name the references that move and a warning the schema
+/// left with none, where they said "changes anyOf" and no more.
+#[test]
+fn a_pull_that_undoes_a_rename_says_so() {
+    let s = Session::new();
+    let api = |item: Value| {
+        let get = |id: &str, schema: Value| {
+            json!({"get":{"operationId":id,"responses":{
+            "200":{"description":"ok","content":{"application/json":{"schema":schema}}},
+            "404":{"description":"no","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}})
+        };
+        let reference = json!({"$ref":"#/components/schemas/Item"});
+        json!({"openapi":"3.1.0","info":{"title":"Stock","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],
+            "paths":{"/item":get("getItem", reference.clone()),"/items":get("listItems", json!({"type":"array","items":reference}))},
+            "components":{"schemas":{"Item":{"type":"object","properties":item},"Error":{"type":"object"}}}})
+        .to_string()
+    };
+    embedded(&s, "c.json", &api(json!({"id":{"type":"string"}})));
+    let mut doc = s.json("c.json");
+    let operations = doc["operations"].to_string();
+    let operations = operations.replace("\"#/schemas/Item\"", "\"#/schemas/StockItem\"");
+    doc["operations"] = serde_json::from_str(&operations).unwrap();
+    let schemas = doc["schemas"].as_object_mut().unwrap();
+    let item = schemas.remove("Item").unwrap();
+    schemas.insert("StockItem".into(), item);
+    s.put_json("c.json", &doc);
+    replace_embedded(
+        &s,
+        "c.json",
+        &api(json!({"id":{"type":"string"},"bay":{"type":"string"}})),
+    );
+    let row = |verb: &str, binding: &str, operation: &str| {
+        format!(
+            "  {verb:<14}bindings/{binding}: {operation}'s output: changes anyOf: $ref #/schemas/StockItem becomes #/schemas/Item  (non-breaking)\n"
+        )
+    };
+    let apply = ["source", "pull", "c.json", "httpApi", "--apply"];
+    let dry = s.ob(&[&apply[..], &["--dry-run"]].concat()).code(0).stderr;
+    assert!(
+        dry.contains(&row("would apply", "getItem.httpApi", "getItem"))
+            && dry.contains(&row("would apply", "listItems.httpApi", "listItems"))
+            && dry.ends_with("\nwould add 1 schema; would apply 2 proposals\nwarning: schemas/StockItem would have no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as proposed, name schemas/Item\n"),
+        "{dry}"
+    );
+    let applied = s.ob(&apply).code(0).stderr;
+    assert!(
+        applied.ends_with("\nadded 1 schema; applied 2 proposals\nwarning: schemas/StockItem has no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as applied, name schemas/Item\n"),
+        "{applied}"
+    );
+    let shown = s.ob(&["show", "c.json"]).code(0).stdout;
+    assert!(shown.contains("  StockItem   0 references\n"), "{shown}");
+    let again = s.ob(&apply).code(0).stderr;
+    assert!(!again.contains("references left"), "{again}");
+}
+
+/// The contested hint's steps settle the contest (choice 78): under names of
+/// their own, with the operation both sources bind split, each source's shape
+/// is held and a check passes.
+#[test]
+fn the_contested_hint_settles_the_contest() {
+    let s = Session::new();
+    let api = |title: &str, own: &str| {
+        let response = json!({"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Order"}}}}});
+        json!({"openapi":"3.1.0","info":{"title":title,"version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],
+            "paths":{"/orders":{"get":{"operationId":"listOrders","responses":response}}},
+            "components":{"schemas":{"Order":{"type":"object","properties":{"id":{"type":"string"},own:{"type":"string"}}}}}})
+    };
+    let add = |key: &str, own: &str| {
+        let data = json!({"artifact":api(key, own)}).to_string();
+        let kind = ["--kind", "example.openapi@1", "--replace", "--data", "-"];
+        let args = [&["source", "add", "c.json", key][..], &kind].concat();
+        s.ob_in(&args, &data).code(0);
+    };
+    s.put("c.json", BASE);
+    for key in ["billing", "orders"] {
+        add(key, "total");
+    }
+    s.ob(&["source", "pull", "c.json"]).code(0);
+    add("billing", "invoice");
+    add("orders", "status");
+    let check = ["source", "pull", "c.json", "--check"];
+    let r = s.ob(&check).code(1);
+    assert!(
+        r.stderr.contains("\nhint: to settle schemas/Order, give each source's schema a name of its own in your editor, and split listOrders, which both bind; the names hold until a source's schema changes\n"),
+        "{}",
+        r.stderr
+    );
+    let mut doc = s.json("c.json");
+    for (key, own, schema, operation) in [
+        ("billing", "invoice", "Invoice", "listInvoices"),
+        ("orders", "status", "OrderLine", "listOrders"),
+    ] {
+        doc["schemas"][schema] = api(key, own)["components"]["schemas"]["Order"].clone();
+        doc["operations"][operation] = doc["operations"]["listOrders"].clone();
+        doc["operations"][operation]["output"] = json!({"$ref":format!("#/schemas/{schema}")});
+        doc["bindings"][format!("listOrders.{key}")]["operation"] = json!(operation);
+    }
+    doc["schemas"].as_object_mut().unwrap().remove("Order");
+    s.put_json("c.json", &doc);
+    let r = s.ob(&check).code(0);
+    assert!(!r.stderr.contains("contested"), "{}", r.stderr);
+}

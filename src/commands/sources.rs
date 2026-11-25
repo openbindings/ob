@@ -265,27 +265,27 @@ What pull writes, and what it leaves to you:
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
-    source entry. A proposal carries only what the kind owns (a binding's
-    data, an operation's input or output schema, a schema, the source's
-    data), never your description, preference or idempotent claim, and the
-    kind's judgment: breaking (a caller that satisfied the old input or
-    relied on the old output may fail), dangerous (a caller may fail
-    depending on how it was written, or the kind cannot classify the change)
-    or non-breaking (no caller is affected). --apply=<entry> applies the
-    named one. --apply applies every proposal but those on an operation
-    others rely on that are breaking or dangerous, remove its input or
-    output, or that ob compat's profile finds incompatible with the
-    operation as it is. Others rely on it, as its row says (affected, in
-    JSON), when other bindings realize it, dependencies consume it, an alias
-    names it, or no binding through this source realizes it. Only
-    --apply=<entry> applies that one, and warns of it. An applied schema
-    keeps your annotations (title, description, examples and the rest ob
-    compat ignores) wherever it has a place for them, and warns of each it
-    has no place for unless it carries the same itself, as a renamed
-    property does. A proposal another source of the same run disputes is
-    contested and not applied; a pull of one source with --apply=<entry>
-    chooses, leaving the other stale, and schemas under names of their own
-    settle it. An <entry> the source offers as it is (current) is no change.
+    source entry. A proposal carries only what the kind owns (binding data,
+    an operation's input or output, a schema, source data), never your
+    description, preference or idempotent claim, and the kind's judgment:
+    breaking (a caller that satisfied the old input or relied on the old
+    output may fail), dangerous (a caller may fail depending on how it was
+    written, or the kind cannot classify the change) or non-breaking.
+    --apply=<entry> applies the named one. --apply applies every proposal
+    but those on an operation others rely on that are breaking or dangerous,
+    remove its input or output, or that ob compat's profile finds
+    incompatible with the operation as it is. Others rely on it, as its row
+    says (affected, in JSON), when other bindings realize it, dependencies
+    consume it, an alias names it, or no binding through this source
+    realizes it. Only --apply=<entry> applies that one, and warns of it. An
+    applied schema keeps your annotations (title, description, examples and
+    the rest ob compat ignores) wherever it has a place for them, and warns
+    of each it has no place for unless it carries the same itself, and of
+    each schema left with no references. A proposal another source of the
+    same run disputes is contested and not applied; a pull of one source
+    with --apply=<entry> chooses, leaving the other stale. Schemas under
+    names of their own settle it until a source's schema changes: pull does
+    not follow a rename. An <entry> that is current is no change.
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never
     removes an operation; when one has no bindings left, the hint says so,

@@ -13,6 +13,7 @@ mod data;
 mod describe;
 mod proposal;
 mod report;
+mod unreferenced;
 use additions::Additions;
 use proposal::{Dropped, ProposalEdit, Reach, Reliance, Risk};
 
@@ -271,7 +272,7 @@ pub(super) fn run(
     // -F json changes standard output only, so the warnings and hints stay
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, m, &mut rendered)?;
+    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered)?;
     orphan_hints(doc, &plan.doc, &rows, m, &mut notes);
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
@@ -296,6 +297,7 @@ pub(super) fn run(
         }
         warnings.print(&mut io.warnings())?;
     } else {
+        unreferenced::warn(doc, &plan.doc, &rows, m, &mut notes);
         data::warn(&rows, &plan.doc, loaded, m, &mut notes);
         result.fields.push(("sources", fields));
         result.summary = summary;

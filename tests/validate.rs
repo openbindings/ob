@@ -2044,6 +2044,65 @@ fn a_did_you_mean_names_only_keys_the_document_may_hold() {
     );
 }
 
+/// Nor, for a binding, an operation that another binding through the same
+/// source realizes (choice 78): get_items_v1 was renamed searchItems, and the
+/// document that followed "did you mean get_item?" conformed, with two
+/// bindings of get_item and none of searchItems (e2e10-writer 1).
+#[test]
+fn a_did_you_mean_never_names_an_operation_bound_through_the_same_source() {
+    let dir = Dir::new();
+    dir.write(
+        "half.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {"get_item": {}, "searchItems": {}, "list_orders": {}},
+  "sources": {"s": {"kind": "k"}, "t": {"kind": "k"}},
+  "bindings": {
+    "get_item.s": {"operation": "get_item", "source": "s"},
+    "get_items_v1.s": {"operation": "get_items_v1", "source": "s"},
+    "get_items_v1.t": {"operation": "get_items_v1", "source": "t"},
+    "list_orders.s": {"operation": "list_order", "source": "s"},
+    "no-source": {"operation": "get_itm"}
+  },
+  "dependencies": {"d": {"operation": "get_items_v1"}}
+}
+"##,
+    );
+    let run = dir.run(&["validate", "half.obi.json", "-F", "json"]);
+    satisfies_report_schema(&run);
+    let json = run.json();
+    let suggested: Vec<_> = json["documents"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "unknown-operation")
+        .map(|f| {
+            (
+                f["location"]["pointer"].as_str().unwrap(),
+                f["suggestion"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        suggested,
+        [
+            ("/bindings/get_items_v1.s/operation", None),
+            ("/bindings/get_items_v1.t/operation", Some("get_item")),
+            ("/bindings/list_orders.s/operation", Some("list_orders")),
+            ("/bindings/no-source/operation", Some("get_item")),
+            ("/dependencies/d/operation", Some("get_item")),
+        ]
+    );
+    // The one close name that remains is the suggestion.
+    dir.write(
+        "left.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"getTask1":{},"getTask2":{}},"sources":{"s":{"kind":"k"}},"bindings":{"a":{"operation":"getTask1","source":"s"},"b":{"operation":"getTask","source":"s"}}}"##,
+    );
+    let (text, code) = dir.console(&["validate", "left.obi.json"]);
+    assert_eq!(code, 1);
+    assert!(text.contains("\nhint: did you mean getTask2?\n"), "{text}");
+}
+
 // ---- Plain validate's kind data warning (choice 74)
 
 #[test]
