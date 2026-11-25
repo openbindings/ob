@@ -13,20 +13,22 @@ use std::{
 /// has. Until it has it, its mode gives it to its owner alone.
 pub(super) fn carry(from: &fs::File, to: &fs::File, name: &Path) -> io::Result<()> {
     let old = from.metadata()?;
-    let held = |now: &fs::Metadata| (now.uid(), now.gid()) == (old.uid(), old.gid());
-    let mut now = to.metadata()?;
-    if !held(&now) {
+    let held = |now: &fs::Metadata| Held {
+        owner: now.uid() == old.uid(),
+        group: now.gid() == old.gid(),
+    };
+    let mut kept = held(&to.metadata()?);
+    if !kept.both() {
         // Root can give the owner; anyone else, a group of their own.
         let give = |uid| fchown(to, uid, Some(old.gid()));
         if give(Some(old.uid())).is_err() {
             let _ = give(None);
         }
-        now = to.metadata()?;
+        kept = held(&to.metadata()?);
     }
-    let same = held(&now);
     // Before the mode, which can keep an attribute from being written.
-    attributes::carry(from, to, same)?;
-    to.set_permissions(fs::Permissions::from_mode(mode(old.mode(), same)))?;
+    attributes::carry(from, to, kept.both())?;
+    to.set_permissions(fs::Permissions::from_mode(mode(old.mode(), kept)))?;
     #[cfg(target_os = "macos")]
     list::carry(from, to, name)?;
     #[cfg(not(target_os = "macos"))]
@@ -34,18 +36,33 @@ pub(super) fn carry(from: &fs::File, to: &fs::File, name: &Path) -> io::Result<(
     Ok(())
 }
 
-/// The permissions of a file that replaces one of mode `old`. Where it has
-/// another owner or group, anyone may have come under another of the three
-/// classes, so the group and others get only what every class had. Writing a
-/// file in place takes its set-user-ID and set-group-ID bits, and so does
-/// this.
-fn mode(old: u32, same: bool) -> u32 {
-    let all = old & 0o777;
-    if same {
-        return all;
+/// Whether the new file has the old one's owner and its group.
+#[derive(Clone, Copy)]
+struct Held {
+    owner: bool,
+    group: bool,
+}
+impl Held {
+    fn both(self) -> bool {
+        self.owner && self.group
     }
-    let least = all & all >> 3 & all >> 6;
-    all & 0o700 | least << 3 | least
+}
+
+/// The permissions of a file that replaces one of mode `old`. Each class gets
+/// only what everyone now in it had: the old owner may have come under the
+/// group or the others, and a member of either group under the other class.
+/// Writing a file in place takes its set-user-ID and set-group-ID bits, and so
+/// does this.
+fn mode(old: u32, kept: Held) -> u32 {
+    let (owner, group, others) = (old >> 6 & 7, old >> 3 & 7, old & 7);
+    let former = if kept.owner { 7 } else { owner };
+    let (group, others) = if kept.group {
+        (group & former, others & former)
+    } else {
+        let either = group & others & former;
+        (either, either)
+    };
+    owner << 6 | group << 3 | others
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -235,25 +252,34 @@ mod list {
 
 #[cfg(test)]
 mod tests {
-    use super::mode;
+    use super::{Held, mode};
 
-    /// Where the owner or the group is lost, nobody comes to have a
-    /// permission that they might not have had.
+    /// Nobody comes to have a permission that they might not have had,
+    /// whichever of the owner and the group the new file could not keep, and
+    /// nobody loses one that the new file could have left them.
     #[test]
     fn a_mode_never_grants_more() {
+        let kept = |owner, group| Held { owner, group };
         for old in 0..=0o777 {
-            assert_eq!(mode(old, true), old);
-            let new = mode(old, false);
-            let class = |mode: u32, class: u32| mode >> (3 * class) & 7;
-            assert_eq!(class(new, 2), class(old, 2));
-            for to in [0, 1] {
-                for from in [0, 1, 2] {
-                    assert_eq!(class(new, to) & !class(old, from), 0, "{old:o} {new:o}");
+            for (owner, group) in [(true, true), (false, true), (true, false), (false, false)] {
+                let new = mode(old, kept(owner, group));
+                let class = |mode: u32, class: u32| mode >> (3 * class) & 7;
+                assert_eq!(class(new, 2), class(old, 2));
+                for to in [0, 1] {
+                    // The classes that those now in this one may have been in.
+                    let from = [(0, !group || to == 0), (1, !group || to == 1), (2, !owner)];
+                    let had = from
+                        .into_iter()
+                        .filter(|(_, possible)| *possible)
+                        .fold(7, |had, (from, _)| had & class(old, from));
+                    assert_eq!(class(new, to), had, "{old:o} {new:o}");
                 }
             }
         }
-        assert_eq!(mode(0o640, false), 0o600);
-        assert_eq!(mode(0o664, false), 0o644);
-        assert_eq!(mode(0o6755, true), 0o755);
+        // A teammate's edit of a file their group may write leaves it so.
+        assert_eq!(mode(0o664, kept(false, true)), 0o664);
+        assert_eq!(mode(0o640, kept(true, false)), 0o600);
+        assert_eq!(mode(0o664, kept(true, false)), 0o644);
+        assert_eq!(mode(0o6755, kept(true, true)), 0o755);
     }
 }
