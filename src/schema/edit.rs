@@ -92,7 +92,10 @@ pub(super) fn finish(
             Json::Array(change.patch),
             change.fields,
         );
-        json::report(&mut out, report, warnings)?;
+        let wrote = changed && !dry_run && path != "-";
+        let files = wrote.then(|| text::name(path));
+        json::report(&mut out, report, warnings)
+            .map_err(|e| output::after(e, output::written(files.as_slice())))?;
     } else if changed && dry_run {
         let old = std::str::from_utf8(&loaded.text)
             .map_err(|_| Error::trouble("cannot read original document text"))?;

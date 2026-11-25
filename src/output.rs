@@ -1,14 +1,114 @@
 //! Shared text output for the CLI. Callers choose stdout or stderr and
 //! supply the content specific to the command.
-use crate::{json::Json, text};
+use crate::{json::Json, obi, text};
 use std::{
     cell::{Cell, RefCell},
     fmt,
     io::{self, Write},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
+/// Standard output, as every command writes it: what it cannot write is
+/// [`Unwritten`], told apart from any other failure of the run. A line is
+/// written as it ends; [`Write::flush`] writes what is left.
+pub(crate) struct Stdout(io::StdoutLock<'static>);
+pub(crate) fn stdout() -> Stdout {
+    Stdout(io::stdout().lock())
+}
+impl Write for Stdout {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes).map_err(Unwritten::error)
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all(bytes).map_err(Unwritten::error)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(Unwritten::error)
+    }
+}
+
+/// A failed write to standard output (R8, STYLE S4), in the [`io::Error`] of
+/// its kind: ob's sentence, and what the run did all the same.
+#[derive(Debug)]
+struct Unwritten {
+    cause: io::Error,
+    done: Option<String>,
+}
+static UNWRITTEN: AtomicBool = AtomicBool::new(false);
+impl Unwritten {
+    fn error(cause: io::Error) -> io::Error {
+        if cause.kind() != io::ErrorKind::Interrupted {
+            UNWRITTEN.store(true, Ordering::Relaxed);
+        }
+        io::Error::new(cause.kind(), Self { cause, done: None })
+    }
+}
+/// Writes what a run that is over left unwritten, unless it has met the
+/// failure already.
+pub(crate) fn finish() -> io::Result<()> {
+    if UNWRITTEN.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    stdout().flush()
+}
+impl std::error::Error for Unwritten {}
+impl fmt::Display for Unwritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cannot write standard output: {}",
+            obi::reason(&self.cause)
+        )?;
+        self.done
+            .as_ref()
+            .map_or(Ok(()), |done| write!(f, "; {done}"))
+    }
+}
+/// Whether `error` is that standard output could not be written, whose text
+/// is the whole sentence.
+pub(crate) fn unwritten(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<Unwritten>())
+}
+/// `error`, saying where standard output could not be written what the run
+/// did all the same, if it did anything.
+pub(crate) fn after(mut error: io::Error, done: Option<String>) -> io::Error {
+    let unwritten = error.get_mut().and_then(|e| e.downcast_mut::<Unwritten>());
+    if let Some(unwritten) = unwritten {
+        unwritten.done = done;
+    }
+    error
+}
+/// That the run wrote `files`, for [`after`]: `tasks.obi.json was written`.
+pub(crate) fn written<S: AsRef<str>>(files: &[S]) -> Option<String> {
+    let verb = match files {
+        [] => return None,
+        [_] => "was",
+        _ => "were",
+    };
+    Some(format!("{} {verb} written", text::series(files, "and")))
+}
+
+/// Standard error, each text formatted to it written at once, so the lines
+/// of runs that share it never mix. A partial write is the system's.
+pub(crate) struct Stderr(io::StderrLock<'static>);
+pub(crate) fn stderr() -> Stderr {
+    Stderr(io::stderr().lock())
+}
+impl Write for Stderr {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+    fn write_fmt(&mut self, text: fmt::Arguments<'_>) -> io::Result<()> {
+        self.0.write_all(text.to_string().as_bytes())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// A line on standard error, written at once: a summary, or progress.
 pub(crate) fn summary(out: &mut impl Write, message: impl fmt::Display) -> io::Result<()> {
-    writeln!(out, "{message}")
+    out.write_all(format!("{message}\n").as_bytes())
 }
 
 /// A verb of a change summary, its base form and its past tense.
@@ -50,7 +150,26 @@ pub(crate) fn diagnostic(
     label: &str,
     message: impl fmt::Display,
 ) -> io::Result<()> {
-    writeln!(out, "{label}: {message}")
+    self::message(out, label, message, &[], &[])
+}
+
+/// A message: its line, the detail lines that belong to it and the hints that
+/// explain it (STYLE S2), none with its prefix or indent, written at once.
+pub(crate) fn message(
+    out: &mut impl Write,
+    label: &str,
+    line: impl fmt::Display,
+    details: &[String],
+    hints: &[String],
+) -> io::Result<()> {
+    let mut text = format!("{label}: {line}\n");
+    for detail in details {
+        text.push_str(&format!("  {detail}\n"));
+    }
+    for hint in hints {
+        text.push_str(&format!("hint: {hint}\n"));
+    }
+    out.write_all(text.as_bytes())
 }
 
 /// The text of an `error:` line (R7, STYLE S4): ob's sentence, then the
@@ -90,14 +209,7 @@ impl Warning {
     }
     /// The `warning:` line, its details and its hints (STYLE S2).
     fn print(&self, err: &mut impl Write) -> io::Result<()> {
-        writeln!(err, "warning: {}", self.message)?;
-        for detail in &self.details {
-            writeln!(err, "  {detail}")?;
-        }
-        for hint in &self.hints {
-            diagnostic(err, "hint", hint)?;
-        }
-        Ok(())
+        message(err, "warning", &self.message, &self.details, &self.hints)
     }
     /// Its entry in a report, which has no hints (section 5).
     fn json(&self) -> Json {
@@ -131,6 +243,13 @@ pub(crate) fn display(
     let (shown, escaped) = text::displayed(&String::from_utf8_lossy(text.as_ref()));
     warnings.escaped.set(warnings.escaped.get() + escaped);
     out.write_all(shown.as_bytes())
+}
+
+/// Write a whole result to standard output with [display], to its last byte.
+pub(crate) fn result(text: impl AsRef<[u8]>, warnings: &Warnings) -> io::Result<()> {
+    let mut out = stdout();
+    display(&mut out, text, warnings)?;
+    out.flush()
 }
 
 /// The warnings of one run, in the order it prints them, made where the run
@@ -174,7 +293,7 @@ impl Warnings {
     /// once: a closed standard error leaves nothing to tell.
     pub(crate) fn warn(&self, warning: impl Into<Warning>) {
         self.add(warning);
-        let _ = self.print_added(&mut io::stderr().lock());
+        let _ = self.print_added(&mut stderr());
     }
     /// Prints the warnings not printed yet, in order: the run has shown what
     /// it shows.

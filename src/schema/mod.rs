@@ -13,7 +13,7 @@ use crate::{exit::Status, findings, json::quoted, network, obi, output::Warnings
 use clap::ArgMatches;
 use obi::Loaded;
 use openbindings::{Document, Evidence, JsonMember, Reference, ReferenceReport};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 
 #[derive(Debug)]
 struct Error {
@@ -39,6 +39,15 @@ impl Error {
     fn hint(mut self, message: impl AsRef<str>) -> Self {
         self.lines.push(format!("hint: {}", message.as_ref()));
         self
+    }
+    /// The error's line, then its detail and hint lines.
+    fn text(&self) -> String {
+        let mut text = self.message.clone();
+        for line in &self.lines {
+            text.push('\n');
+            text.push_str(line);
+        }
+        text
     }
 }
 
@@ -157,12 +166,9 @@ pub(crate) fn bundle(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     match embed(args, warnings) {
         Ok(()) => Ok(0),
         Err(error) => {
-            let mut stderr = io::stderr().lock();
             if !error.message.is_empty() {
-                crate::output::diagnostic(&mut stderr, "error", error.message)?;
-            }
-            for line in error.lines {
-                writeln!(stderr, "{line}")?;
+                let mut err = crate::output::stderr();
+                crate::output::diagnostic(&mut err, "error", error.text())?;
             }
             Ok(error.status.code())
         }
@@ -181,17 +187,12 @@ pub(crate) fn show(
         .validation
         .document()
         .expect("ob show reads only a readable document");
-    display::show(loaded, doc, key, json, io::stdout().lock(), warnings).or_else(|error| {
+    display::show(loaded, doc, key, json, crate::output::stdout(), warnings).or_else(|error| {
         if error.message.is_empty() {
             // A closed standard output stops the view and is no error.
             return Ok(());
         }
-        let mut message = error.message;
-        for line in error.lines {
-            message.push('\n');
-            message.push_str(&line);
-        }
-        Err(crate::error::Error::Command(error.status, message))
+        Err(crate::error::Error::Command(error.status, error.text()))
     })
 }
 
@@ -230,7 +231,10 @@ fn embed(args: &ArgMatches, warnings: &Warnings) -> Result<()> {
     let progress = io::stderr().is_terminal();
     let change = bundle::plan(doc, path, &uris, |uri| {
         if progress {
-            writeln!(io::stderr(), "fetching {}", text::public_url(uri))?;
+            crate::output::summary(
+                &mut crate::output::stderr(),
+                format_args!("fetching {}", text::public_url(uri)),
+            )?;
         }
         network
             .get(uri, network::Purpose::Schema)
@@ -242,7 +246,7 @@ fn embed(args: &ArgMatches, warnings: &Warnings) -> Result<()> {
         path,
         args.get_one::<bool>("dry-run") == Some(&true),
         arg("format") == "json",
-        (io::stdout().lock(), io::stderr().lock()),
+        (crate::output::stdout(), crate::output::stderr()),
         warnings,
     )
 }

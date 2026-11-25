@@ -72,7 +72,7 @@ pub(crate) fn run(id: CommandId, args: &ArgMatches, warnings: &Warnings) -> io::
                 Some((error, _)) if id == CommandId::Compat && args.get_flag("quiet") => error,
                 _ => &message,
             };
-            crate::output::diagnostic(&mut io::stderr().lock(), "error", shown)?;
+            crate::output::diagnostic(&mut crate::output::stderr(), "error", shown)?;
             Ok(status.code())
         }
     }

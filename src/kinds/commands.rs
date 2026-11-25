@@ -41,18 +41,16 @@ pub(crate) fn run(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     let (registry, jobs) = match installed {
         Ok(found) => found,
         Err(e) => {
-            crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
-            for hint in e.hints {
-                crate::output::diagnostic(&mut io::stderr(), "hint", hint)?;
-            }
+            let mut err = crate::output::stderr();
+            crate::output::message(&mut err, "error", e.text(), &[], &e.hints)?;
             return Ok(e.status.code());
         }
     };
     let json = args
         .get_one::<String>("format")
         .is_some_and(|s| s == "json");
-    let mut out = io::stdout().lock();
-    let mut err = io::stderr().lock();
+    let mut out = crate::output::stdout();
+    let mut err = crate::output::stderr();
     let status = match kind {
         Some(kind) => runtime.block_on(describe(
             &registry, &jobs, kind, json, &mut out, &mut err, warnings,
@@ -253,8 +251,7 @@ async fn describe(
             }
             Err(e) if provider.origin() != "built-in" => {
                 let (message, hint) = bridge::undescribed(provider.origin(), kind, &e);
-                crate::output::diagnostic(err, "error", message)?;
-                crate::output::diagnostic(err, "hint", hint)?;
+                crate::output::message(err, "error", message, &[], &[hint])?;
                 return Ok(Status::NoVerdict);
             }
             Err(_) => {
@@ -268,7 +265,7 @@ async fn describe(
     if !unasked.is_empty() {
         // The delegates that might support it, and why ob cannot say, in
         // the words of the warning about each (S4).
-        crate::output::diagnostic(
+        crate::output::message(
             err,
             "error",
             format_args!(
@@ -287,8 +284,9 @@ async fn describe(
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
+            &[],
+            &["ob delegate list shows the registrations".to_owned()],
         )?;
-        crate::output::diagnostic(err, "hint", "ob delegate list shows the registrations")?;
         Ok(Status::NoVerdict)
     } else {
         // A definite no is a report, as validate's and compat's are, and

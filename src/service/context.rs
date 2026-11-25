@@ -152,7 +152,7 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
 /// name, beside what was stored for the entry before, or "no change".
 pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result<()> {
     if !stored.changed {
-        writeln!(io::stderr(), "no change")?;
+        writeln!(crate::output::stderr(), "no change")?;
         return Ok(());
     }
     let source = text::visible(source);
@@ -178,7 +178,7 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
             ));
         }
     }
-    writeln!(io::stderr(), "{line}")?;
+    writeln!(crate::output::stderr(), "{line}")?;
     Ok(())
 }
 /// Each member's decoded name, and its name and value as spelled.
@@ -248,10 +248,16 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
             // so a stale one is removed too (choice 73).
             let (shown, key) = (obi::label(doc), text::visible(source));
             if store.remove(doc, source)? {
-                writeln!(io::stderr(), "removed the context stored for {shown} {key}")?;
+                writeln!(
+                    crate::output::stderr(),
+                    "removed the context stored for {shown} {key}"
+                )?;
             } else {
                 named(doc, Some(source), warnings)?;
-                writeln!(io::stderr(), "already absent: context for {shown} {key}")?;
+                writeln!(
+                    crate::output::stderr(),
+                    "already absent: context for {shown} {key}"
+                )?;
             }
         }
         _ => unreachable!("context dispatch"),
@@ -429,7 +435,7 @@ fn list(
             (record, names, masked, stale)
         })
         .collect();
-    let mut out = io::stdout().lock();
+    let mut out = crate::output::stdout();
     if json {
         let entries = rows.iter().map(|(record, _, masked, stale)| {
             let mut fields = vec![
@@ -477,7 +483,7 @@ fn list(
             writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
         }
     }
-    warnings.print(&mut io::stderr().lock())?;
+    warnings.print(&mut crate::output::stderr())?;
     let stale: Vec<_> = rows.iter().filter(|r| r.3 == Some(true)).collect();
     let hint = match stale.as_slice() {
         [] => None,
@@ -491,7 +497,7 @@ fn list(
         ),
     };
     if let Some(hint) = hint {
-        crate::output::diagnostic(&mut io::stderr().lock(), "hint", hint)?;
+        crate::output::diagnostic(&mut crate::output::stderr(), "hint", hint)?;
     }
     Ok(0)
 }

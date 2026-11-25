@@ -81,18 +81,20 @@ impl Output<'_> {
         if self.quiet || self.report.is_some() {
             return Ok(());
         }
-        writeln!(io::stdout(), "{}", text::visible(line))
+        writeln!(crate::output::stdout(), "{}", text::visible(line))
     }
 
     fn note(&self, label: &str, text: &str) -> io::Result<()> {
         if self.quiet {
             return Ok(());
         }
-        crate::output::diagnostic(&mut io::stderr(), label, text)
+        crate::output::diagnostic(&mut crate::output::stderr(), label, text)
     }
 
-    fn error(&self, text: &str) -> io::Result<()> {
-        crate::output::diagnostic(&mut io::stderr(), "error", text::visible(text))
+    fn error(&self, line: &str, details: &[String], hints: &[String]) -> io::Result<()> {
+        let hints = if self.quiet { &[] } else { hints };
+        let mut err = crate::output::stderr();
+        crate::output::message(&mut err, "error", text::visible(line), details, hints)
     }
 
     /// A document not checked: its error and hints, and its report entry.
@@ -108,14 +110,7 @@ impl Output<'_> {
 
     /// A problem's error, detail lines and hints.
     fn fail(&self, problem: &Problem) -> io::Result<()> {
-        self.error(&problem.line())?;
-        for line in &problem.details {
-            writeln!(io::stderr(), "  {line}")?;
-        }
-        for hint in &problem.hints {
-            self.note("hint", hint)?;
-        }
-        Ok(())
+        self.error(&problem.line(), &problem.details, &problem.hints)
     }
 
     /// The report entry of a document not checked for `problem`.
@@ -870,10 +865,7 @@ fn check_values(
                 Err(unread) => {
                     // A bad argument, before any document was read: the run
                     // prints no report (STYLE S12), as for a usage error.
-                    output.error(&unread.message)?;
-                    if let Some(hint) = &unread.hint {
-                        output.note("hint", hint)?;
-                    }
+                    output.error(&unread.message, &[], unread.hint.as_slice())?;
                     output.report = None;
                     return Ok(Status::Trouble);
                 }

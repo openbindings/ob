@@ -350,7 +350,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             answer,
         )?;
     }
-    let mut err = io::stderr().lock();
+    let mut err = crate::output::stderr();
     missing_hints(&mut err, &entries)?;
     let mut hints = BTreeSet::new();
     for hint in entries.iter().flat_map(|e| &e.row.hints) {
@@ -614,7 +614,7 @@ fn show(
         || format!("{count} operation{}", if count == 1 { "" } else { "s" }),
         |d| format!("dependency {}", text::visible(d.key())),
     );
-    let mut out = io::stdout().lock();
+    let mut out = crate::output::stdout();
     writeln!(
         out,
         "{}{title}: {scope}, profile {PROFILE} {PROFILE_VERSION}",

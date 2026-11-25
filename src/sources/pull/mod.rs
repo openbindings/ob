@@ -286,7 +286,7 @@ pub(super) fn run(
                 crate::output::summary(&mut report::report(io, m), &summary)?;
             }
         }
-        warnings.print(&mut io.err())?;
+        warnings.print(&mut io.warnings())?;
     } else {
         data::warn(&rows, &plan.doc, loaded, m, &mut notes);
         result.fields.push(("sources", fields));

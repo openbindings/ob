@@ -424,7 +424,7 @@ async fn execute(
         // Every call names the binding that carries it, so a script knows
         // where to store what it acquires; preflight names it in its value.
         writeln!(
-            io::stderr(),
+            crate::output::stderr(),
             "using binding {}",
             text::visible(call.binding.key())
         )?;
@@ -887,7 +887,7 @@ impl Call<'_> {
             let sentence: Vec<_> = invoke.description().utf16_units().collect();
             let sentence = String::from_utf16_lossy(&sentence);
             writeln!(
-                io::stderr(),
+                crate::output::stderr(),
                 "{}",
                 prompt::disclosure(self.provider, "call", self.binding.source_key(), &sentence)
             )?;
@@ -966,7 +966,7 @@ impl Call<'_> {
                     quoted(self.binding.key()),
                     quoted(self.binding.source_key())
                 );
-                display(&mut io::stdout(), answer, self.warnings).map_err(Error::output)?;
+                crate::output::result(answer, self.warnings).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
                     return Err(self.unmet(ch, context.as_ref()));
                 }
@@ -1080,16 +1080,16 @@ impl Call<'_> {
         let b = text::visible(self.binding.key());
         match ch.message().as_str() {
             Some(reason) => writeln!(
-                io::stderr(),
+                crate::output::stderr(),
                 "{b} needs context; {from} says: {}",
                 text::visible(reason)
             )?,
-            None => writeln!(io::stderr(), "{b} needs context")?,
+            None => writeln!(crate::output::stderr(), "{b} needs context")?,
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
         if self.provider.origin() != "built-in" {
             writeln!(
-                io::stderr(),
+                crate::output::stderr(),
                 "  what you enter for source {} goes to {from}, for this attempt only",
                 text::visible(self.binding.source_key())
             )?;
@@ -1231,7 +1231,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
     let mut done = false;
     let mut outputs = 0;
-    let mut out = io::stdout().lock();
+    let mut out = crate::output::stdout();
     loop {
         tokio::task::yield_now().await;
         let event = tokio::select! {
@@ -1260,17 +1260,17 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 } else {
                     value + "\n"
                 };
-                display(&mut out, line, warnings).map_err(Error::output)?;
+                display(&mut out, line, warnings).map_err(Error::undelivered)?;
             }
             Some(OutputEvent::Complete) => {
                 if frames {
-                    writeln!(out, "{{\"kind\":\"complete\"}}").map_err(Error::output)?;
+                    writeln!(out, "{{\"kind\":\"complete\"}}").map_err(Error::undelivered)?;
                 }
                 return Ok(None);
             }
             Some(OutputEvent::InputClosed) => {
                 if frames {
-                    writeln!(out, "{{\"kind\":\"input_closed\"}}").map_err(Error::output)?;
+                    writeln!(out, "{{\"kind\":\"input_closed\"}}").map_err(Error::undelivered)?;
                 }
             }
             Some(OutputEvent::Error(e)) => {
@@ -1300,7 +1300,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 ));
             }
         }
-        out.flush().map_err(Error::output)?;
+        out.flush().map_err(Error::undelivered)?;
     }
 }
 /// A value the SDK checked during the call, after the call opened: the `n`th

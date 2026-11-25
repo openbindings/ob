@@ -1,5 +1,5 @@
 use super::*;
-use crate::output::display;
+use crate::output;
 use openbindings::{Conformance, ConformantDocument, JsonRef};
 use std::collections::HashMap;
 
@@ -15,7 +15,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     // The bytes of a text of another line are printed as stored; every
     // other use of one, a part of it included, is refused (R2).
     if raw && part.is_none() && source.validation.is_err() {
-        display(&mut io::stdout().lock(), &source.text, warnings)?;
+        output::result(&source.text, warnings)?;
         return Ok(Status::Done);
     }
     let input = source.loaded(path)?;
@@ -26,18 +26,18 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if let Some(part) = part {
         crate::parts::show(&input, path, part, raw, warnings)?;
     } else if raw {
-        display(&mut io::stdout().lock(), &input.text, warnings)?;
+        output::result(&input.text, warnings)?;
     } else {
         let proof = input.validation.conformant();
         let links = Links::new(doc, proof.as_ref());
         if let Some(warning) = &links.uncounted {
             warnings.warn(warning.clone());
         }
-        overview(&input, doc, &links, &mut io::stdout().lock())?;
+        overview(&input, doc, &links, &mut output::stdout())?;
     }
     if let Some(route) = openapi_hint(&input, path) {
-        warnings.print(&mut io::stderr().lock())?;
-        crate::output::diagnostic(&mut io::stderr().lock(), "hint", route)?;
+        warnings.print(&mut output::stderr())?;
+        output::diagnostic(&mut output::stderr(), "hint", route)?;
     }
     Ok(Status::Done)
 }
