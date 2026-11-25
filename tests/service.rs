@@ -68,7 +68,8 @@ fn scratch() -> tempfile::TempDir {
 }
 
 /// Answer each request by path: "hang" accepts and never answers, "doc"
-/// serves the sample, a path redirects there, and anything else is 403.
+/// serves the sample, "401" asks for sign-in, a path redirects there, and
+/// anything else is 403.
 fn serve(routes: &'static [(&'static str, &'static str)]) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -91,6 +92,11 @@ fn serve(routes: &'static [(&'static str, &'static str)]) -> String {
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{TASKS}",
                         TASKS.len()
+                    )
+                    .unwrap(),
+                    Some("401") => write!(
+                        stream,
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     .unwrap(),
                     Some(location) if location.starts_with('/') => write!(
@@ -211,6 +217,44 @@ fn a_documents_url_is_named_without_its_query() {
         0,
         &format!("already absent: context for {named} httpApi"),
     );
+}
+
+/// A signal at a hidden prompt ends ob as it would anywhere, and leaves the
+/// terminal showing what is typed (R11 I2, B-P18): at ob context set's
+/// prompt, and at the one ob source add asks a kind's challenge at, which
+/// Ctrl-C ends too. (ob invoke and ob context set handle Ctrl-C.)
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_signal_at_a_hidden_prompt_leaves_the_echo_on() {
+    let dir = scratch();
+    std::fs::write(dir.path().join("tasks.obi.json"), TASKS).unwrap();
+    let origin = serve(&[("/openapi.json", "401")]);
+    let data = format!("{{\"fetch\":\"{origin}/openapi.json\"}}");
+    let set = &["context", "set", "tasks.obi.json", "httpApi", "-"][..];
+    let add = ["source", "add", "tasks.obi.json", "two", "--kind"];
+    let add = &[&add[..], &["example.openapi@1", "--data", &data]].concat()[..];
+    for (args, signals) in [
+        (set, &["SIGTERM", "SIGHUP"][..]),
+        (add, &["SIGTERM", "SIGHUP", "SIGINT"]),
+    ] {
+        for signal in signals {
+            let out = Command::new("python3")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/hidden_signal.py"))
+                .args([signal, env!("CARGO_BIN_EXE_ob")])
+                .args(args)
+                .current_dir(dir.path())
+                .env("OB_CONFIG_DIR", dir.path().join("config"))
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(out.stdout).unwrap(),
+                format!("{signal} echo on\n"),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
 }
 
 /// R8 and the invoke help: --timeout gives the call a deadline, and that

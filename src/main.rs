@@ -31,6 +31,7 @@ mod source_cases;
 mod sources;
 mod storage;
 mod syntax;
+mod terminal;
 mod text;
 mod validate;
 mod values;

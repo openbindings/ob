@@ -11,7 +11,10 @@ fn line(label: &str, hidden: bool) -> Result<String> {
         return Err(Error::refuse("a terminal is required for this answer"));
     }
     #[cfg(unix)]
-    let restore = if hidden { Some(NoEcho::new()?) } else { None };
+    let restore = hidden
+        .then(crate::terminal::Hidden::new)
+        .transpose()
+        .map_err(|_| Error::refuse("cannot disable terminal echo"))?;
     #[cfg(not(unix))]
     if hidden {
         return Err(Error::refuse(
@@ -40,31 +43,6 @@ fn line(label: &str, hidden: bool) -> Result<String> {
     String::from_utf8(bytes)
         .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
         .map_err(|_| Error::usage("the answer is not UTF-8"))
-}
-#[cfg(unix)]
-struct NoEcho(rustix::termios::Termios);
-#[cfg(unix)]
-impl NoEcho {
-    fn new() -> Result<Self> {
-        use rustix::termios::*;
-        let stdin = std::io::stdin();
-        let old = tcgetattr(&stdin).map_err(|_| Error::refuse("cannot disable terminal echo"))?;
-        let mut t = old.clone();
-        t.local_modes.remove(LocalModes::ECHO | LocalModes::ECHONL);
-        tcsetattr(&stdin, OptionalActions::Now, &t)
-            .map_err(|_| Error::refuse("cannot disable terminal echo"))?;
-        Ok(Self(old))
-    }
-}
-#[cfg(unix)]
-impl Drop for NoEcho {
-    fn drop(&mut self) {
-        let _ = rustix::termios::tcsetattr(
-            std::io::stdin(),
-            rustix::termios::OptionalActions::Now,
-            &self.0,
-        );
-    }
 }
 pub(super) fn yes(label: &str) -> Result<bool> {
     Ok(terminal()
