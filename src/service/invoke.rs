@@ -456,9 +456,13 @@ async fn execute(
                 } else {
                     let mut err = terminal(&error, false, &call.binding, carrier.as_ref());
                     // The binding's own refusal of a call that gave it
-                    // nothing, not that of a delegate's binding, which
-                    // carries another operation's input.
-                    if error.code() == "ERR_REFUSED" && opts.inputs.is_empty() && carrier.is_none()
+                    // nothing, where the operation needs something, not
+                    // that of a delegate's binding, which carries another
+                    // operation's input.
+                    if error.code() == "ERR_REFUSED"
+                        && opts.inputs.is_empty()
+                        && carrier.is_none()
+                        && needs_members(&op)
                     {
                         err.hints.extend(input_hint(opts, &op));
                     }
@@ -469,6 +473,12 @@ async fn execute(
     }
 }
 
+/// Whether the operation's input schema establishes that a call must say
+/// more than the empty object does, which is what ob itself can tell of a
+/// call that gave nothing (choice 77).
+fn needs_members(op: &Operation) -> bool {
+    JsonValue::parse("{}").is_ok_and(|empty| crate::values::Side::input(op).fails(&empty))
+}
 /// The command that shows what the operation takes, when it states an input
 /// schema: the operation's view, or, where the input is only a reference to
 /// a schema of the document, that schema's.

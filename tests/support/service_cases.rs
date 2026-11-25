@@ -2440,11 +2440,21 @@ fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
             &format!("{refused}{}", hint.replace("show echo ", "show <obi> ")),
         );
     }
-    // An operation that states no input schema has none to show, and a
-    // preflight, which sends no input, is told of none.
-    doc("refused-before-sending", "");
-    let r = call(&["echo"]);
-    assert!(!r.err.contains("hint: "), "{}", r.err);
+    // Where the empty object satisfies the schema, gets no verdict, or there
+    // is no schema, the input was not shown to be what the call lacked
+    // (choice 77); and a preflight, which sends no input, is told of none.
+    for input in [
+        "",
+        "{}",
+        r#"{"type":"object","maxProperties":0}"#,
+        r#"{"type":"object","properties":{"title":{"type":"string"}}}"#,
+        r#"{"pattern":"(?=x)"}"#,
+    ] {
+        doc("refused-before-sending", input);
+        let r = call(&["echo"]);
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(!r.err.contains("hint: "), "{input}: {}", r.err);
+    }
     doc("preflight-refused", r##"{"$ref":"#/schemas/Task"}"##);
     call(&["echo", "--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
     // The hint that gives the value itself is the next step already.
