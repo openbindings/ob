@@ -457,6 +457,18 @@ fn warn_about_kind_data(
     Ok(Some(checks.failed()))
 }
 
+/// [warn_about_kind_data]'s warning of a document another command reads,
+/// without its prefix, `validate` being the command that checks it.
+pub(crate) fn kind_data_warning(
+    argument: &str,
+    doc: &ConformantDocument,
+    loaded: &Loaded,
+    validate: &str,
+) -> io::Result<Option<String>> {
+    let checks = kind_checks::Checks::built_in(argument, doc, loaded)?;
+    Ok(checks.failing(validate))
+}
+
 /// The number of example values whose outcome is `fails`, after one warning
 /// when there are any. A value with no verdict or an undefined result is not
 /// counted. -q prints neither the warning nor a report, so nothing is

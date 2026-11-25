@@ -275,10 +275,13 @@ fn dispatch(
     }
     let doc = readable(&loaded, arg)?;
     // source add consults the kind it names, or offers every kind at a
-    // terminal; pull consults the kinds the document's sources name.
+    // terminal; pull consults the kinds of the sources it pulls.
     let kinds = match id {
         SourceAdd => self::arg(m, "kind").map(|kind| vec![kind.to_owned()]),
-        _ => Some(crate::installed_kinds::source_kinds(doc.value().view())),
+        _ => {
+            let keys = many(m, "key");
+            Some(crate::installed_kinds::kinds_of(doc.value().view(), &keys))
+        }
     };
     let registry = || installed(kinds.as_deref()).map_err(Error::from);
     match id {
@@ -425,20 +428,25 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
 /// `message` (S4). A built-in kind's: its own reason, which kinds keep
 /// fixed and free of credentials, then its code. A delegate's: the failure
 /// as the binding carrying the call reported it, with the registration to
-/// look at, as for a kind a delegate could not describe, or that the
-/// delegate could not be asked ([unasked]). What the kind reads is the next
-/// step, except where the service could not be reached.
+/// look at, as for a kind a delegate could not describe, unless the delegate
+/// itself answered with an error, or that the delegate could not be asked
+/// ([unasked]). What the kind reads is the next step, except where the
+/// service could not be reached.
 fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
     if let Some(error) = unasked(error, provider) {
         return error;
     }
     if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
-        return Error::usage(format!(
+        let failed = Error::usage(format!(
             "{message} through delegate {}: {cause}",
             text::visible(id),
-        ))
-        .hint(crate::install::bridge::registration_hint(id));
+        ));
+        return if crate::install::bridge::answered_with_error(error) {
+            failed
+        } else {
+            failed.hint(crate::install::bridge::registration_hint(id))
+        };
     }
     let reason = error.to_string();
     let message = if reason.trim().is_empty() {

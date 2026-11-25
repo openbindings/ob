@@ -20,6 +20,8 @@ use std::{
 };
 
 const ADD: &str = "delegate add";
+/// Its argument, as usage names it.
+const OBI: &str = "<delegate-obi>";
 
 fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> {
     args.get_many::<String>(key)
@@ -168,14 +170,20 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
     }
     settings.validate()?;
     let given = super::arg(args, "delegate-obi")?;
-    let (document, name) = read::document(given, ADD, "<delegate-obi>", warnings)?;
+    let (document, loaded) = read::document(given, ADD, OBI, warnings)?;
+    let name = &loaded.name;
     let mut row = Registration {
         id: String::new(),
         settings,
         document,
     };
-    let admission = admit(&row, row.settings.jobs.iter().cloned(), &name, given)?;
+    let admission = admit(&row, row.settings.jobs.iter().cloned(), name, given)?;
     let unreachable = reachability(&row.document, &row.settings.jobs)?;
+    // As ob validate warns of the same file: ob calls the delegate through
+    // these bindings, and asks it nothing here (choice 77).
+    let validate = read::validate(given, OBI);
+    let kind_data = crate::validate::kind_data_warning(given, &row.document, &loaded, &validate)
+        .map_err(|e| trouble(crate::obi::reason(&e)))?;
     let store = Store::create()?;
     row.id = store.allocate()?;
     store.save(&row)?;
@@ -184,16 +192,18 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
         Some(label) => format!("added registration {} ({label})", row.id),
         None => format!("added registration {}", row.id),
     };
-    Ok(single(json, &row, &row.id)
-        .summary(summary)
-        .warnings(admission.into_iter().chain(unreachable).collect()))
+    Ok(single(json, &row, &row.id).summary(summary).warnings(
+        (admission.into_iter().chain(unreachable))
+            .chain(kind_data.map(Warning::new))
+            .collect(),
+    ))
 }
 
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
     let id = super::arg(args, "id")?;
     let store = Store::update()?;
     let label = store
-        .listed(id, &mut Vec::new())
+        .listed(id, &mut Vec::new())?
         .and_then(|row| row.ok()?.titled());
     let removed = store.remove(id)?;
     let id = visible(id);
@@ -273,7 +283,7 @@ pub(super) fn list(json: bool) -> Result<Answer> {
     ]];
     let mut warnings = Vec::new();
     for id in store.scan(&mut warnings)? {
-        let Some(Ok(row)) = store.listed(&id, &mut warnings) else {
+        let Some(Ok(row)) = store.listed(&id, &mut warnings)? else {
             continue;
         };
         budget.charge(row.metadata_bytes())?;

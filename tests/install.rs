@@ -89,14 +89,28 @@ impl Install {
         let sequence = dir.join("sequence");
         let n = fs::read_to_string(&sequence).map_or(0, |n| n.parse::<u64>().unwrap()) + 1;
         let id = format!("d_{n:04x}");
+        let record = dir.join(format!("{id}.obi"));
         fs::write(
-            dir.join(format!("{id}.obi")),
+            &record,
             format!("{{\"jobs\":[\"{job}\"],\"preferences\":{{}}}}\n{doc}"),
         )
         .unwrap();
-        fs::write(sequence, n.to_string()).unwrap();
+        fs::write(&sequence, n.to_string()).unwrap();
+        private(&dir, 0o700);
+        private(&record, 0o600);
+        private(&sequence, 0o600);
         id
     }
+}
+/// Give a part of a store the mode ob gives it.
+fn private(path: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
 }
 /// An API on a loopback port nothing listens on: a call to it fails at
 /// once, sending nothing.
@@ -2223,7 +2237,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
 }
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
-fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
+fn a_check_or_pull_a_delegate_fails_names_the_cause() {
     let (doc, paths) = mini_puller(|path| match path {
         "/listKinds" => (200, MINI_TEXT),
         "/describeKind" => (
@@ -2234,15 +2248,16 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     });
     let s = seeded_for("pull", &doc);
     // The failure as the binding carrying the call reports it, relayed
-    // after ob's sentence, with the registration to look at: as for a kind
-    // the delegate could not describe.
+    // after ob's sentence. The delegate answered, and may have said what is
+    // wrong with the data, so its registration is not the next step
+    // (choice 77, STYLE S6).
     let relayed = |stderr: &str, sentence: &str, op: &str| {
         let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
             stderr.ends_with(
                 " answered HTTP 500, which the operation does not declare: not implemented. \
-                 (example.openapi.status)\nhint: ob delegate list shows registration d_0001\n"
+                 (example.openapi.status)\n"
             ),
             "{stderr}"
         );
@@ -2275,6 +2290,23 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
         "openbindings.source-puller.pullSource",
     );
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
+    // One that could not be asked: the registration says how ob reaches it.
+    let mut away = doc.clone();
+    away["sources"]["http"]["data"]["artifact"]["paths"]["/pullSource"]["servers"] =
+        json!([{"url": CLOSED}]);
+    let s = seeded_for("pull", &away);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
+    assert_eq!(
+        text(&pull.stderr),
+        "error: mini.text@1 could not read source t through delegate d_0001: its \
+         openbindings.source-puller.pullSource call failed: Could not connect to 127.0.0.1:9, \
+         so the request was not sent. (example.openapi.unreachable)\n\
+         hint: ob delegate list shows registration d_0001\n"
+    );
 }
 /// A kind check that gets no verdict because of a delegate says which, and
 /// why: one warning for the delegate and kind, the cause in each row, and a
@@ -2366,6 +2398,265 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
     assert_eq!(
         report["documents"][0]["kinds"][0]["reason"],
         "schema-undetermined"
+    );
+}
+
+const TEXT_DESCRIBED: &str = r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#;
+/// What a working Mini Puller answers.
+fn text_puller(path: &str) -> (u16, &'static str) {
+    match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (200, TEXT_DESCRIBED),
+        "/checkSource" => (200, r#"{"kind":"mini.text@1"}"#),
+        _ => (
+            200,
+            r#"{"additions":{},"report":{"exhaustive":true,"added":[]}}"#,
+        ),
+    }
+}
+type Reply = fn(&str) -> (u16, &'static str);
+/// A store of two registrations for `job`, the first with a preference for
+/// it and answering as `first`, the second as `second`.
+fn ranked(
+    job: &str,
+    serve: fn(Reply) -> (Value, Asked),
+    first: Reply,
+    second: Reply,
+) -> (Install, Asked, Asked) {
+    let (preferred, first) = serve(first);
+    let (next, second) = serve(second);
+    let s = Install::new();
+    s.seed(job, &preferred.to_string());
+    s.seed(job, &next.to_string());
+    let record = s.0.join("config/delegates/d_0001.obi");
+    let set = format!(r#""preferences":{{"{job}":"5"}}"#);
+    let text = fs::read_to_string(&record).unwrap();
+    fs::write(&record, text.replacen(r#""preferences":{}"#, &set, 1)).unwrap();
+    (s, first, second)
+}
+/// A delegate whose description of the kind fails, or lacks the job its
+/// listing claims, is passed over with a warning, and the next in rank is
+/// used, by every command that chooses one and by ob kind's rows alike: the
+/// description, and not listKinds, decides support (choice 77).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
+    let failing: Reply = |path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (500, r#"{"message":"boom"}"#),
+        _ => (500, r#"{"message":"not asked"}"#),
+    };
+    let lacking: Reply = |path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource"],"check":{"description":"Checks.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    };
+    for (first, why, reason) in [
+        (
+            failing,
+            "could not describe mini.text@1 through delegate d_0001: its openbindings.kind-descriptor.describeKind call failed: ",
+            "the only one that answered for the kind",
+        ),
+        (
+            lacking,
+            "delegate d_0001 lists mini.text@1 for pull, but its description does not",
+            "the only one that supports the kind",
+        ),
+    ] {
+        let (s, preferred, next) = ranked("pull", mini_puller, first, text_puller);
+        s.file(
+            "doc.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+        );
+        let warned = |out: &Output, what: &str| {
+            let stderr = text(&out.stderr).to_owned();
+            let warnings: Vec<_> = stderr
+                .lines()
+                .filter(|l| l.starts_with("warning: "))
+                .collect();
+            assert!(
+                warnings.len() == 1 && warnings[0].starts_with(&format!("warning: {why}")),
+                "{what}: {stderr}"
+            );
+            stderr
+        };
+        let kind = s.call(&["kind", "mini.text@1"], 0);
+        let stderr = warned(&kind, "kind");
+        assert!(
+            stderr.ends_with("; it might have ranked above the provider chosen\n"),
+            "{stderr}"
+        );
+        assert!(
+            text(&kind.stdout).starts_with("mini.text@1 (delegate d_0002)\n")
+                && text(&kind.stdout)
+                    .contains(&format!("\npull     d_0002 (Mini Puller)   {reason}\n")),
+            "{}",
+            text(&kind.stdout)
+        );
+        // ob kind describes the kind with each delegate that lists it, once.
+        assert_eq!(*preferred.lock().unwrap(), ["/listKinds", "/describeKind"]);
+        preferred.lock().unwrap().clear();
+        let json = s.json(&["kind", "mini.text@1"]);
+        let candidate = &json["jobs"][0]["candidates"][0];
+        assert_eq!(candidate["provider"], "d_0001");
+        if why.starts_with("could not") {
+            assert_eq!(candidate["answered"], false);
+            assert_eq!(candidate["code"], "example.openapi.status");
+        } else {
+            assert_eq!(candidate["supported"], false);
+        }
+        assert_eq!(json["provider"], "d_0002");
+        assert_eq!(json["warnings"].as_array().unwrap().len(), 1);
+        preferred.lock().unwrap().clear();
+        let pull = s.call(&["source", "pull", "doc.obi.json", "t", "--check"], 0);
+        warned(&pull, "pull");
+        assert_eq!(
+            s.json(&["source", "pull", "doc.obi.json", "--check"])["sources"][0]["provider"],
+            "d_0002"
+        );
+        let add = s.call(
+            &[
+                "source",
+                "add",
+                "doc.obi.json",
+                "u",
+                "--kind",
+                "mini.text@1",
+                "--dry-run",
+            ],
+            0,
+        );
+        warned(&add, "add");
+        let checked = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
+        warned(&checked, "validate");
+        // The one passed over is asked to describe the kind once each time,
+        // and nothing else.
+        let asked = preferred.lock().unwrap().clone();
+        assert_eq!(asked, ["/listKinds", "/describeKind"].repeat(4));
+        assert!(next.lock().unwrap().contains(&"/pullSource".to_owned()));
+    }
+    // With none left, the failure of the first is the command's error.
+    let (s, ..) = ranked("pull", mini_puller, failing, failing);
+    let kind = s.call(&["kind", "mini.text@1"], 4);
+    let lines: Vec<_> = text(&kind.stderr).lines().collect();
+    assert!(
+        lines.len() == 3
+            && lines[0]
+                .starts_with("warning: could not describe mini.text@1 through delegate d_0002: ")
+            && lines[1]
+                .starts_with("error: could not describe mini.text@1 through delegate d_0001: ")
+            && lines[2] == "hint: ob delegate list shows registration d_0001",
+        "{lines:?}"
+    );
+    // Built-in support is the next in rank like any other.
+    let (s, ..) = ranked(
+        "pull",
+        mini_puller,
+        |path| match path {
+            "/listKinds" => (
+                200,
+                r#"[{"kind":"example.openapi@1","supports":["openbindings.source-puller.pullSource"]}]"#,
+            ),
+            _ => (500, r#"{"message":"boom"}"#),
+        },
+        text_puller,
+    );
+    let kind = s.call(&["kind", "example.openapi@1"], 0);
+    assert!(
+        text(&kind.stdout).starts_with("example.openapi@1 (built in, preview)\n")
+            && text(&kind.stdout).contains("\npull     built in"),
+        "{}",
+        text(&kind.stdout)
+    );
+    assert!(
+        text(&kind.stderr).ends_with("; it might have ranked above the provider chosen\n"),
+        "{}",
+        text(&kind.stderr)
+    );
+    // A description that gives the job its listing leaves out gives support.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (
+            200,
+            r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource"]}]"#,
+        ),
+        path => text_puller(path),
+    });
+    let s = seeded_for("pull", &doc);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    s.call(&["source", "pull", "doc.obi.json", "t", "--check"], 0);
+    let kind = s.call(&["kind", "mini.text@1"], 0);
+    assert!(text(&kind.stdout).contains("\npull     d_0001 (Mini Puller)   the only one"));
+    assert_eq!(text(&kind.stderr), "");
+    // Once a call began, ob never tries another.
+    let (s, _, next) = ranked(
+        "pull",
+        mini_puller,
+        |path| match path {
+            "/pullSource" => (500, r#"{"message":"boom"}"#),
+            path => text_puller(path),
+        },
+        text_puller,
+    );
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
+    assert!(
+        text(&pull.stderr)
+            .starts_with("error: mini.text@1 could not read source t through delegate d_0001: "),
+        "{}",
+        text(&pull.stderr)
+    );
+    assert_eq!(*next.lock().unwrap(), ["/listKinds"]);
+}
+/// The same for a call, for the kinds of the operation's own bindings: with
+/// no other, the operation has no binding ob can invoke.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn an_invoke_delegate_that_cannot_describe_the_kind_is_passed_over() {
+    const DESCRIBED: &str = r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#;
+    let failing: Reply = |path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (500, r#"{"message":"boom"}"#),
+    };
+    let (s, preferred, _) = ranked("invoke", mini_invoker, failing, |path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (200, DESCRIBED),
+    });
+    // Another operation's source, whose kind this call does not need.
+    let document = r#"{"openbindings":"0.2.0","operations":{"echo":{},"other":{}},"sources":{"e":{"kind":"mini.echo@1"},"x":{"kind":"mini.other@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"},"other.x":{"operation":"other","source":"x"}}}"#;
+    s.file("echo.obi.json", document);
+    let call = s.call(&["invoke", "echo.obi.json", "echo"], 3);
+    let stderr = text(&call.stderr);
+    let warning = "warning: could not describe mini.echo@1 through delegate d_0001: its openbindings.kind-descriptor.describeKind call failed: ";
+    assert!(
+        stderr.starts_with(warning)
+            && stderr.contains(
+                "\nusing binding echo.e\nerror: binding invokeBinding.http of delegate d_0002 "
+            ),
+        "{stderr}"
+    );
+    assert_eq!(*preferred.lock().unwrap(), ["/listKinds", "/describeKind"]);
+    let (doc, _) = mini_invoker(failing);
+    let s = seeded(&doc);
+    s.file("echo.obi.json", document);
+    let call = s.call(&["invoke", "echo.obi.json", "echo"], 2);
+    let stderr = text(&call.stderr);
+    assert!(
+        stderr.starts_with(warning)
+            && stderr.ends_with(
+                "\nerror: this ob cannot invoke echo.e, whose kind is mini.echo@1 \
+                 (ERR_BINDING_NOT_FOUND)\n\
+                 hint: ob kind shows the kinds this ob supports, and for what\n"
+            ),
+        "{stderr}"
     );
 }
 
@@ -2917,6 +3208,113 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
         format!(
             "error: cannot read {}: permission denied (ERR_DELEGATE)\n",
             delegates.display()
+        )
+    );
+}
+
+/// A binding whose data its kind's check fails is registered with the
+/// warning ob validate gives of the same file, calling nothing and asking
+/// no delegate (choice 77).
+#[test]
+fn delegate_add_warns_of_data_a_built_in_kinds_check_fails() {
+    let s = Install::new();
+    s.file("good.obi.json", callable(PULL));
+    let add = |file: &str, more: &[&str]| {
+        s.call(
+            &[&["delegate", "add", file, "--job", "pull"], more].concat(),
+            0,
+        )
+    };
+    assert!(!text(&add("good.obi.json", &[]).stderr).contains("warning"));
+    let mut doc: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let pull = doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .find(|b| b["operation"] == "openbindings.source-puller.pullSource")
+        .unwrap();
+    pull["data"]["target"] = "#/paths/~1gone/post".into();
+    s.file("bad.obi.json", doc.to_string());
+    let checked = s.call(&["validate", "bad.obi.json"], 0);
+    let warning =
+        "the data of 1 binding fails its kind's check; ob validate bad.obi.json --kinds lists it";
+    assert!(text(&checked.stderr).contains(&format!("warning: {warning}\n")));
+    let added = add("bad.obi.json", &[]);
+    assert_eq!(text(&added.stdout), "d_0002\n");
+    assert!(
+        text(&added.stderr).ends_with(&format!(")\nwarning: {warning}\n")),
+        "{}",
+        text(&added.stderr)
+    );
+    let report: Value =
+        serde_json::from_slice(&add("bad.obi.json", &["-F", "json"]).stdout).unwrap();
+    assert_eq!(
+        report["warnings"],
+        json!([{"message": warning, "details": []}])
+    );
+    let piped = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        doc.to_string().as_bytes(),
+        0,
+    );
+    assert!(text(&piped.stderr).ends_with("; ob validate <delegate-obi> --kinds lists it\n"));
+}
+
+/// Registrations another user could have written are refused before any is
+/// read, as the context store's records are, by every command that reads
+/// them (choice 77): the directory, its lock, a record, the sequence.
+#[cfg(unix)]
+#[test]
+fn registrations_open_to_other_users_are_refused() {
+    let s = Install::new();
+    s.add(&callable(PULL), "pull");
+    let store = s.0.join("config/delegates");
+    let expected = |path: &std::path::Path, mode: &str| {
+        let path = path.display();
+        format!(
+            "error: cannot read delegate registrations: {path} is open to other users (ERR_DELEGATE)\n\
+             hint: chmod {mode} {path}\n"
+        )
+    };
+    let list: &[&str] = &["delegate", "list"];
+    private(&store, 0o777);
+    let open = expected(&store, "700");
+    for args in [list, &["delegate", "remove", "d_0001"], &["kind"]] {
+        assert_eq!(text(&s.call(args, 2).stderr), open, "{args:?}");
+    }
+    let add: &[&str] = &["delegate", "add", "-", "--job", "pull"];
+    let added = s.input(add, callable(PULL).as_bytes(), 2);
+    assert_eq!((text(&added.stdout), text(&added.stderr)), ("", &*open));
+    private(&store, 0o700);
+    for (name, args) in [(".lock", list), ("d_0001.obi", list), ("sequence", add)] {
+        let path = store.join(name);
+        private(&path, 0o666);
+        let refused = s.input(args, callable(PULL).as_bytes(), 2);
+        assert_eq!(text(&refused.stderr), expected(&path, "600"));
+        private(&path, 0o600);
+    }
+    // A symbolic link is not followed, whatever it names.
+    let record = store.join("d_0001.obi");
+    let elsewhere = s.0.join("elsewhere");
+    fs::rename(&record, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+    assert_eq!(
+        text(&s.call(list, 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {} is not a regular file (ERR_DELEGATE)\n",
+            record.display()
+        )
+    );
+    fs::remove_file(&record).unwrap();
+    fs::rename(&elsewhere, &record).unwrap();
+    s.call(list, 0);
+    fs::rename(&store, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    assert_eq!(
+        text(&s.call(list, 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {} is not a directory (ERR_DELEGATE)\n",
+            store.display()
         )
     );
 }

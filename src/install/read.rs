@@ -4,8 +4,8 @@ use crate::{exit::Status, obi, output::Warnings, text};
 use openbindings::{Conformance, ConformantDocument, Evidence};
 use reqwest::Url;
 
-/// A delegate's OBI, which must be conformant to be registered, and the
-/// name reports give it (R7). `command` is the command that read it, for
+/// A delegate's OBI, which must be conformant to be registered, and what
+/// was read of it, with the name reports give it (R7). `command` is the command that read it, for
 /// its syntax hint, and `placeholder` the argument's name in that command's
 /// usage, for a copyable hint when the OBI came from standard input.
 pub(super) fn document(
@@ -13,7 +13,7 @@ pub(super) fn document(
     command: &str,
     placeholder: &str,
     warnings: &Warnings,
-) -> Result<(ConformantDocument, String)> {
+) -> Result<(ConformantDocument, obi::Loaded)> {
     let loaded = read(argument, command, warnings)?;
     let document = loaded.validation.conformant().ok_or_else(|| {
         let (code, verdict, status) = match loaded.validation.report().conclusion {
@@ -47,16 +47,21 @@ pub(super) fn document(
         .hint(if obi::is_url(argument) && argument.contains(['?', '#']) {
             "save the document locally and run ob validate on the file".into()
         } else {
-            // Standard input cannot be read twice: name the argument instead.
-            let shown = if argument == "-" {
-                placeholder.into()
-            } else {
-                text::shell(&text::visible(argument)).into_owned()
-            };
-            format!("ob validate {shown} lists the findings")
+            format!("{} lists the findings", validate(argument, placeholder))
         })
     })?;
-    Ok((document, loaded.name))
+    Ok((document, loaded))
+}
+/// The ob validate command for the OBI `argument` names: standard input,
+/// which cannot be read twice, and a URL whose query may be a secret, by the
+/// argument's `placeholder`.
+pub(super) fn validate(argument: &str, placeholder: &str) -> String {
+    let shown = if obi::is_url(argument) && argument.contains(['?', '#']) {
+        placeholder.into()
+    } else {
+        crate::validate::operand(argument, placeholder)
+    };
+    format!("ob validate {shown}")
 }
 
 fn read(argument: &str, command: &str, warnings: &Warnings) -> Result<obi::Loaded> {

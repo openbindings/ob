@@ -50,11 +50,18 @@ pub(crate) fn survey(
 /// The kinds the sources of a document name, each once: what a command
 /// over the document consults, for [registry_for_kinds].
 pub(crate) fn source_kinds(document: openbindings::JsonRef<'_>) -> Vec<String> {
+    kinds_of(document, &[])
+}
+/// The kinds of the sources `keys` names, or, given none, of every source.
+pub(crate) fn kinds_of(document: openbindings::JsonRef<'_>, keys: &[&str]) -> Vec<String> {
     let mut kinds: Vec<String> = document
         .get("sources")
         .and_then(|sources| sources.members())
         .into_iter()
         .flatten()
+        .filter(|source| {
+            keys.is_empty() || source.name.as_str().is_some_and(|key| keys.contains(&key))
+        })
         .filter_map(|source| Some(source.value.get("kind")?.as_str()?.to_owned()))
         .collect();
     kinds.sort();

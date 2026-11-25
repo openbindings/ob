@@ -476,7 +476,8 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
             "OB_SERVICE_TTY_STEPS",
             serde_json::to_string(steps).unwrap(),
         )
-        .env("OB_CONFIG_DIR", d.path("config"))
+        // Relative, so a question that names it reads one way everywhere.
+        .env("OB_CONFIG_DIR", "config")
         .env("TMPDIR", d.0.path())
         .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
         .output()
@@ -496,7 +497,7 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  API key (apiKey; Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
 }
@@ -535,7 +536,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
         ("not echoed):", "private-fixture-key"),
         ("[Y/n] ", "n"),
     ];
-    let asked = "listTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  API key (apiKey; Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] n\n";
+    let asked = "listTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] n\n";
     let warning = "warning: the answer for source httpApi was not stored, so the next call needs it again\nhint: ob context set tasks.obi.json httpApi - stores it\n";
     terminal(
         &d,
@@ -562,7 +563,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     let r = terminal(
         &d,
         &["invoke", "echo", "echo"],
-        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n"), "{}", r.err);
@@ -744,7 +745,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     run(&["--yes", "--input", "1"]).exact(
         0,
         "1\n",
-        "using binding b\nRuns the executable named by this source.\n",
+        "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n",
     );
     run(&["--preflight"]).exact(
         0,
@@ -854,6 +855,23 @@ fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
         2,
         "",
         "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
+    );
+    // Nor with none named: each binding's kind is why (choice 77).
+    let kinds = "hint: ob kind shows the kinds this ob supports, and for what\n";
+    d.invoke(&["createTask"]).exact(
+        2,
+        "",
+        &format!("error: createTask has no binding this ob can invoke (ERR_BINDING_NOT_FOUND)\n  createTask.grpc   grpcApi     example.grpc@1\n  createTask.mcp    mcpServer   example.mcp@1\n{kinds}"),
+    );
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask.grpc");
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask"]).exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\n{kinds}"),
     );
 }
 
@@ -1480,9 +1498,13 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     );
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(run.out, "1\n");
+    // The delegate's words are its own, and the answer goes to it once.
     assert!(
+        run.err.contains(
+            "\nb needs context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\n"
+        ),
+        "{}",
         run.err
-            .contains("delegate d_91c2 needs context for s for this attempt")
     );
     for hidden in [
         "Store this",
@@ -1507,16 +1529,16 @@ fn an_execution_prompt_requires_an_affirmative_answer() {
     let d = Dir::new();
     d.echo("echo", "fixture.exec", "");
     let args = ["invoke", "echo", "echo", "--input", "1"];
-    let yes = terminal(&d, &args, &[("Run this call? [y/N] ", "y")]);
-    yes.exact(
-        0,
-        "1\n",
-        "using binding b\nRuns the executable named by this source.\nRun this call? [y/N] y\n",
-    );
-    let no = terminal(&d, &args, &[("Run this call? [y/N] ", "")]);
-    assert_eq!(no.code, 3);
-    assert!(no.out.is_empty());
-    assert!(no.err.contains("ERR_REFUSED"));
+    // The sentence is the kind's, and names whose job of which source it is.
+    let says = "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n";
+    let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
+    yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
+    let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
+    let refused = "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n";
+    no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
+    d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
+    d.run(&[&args[..], &["--yes"]].concat(), "")
+        .exact(0, "1\n", says);
 }
 
 #[test]
@@ -1560,7 +1582,7 @@ fn j18_invocation_succeeds_after_the_referenced_schema_was_embedded() {
             ("[Y/n] ", "y"),
         ],
     );
-    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  API key (apiKey; Create one under Settings, API keys, at https://app.example.com/settings; not echoed):\nStore this for httpApi in the context store? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
+    r.exact(0,LIST,"using binding listTasks.http\nlistTasks.http needs context; example.openapi@1 says: The Tasks API needs an access token or an API key.\n  1) Access token   2) API key\n> 2\n  example.openapi@1 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings\n  API key (apiKey; not echoed):\nStore this for httpApi in config/contexts? [Y/n] y\nstored context for tasks.obi.json httpApi\n");
 }
 
 #[cfg(unix)]
@@ -1573,9 +1595,10 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
         &["context", "set", "tasks.obi.json", "httpApi", "-"],
         &[("<paste until EOF>", secret)],
     );
-    assert_eq!(stored.code, 0, "{}", stored.err);
-    assert!(stored.out.is_empty());
-    assert!(!stored.err.contains("never-echo-this-fixture"));
+    // A wait for what a person types says what it reads (choice 77).
+    let reading = "reading the context object from the terminal, not echoed; end with Ctrl-D\n";
+    let stored_line = "stored context for tasks.obi.json httpApi\n";
+    stored.exact(0, "", &format!("{reading}\n{stored_line}"));
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
     let one = terminal(
@@ -1583,9 +1606,27 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
         &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
         &[("<paste until EOF>", secret)],
     );
-    assert_eq!(one.code, 0, "{}", one.err);
-    assert_eq!(one.out, LIST);
-    assert!(!one.err.contains("never-echo-this-fixture"));
+    one.exact(
+        0,
+        LIST,
+        &format!("using binding listTasks.http\n{reading}\n"),
+    );
+    // Input values are echoed as they are typed; piped ones print no line.
+    d.echo("echo", "fixture.echo", "");
+    let args = ["invoke", "echo", "echo", "--input", "-"];
+    let said = "reading input values from the terminal; end with Ctrl-D\n";
+    let typed = terminal(&d, &args, &[("Ctrl-D", "1"), ("using binding b", "\u{4}")]);
+    assert_eq!(
+        (typed.code, typed.out.as_str()),
+        (0, "1\n"),
+        "{}",
+        typed.err
+    );
+    assert!(typed.err.starts_with(said), "{}", typed.err);
+    assert_eq!(typed.err.matches("reading ").count(), 1, "{}", typed.err);
+    d.run(&args, "1").exact(0, "1\n", "using binding b\n");
+    d.run(&["context", "set", "echo", "s", "-"], "{}")
+        .exact(0, "", "stored context for echo s\n");
 }
 
 // The same document and the same source entry find their stored context
@@ -1741,18 +1782,18 @@ fn only_a_write_only_value_is_typed_without_echo() {
     let r = terminal(
         &d,
         &["invoke", "echo", "echo"],
-        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     r.exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// A prompt names a member as its schema does: by the member's title, or
 /// the title of an object that has only that member, as the built-in kind's
-/// challenge has, with the member's name and its description beside it, so
-/// a producer's word on the value's form (no Bearer prefix) is shown.
+/// challenge has, with the member's name beside it. The producer's word on
+/// the value's form (no Bearer prefix) is shown before it, as the kind's.
 #[cfg(unix)]
 #[test]
 fn a_prompt_names_a_member_by_its_schema_title() {
@@ -1766,7 +1807,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
     .exact(
         0,
         "[\"bearerAuth\"]\n",
-        "using binding b\nb needs context: Sign in to the service.\n  Access token (bearerAuth; not echoed):\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  Access token (bearerAuth; not echoed):\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
     d.echo("titled-members", "fixture.echo", "");
     terminal(
@@ -1781,7 +1822,7 @@ fn a_prompt_names_a_member_by_its_schema_title() {
     .exact(
         0,
         "[\"token\",\"region\"]\n",
-        "using binding b\nb needs context: Sign in to the service.\n  Personal token (token; The token alone, without the Bearer prefix; not echoed):\n  region: eu\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Sign in to the service.\n  fixture.echo says of token: The token alone, without the Bearer prefix\n  Personal token (token; not echoed):\n  region: eu\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// An answer that fails the schema its challenge gives it, here an empty or
@@ -1808,7 +1849,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     r.exact(
         0,
         "2\n",
-        "using binding b\nb needs context: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in the context store? [Y/n] y\nstored context for echo s\n",
+        "using binding b\nb needs context; fixture.echo says: Unlock the device.\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  pin fails the challenge's schema: the value is shorter than 4 characters; enter it again\n  pin (not echoed):\n  count: x\n  count takes a JSON value; enter it again\n  count: 0\n  count fails the challenge's schema: the value is less than 1; enter it again\n  count: 2\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s\n",
     );
     assert_eq!(
         d.stored_json("echo", "s"),
@@ -1830,7 +1871,7 @@ fn an_answer_that_fails_the_challenges_schema_is_asked_again() {
     .exact(
         0,
         "1\n",
-        "using binding b\nb needs context: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in the context store? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
+        "using binding b\nb needs context; fixture.echo says: Give the settings.\n  context (JSON object; not echoed):\n  the context fails the challenge's schema: the value has fewer than 1 member; enter it again\n  context (JSON object; not echoed):\n  context is not JSON: expected a colon after the member name at byte 18; enter it again\n  context (JSON object; not echoed):\nStore this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it\n",
     );
 }
 /// Storing at a prompt adds what was acquired to what is stored, saying which
@@ -1849,11 +1890,11 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
         r#"{"apiKey":"private-kept"}"#,
     )
     .exact(0, "", "stored context for echo s\n");
-    let region = [("runs in):", "eu-west"), ("[Y/n] ", "y")];
+    let region = [("region: ", "eu-west"), ("[Y/n] ", "y")];
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
     );
     assert_eq!(
         reveal(&d),
@@ -1916,7 +1957,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs context: Choose a region.\n  region (The region the call runs in): eu-west\nStore this for s in the context store? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
+        "using binding b\nb needs context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in\n  region: eu-west\nStore this for s in config/contexts? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
     );
     assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
     terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
@@ -2183,7 +2224,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     Run::from_output(child.wait_with_output().unwrap()).exact(
         1,
         "",
-        "error: the deadline for the call passed (ERR_CANCELLED)\n",
+        "error: the 1s deadline for the call passed (ERR_CANCELLED)\n",
     );
     drop(held);
     // Before the binding is asked what it needs: the value's failure is the
@@ -2194,9 +2235,16 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     terminal(
         &d,
         &["invoke", "echo", "echo", "--input", "-"],
-        &[("", "\"x\"")],
+        &[("Ctrl-D\r\n", "\"x\"")],
     )
-    .exact(3, "", &format!("\"x\"\n{}", fails(1)));
+    .exact(
+        3,
+        "",
+        &format!(
+            "reading input values from the terminal; end with Ctrl-D\n\"x\"\n{}",
+            fails(1)
+        ),
+    );
 }
 /// A pipe or a device given as @FILE is read as - is, its first value before
 /// the call opens; a stream that ends with no value leaves the first value to
@@ -2435,11 +2483,21 @@ fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
             &format!("{refused}{}", hint.replace("show echo ", "show <obi> ")),
         );
     }
-    // An operation that states no input schema has none to show, and a
-    // preflight, which sends no input, is told of none.
-    doc("refused-before-sending", "");
-    let r = call(&["echo"]);
-    assert!(!r.err.contains("hint: "), "{}", r.err);
+    // Where the empty object satisfies the schema, gets no verdict, or there
+    // is no schema, the input was not shown to be what the call lacked
+    // (choice 77); and a preflight, which sends no input, is told of none.
+    for input in [
+        "",
+        "{}",
+        r#"{"type":"object","maxProperties":0}"#,
+        r#"{"type":"object","properties":{"title":{"type":"string"}}}"#,
+        r#"{"pattern":"(?=x)"}"#,
+    ] {
+        doc("refused-before-sending", input);
+        let r = call(&["echo"]);
+        assert_eq!(r.code, 3, "{}", r.err);
+        assert!(!r.err.contains("hint: "), "{input}: {}", r.err);
+    }
     doc("preflight-refused", r##"{"$ref":"#/schemas/Task"}"##);
     call(&["echo", "--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
     // The hint that gives the value itself is the next step already.
@@ -2868,7 +2926,7 @@ fn the_deadline_stops_while_a_person_answers() {
         &d,
         0.6,
         &["invoke", "echo", "echo", "--timeout", "300ms"],
-        &[("runs in):", "eu-west"), ("[Y/n] ", "n")],
+        &[("region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     d.echo("wait", "fixture.echo", "");

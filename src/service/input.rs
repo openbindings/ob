@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{IsTerminal, Read, Seek, SeekFrom},
     path::PathBuf,
 };
 use tokio::sync::mpsc;
@@ -271,15 +271,21 @@ pub(super) struct Stream {
     label: String,
     /// The argument, as a value that is not JSON names it (STYLE S4).
     name: String,
+    /// It is a terminal that ob has not yet said it is reading.
+    unsaid: bool,
 }
 impl Stream {
     fn new(source: Source, name: String) -> Self {
-        let label = match &source {
-            Source::Open(Some(path)) => text::visible(&path.to_string_lossy()).into_owned(),
-            _ => "standard input".into(),
+        let (label, unsaid) = match &source {
+            Source::Open(Some(path)) => {
+                let path = text::visible(&path.to_string_lossy()).into_owned();
+                (path, false)
+            }
+            _ => ("standard input".into(), io::stdin().is_terminal()),
         };
         Self {
             source,
+            unsaid,
             cache: None,
             ahead: VecDeque::new(),
             skipped: 0,
@@ -319,6 +325,9 @@ impl Stream {
         }
     }
     async fn read(&mut self) -> Result<Vec<u8>> {
+        if std::mem::take(&mut self.unsaid) {
+            prompt::reading("input values", "")?;
+        }
         if let Source::Open(path) = &mut self.source {
             self.source = Source::Reader(start_reader(path.take())?);
         }

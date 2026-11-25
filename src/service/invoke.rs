@@ -134,8 +134,8 @@ async fn conformant(
     )
     .hint(format!("ob validate {} lists the findings", copyable(name))))
 }
-/// `kinds` gives the registry the call selects from, for the kinds the
-/// document's sources name; asking delegates for it is part of what the
+/// `kinds` gives the registry the call selects from, for the kinds of the
+/// operation's bindings; asking delegates for it is part of what the
 /// deadline and Ctrl-C cover.
 pub(super) fn run(
     m: &ArgMatches,
@@ -172,7 +172,7 @@ pub(super) fn run(
                 Err(if deadline.reading.get() {
                     fetch::deadline_while_reading(opts.doc)
                 } else {
-                    deadline_error(opts.preflight)
+                    deadline_error(&opts)
                 })
             }
             result = call(&opts, &deadline, kinds, &control, warnings) => result,
@@ -228,8 +228,13 @@ async fn call(
     })?;
     references::check(&op, opts.doc)?;
     // Asked once the document is read, only the delegates that could decide
-    // which provider serves one of its kinds are asked at all.
-    let registry = kinds(crate::installed_kinds::source_kinds(proof.value())).await?;
+    // which provider serves one of the operation's bindings are asked at all.
+    let mut wanted: Vec<_> = (ordered_bindings(&op).iter())
+        .map(|b| b.source().kind().to_owned())
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    let registry = kinds(wanted).await?;
     execute(opts, op, &registry, control, deadline, warnings).await
 }
 /// The keys of the dependencies that consume the operation, in document order.
@@ -288,11 +293,18 @@ fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {
         .filter_map(|m| m.name.as_str())
         .collect()
 }
-fn deadline_error(preflight: bool) -> Error {
-    Error {
-        status: if preflight { 4 } else { 1 },
-        ..fetch::timed_out()
-    }
+/// The deadline passed after ob read the document: a call may have opened
+/// and taken effect. It names the duration as it was given.
+fn deadline_error(opts: &Options<'_>) -> Error {
+    let given = opts
+        .timeout
+        .map(|timeout| format!("{} ", text::visible(timeout)))
+        .unwrap_or_default();
+    Error::new(
+        if opts.preflight { 4 } else { 1 },
+        "ERR_CANCELLED",
+        format!("the {given}deadline for the call passed"),
+    )
 }
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
@@ -458,9 +470,13 @@ async fn execute(
                 } else {
                     let mut err = terminal(&error, false, &call.binding, carrier.as_ref());
                     // The binding's own refusal of a call that gave it
-                    // nothing, not that of a delegate's binding, which
-                    // carries another operation's input.
-                    if error.code() == "ERR_REFUSED" && opts.inputs.is_empty() && carrier.is_none()
+                    // nothing, where the operation needs something, not
+                    // that of a delegate's binding, which carries another
+                    // operation's input.
+                    if error.code() == "ERR_REFUSED"
+                        && opts.inputs.is_empty()
+                        && carrier.is_none()
+                        && needs_input(&op)
                     {
                         err.hints.extend(input_hint(opts, &op));
                     }
@@ -471,6 +487,12 @@ async fn execute(
     }
 }
 
+/// Whether the operation's input schema establishes that a call must give
+/// more than the empty object, which is what ob itself can tell of one that
+/// gave nothing (choice 77).
+fn needs_input(op: &Operation) -> bool {
+    JsonValue::parse("{}").is_ok_and(|empty| crate::values::Side::input(op).fails(&empty))
+}
 /// The command that shows what the operation takes, when it states an input
 /// schema: the operation's view, or, where the input is only a reference to
 /// a schema of the document, that schema's.
@@ -610,8 +632,6 @@ fn selection_error(
             )
         } else if all.is_empty() {
             format!("{key} has no bindings")
-        } else if named.is_empty() {
-            format!("{key} has no binding this ob can invoke")
         } else {
             // Every name is one of the operation's bindings by now, each
             // counted once however often and by whichever key it was named.
@@ -624,15 +644,22 @@ fn selection_error(
                     chosen.push(b.clone());
                 }
             }
-            if let [one] = chosen.as_slice() {
+            // With none named, it is the operation's own that ob cannot
+            // invoke: each with its kind, which says why.
+            let tried = if named.is_empty() { &all } else { &chosen };
+            if let [one] = tried.as_slice() {
                 format!(
                     "this ob cannot invoke {}, whose kind is {}",
                     text::visible(one.key()),
                     text::visible(one.source().kind())
                 )
             } else {
-                details = binding_rows(registry, &chosen);
-                format!("this ob cannot invoke any of the named bindings of {key}")
+                details = binding_rows(registry, tried);
+                if named.is_empty() {
+                    format!("{key} has no binding this ob can invoke")
+                } else {
+                    format!("this ob cannot invoke any of the named bindings of {key}")
+                }
             }
         };
         let mut err = Error::new(NO_BINDING, code, message);
@@ -857,21 +884,18 @@ impl Call<'_> {
             )
         })?;
         if invoke.executes() {
+            let sentence: Vec<_> = invoke.description().utf16_units().collect();
+            let sentence = String::from_utf16_lossy(&sentence);
             writeln!(
                 io::stderr(),
                 "{}",
-                text::visible(
-                    invoke
-                        .description()
-                        .as_str()
-                        .unwrap_or("this call executes under its kind")
-                )
+                prompt::disclosure(self.provider, "call", self.binding.source_key(), &sentence)
             )?;
             let answer = if self.opts.yes {
                 true
             } else {
                 let _asking = self.deadline.hold();
-                prompt::confirm("Run this call? [y/N] ", false).await?
+                prompt::confirm("Run it? [y/N] ", false).await?
             };
             if !answer {
                 return Err(Error::new(
@@ -1052,31 +1076,31 @@ impl Call<'_> {
             return Err(self.missing(ch, context));
         }
         let _asking = self.deadline.hold();
-        let reason = text::visible(
-            ch.message()
-                .as_str()
-                .unwrap_or("the binding requires context"),
-        )
-        .into_owned();
-        match self.provider.origin() {
-            "built-in" => writeln!(
+        let from = prompt::speaker(self.provider);
+        let b = text::visible(self.binding.key());
+        match ch.message().as_str() {
+            Some(reason) => writeln!(
                 io::stderr(),
-                "{} needs context: {reason}",
-                text::visible(self.binding.key())
+                "{b} needs context; {from} says: {}",
+                text::visible(reason)
             )?,
-            id => writeln!(
-                io::stderr(),
-                "delegate {} needs context for {} for this attempt: {reason}",
-                text::visible(id),
-                text::visible(self.binding.source_key())
-            )?,
+            None => writeln!(io::stderr(), "{b} needs context")?,
         }
-        let value = prompt::acquire(ch, self.binding.document()).await?;
+        // A delegate gets the answer itself, and once (ob delegate --help).
+        if self.provider.origin() != "built-in" {
+            writeln!(
+                io::stderr(),
+                "  what you enter for source {} goes to {from}, for this attempt only",
+                text::visible(self.binding.source_key())
+            )?;
+        }
+        let value = prompt::acquire(ch, &from, self.binding.document()).await?;
         if let Some(key) = self.key()? {
             let store = store::Store::configured()?;
             let question = format!(
-                "Store this for {} in the context store? [Y/n] ",
-                text::visible(&key.source)
+                "Store this for {} in {}? [Y/n] ",
+                text::visible(&key.source),
+                store.destination(&key)?
             );
             if prompt::confirm(&question, true).await? {
                 context::stored_message(&store.merge(&key, &value)?, self.opts.doc, &key.source)?;

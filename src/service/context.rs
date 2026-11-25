@@ -31,7 +31,11 @@ fn object(bytes: &[u8], label: &str) -> Result<Context> {
 }
 /// The context object `arg` gives, `-` or `@FILE`, named `label` in messages.
 pub(crate) async fn supplied(arg: &str, label: &'static str) -> Result<Context> {
-    let _echo = prompt::hidden(arg == "-" && io::stdin().is_terminal())?;
+    let typed = arg == "-" && io::stdin().is_terminal();
+    let _echo = prompt::hidden(typed)?;
+    if typed {
+        prompt::reading("the context object", ", not echoed")?;
+    }
     let arg = arg.to_owned();
     read_on_worker(move || read_context(&arg, label)).await
 }

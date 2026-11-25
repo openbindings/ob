@@ -221,30 +221,35 @@ describes; ob acquires, at a terminal or from what you stored; the kind
 consumes. The object's members are whatever that schema described; ob
 defines none of them, and never writes context into a document.
 
-When ob invoke meets a challenge at a terminal, it asks for each value the
-schema describes, naming it by its schema title, or, for a property the
-schema marks oauth2, offers to sign in through your browser. It offers to
-store the answer for the source, beside what is already stored for it: the
-members it acquired are added, and only those it asked for again are
-replaced, as its summary says. An answer you decline to store serves that
-run alone, and a warning says so, with the ob context set command that
-stores it. Then it tries the call again. Without a terminal it stops
-(exit 3) and gives the ob context set command, with the schema ob invoke
---preflight prints, or --context for one call.
+When ob invoke meets a challenge at a terminal, it asks for each value
+the schema describes, naming it by its schema title, or, for a property
+the schema marks oauth2, offers to sign in through your browser. What
+the kind says of a challenge or a value follows the kind's name; ob does
+not know where a kind sends a call, and names no host. It offers to
+store the answer for the source, beside what is already stored for it:
+the members it acquired are added, and only those it asked for again are
+replaced, as its summary says. An answer you decline to store serves
+that run alone, and a warning says so, with the ob context set command
+that stores it. Then it tries the call again. Without a terminal it
+stops (exit 3) and gives the ob context set command, with the schema ob
+invoke --preflight prints, or --context for one call.
 
 ob stores context per document and source entry, since context is about
-reaching the service a source stands for: the key is the document's path,
-made absolute, or its URL, and the source's exact entry in it, its key,
-its kind and its data, with absent data distinct from null. A source
-whose key, kind or data changes starts with no stored context, and its
-kind asks again for what it needs. A document read from standard input
-has no key and so no stored context. A binding gets only the context
-stored for its own source's entry, whole; a kind reading a source for ob
-source add or ob source pull gets the same. A source renamed, changed or
-removed in your editor leaves its record unused, never handed to another
-entry: ob context list marks it stale, with the ob context remove command
-that removes it. ob source add --replace keeps a source's record only
-when the kind and data are unchanged.
+reaching the service a source stands for: the key is the document's
+path, made absolute, or its URL, and the source's exact entry in it, its
+key, its kind and its data, with absent data distinct from null. A
+source whose key, kind or data changes starts with no stored context,
+and its kind asks again for what it needs. A document read from standard
+input has no key and so no stored context. A binding gets only the
+context stored for its own source's entry, whole; a kind reading a
+source for ob source add or ob source pull gets the same. A source
+renamed, changed or removed in your editor leaves its record unused,
+never handed to another entry: ob context list marks it stale, with the
+ob context remove command that removes it. ob source add --replace keeps
+a source's record only when the kind and data are unchanged, and ob
+source pull --apply drops it when it changes the source entry. A
+document's URL names its records, query included, in listings and
+commands, so keep a secret out of it.
 
 --context on ob invoke, ob source add and ob source pull gives one run
 its context in place of what is stored; the two never merge.
@@ -556,10 +561,12 @@ responses map onto its output (declared error statuses are outputs).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in ob delegate --help: the only one that supports the
-kind (where a delegate could not be asked, the only one that answered for
-it), the higher preference, built-in support first at equal preference,
-or the earlier registration. A delegate that could not be asked is
-named, with whether its preference might have ranked it first.
+kind (where a delegate could not be asked, the only one that answered
+for it), the higher preference, built-in support first at equal
+preference, or the earlier registration. A delegate that could not be
+asked, or whose description of the kind fails or lacks the job, is
+passed over with a warning, and the next in rank is used; it is named,
+with whether its preference might have ranked it first.
 
 -F json prints the provider's description exactly as returned (kind,
 description, supports, check, pull and invoke, each with description and
@@ -660,9 +667,10 @@ fails that operation's output schema, as ob validate names a failing
 value.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
-per-user config directory. OB_CONFIG_DIR points ob at another directory
-for all its per-user state, registrations and stored context alike, so
-a CI job can register delegates in a throwaway store.
+per-user config directory. Registrations others could write are refused,
+as stored context is (ob context --help). OB_CONFIG_DIR points ob at
+another directory for all its per-user state, registrations and stored
+context alike, so a CI job can register delegates in a throwaway store.
 
 Jobs. Each job accepts operations copied unchanged, with the schemas
 they reference, from the published interfaces (ob help interfaces): for
@@ -741,7 +749,8 @@ secret's recipient by delegate preference or registration. A delegate
 acquires its own context. If it asks, ob names the delegate and the
 source it asks about and, at a terminal, sends what you enter for that
 attempt only; otherwise it refuses (exit 3). In CI, configure the
-delegate's own context.
+delegate's own context. A delegate that pulls receives the whole
+document, every source's data included.
 
 Commands:
   add        Register a delegate
@@ -799,10 +808,11 @@ ob compat's words. Every job requested is admitted, or nothing is
 registered. Registering calls nothing.
 
 On success ob prints the ID it assigned to the registration. ob keeps
-the registration, with its copy, under its per-user config directory,
-or under OB_CONFIG_DIR when that is set (ob delegate --help). Adding the
+the registration, with its copy, under its per-user config directory, or
+under OB_CONFIG_DIR when that is set (ob delegate --help). Adding the
 same OBI again creates a second registration; to change one, remove it
-and add it again.
+and add it again. It warns, as ob validate does, when the data of a
+source or binding fails the check of a kind built into this ob.
 
 --preference takes JOB=NUMBER and sets this delegate's preference for a
 requested job: any finite number, negative and fractional included, kept

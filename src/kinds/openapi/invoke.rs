@@ -413,7 +413,7 @@ fn prepare(
 
 /// A complete response the operation does not declare: a status it does
 /// not declare, or a body under a status it declares without content.
-const STATUS: Problem = Problem(
+pub(super) const STATUS: Problem = Problem(
     "example.openapi.status",
     "The API returned a response the operation does not declare.",
 );

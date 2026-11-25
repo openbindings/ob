@@ -180,6 +180,12 @@ pub(super) fn unreachable(kind: &str, code: &str) -> bool {
     (kind, code) == (KIND, UNREACHABLE.0)
 }
 
+/// Whether `code` is this kind's for a complete response the operation does
+/// not declare.
+pub(super) fn responded(code: &str) -> bool {
+    code == invoke::STATUS.0
+}
+
 /// Where a request goes, as `host:port`, for messages: never the scheme's
 /// user information, path, query or fragment.
 fn authority(url: &str) -> String {
