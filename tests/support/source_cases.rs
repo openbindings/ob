@@ -2218,6 +2218,56 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
     }
 }
 
+/// Choice 77 (item 15; e2e9-agent step 5): which of an operation's schemas a
+/// conflict over it offers differently is in the report, as in the row, for
+/// each such conflict, by the operation it meets.
+#[test]
+fn a_report_says_which_schemas_a_conflict_over_an_operation_differs_in() {
+    let s = Session::new();
+    let conflict = |item: &str, existing: &str, offered: Value| json!({"status":"conflict","item":item,"existing":existing,"offered":offered,"reasonCode":"c","message":"another shape"});
+    let report = json!({"added":[],"exhaustive":true,
+        "existing":[{"binding":"b","status":"current"}],
+        "omitted":[
+            conflict("operations/x","operations/op",json!({"input":{"type":"string"},"output":{"type":"string"}})),
+            {"status":"excluded","item":"operations/hook","rule":"r","reasonCode":"e","message":"not callable"},
+            conflict("schemas/S","schemas/S",json!({"type":"string"})),
+            conflict("operations/two","operations/two",json!({"input":{"type":"string"},"aliases":["op"]})),
+            conflict("operations/y","operations/two/input",json!({"type":"integer"})),
+            conflict("operations/z","operations/op",json!({"output":false}))]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["operations"]["two"] = json!({"input":{"type":"string","title":"mine"}});
+    d["schemas"] = json!({"S":{"type":"integer"}});
+    s.put("doc", &d.to_string());
+    for (args, code) in [(&["--check"][..], 1), (&[], 0), (&["--dry-run"], 0)] {
+        let r = s
+            .cmd(&[&["pull", "doc", "s", "-F", "json"], args].concat())
+            .code(code);
+        assert_eq!(
+            r.json()["sources"][0]["differs"],
+            json!([
+                {"entry":"operations/op","slots":["input","output"]},
+                {"entry":"operations/two","slots":[]},
+                {"entry":"operations/op","slots":["output"]}])
+        );
+    }
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(
+        r.stderr
+            .contains("operations/x with operations/op (input and output schemas differ): ")
+            && r.stderr
+                .contains("operations/z with operations/op (output schema differs): "),
+        "{}",
+        r.stderr
+    );
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    let r = s.cmd(&["pull", "doc", "s", "-F", "json"]).code(0);
+    assert_eq!(r.json()["sources"][0]["differs"], json!([]));
+}
+
 // Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
 
 #[test]

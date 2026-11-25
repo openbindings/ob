@@ -159,6 +159,30 @@
                       ]
                     }
                   },
+                  "differs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "entry": {
+                          "type": "string"
+                        },
+                        "slots": {
+                          "type": "array",
+                          "items": {
+                            "enum": [
+                              "input",
+                              "output"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "entry",
+                        "slots"
+                      ]
+                    }
+                  },
                   "reportAfterApply": {
                     "$ref": "#/$defs/PullReport"
                   }
@@ -172,7 +196,8 @@
                   "affected",
                   "contested",
                   "compatibility",
-                  "droppedAnnotations"
+                  "droppedAnnotations",
+                  "differs"
                 ]
               },
               {

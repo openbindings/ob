@@ -50,9 +50,9 @@ struct Pulled {
     re_add: bool,
     /// The pull run again once the proposals a conflict waited on were applied.
     after: Option<After>,
-    /// For each entry the latest report omits, in its order, which of an
-    /// operation's schemas a conflict over the operation offers differently.
-    differs: Vec<Vec<&'static str>>,
+    /// For each entry the latest report omits, in its order, what a conflict
+    /// over an operation offers differently.
+    differs: Vec<Option<Differs>>,
     /// The kind's schemas of the data the run may write.
     schemas: data::Schemas,
 }
@@ -60,6 +60,13 @@ struct Pulled {
 /// the kind wrote it.
 struct Form {
     title: String,
+}
+/// What a conflict over an operation of the document offers differently.
+struct Differs {
+    /// The operation it meets, as a label.
+    entry: String,
+    /// Which of the operation's schemas differ: `input`, `output` or both.
+    slots: Vec<&'static str>,
 }
 struct After {
     report: PullReport,
@@ -374,13 +381,13 @@ fn stage(
 }
 /// For each entry `report` omits, in its order, which schemas of the
 /// operation a conflict meets (`existing`, `operations/<key>`) the item
-/// offers differently, `input`, `output` or both, so the conflict's row
-/// says what differs. ob judges as the Source Puller judges an entry
+/// offers differently, so the conflict's row and the report say what differs;
+/// none for one that is no conflict over an operation. ob judges as the Source Puller judges an entry
 /// unchanged: the comparison profile's identity, each reference spelled the
 /// same on both sides a leaf, whose target the report accounts for apart.
 /// Both read in `full`, the document with the pull's additions, where the
 /// item's references resolve. A side ob cannot show identical differs.
-fn differing(report: &PullReport, full: &Document) -> Vec<Vec<&'static str>> {
+fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
     use openbindings_schema_comparison as profile;
     let context = profile::ComparisonContext::new(full.value().clone());
     let schema = |value: Option<JsonRef<'_>>| value.map(|v| context.schema(v.to_owned()));
@@ -389,16 +396,13 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Vec<&'static str>> {
         .into_iter()
         .flatten()
         .map(|o| {
-            let existing = o.existing().map(word);
-            let operation = existing
-                .as_deref()
-                .and_then(|label| label.strip_prefix("operations/"))
-                .filter(|key| o.status() == OmittedStatus::Conflict && !key.contains('/'))
-                .and_then(|key| full.value().at(&format!("/operations/{}", segment(key))));
-            let (Some(operation), Some(offered)) = (operation, o.offered()) else {
-                return vec![];
-            };
-            ["input", "output"]
+            let entry = o.existing().map(word)?;
+            let key = entry
+                .strip_prefix("operations/")
+                .filter(|key| o.status() == OmittedStatus::Conflict && !key.contains('/'))?;
+            let operation = full.value().at(&label("operations", key))?;
+            let offered = o.offered()?;
+            let slots = ["input", "output"]
                 .into_iter()
                 .filter(|slot| {
                     let identical = profile::identical_with_references(
@@ -409,7 +413,8 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Vec<&'static str>> {
                     );
                     !matches!(identical, Ok(true))
                 })
-                .collect()
+                .collect();
+            Some(Differs { entry, slots })
         })
         .collect()
 }

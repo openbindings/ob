@@ -211,6 +211,12 @@ fn details(p: &Pulled) -> edit::Fields {
             ])
         })
         .collect();
+    let differs = p.differs.iter().flatten().map(|d| {
+        Json::Object(vec![
+            ("entry", Json::string(&d.entry)),
+            ("slots", strings(&d.slots)),
+        ])
+    });
     // The role's report, every token as returned, laid out as the report
     // lays out its own members (STYLE S12).
     let mut fields = vec![
@@ -221,6 +227,7 @@ fn details(p: &Pulled) -> edit::Fields {
         ("contested", Json::Array(contested)),
         ("compatibility", Json::Array(compatibility)),
         ("droppedAnnotations", Json::Array(dropped)),
+        ("differs", Json::Array(differs.collect())),
     ];
     if let Some(after) = &p.after {
         fields.push((
@@ -317,7 +324,8 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
             let omitted = latest(p).omitted().into_iter().flatten();
             for (loss, differs) in omitted.zip(&p.differs) {
                 if loss.status() == OmittedStatus::Conflict {
-                    rows.push(("conflict", omission(&loss, differs)));
+                    let slots = differs.as_ref().map_or(&[][..], |d| &d.slots);
+                    rows.push(("conflict", omission(&loss, slots)));
                 }
             }
         }
