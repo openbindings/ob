@@ -3901,11 +3901,26 @@ fn an_answer_an_add_cannot_use_is_asked_for_again() {
     // menu of "JSON value", and an answer ob could not use ended the command.
     let s = Session::new();
     s.put("doc", EMPTY);
+    // Choice 77 (item 18): a document a person has is given as @FILE, longer
+    // than a terminal's line, and read as --data @FILE is.
+    let filler = "x".repeat(9000);
+    s.put(
+        "api.json",
+        &format!(r#"{{"paths":{{"/a":1.50}},"filler":"{filler}"}}"#),
+    );
+    s.put("other.json", r#"{"x":1}"#);
+    s.put("text", "openapi: 3.1.0\n");
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    fs::File::create(s.path("big"))
+        .unwrap()
+        .set_len(limit as u64 + 1)
+        .unwrap();
     terminal(&s, "again");
     assert_eq!(
         s.doc()["sources"]["api"],
-        json!({"kind":"forms@1","data":{"artifact":{"paths":{}},"note":"abc","secret":7}})
+        json!({"kind":"forms@1","data":{"artifact":{"paths":{"/a":1.5},"filler":filler},"note":"@x","secret":7}})
     );
+    assert!(s.text("doc").contains("1.50"), "{}", s.text("doc"));
 }
 
 #[cfg(unix)]

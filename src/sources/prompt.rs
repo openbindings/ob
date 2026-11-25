@@ -209,12 +209,16 @@ impl<'a> Form<'a> {
         self.ask(root)
     }
     /// The value itself: a string as typed where the schema takes one, and
-    /// otherwise JSON.
+    /// otherwise JSON, or `@FILE`, read as --data @FILE is (choice 77). A
+    /// secret is only typed: a file named for one would be read unseen.
     fn ask(&self, root: &JsonValue) -> Result<JsonValue> {
         let text = self.schema.get("type").and_then(JsonRef::as_str) == Some("string");
+        let file = !text && !self.private;
         let label = text::visible(&self.label);
         let question = if text {
             format!("{}:", self.label)
+        } else if file {
+            format!("{} (JSON, or @FILE):", self.label)
         } else {
             format!("{} (JSON):", self.label)
         };
@@ -223,6 +227,14 @@ impl<'a> Form<'a> {
             let answer = line(&question, self.private)?;
             let value = if text {
                 string(&answer)?
+            } else if file && answer.len() > 1 && answer.starts_with('@') {
+                match context::read_value(&answer, &label) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        again(e.message);
+                        continue;
+                    }
+                }
             } else if let Ok(value) = JsonValue::parse(answer) {
                 value
             } else {

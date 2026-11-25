@@ -12,7 +12,7 @@ import time
 binary, mode = sys.argv[1:]
 if mode == "choose":
     args = ["add", "doc", "api"]
-    answers = [("Choose a kind:", "1"), ("Choose a form:", "1"), ("artifact (JSON):", "{}")]
+    answers = [("Choose a kind:", "1"), ("Choose a form:", "1"), ("artifact (JSON, or @FILE):", "{}")]
 elif mode == "one":
     # A menu with one choice says Enter takes it, and Enter does.
     args = ["add", "doc", "one", "--kind", "split@1"]
@@ -20,18 +20,27 @@ elif mode == "one":
 elif mode == "again":
     # An answer ob cannot use is asked for again, never ending the command,
     # and alternatives with no title are no menu: the value is asked for.
+    # A JSON value may be given as @FILE, read as --data @FILE is; a secret
+    # is only typed.
     args = ["add", "doc", "api", "--kind", "forms@1"]
+    document, note = "The document (JSON, or @FILE):", "note (JSON, or @FILE):"
     answers = [
         ("Choose a form:", "9"),
         ("  choose 1 to 2\r\nChoose a form:", "Embedded"),
-        ("The document (JSON):", "@api.json"),
-        ("  The document takes a JSON value; enter it again\r\nThe document (JSON):", '{"x":1}'),
-        ("enter it again\r\nThe document (JSON):", '{"paths":{}}'),
+        (document, "@"),
+        ("  The document takes a JSON value; enter it again\r\n" + document, "api.json"),
+        ("  The document takes a JSON value; enter it again\r\n" + document, "@none.json"),
+        ("  The document file none.json does not exist; enter it again\r\n" + document, "@."),
+        ("  cannot read The document file .: it is a directory; enter it again\r\n" + document, "@text"),
+        ("  The document file text is not JSON: ", "@big"),
+        ("  The document file big exceeds the JSON admission limit (byte-limit); enter it again\r\n" + document, "@other.json"),
+        ("enter it again\r\n" + document, "@api.json"),
         ("Supply note? [y/N]", "y"),
-        ("note (JSON):", '"long"'),
-        ("  note fails the kind's schema: the string is longer than 3 characters; enter it again\r\nnote (JSON):", '"abc"'),
+        (note, '"long"'),
+        ("  note fails the kind's schema: the string is longer than 3 characters; enter it again\r\n" + note, '"@x"'),
         ("Supply secret? [y/N]", "y"),
-        ("secret (JSON):", "12345"),
+        ("secret (JSON):", "@api.json"),
+        ("  secret takes a JSON value; enter it again\r\nsecret (JSON):", "12345"),
         ("enter it again\r\nsecret (JSON):", "7"),
     ]
 elif mode == "whole":
