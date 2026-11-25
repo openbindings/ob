@@ -1152,15 +1152,42 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     );
     let original = s.text("doc");
     let broken = s.cmd(&["pull", "doc", "d"]).code(3);
+    let head = "error: the pull of source d introduces";
+    let met = "a rule the document met, so nothing was written";
     assert_eq!(
         broken.stderr,
         format!(
-            "error: the pull of source d introduces a violation of OBI-10, a rule the document met, so nothing was written\n{hint}"
+            "{head} a violation of OBI-10, {met}\n  doc after the pull: OBI-10: the value of the type keyword does not satisfy the JSON Schema 2020-12 meta-schema (at /operations/op/input/type)\n{hint}"
         )
     );
     assert_eq!(s.text("doc"), original);
     s.cmd(&["pull", "doc", "--check"]).code(3);
     assert_eq!(s.text("doc"), original);
+    // Every finding that caused it follows (R7), and every rule's: a
+    // delegate author sees where (e2e9-delegate F7). A finding's hint
+    // follows it, and -q prints none.
+    put(
+        json!({"operations":{"op":{"input":{"$ref":"#/schemas/Nope"},"tagz":1,"output":{"$ref":"#/schemas/Tsk"}}},"schemas":{"Task":{}},"bindings":{"op.d":{"operation":"op","source":"d"}}}),
+        json!([{"binding":"op.d","operation":"op"}]),
+    );
+    let r = s.cmd(&["pull", "doc", "d", "--check"]).code(3);
+    let head = format!(
+        "{head} violations of OBI-02, OBI-12, rules the document met, so nothing was written\n"
+    );
+    let at = "  doc after the pull: ";
+    let (nope, tsk, tagz) = (
+        "OBI-12: \"#/schemas/Nope\" identifies no schema (at /operations/op/input/$ref)\n",
+        "OBI-12: \"#/schemas/Tsk\" identifies no schema (at /operations/op/output/$ref)\n",
+        "OBI-02: \"tagz\" is not a field OpenBindings defines for an operation (at /operations/op/tagz)\n",
+    );
+    assert_eq!(
+        r.stderr,
+        format!(
+            "{head}{at}{nope}{at}{tsk}hint: did you mean #/schemas/Task?\n{at}{tagz}hint: did you mean tags?\nhint: a field of your own is an extension, named with x- (spec §12), such as /operations/op/x-tagz\n{hint}"
+        )
+    );
+    let r = s.cmd(&["pull", "doc", "d", "--check", "-q"]).code(3);
+    assert_eq!(r.stderr, format!("{head}{at}{nope}{at}{tsk}{at}{tagz}"));
 }
 
 /// R11, choice 76: a check with -q prints nothing on either stream and

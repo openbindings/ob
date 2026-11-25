@@ -156,18 +156,42 @@ impl<'a> Guard<'a> {
             self.noun,
             effects.join(" and ")
         );
-        let mut hinted = Hinted::new(before);
-        for item in shown
-            .iter()
-            .filter(|s| unmet(s.finding.status) && broken.iter().any(|(r, _)| *r == s.finding.rule))
-        {
+        for (line, hints) in self.findings(before, after, shown, |rule| {
+            broken.iter().any(|(r, _)| *r == rule)
+        }) {
             message.push_str("\n  ");
-            message.push_str(&self.refused_line(item, before, after));
-            for hint in hinted.new_hints(item) {
+            message.push_str(&line);
+            for hint in hints {
                 message.push_str(&format!("\nhint: {hint}"));
             }
         }
         Error::refused(message)
+    }
+
+    /// The findings that refuse `after`, a result of changing the
+    /// conformant document `before` that another judged, such as the SDK a
+    /// pull's, each as a refusal of the guard's own lists it: its line, and
+    /// the hints that explain it.
+    pub(crate) fn refused(&self, before: &Loaded, after: &Loaded) -> Vec<(String, Vec<String>)> {
+        self.findings(before, after, &findings::shown(after), |_| true)
+    }
+
+    fn findings(
+        &self,
+        before: &Loaded,
+        after: &Loaded,
+        shown: &[findings::Shown<'_>],
+        broken: impl Fn(&str) -> bool,
+    ) -> Vec<(String, Vec<String>)> {
+        let mut hinted = Hinted::new(before);
+        shown
+            .iter()
+            .filter(|s| unmet(s.finding.status) && broken(s.finding.rule))
+            .map(|item| {
+                let line = self.refused_line(item, before, after);
+                (line, hinted.new_hints(item))
+            })
+            .collect()
     }
 
     fn line(&self, item: &findings::Shown<'_>, document: &str) -> String {
