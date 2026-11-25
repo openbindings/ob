@@ -411,8 +411,9 @@ pub(crate) fn undescribed(
     )
 }
 
-/// The hint after a delegate's failure: the command that shows its
-/// registration, which names the OBI ob calls it through.
+/// The hint after the failure of a delegate that could not be asked, or
+/// whose answer was not what its operation returns: the command that shows
+/// its registration, which names the OBI ob calls it through.
 pub(crate) fn registration_hint(id: &str) -> String {
     format!(
         "ob delegate list shows registration {}",
@@ -440,6 +441,14 @@ pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<St
         (None, Some(call)) => Some(Unasked::failed(op, call).to_string()),
         (None, None) => None,
     }
+}
+
+/// Whether a delegate's call failed with an error the delegate itself
+/// answered, as with a status its operation does not declare: it could be
+/// asked, so its registration is not what to look at (STYLE S6). ob reaches
+/// a delegate only through a kind it invokes built in, whose codes say so.
+pub(crate) fn answered_with_error(error: &std::io::Error) -> bool {
+    crate::kinds::invocation_error(error).is_some_and(|e| crate::kinds::answered(e.code()))
 }
 
 #[derive(Clone)]

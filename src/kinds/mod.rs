@@ -88,6 +88,14 @@ pub fn unreachable(kind: &str, code: &str) -> bool {
     openapi::unreachable(kind, code)
 }
 
+/// Whether `code`, from a failed call under a kind ob invokes built in, is
+/// that kind's for a complete response the operation does not declare: the
+/// service was reached and answered, in its own words
+/// (docs/kinds/example.openapi@1.md).
+pub fn answered(code: &str) -> bool {
+    openapi::answered(code)
+}
+
 impl Registry {
     pub fn register(&mut self, provider: Provider) {
         self.providers.push(provider);

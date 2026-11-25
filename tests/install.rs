@@ -2237,7 +2237,7 @@ fn a_kind_a_delegate_cannot_describe_names_the_cause_and_the_registration() {
 }
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
-fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
+fn a_check_or_pull_a_delegate_fails_names_the_cause() {
     let (doc, paths) = mini_puller(|path| match path {
         "/listKinds" => (200, MINI_TEXT),
         "/describeKind" => (
@@ -2248,15 +2248,16 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     });
     let s = seeded_for("pull", &doc);
     // The failure as the binding carrying the call reports it, relayed
-    // after ob's sentence, with the registration to look at: as for a kind
-    // the delegate could not describe.
+    // after ob's sentence. The delegate answered, and may have said what is
+    // wrong with the data, so its registration is not the next step
+    // (choice 77, STYLE S6).
     let relayed = |stderr: &str, sentence: &str, op: &str| {
         let head = format!("error: {sentence} through delegate d_0001: its {op} call failed: ");
         assert!(stderr.starts_with(&head), "{stderr}");
         assert!(
             stderr.ends_with(
                 " answered HTTP 500, which the operation does not declare: not implemented. \
-                 (example.openapi.status)\nhint: ob delegate list shows registration d_0001\n"
+                 (example.openapi.status)\n"
             ),
             "{stderr}"
         );
@@ -2289,6 +2290,23 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
         "openbindings.source-puller.pullSource",
     );
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
+    // One that could not be asked: the registration says how ob reaches it.
+    let mut away = doc.clone();
+    away["sources"]["http"]["data"]["artifact"]["paths"]["/pullSource"]["servers"] =
+        json!([{"url": CLOSED}]);
+    let s = seeded_for("pull", &away);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 2);
+    assert_eq!(
+        text(&pull.stderr),
+        "error: mini.text@1 could not read source t through delegate d_0001: its \
+         openbindings.source-puller.pullSource call failed: Could not connect to 127.0.0.1:9, \
+         so the request was not sent. (example.openapi.unreachable)\n\
+         hint: ob delegate list shows registration d_0001\n"
+    );
 }
 /// A kind check that gets no verdict because of a delegate says which, and
 /// why: one warning for the delegate and kind, the cause in each row, and a
