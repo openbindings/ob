@@ -249,13 +249,27 @@
             },
             "message": {
               "type": "string"
+            },
+            "reason": {
+              "$ref": "common.json#/$defs/unreadReason"
+            },
+            "status": {
+              "$ref": "common.json#/$defs/unreadStatus"
             }
           },
           "required": [
             "code",
             "message"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "dependentRequired": {
+            "reason": [
+              "code"
+            ],
+            "status": [
+              "reason"
+            ]
+          }
         }
       },
       "required": [

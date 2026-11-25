@@ -275,9 +275,9 @@ pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, 
 /// findings, a line for each run, and the command that lists them all.
 /// `operand` is the document as a copyable command names it.
 pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> Problem {
-    let mut problem = Problem::new(
-        crate::exit::Status::Trouble,
-        "ERR_DOCUMENT_UNREADABLE",
+    let mut problem = crate::obi::unread(
+        crate::obi::Unread::NotReadable,
+        None,
         format!(
             "cannot read {} as an OpenBindings document",
             text::name(&loaded.name)

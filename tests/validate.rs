@@ -872,7 +872,7 @@ none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
             serde_json::json!({
                 "document": "missing.obi.json",
                 "conclusion": "not-checked",
-                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist"}
+                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
             })
         );
     }
@@ -948,7 +948,7 @@ hint: ob help documents says which versions this ob reads
         serde_json::json!({
             "document": "missing.obi.json",
             "conclusion": "not-checked",
-            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist"}
+            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
         })
     );
     assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
@@ -2482,6 +2482,70 @@ fn an_origin_is_read_through_http_discovery() {
     );
 }
 
+/// A JSON error says why ob could not read a document, and the status a
+/// server answered, by what failed; its code and its sentence stay, and a
+/// failure of another class has neither (section 5, choice 77).
+#[test]
+#[ignore = "requires a loopback listener"]
+fn an_unreadable_document_says_why_in_json() {
+    let dir = Dir::new();
+    dir.write(
+        "future.obi.json",
+        r#"{"openbindings":"9.0.0","operations":{}}"#,
+    );
+    let (absent, gated, failing) = (serve(404, ""), serve(403, ""), serve(503, ""));
+    let refused = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/x.json", listener.local_addr().unwrap())
+    };
+    let file = |origin: &str| format!("{origin}/x.json");
+    let (absent_file, gated_file) = (file(&absent), file(&gated));
+    let (failing_file, moved) = (file(&failing), file(&serve(302, "")));
+    let cases: [(&str, Option<&str>, Option<u16>); 12] = [
+        ("missing.obi.json", Some("not-found"), None),
+        (".", Some("not-readable"), None),
+        (&absent_file, Some("not-found"), Some(404)),
+        (&gated_file, Some("sign-in"), Some(403)),
+        (&gated, Some("sign-in"), Some(403)),
+        (&failing_file, Some("http-status"), Some(503)),
+        (&failing, Some("http-status"), Some(503)),
+        (&moved, Some("redirect"), Some(302)),
+        (&refused, Some("unreachable"), None),
+        ("https://u:p@example.com/x", Some("not-a-url"), None),
+        (&absent, None, None),
+        ("future.obi.json", None, None),
+    ];
+    let documents: Vec<&str> = cases.iter().map(|(document, ..)| *document).collect();
+    let run = dir.run(&[&["validate"], &documents[..], &["-F", "json"]].concat());
+    satisfies_report_schema(&run);
+    let report = run.json();
+    for (entry, (document, reason, status)) in
+        report["documents"].as_array().unwrap().iter().zip(&cases)
+    {
+        let error = &entry["error"];
+        assert_eq!(
+            (error["reason"].as_str(), error["status"].as_u64()),
+            (*reason, status.map(u64::from)),
+            "{document}: {error}"
+        );
+        assert_eq!(
+            error["code"] == "ERR_DOCUMENT_UNREADABLE",
+            reason.is_some(),
+            "{document}: {error}"
+        );
+    }
+    // A file that names nothing at the pointer, and one that is not JSON.
+    dir.write("broken.json", "{");
+    for (file, reason) in [
+        ("tasks.obi.json", "not-found"),
+        ("broken.json", "not-readable"),
+    ] {
+        let run = dir.run(&["validate", file, "--at", "/none", "-F", "json"]);
+        satisfies_report_schema(&run);
+        assert_eq!(run.json()["documents"][0]["error"]["reason"], reason);
+    }
+}
+
 /// ob source pull reads a path or -, never a URL (R1), so the command that
 /// checks a binding's target in a document read from a URL reads it
 /// through ob show, as the bundle hints do (STYLE S6; e2e8-provider F4).
@@ -3378,7 +3442,8 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c14
             "conclusion": "not-checked",
             "error": {
                 "code": "ERR_DOCUMENT_UNREADABLE",
-                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value"
+                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value",
+                "reason": "not-readable"
             }
         })
     );

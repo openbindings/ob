@@ -229,6 +229,25 @@
           "document"
         ]
       }
+    },
+    "unreadReason": {
+      "description": "Why ob could not read a document, an open string.",
+      "type": "string",
+      "minLength": 1,
+      "examples": [
+        "not-found",
+        "sign-in",
+        "http-status",
+        "redirect",
+        "unreachable",
+        "deadline",
+        "not-a-url",
+        "not-readable"
+      ]
+    },
+    "unreadStatus": {
+      "description": "The HTTP status, when a server answered.",
+      "type": "integer"
     }
   }
 }

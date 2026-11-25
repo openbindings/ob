@@ -401,7 +401,7 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
             entry(newline, "changed", false),
             entry(escaped, "changed", false),
             entry("tasks.obi.json", "no-change", false),
-            {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist"}},
+            {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist", "reason": "not-found"}},
             {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it"}},
         ], "warnings": []})
     );

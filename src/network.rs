@@ -31,7 +31,12 @@
 //! escapes; RFC 9110 §4.2.3 lets any HTTP component do so, since equivalent
 //! URIs identify the same resource. Identities and bases keep their RFC 3986
 //! spelling.
-use crate::{error, exit::Status, obi, text};
+use crate::{
+    error,
+    exit::Status,
+    obi::{self, Unread},
+    text,
+};
 use fluent_uri::{Uri, UriRef};
 use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
 use openbindings_http_discovery::{
@@ -135,6 +140,8 @@ pub(crate) struct Failure {
     pub(crate) reason: Reason,
     pub(crate) message: String,
     purpose: Purpose,
+    /// The HTTP status of the response it came to, when there was one.
+    status: Option<u16>,
 }
 #[derive(Debug)]
 pub(crate) enum Reason {
@@ -146,7 +153,7 @@ pub(crate) enum Reason {
     /// The origin's well-known path answered 404.
     NotPublished,
     TimedOut,
-    Other,
+    Other(Unread),
 }
 impl Failure {
     fn new(purpose: Purpose, reason: Reason, message: String) -> Self {
@@ -154,10 +161,18 @@ impl Failure {
             reason,
             message,
             purpose,
+            status: None,
         }
     }
-    fn other(purpose: Purpose, message: String) -> Self {
-        Self::new(purpose, Reason::Other, message)
+    fn other(purpose: Purpose, why: Unread, message: String) -> Self {
+        Self::new(purpose, Reason::Other(why), message)
+    }
+    /// The failure of a response with `status`.
+    fn answered(self, status: u16) -> Self {
+        Self {
+            status: Some(status),
+            ..self
+        }
     }
     fn timed_out(purpose: Purpose, place: &str, limit: Duration) -> Self {
         Self::new(purpose, Reason::TimedOut, unanswered(place, limit))
@@ -188,9 +203,8 @@ impl From<Failure> for obi::Problem {
             Reason::NotPublished => {
                 obi::Problem::new(Status::No, "ERR_NO_OBI_PUBLISHED", failure.message)
             }
-            Reason::TimedOut | Reason::Other => {
-                obi::Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", failure.message)
-            }
+            Reason::TimedOut => obi::unread(Unread::Deadline, failure.status, failure.message),
+            Reason::Other(why) => obi::unread(why, failure.status, failure.message),
         };
         match failure.purpose {
             Purpose::Document => problem,
@@ -220,6 +234,7 @@ fn unfetchable(uri: &str, purpose: Purpose) -> Failure {
     let cause = if refused { FETCHABLE } else { NOT_A_URL };
     Failure::other(
         purpose,
+        Unread::NotAUrl,
         format!("cannot fetch {}: {cause}", without_credentials(uri)),
     )
 }
@@ -269,7 +284,15 @@ pub(crate) fn client() -> Result<reqwest::Client, Failure> {
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
         .build()
-        .map_err(|_| Failure::other(Purpose::Document, "cannot start the HTTP client".into()))
+        .map_err(|_| not_started())
+}
+
+fn not_started() -> Failure {
+    Failure::other(
+        Purpose::Document,
+        Unread::Unreachable,
+        "cannot start the HTTP client".into(),
+    )
 }
 
 /// Read a document URL (R1) within `limit`: an origin through the SDK's
@@ -313,9 +336,7 @@ impl Session {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|_| {
-                    Failure::other(Purpose::Document, "cannot start the HTTP client".into())
-                })?;
+                .map_err(|_| not_started())?;
             self.0 = Some((runtime, client()?));
         }
         Ok(self.0.as_ref().expect("started"))
@@ -365,6 +386,8 @@ struct Hops {
     asked: String,
     last: String,
     redirects: usize,
+    /// The status `last` answered, once it has.
+    status: Option<u16>,
 }
 impl Hops {
     fn new(asked: &str) -> Self {
@@ -372,6 +395,7 @@ impl Hops {
             asked: asked.to_owned(),
             last: asked.to_owned(),
             redirects: 0,
+            status: None,
         }
     }
     fn place(&self) -> String {
@@ -411,7 +435,13 @@ where
     let hops = RefCell::new(Hops::new(uri));
     match tokio::time::timeout(limit, direct(uri, purpose, limit, &hops, get)).await {
         Ok(result) => result,
-        Err(_) => Err(Failure::timed_out(purpose, &hops.borrow().place(), limit)),
+        Err(_) => {
+            let hops = hops.borrow();
+            Err(Failure {
+                status: hops.status,
+                ..Failure::timed_out(purpose, &hops.place(), limit)
+            })
+        }
     }
 }
 
@@ -434,18 +464,24 @@ where
         let mut response = get(target, purpose.accept())
             .await
             .map_err(|e| unreadable(&hops.borrow().place(), purpose, limit, &e))?;
-        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-            let next = follow(&hops.borrow(), purpose, &current, &response.headers)?;
+        let status = response.status;
+        hops.borrow_mut().status = Some(status);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let next = follow(&hops.borrow(), purpose, &current, &response.headers)
+                .map_err(|f| f.answered(status))?;
             drop(response);
             let mut hops = hops.borrow_mut();
             hops.redirects += 1;
             hops.last.clone_from(&next);
+            hops.status = None;
             current = next;
             continue;
         }
-        check_status(&hops.borrow(), purpose, response.status)?;
+        check_status(&hops.borrow(), purpose, status).map_err(|f| f.answered(status))?;
         let place = hops.borrow().place();
-        let bytes = body(&place, purpose, limit, &mut response.body).await?;
+        let bytes = body(&place, purpose, limit, &mut response.body)
+            .await
+            .map_err(|f| f.answered(status))?;
         return Ok(Fetched {
             uri: current,
             bytes,
@@ -458,6 +494,7 @@ fn wire(uri: &str, purpose: Purpose) -> Result<String, Failure> {
     reqwest::Url::parse(uri).map(String::from).map_err(|_| {
         Failure::other(
             purpose,
+            Unread::NotAUrl,
             format!(
                 "cannot fetch {}: its URI cannot be sent in an HTTP request",
                 text::public_url(uri)
@@ -474,7 +511,7 @@ fn follow(
     headers: &[Header],
 ) -> Result<String, Failure> {
     let place = hops.place();
-    let fail = |message: String| Failure::other(purpose, message);
+    let fail = |message: String| Failure::other(purpose, Unread::Redirect, message);
     let location = headers
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case("location"))
@@ -518,12 +555,14 @@ fn check_status(hops: &Hops, purpose: Purpose, status: u16) -> Result<(), Failur
     if purpose == Purpose::Document && status == 404 {
         return Err(Failure::other(
             purpose,
+            Unread::NotFound,
             format!("{} does not exist", hops.place()),
         ));
     }
     if !(200..300).contains(&status) {
         return Err(Failure::other(
             purpose,
+            Unread::HttpStatus,
             format!("{} answered HTTP {status}", hops.place()),
         ));
     }
@@ -554,6 +593,7 @@ async fn body(
         let read = buffer.get(..n).ok_or_else(|| {
             Failure::other(
                 purpose,
+                Unread::Unreachable,
                 format!("cannot read {place}: the response broke off"),
             )
         })?;
@@ -573,6 +613,7 @@ fn too_large(place: &str, purpose: Purpose) -> Failure {
     let passed = crate::findings::admission_limit("byte-limit").expect("the byte limit's code");
     Failure::other(
         purpose,
+        Unread::NotReadable,
         format!("cannot read {place}: it {} {}", passed.passes, passed.limit),
     )
 }
@@ -583,7 +624,16 @@ fn unreadable(place: &str, purpose: Purpose, limit: Duration, error: &RequestErr
     if error.kind == ErrorKind::Timeout {
         return Failure::timed_out(purpose, place, limit);
     }
-    Failure::other(purpose, format!("cannot read {place}: {}", error.message))
+    let why = match error.kind {
+        ErrorKind::Decode => Unread::NotReadable,
+        ErrorKind::RedirectPolicy => Unread::Redirect,
+        _ => Unread::Unreachable,
+    };
+    Failure::other(
+        purpose,
+        why,
+        format!("cannot read {place}: {}", error.message),
+    )
 }
 
 /// An origin, through the SDK's discovery: it requests the well-known path,
@@ -603,7 +653,7 @@ where
         max_document_bytes: JsonLimits::default().max_bytes,
         timeout: Some(limit),
     };
-    let fail = |message: String| Failure::other(purpose, message);
+    let fail = |why: Unread, message: String| Failure::other(purpose, why, message);
     let endpoint = options
         .endpoint(url)
         .map_err(|_| unfetchable(url, purpose))?;
@@ -620,17 +670,24 @@ where
         },
     )
     .await
-    .map_err(|e| fail(format!("cannot read {url}: {e}")))?;
+    .map_err(|e| fail(Unread::Unreachable, format!("cannot read {url}: {e}")))?;
+    let answered = result.metadata.as_ref().map(|m| m.status);
     let hops = Hops {
         asked: endpoint.clone(),
         last,
         redirects: requests.saturating_sub(1),
+        status: answered,
     };
     // Before any response, the origin as given is all there is to name.
     let place = if result.metadata.is_some() {
         hops.place()
     } else {
         text::public_url(url).into_owned()
+    };
+    // A failure after a response says the status it answered.
+    let after = |failure: Failure| Failure {
+        status: answered,
+        ..failure
     };
     let validation = match result.outcome {
         DiscoveryOutcome::Found { document } => document.document().validate(),
@@ -651,17 +708,21 @@ where
             ));
         }
         DiscoveryOutcome::Gated => {
-            let status = result.metadata.as_ref().map_or(401, |m| m.status);
-            return Err(hops.gated(purpose, status));
+            return Err(hops.gated(purpose, answered.unwrap_or(401)));
         }
         DiscoveryOutcome::HttpStatus => {
-            let status = result.metadata.as_ref().map_or(0, |m| m.status);
-            return Err(fail(format!("{place} answered HTTP {status}")));
+            let status = answered.unwrap_or(0);
+            return Err(after(fail(
+                Unread::HttpStatus,
+                format!("{place} answered HTTP {status}"),
+            )));
         }
         // The SDK's discovery publishes no part of a body past the limit,
         // which it was given as `max_document_bytes`.
-        DiscoveryOutcome::BodyLimit { .. } => return Err(too_large(&place, purpose)),
-        DiscoveryOutcome::Timeout => return Err(Failure::timed_out(purpose, &place, limit)),
+        DiscoveryOutcome::BodyLimit { .. } => return Err(after(too_large(&place, purpose))),
+        DiscoveryOutcome::Timeout => {
+            return Err(after(Failure::timed_out(purpose, &place, limit)));
+        }
         DiscoveryOutcome::TransportError { error } | DiscoveryOutcome::BodyError { error } => {
             // The SDK refused a redirect: say why, as a direct read does.
             if error.kind == ErrorKind::RedirectPolicy
@@ -669,19 +730,20 @@ where
                 && let Some(at) = &m.final_url
                 && let Err(refusal) = follow(&hops, purpose, at, &m.headers)
             {
-                return Err(refusal);
+                return Err(refusal.answered(m.status));
             }
-            return Err(if error.kind == ErrorKind::Timeout {
-                Failure::timed_out(purpose, &place, limit)
-            } else {
-                fail(format!("cannot read {place}: {}", error.message))
-            });
+            return Err(after(unreadable(&place, purpose, limit, &error)));
         }
-        _ => return Err(fail(format!("cannot read {place}"))),
+        _ => {
+            return Err(after(fail(
+                Unread::NotReadable,
+                format!("cannot read {place}"),
+            )));
+        }
     };
     let bytes = result
         .body
-        .ok_or_else(|| fail(format!("cannot read {place}")))?;
+        .ok_or_else(|| after(fail(Unread::NotReadable, format!("cannot read {place}"))))?;
     Ok(Served {
         bytes,
         validation,

@@ -77,12 +77,10 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
 }
 
 /// A document fmt could not format: its error's line with its details, its
-/// hints, and for the JSON entry its sentence and, where it has one, its
-/// code.
+/// hints, and the JSON entry's error.
 struct Failed {
     status: Status,
-    code: &'static str,
-    message: String,
+    error: Json,
     text: String,
     hints: Vec<String>,
 }
@@ -91,15 +89,16 @@ impl Failed {
         match failure {
             Error::Problem(problem) => Self {
                 status: problem.status,
-                code: problem.code,
+                error: problem.json(),
                 text: problem.text(),
-                message: problem.message,
                 hints: problem.hints,
             },
             Error::Command(status, message) => Self {
                 status,
-                code: "",
-                message: message.lines().next().unwrap_or_default().to_owned(),
+                error: Json::Line(vec![(
+                    "message",
+                    Json::string(message.lines().next().unwrap_or_default()),
+                )]),
                 text: message,
                 hints: Vec::new(),
             },
@@ -107,14 +106,9 @@ impl Failed {
         }
     }
     fn json(&self, path: &str) -> Json {
-        let mut error = Vec::new();
-        if !self.code.is_empty() {
-            error.push(("code", Json::string(self.code)));
-        }
-        error.push(("message", Json::string(&self.message)));
         Json::Object(vec![
             ("document", Json::string(path)),
-            ("error", Json::Line(error)),
+            ("error", self.error.clone()),
         ])
     }
 }
