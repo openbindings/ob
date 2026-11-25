@@ -125,7 +125,7 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
     let mut err = Error::usage(format!(
         "no source named {} in {}",
         quoted(source),
-        text::visible(doc)
+        obi::label(doc)
     ));
     if let Some(close) = crate::names::closest(source, names.iter().copied()) {
         err.hints
@@ -152,7 +152,7 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
         return Ok(());
     }
     let source = text::visible(source);
-    let mut line = format!("stored context for {} {source}", text::visible(doc));
+    let mut line = format!("stored context for {} {source}", obi::label(doc));
     if stored.earlier {
         line.push_str(&format!(
             "; replaced the context stored when {source} had a different kind or data"
@@ -242,7 +242,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
         CommandId::ContextRemove => {
             // A stored record is removed whatever the document now holds,
             // so a stale one is removed too (choice 73).
-            let (shown, key) = (text::visible(doc), text::visible(source));
+            let (shown, key) = (obi::label(doc), text::visible(source));
             if store.remove(doc, source)? {
                 writeln!(io::stderr(), "removed the context stored for {shown} {key}")?;
             } else {

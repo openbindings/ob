@@ -233,7 +233,7 @@ fn check_loaded(
     }
     let listed = operations.map(|operations| {
         let named = wanted.examples.is_some_and(|name| name.is_some());
-        check_examples(&document, argument, loaded, &operations, named)
+        check_examples(&document, loaded, &operations, named)
     });
     if let Some(listed) = &listed {
         listed.print(output, wanted.several)?;
@@ -737,7 +737,7 @@ pub(crate) fn resolved(
     if let Some(operation) = document.resolve_operation(name) {
         return Ok(operation);
     }
-    let problem = not_found(name, obi::name(argument));
+    let problem = not_found(name, &obi::shown_name(argument));
     Err(match suggestion(document, name) {
         Some(suggestion) => problem.hint(format!("did you mean {suggestion}?")),
         None => problem,
@@ -1068,7 +1068,6 @@ impl Listed {
 /// listed even when it has no example values.
 fn check_examples(
     document: &ConformantDocument,
-    argument: &str,
     loaded: &Loaded,
     operations: &[Operation],
     named: bool,
@@ -1112,13 +1111,9 @@ fn check_examples(
             groups.push((operation.key().to_owned(), checked));
         }
     }
-    let name = text::name(obi::name(argument)).into_owned();
     Listed {
-        label: match &loaded.within {
-            Some(within) => within.shown(obi::name(argument)),
-            None => name.clone(),
-        },
-        name,
+        label: loaded.shown(),
+        name: text::name(&loaded.name).into_owned(),
         groups,
         empty: if has_examples {
             "no example values"

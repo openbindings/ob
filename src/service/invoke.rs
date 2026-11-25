@@ -194,7 +194,7 @@ async fn call(
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
-        listing(&mut e, obi::name(opts.doc), opts.doc, &proof);
+        listing(&mut e, &obi::shown_name(opts.doc), opts.doc, &proof);
         let keys = operation_keys(&proof);
         if keys.iter().all(|key| unbound(&proof, key)) {
             // No call can reach one yet: the hints bind them, as compat's

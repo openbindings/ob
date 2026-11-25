@@ -183,6 +183,16 @@ pub(crate) fn shown_name(argument: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// [shown_name] as text prints it (STYLE S3): controls escaped, so every
+/// message that names a document argument names it alike.
+pub(crate) fn label(argument: &str) -> std::borrow::Cow<'_, str> {
+    if is_url(argument) {
+        text::public_url(argument)
+    } else {
+        text::name(name(argument))
+    }
+}
+
 /// A judged document, or the refusal of one from another line, which is
 /// never judged by 0.2's rules (spine, R2).
 pub(crate) fn judge(

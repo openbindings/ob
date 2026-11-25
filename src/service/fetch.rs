@@ -78,18 +78,9 @@ pub(super) fn deadline_while_reading(name: &str) -> Error {
         "ERR_DOCUMENT_UNREADABLE",
         format!(
             "cannot read {}: the --timeout deadline passed while ob was reading it; nothing was sent",
-            document_label(name)
+            obi::label(name)
         ),
     )
-}
-/// A document argument as a message names it (STYLE S3): a URL without its
-/// query or fragment, standard input as `<stdin>`.
-fn document_label(name: &str) -> std::borrow::Cow<'_, str> {
-    if obi::is_url(name) {
-        text::public_url(name)
-    } else {
-        text::visible(obi::name(name))
-    }
 }
 
 pub(super) fn unsupported(name: &str, version: &str) -> Error {
@@ -98,7 +89,7 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
         "ERR_UNSUPPORTED_VERSION",
         format!(
             "{} declares OpenBindings {}, outside the 0.2 line this ob reads",
-            document_label(name),
+            obi::label(name),
             text::visible(version)
         ),
     )
