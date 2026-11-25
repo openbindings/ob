@@ -1306,7 +1306,7 @@ impl Replaced {
     fn sentence(&self, e: &Edits, tense: Tense) -> String {
         let added = match self.aliases.as_slice() {
             [] => String::new(),
-            aliases => format!("; {}", aliases_added(aliases, tense)),
+            aliases => format!("; {}", aliases_added(aliases, &self.key, tense)),
         };
         let dropped = dropped(e, "operations", &self.key, tense);
         format!(
@@ -1319,17 +1319,18 @@ impl Replaced {
         )
     }
 }
-/// `added alias a`, `would add aliases a, b`.
-fn aliases_added(aliases: &[String], tense: Tense) -> String {
+/// `added alias a to x`, `would add aliases a, b to x`.
+fn aliases_added(aliases: &[String], key: &str, tense: Tense) -> String {
     format!(
-        "{} {} {}",
+        "{} {} {} to {}",
         tense.verb(output::ADD),
         if aliases.len() == 1 {
             "alias"
         } else {
             "aliases"
         },
-        text::visible(&aliases.join(", "))
+        text::visible(&aliases.join(", ")),
+        text::visible(key)
     )
 }
 /// The summary clause for the fields --theirs dropped from an entry it
@@ -1423,11 +1424,7 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
     parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
     parts.extend(e.identifiers.iter().map(|(path, aliases)| {
         let key = path.rsplit('/').next().expect("entry path");
-        format!(
-            "{} to {}",
-            aliases_added(aliases, tense),
-            text::visible(&key.replace("~1", "/").replace("~0", "~"))
-        )
+        aliases_added(aliases, &key.replace("~1", "/").replace("~0", "~"), tense)
     }));
     parts.join("; ")
 }

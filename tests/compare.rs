@@ -3751,7 +3751,7 @@ fn merge_theirs_summary_says_only_what_happened() {
         (
             json!({"x":{}}),
             json!({"x":{"input":{},"aliases":["n","m"]}}),
-            "replaced x with x from b; added aliases n, m\n",
+            "replaced x with x from b; added aliases n, m to x\n",
         ),
         (
             json!({"x":{"aliases":["pub"]}}),
@@ -3761,7 +3761,7 @@ fn merge_theirs_summary_says_only_what_happened() {
         (
             json!({"x":{"aliases":["n"]}}),
             json!({"n":{"input":{},"aliases":["o"]}}),
-            "replaced x with n from b, keeping its key and its aliases; added alias o\n",
+            "replaced x with n from b, keeping its key and its aliases; added alias o to x\n",
         ),
     ];
     for (ours, theirs, summary) in cases {
@@ -3770,6 +3770,20 @@ fn merge_theirs_summary_says_only_what_happened() {
         f.two(ours, doc(theirs));
         assert_eq!(stderr(&f.run(&["merge", "a", "b", "--theirs"], 0)), summary);
     }
+    // Replaced or left as compatible, an operation is named with the aliases
+    // it gains (e2e10-steward 12).
+    f.two(
+        doc(json!({"mine":{"aliases":["n"],"input":{}},"two":{"input":{}},"same":{}})),
+        doc(json!({
+            "n":{"aliases":["o"],"input":{"type":"string"}},
+            "two":{"aliases":["p","q"],"input":{"type":"string"}},
+            "same":{"aliases":["r"]}})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced mine with n from b, keeping its key and its aliases; added alias o to mine; replaced two with two from b; added aliases p, q to two; skipped operation same as already compatible; added alias r to same\n"
+    );
 }
 /// --theirs takes <from>'s operation whole; the summary lists the fields of
 /// the replaced one that the replacement does not have (the newcomer user
