@@ -856,6 +856,23 @@ fn naming_bindings_this_ob_cannot_invoke_gives_the_calls_it_can_make() {
         "",
         "error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\nhint: ob kind shows the kinds this ob supports, and for what\n",
     );
+    // Nor with none named: each binding's kind is why (choice 77).
+    let kinds = "hint: ob kind shows the kinds this ob supports, and for what\n";
+    d.invoke(&["createTask"]).exact(
+        2,
+        "",
+        &format!("error: createTask has no binding this ob can invoke (ERR_BINDING_NOT_FOUND)\n  createTask.grpc   grpcApi     example.grpc@1\n  createTask.mcp    mcpServer   example.mcp@1\n{kinds}"),
+    );
+    doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("createTask.grpc");
+    fs::write(d.path("tasks.obi.json"), doc.to_string()).unwrap();
+    d.invoke(&["createTask"]).exact(
+        2,
+        "",
+        &format!("error: this ob cannot invoke createTask.mcp, whose kind is example.mcp@1 (ERR_BINDING_NOT_FOUND)\n{kinds}"),
+    );
 }
 
 #[cfg(unix)]
@@ -2207,7 +2224,7 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     Run::from_output(child.wait_with_output().unwrap()).exact(
         1,
         "",
-        "error: the deadline for the call passed (ERR_CANCELLED)\n",
+        "error: the 1s deadline for the call passed (ERR_CANCELLED)\n",
     );
     drop(held);
     // Before the binding is asked what it needs: the value's failure is the

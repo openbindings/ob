@@ -172,7 +172,7 @@ pub(super) fn run(
                 Err(if deadline.reading.get() {
                     fetch::deadline_while_reading(opts.doc)
                 } else {
-                    deadline_error(opts.preflight)
+                    deadline_error(&opts)
                 })
             }
             result = call(&opts, &deadline, kinds, &control, warnings) => result,
@@ -288,11 +288,18 @@ fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {
         .filter_map(|m| m.name.as_str())
         .collect()
 }
-fn deadline_error(preflight: bool) -> Error {
-    Error {
-        status: if preflight { 4 } else { 1 },
-        ..fetch::timed_out()
-    }
+/// The deadline passed after ob read the document: a call may have opened
+/// and taken effect. It names the duration as it was given.
+fn deadline_error(opts: &Options<'_>) -> Error {
+    let given = opts
+        .timeout
+        .map(|timeout| format!("{} ", text::visible(timeout)))
+        .unwrap_or_default();
+    Error::new(
+        if opts.preflight { 4 } else { 1 },
+        "ERR_CANCELLED",
+        format!("the {given}deadline for the call passed"),
+    )
 }
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
@@ -618,8 +625,6 @@ fn selection_error(
             )
         } else if all.is_empty() {
             format!("{key} has no bindings")
-        } else if named.is_empty() {
-            format!("{key} has no binding this ob can invoke")
         } else {
             // Every name is one of the operation's bindings by now, each
             // counted once however often and by whichever key it was named.
@@ -632,15 +637,22 @@ fn selection_error(
                     chosen.push(b.clone());
                 }
             }
-            if let [one] = chosen.as_slice() {
+            // With none named, it is the operation's own that ob cannot
+            // invoke: each with its kind, which says why.
+            let tried = if named.is_empty() { &all } else { &chosen };
+            if let [one] = tried.as_slice() {
                 format!(
                     "this ob cannot invoke {}, whose kind is {}",
                     text::visible(one.key()),
                     text::visible(one.source().kind())
                 )
             } else {
-                details = binding_rows(registry, &chosen);
-                format!("this ob cannot invoke any of the named bindings of {key}")
+                details = binding_rows(registry, tried);
+                if named.is_empty() {
+                    format!("{key} has no binding this ob can invoke")
+                } else {
+                    format!("this ob cannot invoke any of the named bindings of {key}")
+                }
             }
         };
         let mut err = Error::new(NO_BINDING, code, message);

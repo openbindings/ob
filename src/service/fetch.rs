@@ -66,10 +66,6 @@ async fn read(name: &str, timeout: Option<Duration>) -> std::result::Result<Serv
     let limit = timeout.map_or(network::DEADLINE, |t| t.min(network::DEADLINE));
     network::document(&network::client()?, name, limit).await
 }
-/// The deadline passed after the call opened: it may have taken effect.
-pub(super) fn timed_out() -> Error {
-    Error::new(1, "ERR_CANCELLED", "the deadline for the call passed")
-}
 /// The deadline passed while ob was still reading the document, before any
 /// call opened: a read failure (STYLE S4), and nothing was sent.
 pub(super) fn deadline_while_reading(name: &str) -> Error {
