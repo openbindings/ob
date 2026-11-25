@@ -99,7 +99,7 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
 pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
     let root = v.document()?.value().view();
     let kind = crate::kinds::OPENAPI;
-    let add = format!("ob source add <obi> <key> --kind {kind} --data");
+    let add = format!("ob source add '<obi>' '<key>' --kind {kind} --data");
     if !obi::is_url(name) {
         let file = (name != "-").then_some(name);
         return openapi_embedding(root, file, &format!("{add} -"));
@@ -126,7 +126,7 @@ pub(crate) fn openapi_embedding(
     file: Option<&str>,
     add: &str,
 ) -> Option<String> {
-    let file = file.map_or("<file>".into(), text::document_argument);
+    let file = file.map_or("'<file>'".into(), text::document_argument);
     is_openapi(value).then(|| stands_for(&format!("jq '{{artifact: .}}' {file} | {add}")))
 }
 fn is_openapi(value: openbindings::JsonRef<'_>) -> bool {

@@ -473,7 +473,7 @@ fn list(
             text::shell(&record.source)
         )),
         _ => Some(
-            "ob context remove <obi> <source> removes stale context, which no call uses".into(),
+            "ob context remove '<obi>' '<source>' removes stale context, which no call uses".into(),
         ),
     };
     if let Some(hint) = hint {

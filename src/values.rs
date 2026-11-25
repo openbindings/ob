@@ -505,9 +505,9 @@ pub(crate) fn scalar_hint(outcome: &Outcome, side: &str, operation: &str) -> Opt
     };
     let (noun, placeholder) = match only.scalar? {
         "string" => ("the string", crate::text::shell("\"<text>\"").into_owned()),
-        "integer" => ("the integer", "<integer>".to_owned()),
-        "number" => ("the number", "<number>".to_owned()),
-        _ => ("the boolean", "<boolean>".to_owned()),
+        "integer" => ("the integer", "'<integer>'".to_owned()),
+        "number" => ("the number", "'<number>'".to_owned()),
+        _ => ("the boolean", "'<boolean>'".to_owned()),
     };
     Some(format!(
         "the {side} of {} is {noun} itself, not an object holding it: --{side} {placeholder}",
@@ -992,7 +992,7 @@ mod tests {
         assert_eq!(
             hint(r#"{"type":"integer"}"#, "{}").as_deref(),
             Some(
-                "the input of get is the integer itself, not an object holding it: --input <integer>"
+                "the input of get is the integer itself, not an object holding it: --input '<integer>'"
             )
         );
         for (schema, value) in [

@@ -40,15 +40,13 @@ impl Answer {
         }
     }
 }
-/// The merge that copies a missing operation in: its arguments, and which
-/// of them are placeholders for the user to fill in.
+/// The merge that copies a missing operation in: its arguments.
 struct Merge {
     argv: Vec<String>,
-    placeholders: Vec<usize>,
 }
 impl Merge {
     fn command(&self) -> String {
-        report::command(&self.argv, &self.placeholders)
+        report::command(&self.argv)
     }
 }
 /// A missing operation's two ways to be answered (choices 19, 74): first
@@ -176,10 +174,9 @@ impl Entry {
             ]
             .map(str::to_owned)
             .to_vec();
-            let placeholders = if shared == "-" { vec![3] } else { vec![] };
             result.remedies = Some(Remedies {
                 alias: result.row.published.clone(),
-                merge: Merge { argv, placeholders },
+                merge: Merge { argv },
             });
         }
         result
@@ -445,7 +442,7 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
         err,
         "hint: claim each for an operation that already does the job: add its published name to that operation's aliases"
     )?;
-    // `ob merge <obi> <shared-contract>`, and which of those is a placeholder.
+    // `ob merge <obi> <shared-contract>`.
     let head = &first.merge.argv[..4];
     let mut all = head.to_vec();
     for remedies in &missing {
@@ -455,7 +452,7 @@ fn missing_hints(err: &mut impl Write, entries: &[Entry]) -> io::Result<()> {
     writeln!(
         err,
         "hint: or copy in their declarations, then bind them:\n    {}",
-        report::command(&all, &first.merge.placeholders)
+        report::command(&all)
     )
 }
 

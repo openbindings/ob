@@ -2187,7 +2187,7 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
     );
     assert_eq!(
         r.err,
-        "hint: ob context remove <obi> <source> removes stale context, which no call uses\n"
+        "hint: ob context remove '<obi>' '<source>' removes stale context, which no call uses\n"
     );
 }
 /// A document read from standard input cannot be read twice, so a command
@@ -2201,12 +2201,12 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
         .exact(
             3,
             "",
-            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke <obi> createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke <obi> createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
+            "error: createTask has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  createTask.http    httpApi   example.openapi@1   preference 10\n  createTask.http2   httpApi   example.openapi@1   preference 10\nhint: ob invoke '<obi>' createTask --binding createTask.http --input '{\"title\":\"Plan\"}'\nhint: ob invoke '<obi>' createTask --binding createTask.http2 --input '{\"title\":\"Plan\"}'\n",
         );
     d.run(&["invoke", "-", "listTasks"], TASKS).exact(
         3,
         "",
-        "using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke <obi> listTasks --preflight prints what to supply; give --context @FILE for this call\n",
+        "using binding listTasks.http\nerror: listTasks.http needs context that is not stored for httpApi: The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)\nhint: ob invoke '<obi>' listTasks --preflight prints what to supply; give --context @FILE for this call\n",
     );
     d.run(
         &["invoke", "-", "missing"],
@@ -2215,7 +2215,7 @@ fn copyable_commands_name_standard_input_by_its_placeholder() {
     .exact(
         3,
         "",
-        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate <obi> lists the findings\n",
+        "error: <stdin> is non-conformant (OBI-02), so nothing was sent (ERR_DOCUMENT_NON_CONFORMANT)\nhint: ob validate '<obi>' lists the findings\n",
     );
 }
 #[test]
@@ -2546,7 +2546,7 @@ fn a_file_value_that_fails_the_input_schema_is_refused_before_the_call_opens() {
     echo(&["--input", r#"{"id":"private-t1"}"#], "").exact(
         3,
         "",
-        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the object is not an integer\nhint: the input of echo is the integer itself, not an object holding it: --input <integer>\n",
+        "error: input 1 fails the input schema of echo; nothing was sent (ERR_OPERATION_VALIDATION_FAILED)\n  at /: type: the object is not an integer\nhint: the input of echo is the integer itself, not an object holding it: --input '<integer>'\n",
     );
     d.echo(
         "echo",
@@ -2610,7 +2610,7 @@ fn an_input_the_operation_does_not_take_points_to_its_input_schema() {
         r.exact(
             3,
             "",
-            &format!("{refused}{}", hint.replace("show echo ", "show <obi> ")),
+            &format!("{refused}{}", hint.replace("show echo ", "show '<obi>' ")),
         );
     }
     // Where the empty object satisfies the schema, gets no verdict, or there

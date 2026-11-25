@@ -652,7 +652,7 @@ impl Merge<'_> {
                 continue;
             }
             e.warnings.push(Warning::new(format!(
-                "dependency {} consumes {}, whose {} --theirs changed; ob compat <candidate> {document} --dependency {} checks a candidate",
+                "dependency {} consumes {}, whose {} --theirs changed; ob compat '<candidate>' {document} --dependency {} checks a candidate",
                 text::visible(dependency.key()),
                 text::visible(key),
                 slots.join(" and "),

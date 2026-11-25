@@ -231,7 +231,7 @@ pub(crate) fn require_version(input: &Loaded, argument: &str, consequence: &str)
         ),
     )
     .hint(format!(
-        "an OBI declares its version, such as \"openbindings\": \"{}\"; ob init <file> writes a new one",
+        "an OBI declares its version, such as \"openbindings\": \"{}\"; ob init '<file>' writes a new one",
         openbindings::AUTHORING_VERSION
     ));
     problem

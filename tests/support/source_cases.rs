@@ -496,7 +496,7 @@ fn draft_shape_version_and_name_failures() {
             .stdin(&["add", "-", "s", "--kind", "empty@1"], raw)
             .code(2);
         // Standard input cannot be read twice: the hint names its placeholder.
-        assert!(r.stderr.contains("ob validate <obi> lists the findings"));
+        assert!(r.stderr.contains("ob validate '<obi>' lists the findings"));
     }
     s.stdin(&["pull", "-"], r#"{"openbindings":"0.3.0"}"#)
         .code(3);
@@ -915,7 +915,7 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
     );
     assert_eq!(
         hint(r),
-        "ob source add doc p --kind private@1 --data <data> --context @FILE\n"
+        "ob source add doc p --kind private@1 --data '<data>' --context @FILE\n"
     );
     // Every option given is kept, the report's format too.
     let r = s.cmd(&[
@@ -2272,13 +2272,13 @@ fn an_openapi_description_given_as_source_data_gets_the_route_that_embeds_it() {
     for (data, input) in [("-", api), (api, "")] {
         assert_eq!(
             hint(add("doc", data, &[], input)),
-            "jq '{artifact: .}' <file> | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
+            "jq '{artifact: .}' '<file>' | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
         );
     }
     // Both read again: the document, and context pasted on standard input.
     assert_eq!(
         hint(add("-", "@the api.json", &[], &s.text("doc"))),
-        "jq '{artifact: .}' 'the api.json' | ob source add <obi> 'x y' --kind example.openapi@1 --data -\n"
+        "jq '{artifact: .}' 'the api.json' | ob source add '<obi>' 'x y' --kind example.openapi@1 --data -\n"
     );
     assert_eq!(
         hint(add("doc", "@the api.json", &["--context", "-"], "{}")),
@@ -2794,7 +2794,7 @@ fn add_and_apply_take_the_labels_the_report_shows() {
     let r = s.stdin(&["pull", "-", "s", "--add", "absent"], &doc.to_string());
     assert!(
         r.stderr
-            .ends_with("hint: ob source pull <obi> s --check lists them\n"),
+            .ends_with("hint: ob source pull '<obi>' s --check lists them\n"),
         "{}",
         r.stderr
     );
@@ -3931,7 +3931,7 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
         (r.stdout.as_str(), r.stderr.as_str()),
         (
             "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\n",
-            "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data <data> < <obi> > <copy> && ob source pull <copy> s --check\n"
+            "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data '<data>' < '<obi>' > <copy> && ob source pull '<copy>' s --check\n"
         )
     );
 }

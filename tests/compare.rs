@@ -809,7 +809,7 @@ fn an_unbound_operation_of_a_bound_document_is_noted_with_one_hint() {
     let out = f.stdin(&["compat", "-", "old.obi.json"], NOTES_SVC, 0);
     assert!(
         stderr(&out).starts_with(
-            "hint: ob source pull <obi> binds it when a source offers it under one of its names\n"
+            "hint: ob source pull '<obi>' binds it when a source offers it under one of its names\n"
         ),
         "{}",
         stderr(&out)
@@ -1472,7 +1472,7 @@ fn merge_theirs_names_the_operations_a_replaced_schema_changes() {
             r#""properties":{"id":{"type":"string"},"n":{"type":"string"}},"required":["id","n"]"#,
         ),
     );
-    const CONSUMER: &str = "warning: dependency d consumes list, whose output --theirs changed; ob compat <candidate> a --dependency d checks a candidate\n";
+    const CONSUMER: &str = "warning: dependency d consumes list, whose output --theirs changed; ob compat '<candidate>' a --dependency d checks a candidate\n";
     let dry = f.run(&["merge", "a", "b", "--theirs", "--dry-run"], 0);
     assert_eq!(
         stderr(&dry),
@@ -1635,8 +1635,8 @@ fn merge_theirs_warns_of_each_dependency_whose_operation_it_changed() {
     f.two(ours.clone(), with("number", "number"));
     let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
     let expected = [
-        "dependency a.one consumes send, whose input and output --theirs changed; ob compat <candidate> a --dependency a.one checks a candidate",
-        "dependency b consumes list, whose output --theirs changed; ob compat <candidate> a --dependency b checks a candidate",
+        "dependency a.one consumes send, whose input and output --theirs changed; ob compat '<candidate>' a --dependency a.one checks a candidate",
+        "dependency b consumes list, whose output --theirs changed; ob compat '<candidate>' a --dependency b checks a candidate",
     ];
     let messages: Vec<_> = report(&out)["warnings"]
         .as_array()
@@ -2890,9 +2890,9 @@ fn refusals_name_the_consequence_and_quiet_keeps_errors() {
     }
     let text = f.read("draft");
     for (argv, placeholder) in [
-        (&["compat", "-", "good"][..], "<obi>"),
-        (&["compat", "good", "-"], "<shared-contract>"),
-        (&["merge", "good", "-"], "<from>"),
+        (&["compat", "-", "good"][..], "'<obi>'"),
+        (&["compat", "good", "-"], "'<shared-contract>'"),
+        (&["merge", "good", "-"], "'<from>'"),
     ] {
         let out = f.stdin(argv, &text, 3);
         assert!(
@@ -2938,12 +2938,12 @@ fn remedies_name_a_placeholder_for_a_shared_contract_on_standard_input() {
     assert_eq!(remedies[1]["argv"][3], "<shared-contract>");
     assert_eq!(
         remedies[1]["command"],
-        "ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings"
+        "ob merge tasks.obi.json '<shared-contract>' --operation acme.tasks.deleteTask --no-bindings"
     );
     assert_eq!(
         stderr(&out),
         "hint: claim it for an operation that already does the job: add acme.tasks.deleteTask to its aliases\n\
-         hint: or copy in its declaration, then bind it: ob merge tasks.obi.json <shared-contract> --operation acme.tasks.deleteTask --no-bindings\n"
+         hint: or copy in its declaration, then bind it: ob merge tasks.obi.json '<shared-contract>' --operation acme.tasks.deleteTask --no-bindings\n"
     );
 }
 
@@ -2979,7 +2979,7 @@ fn several_missing_operations_share_two_hints() {
     let out = f.stdin(&["compat", "a", "-"], &f.read("b"), 1);
     assert!(
         stderr(&out).contains(
-            "ob merge a <shared-contract> --operation x --operation y --operation z --no-bindings\n"
+            "ob merge a '<shared-contract>' --operation x --operation y --operation z --no-bindings\n"
         ),
         "{}",
         stderr(&out)
@@ -3948,7 +3948,7 @@ fn hints_for_standard_input_name_the_placeholder() {
     let out = f.stdin(&["compat", "obj", "-"], &external.to_string(), 4);
     assert_eq!(
         stderr(&out),
-        "hint: ob bundle <shared-contract> embeds it\n"
+        "hint: ob bundle '<shared-contract>' embeds it\n"
     );
     // A conflict with a document read from standard input names it <stdin>.
     f.json("pi", doc(json!({"p":{"input":{"type":"integer"}}})));

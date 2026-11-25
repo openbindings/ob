@@ -212,7 +212,7 @@ async fn call(
             e.hints.extend(bind);
         } else {
             e.hints.push(format!(
-                "ob invoke {} <operation> calls one of them",
+                "ob invoke {} '<operation>' calls one of them",
                 copyable(opts.doc)
             ));
         }
@@ -1399,7 +1399,7 @@ mod tests {
                 vec![]
             } else {
                 vec![format!(
-                    "ob invoke {} <operation> calls one of them",
+                    "ob invoke {} '<operation>' calls one of them",
                     doc.display()
                 )]
             };

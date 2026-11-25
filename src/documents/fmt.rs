@@ -131,7 +131,7 @@ fn url_refusal(path: &str, canonical: bool) -> Error {
         let shown = if url == path {
             text::shell(path).into_owned()
         } else {
-            "<url>".to_owned()
+            "'<url>'".to_owned()
         };
         return Error::usage(format!(
             "ob fmt --canonical reads a path or -, not a URL\nhint: ob show {shown} -F json | ob fmt --canonical -"

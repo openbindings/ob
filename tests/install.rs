@@ -3638,7 +3638,7 @@ fn delegate_add_warns_of_data_a_built_in_kinds_check_fails() {
         doc.to_string().as_bytes(),
         0,
     );
-    assert!(text(&piped.stderr).ends_with("; ob validate <delegate-obi> --kinds lists it\n"));
+    assert!(text(&piped.stderr).ends_with("; ob validate '<delegate-obi>' --kinds lists it\n"));
 }
 
 /// Registrations another user could have written are refused before any is
@@ -3721,7 +3721,7 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
     assert_eq!(
         text(&piped.stderr),
         "error: <stdin> is non-conformant (OBI-06, OBI-07), so it cannot be registered (ERR_DOCUMENT_NON_CONFORMANT)\n\
-         hint: ob validate <delegate-obi> lists the findings\n"
+         hint: ob validate '<delegate-obi>' lists the findings\n"
     );
     let deep = format!(
         r#"{{"openbindings":"0.2.0","operations":{{}},"x-nested":{}0{}}}"#,
@@ -3738,7 +3738,7 @@ fn registration_refusals_and_usage_errors_read_as_every_command_does() {
         undetermined.starts_with("error: <stdin> is undetermined (OBI-01, ")
             && undetermined.ends_with(
                 "), so it cannot be registered (ERR_DOCUMENT_UNDETERMINED)\n\
-                 hint: ob validate <delegate-obi> lists the findings\n"
+                 hint: ob validate '<delegate-obi>' lists the findings\n"
             ),
         "{undetermined}"
     );

@@ -216,7 +216,7 @@ impl Error {
 /// with - spelled so it is not read as an option (STYLE S6).
 fn copyable(doc: &str) -> std::borrow::Cow<'_, str> {
     if doc == "-" {
-        "<obi>".into()
+        "'<obi>'".into()
     } else {
         text::document_argument(doc)
     }

@@ -57,7 +57,7 @@ pub(super) fn document(
 /// argument's `placeholder`.
 pub(super) fn validate(argument: &str, placeholder: &str) -> String {
     let shown = if obi::is_url(argument) && argument.contains(['?', '#']) {
-        placeholder.into()
+        crate::text::shell(placeholder)
     } else {
         crate::validate::operand(argument, placeholder)
     };

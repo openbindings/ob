@@ -719,7 +719,7 @@ fn require_conformant(
 /// placeholder of the argument it was given as.
 pub(crate) fn operand<'a>(argument: &'a str, placeholder: &'a str) -> Cow<'a, str> {
     if argument == "-" {
-        Cow::Borrowed(placeholder)
+        text::shell(placeholder)
     } else {
         text::document_argument(argument)
     }

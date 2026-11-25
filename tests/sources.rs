@@ -776,7 +776,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     assert!(
         r.stdout
             .ends_with("\nfound nothing stale, unmatched or in conflict; 1 omitted\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json > <copy> && ob source pull <copy> httpApi --check\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data '<data>' < e.json > <copy> && ob source pull '<copy>' httpApi --check\n"),
         "{}\n{}",
         r.stdout,
         r.stderr

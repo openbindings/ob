@@ -60,11 +60,12 @@ pub(crate) fn document_argument(argument: &str) -> Cow<'_, str> {
     shell(argument)
 }
 
-/// A document operand in a command a hint gives: `-` is `<obi>`, since the
-/// document on standard input is not there to read again (STYLE S6).
+/// A document operand in a command a hint gives: `-` is the placeholder
+/// `'<obi>'`, since the document on standard input is not there to read again,
+/// quoted since a shell takes a bare one for a redirection (R7, STYLE S6).
 pub(crate) fn hint_document(argument: &str) -> Cow<'_, str> {
     if argument == "-" {
-        Cow::Borrowed("<obi>")
+        Cow::Borrowed("'<obi>'")
     } else {
         document_argument(argument)
     }

@@ -276,7 +276,7 @@ fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
     .hint(crate::install::bridge::registration_hint(id))
 }
 /// The command that makes this attempt again, as given (STYLE S6): the
-/// data inline or as @FILE, as typed, and `<data>` for data read from
+/// data inline or as @FILE, as typed, and `'<data>'` for data read from
 /// standard input, which cannot be read twice, or `data` in its place; and
 /// each option that decides what the attempt writes.
 fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
@@ -287,7 +287,7 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
         text::shell(kind)
     );
     let given = arg(m, "data").map(|given| match given {
-        "-" => "<data>".into(),
+        "-" => "'<data>'".into(),
         given => text::shell(given),
     });
     if let Some(data) = data.map(text::shell).or(given) {

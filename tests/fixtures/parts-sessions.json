@@ -46,7 +46,7 @@
     "command": "show tasks.obi.json dependencies/assigneeNotifier",
     "status": 0,
     "stdout": "assigneeNotifier\nTells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
-    "stderr": "hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier\n"
+    "stderr": "hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier\n"
   },
   {
     "session": "J3",
@@ -74,7 +74,7 @@
     "command": "show tasks.obi.json dependencies/assigneeNotifier",
     "status": 0,
     "stdout": "assigneeNotifier\nTells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
-    "stderr": "hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier\n"
+    "stderr": "hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier\n"
   },
   {
     "session": "J13",

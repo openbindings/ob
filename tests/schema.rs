@@ -94,7 +94,7 @@ fn malformed_non_object_duplicates_surrogates_or_unsupported_versions_refuse_wri
             let (out, err) = run(&args, s, code);
             assert!(out.is_empty());
             assert!(err.contains(if code == 2 {
-                "hint: ob validate <obi> lists the findings"
+                "hint: ob validate '<obi>' lists the findings"
             } else {
                 "ERR_UNSUPPORTED_VERSION"
             }));
@@ -109,7 +109,7 @@ fn drafts_warn_once_and_show_unreadable_entries_or_collections() {
     let (out, err) = run(&["show", "-", "schemas/bad"], bad, 0);
     assert_eq!(
         err,
-        "warning: <stdin> is non-conformant (OBI-02, OBI-10); ob validate <obi> lists the findings\n"
+        "warning: <stdin> is non-conformant (OBI-02, OBI-10); ob validate '<obi>' lists the findings\n"
     );
     let column = bad[..bad.find('3').unwrap()].chars().count() + 1;
     assert_eq!(

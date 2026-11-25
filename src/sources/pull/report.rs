@@ -782,7 +782,7 @@ impl Steps {
             let doc = hint_document(one(m, "obi"));
             let key = text::shell(&row.key);
             self.compared.push(format!(
-                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} > <copy> && ob source pull <copy> {key} --check",
+                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data '<data>' < {doc} > <copy> && ob source pull '<copy>' {key} --check",
                 text::shell(&row.kind)
             ));
         }

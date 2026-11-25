@@ -207,7 +207,7 @@ fn show_requires_a_readable_object_but_preserves_foreign_versions_even_with_dupl
             assert!(r.stdout.is_empty());
             assert!(
                 r.err()
-                    .contains("hint: ob validate <obi> lists the findings")
+                    .contains("hint: ob validate '<obi>' lists the findings")
             );
             assert!(r.err().contains("OBI-"));
         }
@@ -1477,7 +1477,7 @@ fn fmt_canonical_given_a_url_hints_the_pipeline_that_reads_it() {
     r.code(2);
     assert!(
         r.err()
-            .ends_with("hint: ob show <url> -F json | ob fmt --canonical -\n")
+            .ends_with("hint: ob show '<url>' -F json | ob fmt --canonical -\n")
     );
     assert!(!r.err().contains("sig=abc"));
     d.run(&["init", "https://api.example.com/new.json"], "").expect(
@@ -1497,7 +1497,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
     let d = Dir::new();
     let package = "{\n    \"name\": \"x\",\n  \"version\":\"1.0.0\"}\n";
     d.put("package.json", package);
-    let hint = "hint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init <file> writes a new one\n";
+    let hint = "hint: an OBI declares its version, such as \"openbindings\": \"0.2.0\"; ob init '<file>' writes a new one\n";
     let refused = format!(
         "error: package.json declares no OpenBindings version (OBI-03), so nothing was written (ERR_DOCUMENT_NON_CONFORMANT)\n{hint}"
     );

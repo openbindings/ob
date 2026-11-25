@@ -627,7 +627,8 @@ hint: ob bundle shared.obi.json embeds them
         "{run:?}"
     );
     assert!(
-        run.stderr.ends_with("hint: ob bundle <obi> embeds them\n"),
+        run.stderr
+            .ends_with("hint: ob bundle '<obi>' embeds them\n"),
         "{run:?}"
     );
 }
@@ -1051,7 +1052,7 @@ fn an_openapi_description_gets_fetchs_route_and_its_fields_read_as_undefined() {
     dir.write("mail-openapi.json", mail);
     let route = |file: &str| {
         format!(
-            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{artifact: .}}' {file} | ob source add <obi> <key> --kind example.openapi@1 --data -\n"
+            "hint: it is an OpenAPI description, which a source of an OBI can stand for:\n    jq '{{artifact: .}}' {file} | ob source add '<obi>' '<key>' --kind example.openapi@1 --data -\n"
         )
     };
     let run = dir.run(&["validate", "mail-openapi.json"]);
@@ -1076,7 +1077,7 @@ mail-openapi.json: non-conformant, 5 findings (OpenBindings 0.2.0, revision c141
         run.stderr
     );
     let run = dir.run_with(&["show", "-"], mail.as_bytes());
-    assert!(run.stderr.ends_with(&route("<file>")), "{}", run.stderr);
+    assert!(run.stderr.ends_with(&route("'<file>'")), "{}", run.stderr);
     // A document that declares a version is an OBI, however it is wrong.
     dir.write(
         "hybrid.obi.json",
@@ -2107,7 +2108,7 @@ fn plain_validate_warns_of_kind_data_that_fails_a_built_in_check() {
     let stdin = dir.run_with(&["validate", "-"], document.to_string().as_bytes());
     assert_eq!(
         stdin.stderr,
-        "warning: the data of 2 bindings fails their kinds' checks; ob validate <obi> --kinds lists them\n"
+        "warning: the data of 2 bindings fails their kinds' checks; ob validate '<obi>' --kinds lists them\n"
     );
     // A document that does not conform has no count.
     let draft = dir.run(&["validate", "draft.obi.json", "-F", "json"]);
@@ -2169,7 +2170,7 @@ fn standard_input_is_named_stdin() {
     assert_eq!(run.code, 3);
     assert!(
         run.stderr
-            .ends_with("hint: ob validate <obi> lists the findings\n"),
+            .ends_with("hint: ob validate '<obi>' lists the findings\n"),
         "{run:?}"
     );
 }
@@ -3323,7 +3324,7 @@ fn an_object_in_place_of_a_whole_scalar_hints_the_value_itself() {
     assert_eq!(run.code, 1);
     assert_eq!(
         run.stderr,
-        "hint: the input of getTask is the string itself, not an object holding it: --input '\"<text>\"'\nhint: the output of getTask is the boolean itself, not an object holding it: --output <boolean>\n"
+        "hint: the input of getTask is the string itself, not an object holding it: --input '\"<text>\"'\nhint: the output of getTask is the boolean itself, not an object holding it: --output '<boolean>'\n"
     );
     assert!(!run.stderr.contains("private-t1"));
     // -q prints no hints (STYLE S11).
@@ -3833,7 +3834,7 @@ carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict;
         (
             2,
             "<stdin> at /my cases/0/interface: conformant (OpenBindings 0.2.0, revision c1419c9)\n",
-            "warning: an example value fails its schema; ob validate <obi> --at '/my cases/0/interface' --examples lists it
+            "warning: an example value fails its schema; ob validate '<obi>' --at '/my cases/0/interface' --examples lists it
 error: <stdin> has no value at /my cases/1 (ERR_DOCUMENT_UNREADABLE)
 "
         )

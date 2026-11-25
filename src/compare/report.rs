@@ -13,18 +13,11 @@ pub(super) fn write(members: Members, warnings: &Warnings) -> io::Result<()> {
     crate::json::report(&mut crate::output::stdout(), members, warnings)
 }
 
-/// A command's display form: each argument quoted for the shell, except a
-/// placeholder (`<operation>`, `<shared-contract>`), which the user replaces.
-pub(super) fn command(argv: &[String], placeholders: &[usize]) -> String {
+/// A command's display form: each argument quoted for the shell, a
+/// placeholder (`'<shared-contract>'`) among them.
+pub(super) fn command(argv: &[String]) -> String {
     argv.iter()
-        .enumerate()
-        .map(|(i, arg)| {
-            if placeholders.contains(&i) {
-                arg.clone()
-            } else {
-                text::visible(&text::shell(arg)).into_owned()
-            }
-        })
+        .map(|arg| text::visible(&text::shell(arg)).into_owned())
         .collect::<Vec<_>>()
         .join(" ")
 }

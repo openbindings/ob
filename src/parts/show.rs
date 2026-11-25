@@ -86,7 +86,7 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings
     if map == "dependencies" {
         writeln!(
             crate::output::stderr(),
-            "hint: ob compat <candidate> {} --dependency {}",
+            "hint: ob compat '<candidate>' {} --dependency {}",
             hint_document(parts.argument),
             text::shell(&key)
         )?;

@@ -112,9 +112,9 @@ Otherwise --context gives it for this attempt, or ob asks at a terminal
 and offers to store the answer against the exact entry it writes;
 without a terminal it stops (exit 3) with a hint to give it with
 --context @FILE. A check through a delegate gets neither: the delegate
-acquires its own context (ob delegate --help). Before a check that runs something, such as starting a
-server to read it, ob says what the kind's check does and asks; --yes
-answers for a script.
+acquires its own context (ob delegate --help). Before a check that runs
+something, such as starting a server to read it, ob says what the kind's
+check does and asks; --yes answers for a script.
 
 A source already under <key> is replaced only when you confirm at a
 terminal or give --replace; one identical to what the kind writes is no

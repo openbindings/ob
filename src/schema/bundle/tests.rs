@@ -834,7 +834,7 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
     assert_eq!(error.status.code(), 3);
     assert_eq!(
         error.lines,
-        ["hint: ob bundle - <uri>... bundles the others without it"]
+        ["hint: ob bundle - '<uri>'... bundles the others without it"]
     );
 }
 
@@ -864,7 +864,7 @@ fn an_endless_reference_chain_stops_at_the_fetch_bound() {
     );
     assert_eq!(
         error.lines,
-        ["hint: name some of them to bundle fewer at a time: ob bundle tasks.obi.json <uri>..."]
+        ["hint: name some of them to bundle fewer at a time: ob bundle tasks.obi.json '<uri>'..."]
     );
 }
 

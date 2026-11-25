@@ -201,7 +201,7 @@ fn refuse_unreadable_documents_and_future_versions() {
         status(&out, 2);
         assert!(stdout(&out).is_empty());
         // A document read from standard input is <obi> in a copyable command.
-        assert!(stderr(&out).contains("hint: ob validate <obi> lists the findings"));
+        assert!(stderr(&out).contains("hint: ob validate '<obi>' lists the findings"));
     }
     // A text of another line is printed as stored only whole (R2, R6).
     let future = r#"{"openbindings":"0.3.0","operations":{"a":{}},"bad":1,"bad":2}"#;
@@ -508,7 +508,7 @@ fn dependency_show_on_standard_input_hints_a_document_placeholder() {
     status(&out, 0);
     assert_eq!(
         stderr(&out),
-        "hint: ob compat <candidate> <obi> --dependency assigneeNotifier\n"
+        "hint: ob compat '<candidate>' '<obi>' --dependency assigneeNotifier\n"
     );
 }
 
