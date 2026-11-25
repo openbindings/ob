@@ -141,18 +141,25 @@ impl From<Error> for crate::error::Error {
 /// shows standard output and standard error interleaved as if each line had
 /// been written directly. Standard output is withheld when the command fails.
 #[derive(Default)]
-pub(crate) struct Output(Vec<(Fd, Vec<u8>)>);
+pub(crate) struct Output {
+    written: Vec<(Fd, Vec<u8>)>,
+    /// What the command did all the same, should standard output fail
+    /// (STYLE S4).
+    done: Option<String>,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fd {
     Out,
     Err,
+    /// Standard error's warnings, which a failed standard output leaves.
+    Warnings,
 }
 pub(crate) struct Stream<'a>(&'a mut Output, Fd);
 impl Write for Stream<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        match (self.0).0.last_mut() {
+        match self.0.written.last_mut() {
             Some((fd, chunk)) if *fd == self.1 => chunk.extend_from_slice(bytes),
-            _ => (self.0).0.push((self.1, bytes.to_vec())),
+            _ => self.0.written.push((self.1, bytes.to_vec())),
         }
         Ok(bytes.len())
     }
@@ -167,29 +174,45 @@ impl Output {
     pub(crate) fn err(&mut self) -> Stream<'_> {
         Stream(self, Fd::Err)
     }
+    fn warnings(&mut self) -> Stream<'_> {
+        Stream(self, Fd::Warnings)
+    }
     fn discard_out(&mut self) {
-        self.0.retain(|(fd, _)| *fd == Fd::Err);
+        self.written.retain(|(fd, _)| *fd != Fd::Out);
     }
     /// What was written to standard output, and what to standard error,
     /// each in its own order.
     fn split(self) -> (Output, Output) {
-        let (out, err) = self.0.into_iter().partition(|(fd, _)| *fd == Fd::Out);
-        (Output(out), Output(err))
+        let (out, err) = (self.written.into_iter()).partition(|(fd, _)| *fd == Fd::Out);
+        let done = self.done;
+        let output = |written, done| Output { written, done };
+        (output(out, done), output(err, None))
     }
     fn append(&mut self, other: Output) {
-        for (fd, bytes) in other.0 {
+        self.done = other.done.or(self.done.take());
+        for (fd, bytes) in other.written {
             // Stream writes coalesce runs of one descriptor.
             let _ = Stream(self, fd).write_all(&bytes);
         }
     }
-    /// Write everything in order, flushing at each change of descriptor.
+    /// Write everything in order, flushing at each change of descriptor,
+    /// until standard output fails: then only the warnings, as a command
+    /// that writes directly prints them.
     pub(crate) fn emit(self, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
-        for (fd, bytes) in self.0 {
-            let target: &mut dyn Write = if fd == Fd::Out { &mut *out } else { &mut *err };
-            target.write_all(&bytes)?;
-            target.flush()?;
+        let mut shown = Ok(());
+        for (fd, bytes) in self.written {
+            if fd == Fd::Warnings || fd == Fd::Err && shown.is_ok() {
+                err.write_all(&bytes)?;
+                err.flush()?;
+            } else if fd == Fd::Out && shown.is_ok() {
+                shown = out.write_all(&bytes).and_then(|()| out.flush());
+                match shown {
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Err(e),
+                    _ => {}
+                }
+            }
         }
-        Ok(())
+        shown.map_err(|e| crate::output::after(e, self.done))
     }
 }
 pub(crate) fn handles(id: CommandId) -> bool {
@@ -217,7 +240,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
         }
     };
     let status = execute(id, m, &installed, &mut output, warnings);
-    output.emit(&mut io::stdout().lock(), &mut io::stderr().lock())?;
+    output.emit(&mut crate::output::stdout(), &mut crate::output::stderr())?;
     Ok(status.code())
 }
 
@@ -232,12 +255,10 @@ pub(crate) fn execute(
         Ok(s) => s,
         Err(e) => {
             io.discard_out();
-            let _ = crate::output::diagnostic(&mut io.err(), "error", e.text());
             // -q keeps the error line, which is no answer, and its details,
             // and no hint, as validate's does (STYLE S11).
-            for h in e.hints.into_iter().filter(|_| !flag(m, "quiet")) {
-                let _ = crate::output::diagnostic(&mut io.err(), "hint", h);
-            }
+            let hints = if flag(m, "quiet") { &[] } else { &e.hints[..] };
+            let _ = crate::output::message(&mut io.err(), "error", e.text(), &[], hints);
             e.status
         }
     }

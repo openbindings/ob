@@ -42,6 +42,7 @@ mod warnings;
 
 use clap::error::ErrorKind;
 use command_id::CommandId;
+use exit::Status;
 use std::{
     borrow::Cow,
     io::{self, IsTerminal, Write},
@@ -257,14 +258,16 @@ const REMOVED: &[(&str, &str)] = &[
 
 fn main() -> ExitCode {
     service::no_core_dumps();
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = output::diagnostic(&mut io::stderr().lock(), "error", error);
-            ExitCode::FAILURE
-        }
-    }
+    let failure = match run() {
+        Ok(code) => match output::finish() {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => error,
+            _ => return ExitCode::from(code),
+        },
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
+        Err(error) => error,
+    };
+    let _ = output::diagnostic(&mut output::stderr(), "error", obi::reason(&failure));
+    ExitCode::from(Status::Trouble.code())
 }
 
 fn run() -> io::Result<u8> {
@@ -276,10 +279,10 @@ fn run() -> io::Result<u8> {
         .map(|arg| arg.to_string_lossy())
         .collect();
     if let Some((path, hint)) = fixed_hint(&words) {
-        let mut err = io::stderr().lock();
-        output::diagnostic(&mut err, "error", format_args!("ob has no {path} command"))?;
-        output::diagnostic(&mut err, "hint", hint)?;
-        return Ok(2);
+        return usage_error(syntax::Usage {
+            message: format!("ob has no {path} command"),
+            hint: Some(hint.into_owned()),
+        });
     }
     let mut command = commands::root();
     if let Some(usage) = syntax::misread_dash(&command, &words) {
@@ -292,8 +295,7 @@ fn run() -> io::Result<u8> {
             if error.kind() == ErrorKind::DisplayHelp
                 && let Some(text) = short
             {
-                write!(io::stdout(), "{text}")?;
-                return Ok(0);
+                return print(text);
             }
             if error.use_stderr() {
                 return usage_error(syntax::parser_error(&command, &words, &error));
@@ -303,14 +305,15 @@ fn run() -> io::Result<u8> {
             {
                 return usage_error(usage);
             }
-            write!(io::stdout(), "{error}")?;
-            return Ok(0);
+            return print(error);
         }
     };
     if let Some(("completion", sub)) = matches.subcommand()
         && let Some(shell) = sub.get_one::<String>("shell")
     {
-        install::completion::write(shell, &mut command, &mut io::stdout().lock())?;
+        let mut out = output::stdout();
+        install::completion::write(shell, &mut command, &mut out)?;
+        out.flush()?;
         return Ok(0);
     }
 
@@ -326,13 +329,11 @@ fn run() -> io::Result<u8> {
             .expect("parsed command exists");
     }
     if path == "ob help" {
-        command.print_long_help()?;
-        return Ok(0);
+        return print(command.render_long_help());
     }
     let Some(id) = CommandId::from_path(&path) else {
         // A group named without a subcommand, or a help topic: print its page.
-        definition.print_long_help()?;
-        return Ok(0);
+        return print(definition.render_long_help());
     };
     if let Err(message) = syntax::validate(id, leaf, definition) {
         return usage_error(syntax::refusal(&path, message));
@@ -347,7 +348,7 @@ fn run() -> io::Result<u8> {
     let status = dispatch(id, &path, leaf, &warnings);
     // A run that stopped before it printed a warning it took, such as at a
     // closed standard output, prints it here.
-    let _ = warnings.print(&mut io::stderr().lock());
+    let _ = warnings.print(&mut output::stderr());
     status
 }
 
@@ -384,7 +385,7 @@ fn dispatch(
         return kind_commands::run(leaf, warnings);
     }
     output::diagnostic(
-        &mut io::stderr().lock(),
+        &mut output::stderr(),
         "error",
         format_args!("{path} is not implemented in this build; no operation ran"),
     )?;
@@ -393,12 +394,17 @@ fn dispatch(
 
 /// A usage error: ob's `error:` line and its hint, exit 2 (STYLE S4).
 fn usage_error(usage: syntax::Usage) -> io::Result<u8> {
-    let mut err = io::stderr().lock();
-    output::diagnostic(&mut err, "error", usage.message)?;
-    if let Some(hint) = usage.hint {
-        output::diagnostic(&mut err, "hint", hint)?;
-    }
+    let hints: Vec<String> = usage.hint.into_iter().collect();
+    output::message(&mut output::stderr(), "error", usage.message, &[], &hints)?;
     Ok(2)
+}
+
+/// A page, a topic or the version line, all the run prints.
+fn print(text: impl std::fmt::Display) -> io::Result<u8> {
+    let mut out = output::stdout();
+    out.write_all(text.to_string().as_bytes())?;
+    out.flush()?;
+    Ok(0)
 }
 
 /// Clap's negative-number grammar omits signed exponents. Attach an admitted negative

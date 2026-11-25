@@ -2,7 +2,7 @@
 //! written in one layout: two spaces per level, one member per line, except
 //! that an array of scalars, and an object the report marks as a `Line` (a
 //! location, an error), is written on one line.
-use crate::output::{Warnings, display};
+use crate::output::{Warnings, display, stdout};
 use openbindings::Pointer;
 use std::io::{self, Write};
 
@@ -276,7 +276,7 @@ impl Documents {
         let mut text = format!("{prefix}    ");
         entry.render(&mut text, 2);
         self.started = true;
-        let mut out = io::stdout().lock();
+        let mut out = stdout();
         match display(&mut out, text, warnings).and_then(|()| out.flush()) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 // Keep processing later documents as before, even if stdout closed early.
@@ -298,7 +298,7 @@ impl Documents {
         }
         .to_owned();
         end.push_str(&closing(warnings));
-        io::stdout().lock().write_all(end.as_bytes())?;
+        stdout().write_all(end.as_bytes())?;
         Ok(true)
     }
 }

@@ -351,6 +351,8 @@ pub(crate) fn missing(path: &str) -> Problem {
 /// as a code in the final parenthesis.
 pub(crate) fn reason(error: &io::Error) -> String {
     match error.kind() {
+        // Its own sentence, whatever the cause it gives.
+        _ if crate::output::unwritten(error) => error.to_string(),
         io::ErrorKind::NotFound => "no such file".to_owned(),
         io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
         io::ErrorKind::IsADirectory => "it is a directory".to_owned(),

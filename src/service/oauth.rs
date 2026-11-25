@@ -39,7 +39,7 @@ impl Server {
         {
             let url = endpoint(url.as_str())?;
             writeln!(
-                io::stderr(),
+                crate::output::stderr(),
                 "reading OAuth server metadata from {}",
                 url.origin().ascii_serialization()
             )?;
@@ -186,7 +186,7 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
     let address = listener.local_addr()?;
     let redirect = format!("http://{address}/callback");
     writeln!(
-        io::stderr(),
+        crate::output::stderr(),
         "Authorization server: {}\nToken server: {}\nLoopback redirect: {redirect}",
         server.authorization.origin().ascii_serialization(),
         server.token.origin().ascii_serialization()
@@ -209,14 +209,14 @@ pub(super) async fn acquire(annotation: &Value) -> Result<Option<String>> {
     let start = format!("http://{address}/start");
     launch(&start);
     writeln!(
-        io::stderr(),
+        crate::output::stderr(),
         "opening {start} in your browser; if none opens, open that address yourself\nwaiting up to {} minutes for sign-in to finish (Ctrl-C cancels)",
         BROWSER_WAIT.as_secs() / 60
     )?;
     let authorization = grant.authorization_url(&server);
     let Some(code) = wait(&listener, &grant, authorization, BROWSER_WAIT).await? else {
         writeln!(
-            io::stderr(),
+            crate::output::stderr(),
             "sign-in did not finish within {} minutes",
             BROWSER_WAIT.as_secs() / 60
         )?;

@@ -149,7 +149,10 @@ pub(super) fn finish(
                 .validation
                 .document()
                 .ok_or_else(|| Error::usage("missing input document"))?;
-            if commit(path, old, &plan, &result)? {
+            let forgot = commit(path, old, &plan, &result)?;
+            let files = changed.then(|| text::name(path));
+            io.done = crate::output::written(files.as_slice());
+            if forgot {
                 if !result.summary.is_empty() {
                     result.summary.push_str("; ");
                 }
@@ -184,7 +187,7 @@ pub(super) fn finish(
     if !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
     }
-    warnings.print(&mut io.err())?;
+    warnings.print(&mut io.warnings())?;
     if !dry {
         for hint in result.hints {
             crate::output::diagnostic(&mut io.err(), "hint", hint)?;

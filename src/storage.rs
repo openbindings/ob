@@ -576,7 +576,7 @@ fn changed(path: &str) -> Error {
 }
 
 pub(crate) fn diff(name: &str, before: &str, after: &str, warnings: &Warnings) -> Result<()> {
-    diff_to(&mut io::stdout().lock(), name, before, after, warnings)
+    diff_to(&mut crate::output::stdout(), name, before, after, warnings)
 }
 
 pub(crate) fn diff_to(

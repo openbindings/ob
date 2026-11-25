@@ -1264,10 +1264,10 @@ fn finish(
     } else {
         None
     };
-    let mut err = io::stderr().lock();
+    let mut err = output::stderr();
     if !dry {
         if path == "-" {
-            output::display(&mut io::stdout().lock(), result.as_bytes(), warnings)?;
+            output::result(result.as_bytes(), warnings)?;
         } else if changed {
             crate::storage::replace(path, original.as_bytes(), result.as_bytes())?;
         }
@@ -1276,7 +1276,10 @@ fn finish(
         warnings.add(warning.clone());
     }
     if let Some(report) = report {
-        report::write(report, warnings)?;
+        let wrote = !dry && changed && path != "-";
+        let files = wrote.then(|| text::name(path));
+        report::write(report, warnings)
+            .map_err(|e| output::after(e, output::written(files.as_slice())))?;
     } else if dry && changed {
         let before = std::str::from_utf8(original.as_bytes())
             .map_err(|_| trouble("document is not UTF-8"))?;

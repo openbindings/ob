@@ -51,11 +51,11 @@ fn finish(result: Result<Status>) -> io::Result<Status> {
     match result {
         Ok(status) => Ok(status),
         Err(Error::Command(status, message)) => {
-            crate::output::diagnostic(&mut io::stderr().lock(), "error", message)?;
+            crate::output::diagnostic(&mut crate::output::stderr(), "error", message)?;
             Ok(status)
         }
         Err(Error::Problem(problem)) => {
-            crate::output::diagnostic(&mut io::stderr().lock(), "error", problem.printed())?;
+            crate::output::diagnostic(&mut crate::output::stderr(), "error", problem.printed())?;
             Ok(problem.status)
         }
         Err(Error::Output(error)) => Err(error),
@@ -276,11 +276,11 @@ fn init(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     }
     let bytes = layout::format(&doc, &Style::default())?;
     if path == "-" {
-        crate::output::display(&mut io::stdout().lock(), bytes, warnings)?;
+        crate::output::result(bytes, warnings)?;
     } else {
         storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
         crate::output::summary(
-            &mut io::stderr().lock(),
+            &mut crate::output::stderr(),
             format_args!("wrote {}", text::name(path)),
         )?;
     }

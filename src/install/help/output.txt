@@ -48,6 +48,10 @@ Some commands print a value rather than a report, whatever -F says:
   ob fmt --canonical    the RFC 8785 bytes
   ob init -             the new document
 
+At a terminal, the hidden characters of a value or a diff (control,
+bidirectional, tag and zero-width space characters) are shown as JSON
+escapes, with a line saying so; piped or redirected, the bytes are exact.
+
 Locations in JSON: pointer (a JSON Pointer), line and column (from 1; the
 column counts characters), and offset (bytes, from 0). A finding's
 pointer is within the document (with ob validate --at, within the file),

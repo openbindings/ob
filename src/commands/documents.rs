@@ -20,14 +20,9 @@ pub(super) fn cmd_init() -> Command {
         PAGE_INIT,
         "ob init [options] <obi>",
     )
-    .arg(positional(
-        "obi",
-        "The file to create, or - for standard output",
-        true,
-        false,
-    ))
-    .arg(text("name", "The document's name").value_name("name"))
-    .arg(boolean("force", "Replace an existing file"))
+    .arg(positional("obi", true, false))
+    .arg(text("name").value_name("name"))
+    .arg(boolean("force"))
 }
 const PAGE_INIT: &str = r####"Create a new document
 
@@ -96,18 +91,8 @@ pub(super) fn cmd_show() -> Command {
         PAGE_SHOW,
         "ob show [options] <obi> [<part>]",
     )
-    .arg(positional(
-        "obi",
-        "The document: a path, - for standard input, or a URL",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "part",
-        "An operation's key or alias, or <map>/<key>",
-        false,
-        false,
-    ))
+    .arg(positional("obi", true, false))
+    .arg(positional("part", false, false))
     .arg(format(&["text", "json"]))
 }
 const PAGE_SHOW: &str = r####"Show what a document describes
@@ -115,7 +100,8 @@ const PAGE_SHOW: &str = r####"Show what a document describes
 Usage: ob show [options] <obi> [<part>]
 
 Print an overview of a document, or, given a part, that part in full.
--F json prints the document, or the part, exactly as stored.
+-F json prints the document, or the part, exactly as stored; at a
+terminal, hidden characters show as escapes (ob help output).
 
 The overview gives the document's name, interface-version label, declared
 OpenBindings version and description; its operations, each with its
@@ -165,7 +151,7 @@ binding's data means is read under its kind, which ob show does not
 consult ('ob kind <kind>' describes a kind). For the dependency
 assigneeNotifier in tasks.obi.json, the hint is:
 
-  hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier
+  hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier
 
 <obi> is a path, - for standard input, or a URL. A bare origin such as
 https://api.example.com is looked up at /.well-known/openbindings (HTTP
@@ -239,46 +225,14 @@ pub(super) fn cmd_validate() -> Command {
         PAGE_VALIDATE,
         "ob validate [options] <obi>...",
     )
-    .arg(positional(
-        "obi",
-        "The documents: paths, - for standard input, or URLs; with --operation, one document",
-        true,
-        true,
-    ))
-    .arg(
-        text(
-            "operation",
-            "The operation whose values or examples to check, by key or alias",
-        )
-        .value_name("name"),
-    )
-    .arg(
-        repeated(
-            "input",
-            "An input value to check: JSON, @FILE, or - (repeatable)",
-        )
-        .value_name("value"),
-    )
-    .arg(
-        repeated(
-            "output",
-            "An output value to check: JSON, @FILE, or - (repeatable)",
-        )
-        .value_name("value"),
-    )
-    .arg(boolean("examples", "Also check the examples"))
-    .arg(boolean(
-        "kinds",
-        "Also check each source's and binding's data against its kind's schemas",
-    ))
-    .arg(
-        repeated(
-            "at",
-            "Check the OBI at this JSON Pointer in each file (repeatable)",
-        )
-        .value_name("pointer"),
-    )
-    .arg(boolean("quiet", "Print nothing; answer through the exit status").short('q'))
+    .arg(positional("obi", true, true))
+    .arg(text("operation").value_name("name"))
+    .arg(repeated("input").value_name("value"))
+    .arg(repeated("output").value_name("value"))
+    .arg(boolean("examples"))
+    .arg(boolean("kinds"))
+    .arg(repeated("at").value_name("pointer"))
+    .arg(boolean("quiet").short('q'))
     .arg(format(&["text", "json"]))
 }
 const PAGE_VALIDATE: &str = r####"Check a document, values, or examples
@@ -462,14 +416,19 @@ Exit status:
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_compat() -> Command {
-    leaf("compat", "Check a document against a shared contract", PAGE_COMPAT, "ob compat [options] <obi> <shared-contract>")
-        .arg(positional("obi", "The document to check: a path, -, or a URL; with --dependency, the candidate", true, false))
-        .arg(positional("shared-contract", "The shared contract: a path, -, or a URL; with --dependency, the document that declares it", true, false))
-        .arg(repeated("operation", "Check only this operation of the shared contract, by key or alias (repeatable)").value_name("name"))
-        .arg(choice("check-as", "Check an operation with neither bindings nor dependencies as realized, consumed, or both", &["realized", "consumed", "both"]).default_value("both"))
-        .arg(text("dependency", "Check <obi> as a candidate for this dependency of <shared-contract>").value_name("key"))
-        .arg(boolean("quiet", "Print nothing; answer through the exit status").short('q'))
-        .arg(format(&["text", "json"]))
+    leaf(
+        "compat",
+        "Check a document against a shared contract",
+        PAGE_COMPAT,
+        "ob compat [options] <obi> <shared-contract>",
+    )
+    .arg(positional("obi", true, false))
+    .arg(positional("shared-contract", true, false))
+    .arg(repeated("operation").value_name("name"))
+    .arg(choice("check-as", &["realized", "consumed", "both"]).default_value("both"))
+    .arg(text("dependency").value_name("key"))
+    .arg(boolean("quiet").short('q'))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_COMPAT: &str = r####"Check a document against a shared contract
 
@@ -657,35 +616,13 @@ pub(super) fn cmd_merge() -> Command {
         PAGE_MERGE,
         "ob merge [options] <obi> <from>",
     )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "from",
-        "The document to copy from: a path, -, or a URL",
-        true,
-        false,
-    ))
-    .arg(
-        repeated(
-            "operation",
-            "Merge only this operation of <from>, named by key or alias (repeatable)",
-        )
-        .value_name("name"),
-    )
-    .arg(boolean("no-bindings", "Bring in no bindings or sources"))
-    .arg(boolean(
-        "ours",
-        "Where the documents conflict, keep what <obi> has",
-    ))
-    .arg(boolean(
-        "theirs",
-        "Where the documents conflict, take what <from> has",
-    ))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
+    .arg(positional("obi", true, false))
+    .arg(positional("from", true, false))
+    .arg(repeated("operation").value_name("name"))
+    .arg(boolean("no-bindings"))
+    .arg(boolean("ours"))
+    .arg(boolean("theirs"))
+    .arg(boolean("dry-run"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_MERGE: &str = r####"Bring operations in from another document
@@ -862,19 +799,9 @@ pub(super) fn cmd_bundle() -> Command {
         PAGE_BUNDLE,
         "ob bundle [options] <obi> [<uri>...]",
     )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "uri",
-        "Only these external schemas, by URI [default: every one]",
-        false,
-        true,
-    ))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
+    .arg(positional("obi", true, false))
+    .arg(positional("uri", false, true))
+    .arg(boolean("dry-run"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_BUNDLE: &str = r####"Embed the external schemas the document references
@@ -982,32 +909,12 @@ pub(super) fn cmd_fmt() -> Command {
         PAGE_FMT,
         "ob fmt [options] <obi>...",
     )
-    .arg(positional(
-        "obi",
-        "The documents to format: paths, or - for standard input",
-        true,
-        true,
-    ))
-    .arg(boolean(
-        "check",
-        "Change nothing; exit 1 if any file would change",
-    ))
-    .arg(
-        boolean(
-            "quiet",
-            "With --check, print nothing; answer through the exit status",
-        )
-        .short('q'),
-    )
-    .arg(boolean(
-        "canonical",
-        "Print the RFC 8785 form of one document",
-    ))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
-    .arg(
-        format(&["text", "json"])
-            .help("Output format: text, or json for a report of each document [default: text]"),
-    )
+    .arg(positional("obi", true, true))
+    .arg(boolean("check"))
+    .arg(boolean("quiet").short('q'))
+    .arg(boolean("canonical"))
+    .arg(boolean("dry-run"))
+    .arg(format(&["text", "json"]))
 }
 const PAGE_FMT: &str = r####"Format documents
 

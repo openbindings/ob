@@ -17,7 +17,7 @@ pub(crate) struct Echo(Option<crate::terminal::Hidden>);
 impl Drop for Echo {
     fn drop(&mut self) {
         if self.0.take().is_some() {
-            let _ = writeln!(io::stderr());
+            let _ = writeln!(crate::output::stderr());
         }
     }
 }
@@ -82,7 +82,7 @@ pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
 pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     let _echo = hidden(hide)?;
     {
-        let mut err = io::stderr().lock();
+        let mut err = crate::output::stderr();
         write!(err, "{question}")?;
         err.flush()?;
     }
@@ -112,7 +112,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
 /// not silence (STYLE S4); `how` says how, after the place.
 pub(crate) fn reading(what: &str, how: &str) -> Result<()> {
     writeln!(
-        io::stderr(),
+        crate::output::stderr(),
         "reading {what} from the terminal{how}; end with Ctrl-D"
     )?;
     Ok(())
@@ -174,11 +174,11 @@ pub(crate) async fn acquire(
                 Ok(context) => match answers.problems(&at, &answer, document) {
                     None => return Ok(context),
                     Some(problems) => writeln!(
-                        io::stderr(),
+                        crate::output::stderr(),
                         "  the context fails the challenge's schema: {problems}; enter it again"
                     )?,
                 },
-                Err(e) => writeln!(io::stderr(), "  {}; enter it again", e.message)?,
+                Err(e) => writeln!(crate::output::stderr(), "  {}; enter it again", e.message)?,
             }
         }
     };
@@ -349,7 +349,7 @@ async fn property(
         .trim_end_matches('.');
     if !description.is_empty() {
         writeln!(
-            io::stderr(),
+            crate::output::stderr(),
             "  {} says of {}: {}",
             text::visible(from),
             text::visible(name),
@@ -399,7 +399,10 @@ async fn property(
             if JsonValue::parse(&answer).is_ok() {
                 readings.push(answer);
             } else if readings.is_empty() {
-                writeln!(io::stderr(), "  {shown} takes a JSON value; enter it again")?;
+                writeln!(
+                    crate::output::stderr(),
+                    "  {shown} takes a JSON value; enter it again"
+                )?;
                 continue;
             }
         }
@@ -414,7 +417,7 @@ async fn property(
         }
         if let Some(problems) = first {
             writeln!(
-                io::stderr(),
+                crate::output::stderr(),
                 "  {shown} fails the challenge's schema: {problems}; enter it again"
             )?;
         }
@@ -450,7 +453,7 @@ async fn branch(mut schema: JsonRef<'_>) -> Result<(JsonRef<'_>, String)> {
             .enumerate()
             .map(|(n, (_, _, title))| format!("{}) {}", n + 1, text::visible(title)))
             .collect::<Vec<_>>();
-        writeln!(io::stderr(), "  {}", choices.join("   "))?;
+        writeln!(crate::output::stderr(), "  {}", choices.join("   "))?;
         loop {
             let chosen = line("> ", false)
                 .await?
@@ -464,7 +467,7 @@ async fn branch(mut schema: JsonRef<'_>) -> Result<(JsonRef<'_>, String)> {
                 schema = *chosen;
                 break;
             }
-            writeln!(io::stderr(), "  choose 1 to {}", choices.len())?;
+            writeln!(crate::output::stderr(), "  choose 1 to {}", choices.len())?;
         }
     }
 }

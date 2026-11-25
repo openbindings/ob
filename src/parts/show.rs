@@ -44,7 +44,7 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings
     }
     if parts.unreadable(map, &key, v) {
         writeln!(
-            io::stdout(),
+            crate::output::stdout(),
             "{}   {}",
             text::visible(&key),
             unreadable_text(parts, v)
@@ -82,10 +82,10 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings
             ]));
         }
     }
-    write!(io::stdout(), "{out}")?;
+    write!(crate::output::stdout(), "{out}")?;
     if map == "dependencies" {
         writeln!(
-            io::stderr(),
+            crate::output::stderr(),
             "hint: ob compat <candidate> {} --dependency {}",
             hint_document(parts.argument),
             text::shell(&key)
@@ -144,11 +144,7 @@ fn stored(parts: &Parts<'_>, v: JsonRef<'_>, warnings: &Warnings) -> Result<()> 
         });
     }
     value.push(b'\n');
-    Ok(crate::output::display(
-        &mut io::stdout().lock(),
-        value,
-        warnings,
-    )?)
+    Ok(crate::output::result(value, warnings)?)
 }
 /// One readable entry; a field whose shape is wrong is shown as unreadable,
 /// with its location, and the rest as usual (spine, R3).
@@ -355,7 +351,7 @@ fn operation(entry: &Entry<'_, '_>, out: &mut String) -> Result<()> {
         examples.push("none".into());
     }
     op_lines(out, "Examples", &examples);
-    let mut output = io::stdout().lock();
+    let mut output = crate::output::stdout();
     write!(output, "{out}")?;
     let keys = parts.related("bindings", key);
     if keys.is_empty() {

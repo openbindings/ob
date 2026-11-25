@@ -6,7 +6,7 @@ mod help;
 mod service;
 mod sources;
 
-pub(crate) use help::{ROOT_HELP, root_summary};
+pub(crate) use help::{ROOT_HELP, described, root_summary};
 
 /// The summary `-h` prints for a command: the cut of its full page.
 pub(crate) fn page_summary(command: &Command) -> String {
@@ -147,11 +147,9 @@ fn group(
     page(name, summary, text, usage)
 }
 
-fn positional(name: &'static str, help: &'static str, required: bool, repeated: bool) -> Arg {
-    let arg = Arg::new(name)
-        .value_name(name)
-        .help(help)
-        .required(required);
+// An argument's text is its page's row ([described]).
+fn positional(name: &'static str, required: bool, repeated: bool) -> Arg {
+    let arg = Arg::new(name).value_name(name).required(required);
     if repeated {
         arg.num_args(1..)
     } else {
@@ -159,16 +157,16 @@ fn positional(name: &'static str, help: &'static str, required: bool, repeated: 
     }
 }
 
-fn text(name: &'static str, help: &'static str) -> Arg {
-    Arg::new(name).long(name).help(help).action(ArgAction::Set)
+fn text(name: &'static str) -> Arg {
+    Arg::new(name).long(name).action(ArgAction::Set)
 }
 
-fn repeated(name: &'static str, help: &'static str) -> Arg {
-    text(name, help).action(ArgAction::Append)
+fn repeated(name: &'static str) -> Arg {
+    text(name).action(ArgAction::Append)
 }
 
-fn boolean(name: &'static str, help: &'static str) -> Arg {
-    text(name, help)
+fn boolean(name: &'static str) -> Arg {
+    text(name)
         .num_args(0..=1)
         .require_equals(true)
         .default_missing_value("true")
@@ -179,14 +177,14 @@ fn boolean(name: &'static str, help: &'static str) -> Arg {
         .value_parser(clap::value_parser!(bool))
 }
 
-fn duration(name: &'static str, help: &'static str) -> Arg {
-    text(name, help)
+fn duration(name: &'static str) -> Arg {
+    text(name)
         .allow_negative_numbers(true)
         .value_parser(crate::syntax::duration)
 }
 
-fn choice(name: &'static str, help: &'static str, allowed: &'static [&'static str]) -> Arg {
-    text(name, help).value_parser(clap::builder::PossibleValuesParser::new(
+fn choice(name: &'static str, allowed: &'static [&'static str]) -> Arg {
+    text(name).value_parser(clap::builder::PossibleValuesParser::new(
         allowed.iter().copied(),
     ))
 }
@@ -194,10 +192,9 @@ fn choice(name: &'static str, help: &'static str, allowed: &'static [&'static st
 /// `--name` alone, or `--name=<value>`, repeatable: `--force` applies every
 /// proposal and `--force=<entry>` a named one. An empty value stands for
 /// "every"; the grammar refuses the two forms together.
-fn optional_value(name: &'static str, help: &'static str, value: &'static str) -> Arg {
+fn optional_value(name: &'static str, value: &'static str) -> Arg {
     Arg::new(name)
         .long(name)
-        .help(help)
         .value_name(value)
         .num_args(0..=1)
         .require_equals(true)
@@ -206,7 +203,7 @@ fn optional_value(name: &'static str, help: &'static str, value: &'static str) -
 }
 
 fn format(allowed: &'static [&'static str]) -> Arg {
-    text("format", "Output format")
+    text("format")
         .short('F')
         .value_parser(clap::builder::PossibleValuesParser::new(
             allowed.iter().copied(),
@@ -223,7 +220,7 @@ fn completion() -> Command {
         .override_usage("ob completion <shell>")
         .override_help(include_str!("../install/help/completion.txt").trim_end())
         .arg(
-            positional("shell", "bash, zsh, fish, or powershell", true, false)
+            positional("shell", true, false)
                 .value_parser(clap::builder::PossibleValuesParser::new(SHELLS)),
         )
 }

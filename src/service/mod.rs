@@ -124,15 +124,14 @@ impl Error {
             );
             output::display(&mut frame, error, warnings)?;
         }
-        let mut err = io::stderr().lock();
+        let shown = if frame.is_empty() {
+            Ok(())
+        } else {
+            output::stdout().write_all(&frame)
+        };
+        let mut err = output::stderr();
         warnings.print(&mut err)?;
-        if !self.message.is_empty() {
-            let line = crate::output::error_line(&self.message, &self.code);
-            crate::output::diagnostic(&mut err, "error", line)?;
-        }
-        for detail in self.details {
-            writeln!(err, "  {detail}")?;
-        }
+        let mut details = self.details;
         // A kind's message, a JSON string, is already in the error line.
         if !frames
             && self.code != "CONTEXT_REQUIRED"
@@ -141,13 +140,22 @@ impl Error {
         {
             // Relayed text, escaped as JSON escapes (STYLE S4), not only where
             // the output is a terminal: standard error is a person's.
-            writeln!(err, "  {}", text::displayed(&carrier(value.text())).0)?;
+            details.push(text::displayed(&carrier(value.text())).0);
         }
-        for hint in self.hints {
-            writeln!(err, "hint: {hint}")?;
+        // The call's own error is the run's, its frame unwritten or not.
+        if let Err(error) = &shown
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            details.push(obi::reason(error));
         }
-        io::stdout().write_all(&frame)?;
-        Ok(self.status)
+        if !self.message.is_empty() {
+            let line = output::error_line(&self.message, &self.code);
+            output::message(&mut err, "error", line, &details, &self.hints)?;
+        }
+        match shown {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(error),
+            _ => Ok(self.status),
+        }
     }
 }
 impl From<crate::error::Error> for Error {
@@ -184,6 +192,16 @@ impl Error {
         } else {
             error.into()
         }
+    }
+    /// Output of a call that has opened, which could not be written (STYLE
+    /// S4).
+    fn undelivered(error: io::Error) -> Self {
+        let mut error = Self::output(error);
+        if !error.message.is_empty() {
+            error.status = 1;
+            error.message.push_str("; the call may have taken effect");
+        }
+        error
     }
 }
 /// A document argument in a command ob prints for copying: standard input,

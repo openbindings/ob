@@ -229,7 +229,7 @@ impl Drop for Echo {
             unsafe {
                 SetConsoleMode(h, mode);
             }
-            let _ = writeln!(io::stderr());
+            let _ = writeln!(crate::output::stderr());
         }
     }
 }

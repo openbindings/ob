@@ -79,6 +79,8 @@ struct Answer {
     warnings: Vec<Warning>,
     /// What an edit changed, on standard error (spine, R5 and R7).
     summary: Option<String>,
+    /// What it did all the same, should standard output fail (STYLE S4).
+    done: Option<String>,
 }
 impl Answer {
     fn text(text: String) -> Self {
@@ -86,6 +88,7 @@ impl Answer {
             output: Output::Text(text),
             warnings: Vec::new(),
             summary: None,
+            done: None,
         }
     }
     fn report(key: &'static str, value: Json) -> Self {
@@ -93,6 +96,7 @@ impl Answer {
             output: Output::Report(vec![(key, value)]),
             warnings: Vec::new(),
             summary: None,
+            done: None,
         }
     }
     fn warnings(mut self, warnings: Vec<Warning>) -> Self {
@@ -101,6 +105,10 @@ impl Answer {
     }
     fn summary(mut self, summary: String) -> Self {
         self.summary = Some(summary);
+        self
+    }
+    fn done(mut self, done: String) -> Self {
+        self.done = Some(done);
         self
     }
     /// The result, then on standard error the summary and the warnings, each
@@ -117,8 +125,9 @@ impl Answer {
         match self.output {
             Output::Text(text) => out.write_all(text.as_bytes()),
             Output::Report(members) => json::report(out, members, warnings),
-        }?;
-        out.flush()?;
+        }
+        .and_then(|()| out.flush())
+        .map_err(|e| crate::output::after(e, self.done))?;
         if let Some(summary) = self.summary {
             crate::output::summary(err, summary)?;
         }
@@ -144,8 +153,8 @@ pub(crate) fn dispatch(
     };
     Some(print(
         result,
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
+        &mut crate::output::stdout(),
+        &mut crate::output::stderr(),
         warnings,
     ))
 }
@@ -161,10 +170,7 @@ fn print(
             Ok(0)
         }
         Err(problem) => {
-            crate::output::diagnostic(err, "error", problem.text())?;
-            for hint in problem.hints {
-                crate::output::diagnostic(err, "hint", hint)?;
-            }
+            crate::output::message(err, "error", problem.text(), &[], &problem.hints)?;
             Ok(problem.status.code())
         }
     }

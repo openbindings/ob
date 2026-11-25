@@ -192,11 +192,13 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
         Some(label) => format!("added registration {} ({label})", row.id),
         None => format!("added registration {}", row.id),
     };
-    Ok(single(json, &row, &row.id).summary(summary).warnings(
-        (admission.into_iter().chain(unreachable))
-            .chain(kind_data.map(Warning::new))
-            .collect(),
-    ))
+    let warnings = (admission.into_iter().chain(unreachable))
+        .chain(kind_data.map(Warning::new))
+        .collect();
+    Ok(single(json, &row, &row.id)
+        .summary(summary)
+        .done(format!("delegate {} was registered", row.id))
+        .warnings(warnings))
 }
 
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {

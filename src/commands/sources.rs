@@ -65,28 +65,14 @@ pub(super) fn cmd_source_add() -> Command {
         PAGE_SOURCE_ADD,
         "ob source add [options] <obi> <key>",
     )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional("key", "The source's key", true, false))
-    .arg(text("kind", "The exact kind; asked at a terminal when omitted").value_name("kind"))
-    .arg(
-        text(
-            "data",
-            "The source's data, as the kind's schema describes it: JSON, @FILE, or -",
-        )
-        .value_name("value"),
-    )
-    .arg(boolean("replace", "Replace a source already under <key>"))
-    .arg(boolean(
-        "yes",
-        "Run a check that executes something without asking",
-    ))
-    .arg(text("context", "Context for this attempt").value_name("@FILE|-"))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
+    .arg(positional("obi", true, false))
+    .arg(positional("key", true, false))
+    .arg(text("kind").value_name("kind"))
+    .arg(text("data").value_name("value"))
+    .arg(boolean("replace"))
+    .arg(boolean("yes"))
+    .arg(text("context").value_name("@FILE|-"))
+    .arg(boolean("dry-run"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_SOURCE_ADD: &str = r####"Add a source, as its kind describes it
@@ -232,42 +218,16 @@ pub(super) fn cmd_source_pull() -> Command {
         PAGE_SOURCE_PULL,
         "ob source pull [options] <obi> [<key>...]",
     )
-    .arg(positional(
-        "obi",
-        "The document to change: a path, or - for standard input",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "key",
-        "A source to pull (repeatable); with none, every source",
-        false,
-        true,
-    ))
-    .arg(repeated("add", "Apply only the addition named by its binding").value_name("binding"))
-    .arg(boolean("yes", "Confirm execution disclosed by the kind"))
-    .arg(optional_value(
-        "apply",
-        "Apply the proposals, or the named one (repeatable)",
-        "entry",
-    ))
-    .arg(boolean(
-        "prune",
-        "Remove bindings the source no longer offers",
-    ))
-    .arg(boolean(
-        "check",
-        "Write nothing; exit 1 when anything is stale, unmatched or in conflict",
-    ))
-    .arg(
-        boolean(
-            "quiet",
-            "With --check, print nothing; answer through the exit status",
-        )
-        .short('q'),
-    )
-    .arg(text("context", "Context for this attempt").value_name("@FILE|-"))
-    .arg(boolean("dry-run", "Write nothing; print the change"))
+    .arg(positional("obi", true, false))
+    .arg(positional("key", false, true))
+    .arg(repeated("add").value_name("binding"))
+    .arg(boolean("yes"))
+    .arg(optional_value("apply", "entry"))
+    .arg(boolean("prune"))
+    .arg(boolean("check"))
+    .arg(boolean("quiet").short('q'))
+    .arg(text("context").value_name("@FILE|-"))
+    .arg(boolean("dry-run"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_SOURCE_PULL: &str = r####"Pull what a source offers into the document

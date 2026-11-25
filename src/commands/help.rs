@@ -155,3 +155,57 @@ pub(crate) fn root_summary() -> String {
     }
     blocks.join("\n\n") + "\n"
 }
+
+/// `command` and the commands below it, each argument described by its row
+/// in the command's page: what a completion script says of it, so there is
+/// one text to maintain. An argument the page has no row for keeps its own.
+pub(crate) fn described(command: clap::Command) -> clap::Command {
+    let page = command.clone().render_long_help().to_string();
+    let rows = rows(&page);
+    command
+        .mut_args(|arg| {
+            let name = match arg.get_long() {
+                Some(long) => format!("--{long}"),
+                None => format!("<{}>", arg.get_id()),
+            };
+            match rows.iter().find(|(named, _)| *named == name) {
+                Some((_, text)) => arg.help(text.clone()),
+                None => arg,
+            }
+        })
+        .mut_subcommands(described)
+}
+
+/// Each row of a page's arguments and options: the argument (`<obi>`) or the
+/// option (`--format`) it describes, and its text, on one line.
+pub(super) fn rows(page: &str) -> Vec<(&str, String)> {
+    let lines: Vec<&str> = page.lines().collect();
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    for heading in ["Arguments:", "Options:"] {
+        let Some(at) = lines.iter().position(|line| *line == heading) else {
+            continue;
+        };
+        for line in &lines[at + 1..at + 1 + section_length(&lines[at + 1..])] {
+            let text = line.trim_start();
+            // A row starts at the second column, or past a short form's
+            // place; a line further in continues the row above it.
+            if line.len() - text.len() <= 6 && text.starts_with(['-', '<']) {
+                let (named, text) = text.split_once("  ").unwrap_or((text, ""));
+                let from = named.find("--").unwrap_or(0);
+                let rest = &named[from..];
+                let end = if from == 0 && rest.starts_with('<') {
+                    rest.find('>').map_or(rest.len(), |end| end + 1)
+                } else {
+                    rest.find([' ', '=', '[']).unwrap_or(rest.len())
+                };
+                rows.push((&rest[..end], text.trim().to_owned()));
+            } else if let Some((_, row)) = rows.last_mut()
+                && !text.is_empty()
+            {
+                row.push(' ');
+                row.push_str(text);
+            }
+        }
+    }
+    rows
+}

@@ -22,12 +22,17 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let several = paths.len() > 1;
     let mut result = Status::Done;
     let mut listed = false;
+    // What the run wrote, should standard output fail after it.
+    let mut written = Vec::new();
     for path in paths {
         let done =
             storage::read(path).and_then(|loaded| one(path, loaded, several, m, shown, warnings));
         let status = match done {
             Ok(done) => {
                 listed |= done.listed;
+                if done.applied && path != "-" {
+                    written.push(text::name(path));
+                }
                 if let Some(report) = &mut report {
                     let changed = done.changes.any();
                     let entry = Json::Object(vec![
@@ -42,22 +47,19 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                         ),
                         ("applied", Json::Bool(done.applied)),
                     ]);
-                    report.entry(entry, warnings)?;
+                    let entered = report.entry(entry, warnings);
+                    entered.map_err(|e| output::after(e, output::written(&written)))?;
                 }
                 done.status
             }
-            Err(Error::Output(e)) => return Err(Error::Output(e)),
+            Err(Error::Output(e)) => return Err(output::after(e, output::written(&written)).into()),
             Err(failure) => {
                 let failed = Failed::of(failure);
-                let mut err = io::stderr().lock();
-                crate::output::diagnostic(&mut err, "error", &failed.text)?;
-                if !quiet {
-                    for hint in &failed.hints {
-                        crate::output::diagnostic(&mut err, "hint", hint)?;
-                    }
-                }
+                let hints = if quiet { &[] } else { &failed.hints[..] };
+                output::message(&mut output::stderr(), "error", &failed.text, &[], hints)?;
                 if let Some(report) = &mut report {
-                    report.entry(failed.json(path), warnings)?;
+                    let entered = report.entry(failed.json(path), warnings);
+                    entered.map_err(|e| output::after(e, output::written(&written)))?;
                 }
                 failed.status
             }
@@ -65,15 +67,12 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         result = result.and(status);
     }
     if let Some(report) = report {
-        report.finish(warnings)?;
+        let finished = report.finish(warnings);
+        finished.map_err(|e| output::after(e, output::written(&written)))?;
     }
     if listed {
         // --check lists names; the change itself is one option away.
-        crate::output::diagnostic(
-            &mut io::stderr().lock(),
-            "hint",
-            "--dry-run shows each change",
-        )?;
+        crate::output::diagnostic(&mut output::stderr(), "hint", "--dry-run shows each change")?;
     }
     Ok(result)
 }
@@ -162,7 +161,7 @@ fn one(
     require_version(&loaded, path, "ob does not format it")?;
     if m.get_flag("canonical") {
         let rendered = canonical::render(doc.value(), &loaded)?;
-        output::display(&mut io::stdout().lock(), rendered, warnings)?;
+        output::result(rendered, warnings)?;
         return Ok(Done {
             status: Status::Done,
             changes: Changes::default(),
@@ -191,9 +190,9 @@ fn one(
         // One file a line, its name escaped as validate escapes it, so a
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
-        writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))?;
+        writeln!(output::stdout(), "{}", text::name(&loaded.name))?;
     } else if writing && path == "-" {
-        output::display(&mut io::stdout().lock(), after, warnings)?;
+        output::result(after, warnings)?;
     } else if writing && changed {
         // Only if the file still holds what was read, as every edit
         // publishes: an editor's save made meanwhile is kept, and the
@@ -215,7 +214,7 @@ fn one(
             (false, true) => format!("no change to {name}"),
             (false, false) => "no change".to_owned(),
         };
-        output::summary(&mut io::stderr().lock(), summary)?;
+        output::summary(&mut output::stderr(), summary)?;
     }
     Ok(Done {
         status: if check && changed {

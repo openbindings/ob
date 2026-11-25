@@ -10,7 +10,7 @@ pub(super) fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Json {
     Json::Array(values.into_iter().map(Json::string).collect())
 }
 pub(super) fn write(members: Members, warnings: &Warnings) -> io::Result<()> {
-    crate::json::report(&mut io::stdout().lock(), members, warnings)
+    crate::json::report(&mut crate::output::stdout(), members, warnings)
 }
 
 /// A command's display form: each argument quoted for the shell, except a
