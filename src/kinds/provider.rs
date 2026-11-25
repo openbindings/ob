@@ -39,6 +39,10 @@ pub struct Carrier {
     /// What is wrong with the delegate's answer, when that ended the call,
     /// in ob's words, said after ob's sentence about the call.
     pub why: Option<String>,
+    /// That the delegate could not be asked, and why, as ob's whole sentence
+    /// about the call, when the kind carrying it asked for context, which ob
+    /// never sends a delegate.
+    pub unasked: Option<String>,
 }
 
 /// Binding data that breaks a rule of its kind the descriptor's schema
@@ -101,6 +105,7 @@ pub struct Provider {
     carrier: Option<CarrierOf>,
     preview: bool,
     one_value: bool,
+    own_errors: bool,
 }
 
 pub trait ProviderError {
@@ -197,6 +202,7 @@ impl Provider {
             carrier: None,
             preview: false,
             one_value: false,
+            own_errors: false,
         }
     }
 
@@ -227,6 +233,23 @@ impl Provider {
     /// for a delegate's kind ob cannot judge it.
     pub fn one_value_per_call(&self) -> bool {
         self.one_value
+    }
+
+    /// Mark built-in support whose calls end only in errors of the kind's
+    /// own: it carries no error of the operation a call reaches, such as a
+    /// delegate's own CONTEXT_REQUIRED.
+    #[must_use]
+    pub(super) fn marked_own_errors(mut self) -> Self {
+        self.own_errors = true;
+        self
+    }
+
+    /// Whether ob knows that an error a call under this kind ends with is
+    /// always the kind's own. Only built-in support can say so: no
+    /// interface carries the mark, so for a delegate's kind ob cannot judge
+    /// it.
+    pub fn errors_are_its_own(&self) -> bool {
+        self.own_errors
     }
 
     /// Attach what says, for a failed call, where a delegate's own binding

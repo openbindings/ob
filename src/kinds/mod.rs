@@ -74,8 +74,9 @@ pub fn registry() -> Registry {
     let mut registry = Registry::default();
     // One HTTP request and its response: a call rejects a second input and
     // emits at most one output (docs/kinds/example.openapi@1.md, sections 2
-    // and 4).
-    registry.register(openapi::provider().marked_one_value());
+    // and 4). A response is that output or an error of the kind's own, so a
+    // call carries no error of the operation's.
+    registry.register(openapi::provider().marked_one_value().marked_own_errors());
     registry
 }
 

@@ -2277,6 +2277,131 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     );
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
 }
+/// Require a bearer token for the operations at `paths` of the API
+/// [bound] wrote.
+fn secured(doc: &mut Value, paths: &[&str]) {
+    let artifact = &mut doc["sources"]["http"]["data"]["artifact"];
+    artifact["components"] =
+        json!({"securitySchemes": {"token": {"type": "http", "scheme": "bearer"}}});
+    for path in paths {
+        artifact["paths"][format!("/{path}")]["post"]["security"] = json!([{"token": []}]);
+    }
+}
+const UNSUPPLIED: &str = "the API it is reached through needs context, which ob never sends a \
+     delegate: The HTTP API requires credentials. (CONTEXT_REQUIRED)\n";
+
+/// The kind carrying ob's call to a delegate asks for context before the
+/// call reaches the delegate. Stored context and --context never go to a
+/// delegate (ob delegate --help), so the delegate could not be asked: ob
+/// neither says the delegate asks for context nor prompts for an answer
+/// nothing would take (R11 I1).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
+    let (mut doc, paths) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    });
+    secured(&mut doc, &["checkSource", "pullSource"]);
+    let s = seeded_for("pull", &doc);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let refused = format!(
+        "error: delegate d_0001 could not be asked: {UNSUPPLIED}\
+         hint: ob delegate list shows registration d_0001\n"
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 3);
+    assert_eq!(text(&pull.stderr), refused);
+    let add = ["source", "add", "doc.obi.json", "u", "--kind"];
+    let add = s.call(&[&add[..], &["mini.text@1"]].concat(), 3);
+    assert_eq!(text(&add.stderr), refused);
+    // A pull of every source skips this one, as one whose delegate could
+    // not be asked.
+    let check = ["source", "pull", "doc.obi.json", "--check", "-F", "json"];
+    let check = s.call(&check, 4);
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["sources"][0]["skipped"], "delegate-unavailable");
+    assert_eq!(
+        text(&check.stderr),
+        "hint: ob delegate list shows registration d_0001\n"
+    );
+    let asked = paths.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .all(|p| p == "/listKinds" || p == "/describeKind")
+    );
+
+    // The queries ob asks on its own behalf.
+    for (secure, command, status) in [
+        ("listKinds", vec!["kind"], 0),
+        ("describeKind", vec!["kind", "mini.text@1"], 4),
+    ] {
+        let mut doc = doc.clone();
+        doc["sources"]["http"]["data"]["artifact"]["paths"]["/listKinds"]["post"]
+            .as_object_mut()
+            .unwrap()
+            .remove("security");
+        secured(&mut doc, &[secure]);
+        let s = seeded_for("pull", &doc);
+        let out = s.call(&command, status);
+        let expected = if secure == "listKinds" {
+            format!("warning: delegate d_0001 could not be asked: {UNSUPPLIED}")
+        } else {
+            format!(
+                "error: could not describe mini.text@1 through delegate d_0001: {UNSUPPLIED}\
+                 hint: ob delegate list shows registration d_0001\n"
+            )
+        };
+        assert_eq!(text(&out.stderr), expected);
+    }
+}
+
+/// The same for a call: invokeBinding's wire call and preflightBinding end
+/// in the carrying kind's challenge, not in the delegate's answer.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn an_invoke_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
+    let (mut doc, paths) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    });
+    secured(&mut doc, &["invokeBinding", "preflightBinding"]);
+    let s = seeded(&doc);
+    s.file(
+        "echo.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
+    );
+    let call = s.call(&["invoke", "echo.obi.json", "echo"], 3);
+    assert_eq!(
+        text(&call.stderr),
+        format!("using binding echo.e\nerror: delegate d_0001 could not be asked: {UNSUPPLIED}")
+    );
+    // A preflight reports a requirement only as its result, so the failure
+    // claims no cause and the binding could not answer.
+    let preflight = s.call(&["invoke", "echo.obi.json", "echo", "--preflight"], 4);
+    assert_eq!(
+        text(&preflight.stderr),
+        format!("error: delegate d_0001 could not be asked: {UNSUPPLIED}")
+            .replace("CONTEXT_REQUIRED", "ERR_EXECUTION_FAILED")
+    );
+    let asked = paths.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .all(|p| p == "/listKinds" || p == "/describeKind")
+    );
+}
 const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
 
 /// An answer that is not what its operation returns is named by where it

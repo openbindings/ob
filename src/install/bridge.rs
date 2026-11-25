@@ -62,9 +62,43 @@ pub(crate) enum Unasked {
     /// so it never runs the delegate's process, and no exit status or
     /// signal is known to add.
     Failed(&'static str, Failure),
+    /// The kind carrying the call asked for context.
+    Unsupplied(Unsupplied),
     /// The answer is not what the operation returns, or ob cannot use it.
     Malformed(Unfit),
 }
+
+/// The CONTEXT_REQUIRED with which the kind carrying a call to a delegate
+/// asked for context of its own, so the call never reached the delegate.
+/// Stored context and --context never go to a delegate, and what a person
+/// answers is input to the delegate's operation, so ob has nothing to give
+/// the kind: the delegate could not be asked. A delegate's own challenge is
+/// its operation's outcome instead. The two are told apart by where the
+/// error arose: for invokeBinding, the error that ended the wire call is
+/// the kind's, and an error frame the delegate's; for an operation with one
+/// answer, the error is the kind's when the kind carries none of its
+/// operations' errors ([Provider::errors_are_its_own]).
+#[derive(Debug, Clone)]
+pub(crate) struct Unsupplied(pub(super) InvocationError);
+impl Unsupplied {
+    fn code(&self) -> &str {
+        self.0.code()
+    }
+}
+impl std::fmt::Display for Unsupplied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the API it is reached through needs context, which ob never sends a delegate",
+        )?;
+        let challenge = self.0.context_required();
+        match challenge.as_ref().map(|c| c.message().as_str()) {
+            // The kind's words, after a colon (S4).
+            Some(Some(message)) => write!(f, ": {}", crate::text::visible(message)),
+            _ => Ok(()),
+        }
+    }
+}
+impl std::error::Error for Unsupplied {}
 
 /// Why a delegate's answer to one of its operations is not what the
 /// operation returns: where it fails the output schema ob holds for the
@@ -179,6 +213,7 @@ pub(super) fn answered(
 /// returns.
 pub(crate) enum Fault {
     Call(InvocationError),
+    Unsupplied(Unsupplied),
     Answer(Unfit),
 }
 impl From<InvocationError> for Fault {
@@ -186,16 +221,34 @@ impl From<InvocationError> for Fault {
         Self::Call(error)
     }
 }
+impl Fault {
+    /// `error` as the binding carrying the call reported it, not the
+    /// delegate: a challenge is then context the kind itself lacks.
+    fn carrying(error: InvocationError) -> Self {
+        if error.context_required().is_some() {
+            Self::Unsupplied(Unsupplied(error))
+        } else {
+            Self::Call(error)
+        }
+    }
+}
 /// Each stays whole inside the `io::Error`, so a caller can still say what
-/// the call reported ([crate::kinds::invocation_error]) or what is wrong
-/// with the answer ([unfit]).
+/// the call reported ([crate::kinds::invocation_error]), why the delegate
+/// could not be asked ([unsupplied]) or what is wrong with the answer
+/// ([unfit]).
 impl ProviderError for Fault {
     fn into_io(self) -> std::io::Error {
         match self {
             Self::Call(error) => std::io::Error::other(error),
+            Self::Unsupplied(unsupplied) => std::io::Error::other(unsupplied),
             Self::Answer(unfit) => std::io::Error::other(unfit),
         }
     }
+}
+/// What the kind carrying the call asked for, when that is why `error`
+/// arose: context ob never sends a delegate.
+fn unsupplied(error: &std::io::Error) -> Option<&Unsupplied> {
+    error.get_ref()?.downcast_ref()
 }
 /// What is wrong with a delegate's answer, when that is why `error` arose.
 pub(crate) fn unfit(error: &std::io::Error) -> Option<&Unfit> {
@@ -250,6 +303,7 @@ impl Unasked {
             ),
             Self::Late => format!("it did not answer within {} seconds", DEADLINE.as_secs()),
             Self::Failed(op, failure) => format!("its {op} call failed{}", failure.words()),
+            Self::Unsupplied(unsupplied) => unsupplied.to_string(),
             Self::Malformed(unfit) => unfit.to_string(),
         }
     }
@@ -264,6 +318,7 @@ impl Unasked {
         };
         let code = match self {
             Self::Failed(_, failure) => Some(failure.code.clone()),
+            Self::Unsupplied(unsupplied) => Some(unsupplied.code().to_owned()),
             _ => None,
         };
         Cause::new(self.why(&subject), code)
@@ -280,10 +335,12 @@ pub(crate) fn said(cause: &Cause) -> String {
 }
 /// The warning about registration `id`: it could not be asked, and why.
 pub(crate) fn warning(id: &str, cause: &Cause) -> String {
+    unasked(id, &said(cause))
+}
+fn unasked(id: &str, why: &str) -> String {
     format!(
-        "delegate {} could not be asked: {}",
-        crate::text::visible(id),
-        said(cause)
+        "delegate {} could not be asked: {why}",
+        crate::text::visible(id)
     )
 }
 
@@ -293,6 +350,9 @@ pub(crate) fn warning(id: &str, cause: &Cause) -> String {
 /// deadline, so a cancelled call is a late one.
 pub(crate) fn unanswered(op: &'static str, error: &KindError<std::io::Error>) -> Unasked {
     match error {
+        KindError::Provider(e) if let Some(unsupplied) = unsupplied(e) => {
+            Unasked::Unsupplied(unsupplied.clone())
+        }
         KindError::Provider(e) => match (unfit(e), crate::kinds::invocation_error(e)) {
             (Some(unfit), _) => Unasked::Malformed(unfit.clone()),
             (None, Some(e)) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
@@ -341,6 +401,16 @@ pub(crate) fn registration_hint(id: &str) -> String {
     )
 }
 
+/// That delegate `id` could not be asked, and why, when the kind carrying
+/// ob's call to it asked for context: the sentence and its code; None when
+/// `error` arose another way.
+pub(crate) fn never_asked(id: &str, error: &std::io::Error) -> Option<Cause> {
+    let cause = Unasked::Unsupplied(unsupplied(error)?.clone()).cause();
+    Some(Cause::new(
+        unasked(id, cause.message()),
+        cause.code().map(str::to_owned),
+    ))
+}
 /// Why a delegate's `op` call failed, for ob's error after "through
 /// delegate <id>: ": the failure as the binding carrying the call reported
 /// it (S4), or an answer that is not what `op` returns, in the words a
@@ -476,6 +546,9 @@ impl Delegate {
             Ok(Err(KindError::Provider(Fault::Call(e)))) => {
                 return Err(Unasked::failed(LIST_KINDS, &e));
             }
+            Ok(Err(KindError::Provider(Fault::Unsupplied(unsupplied)))) => {
+                return Err(Unasked::Unsupplied(unsupplied));
+            }
             Ok(Err(KindError::Provider(Fault::Answer(unfit)))) => {
                 return Err(Unasked::Malformed(unfit));
             }
@@ -515,23 +588,47 @@ impl Delegate {
                 subject: format!("binding {} of {delegate}", visible(binding.key())),
                 kind: binding.source().kind().to_owned(),
                 why: None,
+                unasked: None,
             },
             Err(_) => Carrier {
                 subject: delegate,
                 kind: String::new(),
                 why: None,
+                unasked: None,
             },
         }
+    }
+    /// Whether an error that ends a call to this delegate's operation `op`
+    /// is always that of the kind carrying it, which carries none of the
+    /// operation's own.
+    fn own_errors(&self, op: &'static str) -> bool {
+        self.host
+            .builtin(&self.carrier(op).kind)
+            .is_some_and(Provider::errors_are_its_own)
     }
     /// Record that carrying a call through the binding for `op` failed, as
     /// that binding reported, or in an answer that is not what `op`
     /// returns. Such an answer ends a frame exchange with
     /// ERR_FRAME_PROTOCOL, as the Binding Invoker names a malformed frame,
-    /// and a preflight with ERR_EXECUTION_FAILED, which claims no cause.
+    /// and a preflight with ERR_EXECUTION_FAILED, which claims no cause; so
+    /// does context the kind carrying a preflight asked for, since a
+    /// preflight reports a requirement only as its result.
     fn carrying(&self, op: &'static str, fault: impl Into<Fault>) -> InvocationError {
         let mut carrier = self.carrier(op);
-        let error = match fault.into() {
+        let fault = match fault.into() {
+            Fault::Call(error) => Fault::carrying(error),
+            fault => fault,
+        };
+        let error = match fault {
             Fault::Call(error) => error,
+            Fault::Unsupplied(unsupplied) => {
+                carrier.unasked = Some(unasked(&self.id, &unsupplied.to_string()));
+                if op == PREFLIGHT_BINDING {
+                    InvocationError::execution_failed()
+                } else {
+                    unsupplied.0
+                }
+            }
             Fault::Answer(unfit) => {
                 carrier.why = Some(unfit.to_string());
                 if op == INVOKE_BINDING {
@@ -628,6 +725,7 @@ impl Delegate {
                             answered(key, failure.evidence(), &self.interface)
                                 .unwrap_or_else(|| error.into())
                         }
+                        _ if self.own_errors(key) => Fault::carrying(error),
                         _ => error.into(),
                     });
                 }
@@ -698,7 +796,7 @@ impl SourceChecker for Delegate {
                         Some(c) => CheckFailure::ContextRequired(c),
                         None => operational(e),
                     },
-                    answer => CheckFailure::Operational(answer),
+                    fault => CheckFailure::Operational(fault),
                 })?;
             CheckedSource::from_json(result.clone())
                 .map_err(|e| CheckFailure::Operational(unread(CHECK_SOURCE, &result, e)))
@@ -725,7 +823,7 @@ impl SourcePuller for Delegate {
                         Some(c) => PullFailure::ContextRequired(c),
                         None => operational(e),
                     },
-                    answer => PullFailure::Operational(answer),
+                    fault => PullFailure::Operational(fault),
                 })?;
             PullResult::from_json(value.clone())
                 .map_err(|e| PullFailure::Operational(unread(PULL_SOURCE, &value, e)))

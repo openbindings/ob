@@ -423,9 +423,13 @@ fn strings<I: IntoIterator<Item = impl AsRef<str>>>(items: I) -> Json {
 /// `message` (S4). A built-in kind's: its own reason, which kinds keep
 /// fixed and free of credentials, then its code. A delegate's: the failure
 /// as the binding carrying the call reported it, with the registration to
-/// look at, as for a kind a delegate could not describe. What the kind reads
-/// is the next step, except where the service could not be reached.
+/// look at, as for a kind a delegate could not describe, or that the
+/// delegate could not be asked ([unasked]). What the kind reads is the next
+/// step, except where the service could not be reached.
 fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static str) -> Error {
+    if let Some(error) = unasked(error, provider) {
+        return error;
+    }
     if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
         return Error::usage(format!(
@@ -450,6 +454,19 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
         "ob kind {} shows what the kind reads",
         text::shell(kind)
     ))
+}
+/// The refusal when ob could not ask a delegate for its `op`, because the
+/// kind carrying the call asked for context, which ob never sends a
+/// delegate; None when `error` is another failure.
+fn unasked(error: &io::Error, provider: &Provider) -> Option<Error> {
+    use crate::install::bridge;
+    let id = provider.origin();
+    let cause = bridge::never_asked(id, error)?;
+    Some(
+        Error::refuse(cause.message())
+            .coded(cause.code().unwrap_or_default())
+            .hint(bridge::registration_hint(id)),
+    )
 }
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()
