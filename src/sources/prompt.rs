@@ -6,9 +6,9 @@ use openbindings_context::{Context, ContextChallenge};
 pub(super) fn terminal() -> bool {
     answers::interactive()
 }
-/// What a prompt of ob invoke's answers, which every prompt of a source
-/// command is. Its end of input is a refusal here, with no code: the
-/// Operation Invoker's codes are a call's.
+/// The answer to one of ob invoke's terminal prompts, which ask every
+/// question of a source command. A failure to answer, such as the end of the
+/// input, has no code here: the Operation Invoker's codes are a call's.
 fn ask<T>(
     prompt: impl Future<Output = std::result::Result<T, crate::service::Error>>,
 ) -> Result<T> {

@@ -179,33 +179,29 @@ fn derived(
             .map(str::to_owned),
     )
 }
-/// What this ob supports a kind for, each operation from the provider ob
-/// would use for it: check and pull from the one it pulls the kind with (or,
-/// where nothing pulls it, invokes it with), whose description `desc` is, and
-/// invoke from the one it invokes it with, as ob kind attributes them.
+/// What this ob supports a kind for that it cannot check, each operation from
+/// the provider ob would use for it: pull from the one `desc` is the
+/// description of, and invoke from the one it invokes the kind with, as ob
+/// kind attributes them.
 fn support(
     registry: &Registry,
     kind: &str,
     desc: &KindDescription,
     rt: &tokio::runtime::Runtime,
 ) -> Vec<String> {
-    let invoker = registry.for_invoke(kind);
     let described = registry.get(kind);
-    let invokes = match (invoker, described) {
-        (Some(invoker), Some(main)) if std::ptr::eq(invoker, main) => desc.invoke().is_some(),
-        (Some(invoker), _) => listed(invoker, rt)
-            .is_ok_and(|listing| listing.supports().any(|op| op.eq_str(INVOKE_BINDING))),
-        (None, _) => false,
-    };
-    [
-        ("check", desc.check().is_some()),
-        ("pull", desc.pull().is_some()),
-        ("invoke", invokes),
-    ]
-    .into_iter()
-    .filter(|(_, supported)| *supported)
-    .map(|(word, _)| word.to_owned())
-    .collect()
+    let invokes = registry.for_invoke(kind).is_some_and(|invoker| {
+        if described.is_some_and(|p| std::ptr::eq(p, invoker)) {
+            return desc.invoke().is_some();
+        }
+        listed(invoker, rt)
+            .is_ok_and(|listing| listing.supports().any(|op| op.eq_str(INVOKE_BINDING)))
+    });
+    [("pull", desc.pull().is_some()), ("invoke", invokes)]
+        .into_iter()
+        .filter(|(_, supported)| *supported)
+        .map(|(word, _)| word.to_owned())
+        .collect()
 }
 
 /// The refusal for a kind this ob supports, but whose check it cannot run:

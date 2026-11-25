@@ -783,7 +783,7 @@ impl Steps {
     /// The sources a plain --apply is hinted for: each with a proposal it
     /// would apply, and each that contests a proposal of one of them, so the
     /// command leaves what this run left and takes no side (the pull page).
-    fn applying(&self) -> Vec<String> {
+    fn apply_to(&self) -> Vec<String> {
         let mut named: BTreeSet<&str> = self.proposals.iter().map(String::as_str).collect();
         let mut pending: Vec<&str> = named.iter().copied().collect();
         while let Some(key) = pending.pop() {
@@ -849,7 +849,7 @@ impl Steps {
         if !self.proposals.is_empty() {
             notes.hint(format!(
                 "{} applies {}, --apply=<entry> the named ones",
-                command(&self.applying(), "--apply"),
+                command(&self.apply_to(), "--apply"),
                 if leaves {
                     "the other proposals"
                 } else {
