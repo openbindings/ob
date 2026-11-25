@@ -160,7 +160,6 @@ impl Reliance<'_> {
 }
 /// Why a plain --apply leaves a proposal on an operation others rely on
 /// (choice 59, revised in choices 74, 75 and 77).
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Risk {
     /// The kind judges it breaking, or dangerous, the Source Puller's class
     /// for a change a caller may fail on, and for one the kind cannot
