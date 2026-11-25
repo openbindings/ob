@@ -1426,7 +1426,7 @@ fn merge_theirs_reports_only_what_it_replaced() {
         ours(json!({"type":"number"})),
     );
     let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
-    assert_eq!(stderr(&out), "replaced schema T\n");
+    assert_eq!(stderr(&out), "replaced schema T, which get reaches\n");
     let r = report(&out);
     let replaced: Vec<_> = r["replaced"]
         .as_array()
@@ -1435,6 +1435,124 @@ fn merge_theirs_reports_only_what_it_replaced() {
         .map(|l| l["pointer"].clone())
         .collect();
     assert_eq!(replaced, vec![json!("/schemas/T")]);
+}
+/// An operation whose schemas --theirs changes, through a schema it replaces,
+/// is not skipped as already compatible: the clause of the schema names the
+/// operations that reach it (e2e9-steward 1). One whose schemas the merge
+/// leaves as they are still is, although it reaches another part of what the
+/// merge replaced.
+#[test]
+fn merge_theirs_names_the_operations_a_replaced_schema_changes() {
+    let f = Files::new();
+    // serde_json would sort the keys; the lists follow the document's order.
+    let with = |description: &str, new: &str, p: &str| {
+        format!(
+            r##"{{"openbindings":"0.2.0","operations":{{
+            "put":{{"description":"{description}","input":{{"$ref":"#/schemas/P/properties/id"}}}},
+            "list":{{"description":"{description}","output":{{"type":"array","items":{{"$ref":"#/schemas/P"}}}}}},
+            "get":{{"output":{{"$ref":"#/schemas/P"}}}}{new},
+            "other":{{"description":"{description}","output":{{"type":"string"}}}}}},
+            "schemas":{{"P":{{"type":"object",{p}}}}},
+            "dependencies":{{"d":{{"operation":"list"}}}}}}"##
+        )
+    };
+    f.write(
+        "a",
+        &with(
+            "ours",
+            "",
+            r#""properties":{"id":{"type":"string"}},"required":["id"]"#,
+        ),
+    );
+    f.write(
+        "b",
+        &with(
+            "theirs",
+            r##","new":{"output":{"$ref":"#/schemas/P"}}"##,
+            r#""properties":{"id":{"type":"string"},"n":{"type":"string"}},"required":["id","n"]"#,
+        ),
+    );
+    let dry = f.run(&["merge", "a", "b", "--theirs", "--dry-run"], 0);
+    assert_eq!(
+        stderr(&dry),
+        "would add operation new; would replace schema P, which put, list and get reach; would skip 2 operations as already compatible: put, other\n"
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "added operation new; replaced schema P, which put, list and get reach; skipped 2 operations as already compatible: put, other\n"
+    );
+    let r = report(&out);
+    assert_eq!(r["skipped"], json!(["put", "other"]));
+    assert_eq!(r["replaced"][0]["pointer"], "/schemas/P");
+    // Two schemas the same operation reaches share a clause.
+    let two = |t: &str| {
+        let mut d = doc(json!({
+            "get":{"input":{"$ref":"#/schemas/A"},"output":{"$ref":"#/schemas/B"}}}));
+        d["schemas"] = json!({"A":{"type":t},"B":{"type":t}});
+        d
+    };
+    f.two(two("string"), two("number"));
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced 2 schemas, which get reaches: A, B\n"
+    );
+}
+/// The bindings <from> has for an operation --ours keeps in a conflict are
+/// left out, and said to be (e2e9-steward 3), but not one <obi> already has,
+/// and none with --no-bindings.
+#[test]
+fn merge_ours_names_the_bindings_of_an_operation_kept_in_a_conflict() {
+    let f = Files::new();
+    f.write(
+        "a",
+        r#"{"openbindings":"0.2.0","operations":{
+        "mine":{"aliases":["pub"],"output":{"type":"string"}},"list":{}},
+        "sources":{"s":{"kind":"k"}},
+        "bindings":{"same.s":{"operation":"mine","source":"s"}}}"#,
+    );
+    f.write(
+        "b",
+        r#"{"openbindings":"0.2.0","operations":{
+        "pub":{"output":{"type":"number"}},"list":{"description":"Theirs."}},
+        "sources":{"s":{"kind":"k"}},
+        "bindings":{"z.s":{"operation":"pub","source":"s"},
+        "same.s":{"operation":"pub","source":"s"},
+        "a.s":{"operation":"pub","source":"s"},
+        "list.s":{"operation":"list","source":"s"}}}"#,
+    );
+    let dry = f.run(&["merge", "a", "b", "--ours", "--dry-run"], 0);
+    assert!(
+        stderr(&dry).starts_with("would add binding list.s; would skip 2 bindings (kept in a conflict): z.s, a.s; would skip operation list as already compatible\n"),
+        "{}",
+        stderr(&dry)
+    );
+    let out = f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0);
+    assert_eq!(
+        stderr(&out),
+        "added binding list.s; skipped 2 bindings (kept in a conflict): z.s, a.s; skipped operation list as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
+    );
+    let left: Vec<_> = report(&out)["bindingsSkipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["pointer"].clone())
+        .collect();
+    assert_eq!(left, ["/bindings/z.s", "/bindings/a.s"]);
+    // Nothing else to bring in is still no change, and still said.
+    let again = f.run(&["merge", "a", "b", "--ours"], 0);
+    assert!(
+        stderr(&again)
+            .starts_with("no change; skipped 2 bindings (kept in a conflict): z.s, a.s; "),
+        "{}",
+        stderr(&again)
+    );
+    let none = f.run(&["merge", "a", "b", "--ours", "--no-bindings"], 0);
+    assert_eq!(
+        stderr(&none),
+        "no change; skipped operation list as already compatible\n"
+    );
 }
 /// A named-schema conflict with no side chosen hints --theirs only where
 /// --theirs would not refuse: when an operation outside the merge reaches
@@ -1502,6 +1620,80 @@ fn merge_conflict_offers_theirs_only_where_it_would_succeed() {
         ],
         0,
     );
+}
+/// The operations an incoming operation's names identify are in the merge,
+/// whatever stops it, so --theirs never calls them outside it, and no
+/// `--operation` is hinted that would leave the refusal as it is: one whose
+/// names identify two operations, or one of several outside operations that
+/// <from> lacks another of (e2e9-steward 14).
+#[test]
+fn merge_hints_operation_only_where_it_brings_every_outside_operation_in() {
+    let f = Files::new();
+    let with = |ops: Value, t: &str| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"S":{"type":t}});
+        d
+    };
+    let s = json!({"$ref":"#/schemas/S"});
+    f.two(
+        with(
+            json!({"n.create":{"input":s},"begin":{"aliases":["n.start"],"input":s},"n.get":{"input":s}}),
+            "string",
+        ),
+        with(
+            json!({"n.create":{"aliases":["n.start"],"input":s},"n.get":{"input":s}}),
+            "integer",
+        ),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert_eq!(
+        stderr(&out),
+        "error: n.create in b identifies more than one operation of a: begin, n.create; nothing was written\n"
+    );
+    let rename = "rename one side's schema first in your editor, with the references to it";
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "n.get"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: replacing schema S of a would change operations outside the merge: begin, n.create; nothing was written\nhint: {rename}\n"
+        )
+    );
+    // <from> has x, but not y: naming x would leave y outside.
+    f.two(
+        with(
+            json!({"x":{"input":s},"y":{"input":s},"z":{"input":s}}),
+            "string",
+        ),
+        with(json!({"x":{"input":s},"z":{"input":s}}), "integer"),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "z"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: replacing schema S of a would change operations outside the merge: x, y; nothing was written\nhint: {rename}\n"
+        )
+    );
+    // It has both, one under the name a carries as an alias: naming them
+    // brings them in.
+    f.two(
+        with(
+            json!({"x":{"input":s},"mine":{"aliases":["y"],"input":s},"z":{"input":s}}),
+            "string",
+        ),
+        with(
+            json!({"x":{"input":s},"y":{"input":s},"z":{"input":s}}),
+            "integer",
+        ),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "z"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: replacing schema S of a would change operations outside the merge: mine, x; nothing was written\nhint: {rename}, or also name --operation y --operation x\n"
+        )
+    );
+    let all = ["--operation", "z", "--operation", "y", "--operation", "x"];
+    f.run(&[&["merge", "a", "b", "--theirs"][..], &all].concat(), 0);
 }
 /// A binding <obi> keeps was written for its operation as it was: where
 /// --theirs changes what that operation takes or returns, by replacing it
@@ -2455,7 +2647,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     );
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "the schemas differ in a way the profile does not decide, at /properties/meta"
+        "propertyNames is outside the profile, at /properties/meta"
     );
 }
 
@@ -2576,6 +2768,21 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
         r["operations"][0]["issues"][0]["detail"],
         "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x"
     );
+    // The profile reads true as {}, so a true reads alike, as a slot or in it.
+    for (slot, at) in [
+        (
+            json!(true),
+            "a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects, at /",
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"},"x":true}}),
+            "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x",
+        ),
+    ] {
+        f.json("a", doc(json!({"get":{"output":slot}})));
+        let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+        assert_eq!(r["operations"][0]["issues"][0]["detail"], at);
+    }
 }
 /// An outside-profile issue carries keyword, the keyword the profile left
 /// undecided, where the words name it (choice 74, owner item 2): a sole
@@ -2643,6 +2850,76 @@ fn outside_profile_issues_carry_the_keyword_left_undecided() {
         "{}",
         stdout(&out)
     );
+}
+/// Every keyword the profile does not compare is named, whatever keywords it
+/// does compare, annotations or extensions stand beside it, in the text and
+/// in JSON (choice 74, J31); two such keywords, a root false, and a
+/// reference or an allOf beside one, which normalization may merge, keep the
+/// sentence that names none.
+#[test]
+fn compat_names_the_keyword_outside_the_profile() {
+    let f = Files::new();
+    let detail = |old: &Value, new: &Value| {
+        f.two(
+            doc(json!({"get":{"output":old}})),
+            doc(json!({"get":{"output":new}})),
+        );
+        let cmd = ["compat", "a", "b", "--check-as", "consumed"];
+        let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 4));
+        let issue = r["operations"][0]["issues"][0].clone();
+        assert_eq!(issue["issue"], "outside-profile", "{old} {new}");
+        let detail = issue["detail"].as_str().unwrap().to_owned();
+        let out = f.run(&cmd, 4);
+        assert!(stdout(&out).contains(&detail), "{detail}: {}", stdout(&out));
+        (issue.get("keyword").cloned(), detail)
+    };
+    let base = json!({
+        "type":["object","array","string","integer"],"title":"T","default":1,"format":"f",
+        "examples":[1],"minLength":1,"minItems":1,"items":{"type":"string"},
+        "minimum":0,"properties":{"a":{"enum":["x"]}},"additionalProperties":true,
+        "x-mine":1});
+    for (keyword, value) in [
+        ("multipleOf", json!(5)),
+        ("contains", json!({})),
+        ("dependentRequired", json!({"a":["b"]})),
+        ("unevaluatedProperties", json!(false)),
+        ("propertyNames", json!({"maxLength":3})),
+        ("minProperties", json!(1)),
+        ("if", json!({"type":"string"})),
+        ("patternProperties", json!({"^a":{}})),
+        ("nullable", json!(true)),
+        ("pattern", json!("^t_")),
+        ("uniqueItems", json!(true)),
+        ("not", json!({"const":1})),
+        ("a\nb", json!(1)),
+    ] {
+        let mut with = base.clone();
+        with[keyword] = value;
+        let shown = keyword.replace('\n', "\\u000a");
+        for (old, new) in [(&base, &with), (&with, &base)] {
+            assert_eq!(
+                detail(old, new),
+                (
+                    Some(json!(keyword)),
+                    format!("{shown} is outside the profile, at /")
+                )
+            );
+        }
+    }
+    let none = "the schemas differ in a way the profile does not decide, at /";
+    for (old, new) in [
+        (
+            json!({"type":"string"}),
+            json!({"type":"string","pattern":"a","not":{}}),
+        ),
+        (
+            json!({"pattern":"a"}),
+            json!({"pattern":"a","allOf":[{"minLength":1}]}),
+        ),
+        (json!({"type":"string"}), json!(false)),
+    ] {
+        assert_eq!(detail(&old, &new), (None, none.to_owned()));
+    }
 }
 /// A oneOf stops the profile at a position where the schemas differ (rule
 /// 0a): the row names it and the document that uses it, at the position the

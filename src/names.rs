@@ -149,6 +149,20 @@ pub(crate) fn keys<'a>(root: openbindings::JsonRef<'a>, map: &str) -> Vec<&'a st
         .collect()
 }
 
+/// A name that identifies several operations, which OBI-05 rules out, in the
+/// words every command refuses it in (STYLE S4).
+pub(crate) fn ambiguous(name: &str, keys: &[&str]) -> String {
+    let many = match keys.len() {
+        2 => "two".to_owned(),
+        n => n.to_string(),
+    };
+    format!(
+        "{} identifies {many} operations (OBI-05): {}",
+        crate::json::quoted(name),
+        text::visible(&keys.join(", "))
+    )
+}
+
 /// What there is, for a name close to none of it.
 pub(crate) struct There<'a> {
     /// What holds the names, as the clause names it: `it` for the document

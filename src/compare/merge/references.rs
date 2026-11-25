@@ -39,8 +39,10 @@ impl Inventory {
             .range(prefix.clone()..)
             .take_while(move |(k, _)| k.starts_with(&prefix))
     }
-    /// A reference into a named schema brings the whole map entry; a
-    /// reference into another operation follows only its targeted subtree.
+    /// The entries the roots reach, each by its path, with the spelling of a
+    /// reference that reaches it. A reference into a named schema brings the
+    /// whole map entry; a reference into another operation follows only its
+    /// targeted subtree.
     fn reached(
         &self,
         roots: impl IntoIterator<Item = String>,
@@ -48,7 +50,7 @@ impl Inventory {
     ) -> BTreeMap<String, String> {
         let mut todo: Vec<_> = roots.into_iter().collect();
         let mut visited = BTreeSet::new();
-        let mut schemas = BTreeMap::new();
+        let mut reached = BTreeMap::new();
         while let Some(pos) = todo.pop() {
             if !visited.insert(pos.clone()) {
                 continue;
@@ -58,23 +60,22 @@ impl Inventory {
                     continue;
                 };
                 let target = target.pointer.to_string();
-                if let Some((map, key)) = part(&target)
-                    && map == "schemas"
-                {
-                    todo.push(if whole_entries {
-                        entry("schemas", &key)
-                    } else {
-                        target.clone()
-                    });
-                    schemas
-                        .entry(key)
-                        .or_insert_with(|| reference.spelling.clone().unwrap_or(target));
-                } else {
+                let Some((map, key)) = part(&target) else {
                     todo.push(target);
-                }
+                    continue;
+                };
+                let whole = entry(map, &key);
+                todo.push(if whole_entries && map == "schemas" {
+                    whole.clone()
+                } else {
+                    target.clone()
+                });
+                reached
+                    .entry(whole)
+                    .or_insert_with(|| reference.spelling.clone().unwrap_or(target));
             }
         }
-        schemas
+        reached
     }
 }
 /// The way past a named schema the two documents hold differently: a rename
@@ -97,7 +98,10 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
     // as its conflict's sentence; its hint waits for what --theirs would
     // find (choice 32).
     let mut conflicting = BTreeMap::new();
-    for (key, spelling) in needed {
+    for (path, spelling) in needed {
+        let Some(("schemas", key)) = part(&path) else {
+            continue;
+        };
         let incoming = merge
             .from
             .doc
@@ -149,41 +153,66 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
     if !conflicting.is_empty() {
         settle(merge, e, conflicting);
     }
-    if !replacements.is_empty() {
-        protect(merge, e, &replacements)?;
-    }
+    e.reach = reaching(merge, e.replaced.iter().cloned().collect())?;
+    protect(merge, e, &replacements);
     Ok(())
 }
-/// The operations of <obi> outside the merge that reach each of `schemas`:
-/// those whose contracts replacing the schema would change behind the merge.
-fn users(
-    merge: &Merge<'_>,
-    e: &Edits,
-    schemas: &BTreeSet<String>,
-) -> Result<BTreeMap<String, Vec<String>>> {
+/// The operations of <obi> that reach each of `entries`, schemas or
+/// operations of <obi> by path, in <obi>'s order: those whose contracts
+/// replacing the entry would change.
+fn reaching(merge: &Merge<'_>, entries: BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut reach = BTreeMap::<String, Vec<String>>::new();
+    if entries.is_empty() {
+        return Ok(reach);
+    }
     let inventory = Inventory::new(merge.ours.doc.document(), &merge.ours.name)?;
-    let mut users = BTreeMap::<String, Vec<String>>::new();
-    for op in merge.ours.doc.operations() {
-        if e.selected.contains(op.key()) {
-            continue;
-        }
-        for key in inventory
+    let mut operations = merge.ours.doc.operations();
+    operations.sort_by_key(|op| op.value().location().byte_offset);
+    for op in operations {
+        for path in inventory
             .reached([entry("operations", op.key())], false)
-            .keys()
-            .filter(|k| schemas.contains(*k))
+            .into_keys()
+            .filter(|path| entries.contains(path))
         {
-            users.entry(key.clone()).or_default().push(op.key().into());
+            reach.entry(path).or_default().push(op.key().into());
         }
     }
-    Ok(users)
+    Ok(reach)
 }
-/// The `--operation` options naming those of `ops` that <from> has too,
-/// which would bring them into the merge.
-fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
-    ops.iter()
-        .filter_map(|op| merge.from.doc.resolve_operation(op))
-        .map(|op| format!("--operation {}", text::shell(op.key())))
+/// Those of the operations of `reach` that schema `key` has outside the
+/// merge, which a replacement would change behind it.
+fn outside(e: &Edits, reach: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<String> {
+    let ops = reach.get(&entry("schemas", key));
+    ops.into_iter()
+        .flatten()
+        .filter(|op| !e.selected.contains(*op))
+        .cloned()
         .collect()
+}
+/// The `--operation` options that would bring all of `ops`, operations of
+/// <obi>, into the merge; none where <from> lacks one, or its operation's
+/// names identify another operation of <obi> too, since then naming them
+/// settles nothing.
+fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
+    // By the operation of <obi> each alone identifies, as the merge matches.
+    let mut incoming = BTreeMap::new();
+    for op in merge.from.doc.operations() {
+        let names = std::iter::once(op.key()).chain(op.aliases().into_iter().flatten());
+        let matched: BTreeSet<String> = names
+            .filter_map(|name| merge.ours.doc.resolve_operation(name))
+            .map(|matched| matched.key().to_owned())
+            .collect();
+        if matched.len() == 1 {
+            incoming.extend(matched.into_iter().map(|key| (key, op.key().to_owned())));
+        }
+    }
+    ops.iter()
+        .map(|op| {
+            let op = incoming.get(op)?;
+            Some(format!("--operation {}", text::shell(op)))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 /// Conflicts with no side chosen, each hinting the ways on that work:
 /// --theirs only where it would not change an operation outside the merge
@@ -191,12 +220,13 @@ fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
 fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String>) {
     // Where <obi>'s references cannot be established, --theirs refuses for
     // that reason, so only the rename is a way on.
-    let users = users(merge, e, &conflicting.keys().cloned().collect()).ok();
+    let paths = conflicting.keys().map(|key| entry("schemas", key));
+    let reach = reaching(merge, paths.collect()).ok();
     for (key, sentence) in conflicting {
-        let hint = match users.as_ref().map(|users| users.get(&key)) {
+        let hint = match reach.as_ref().map(|reach| outside(e, reach, &key)) {
             None => RENAME.to_owned(),
-            Some(None) => format!("{RENAME}, or choose --theirs"),
-            Some(Some(ops)) => match also_named(merge, ops).as_slice() {
+            Some(ops) if ops.is_empty() => format!("{RENAME}, or choose --theirs"),
+            Some(ops) => match also_named(merge, &ops).as_slice() {
                 [] => RENAME.to_owned(),
                 add => format!(
                     "{RENAME}, or choose --theirs and also name {}",
@@ -207,8 +237,12 @@ fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String
         e.conflict(Conflict::new(sentence).hint(hint));
     }
 }
-fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Result<()> {
-    for (key, ops) in users(merge, e, replaced)? {
+fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
+    for key in replaced {
+        let ops = outside(e, &e.reach, key);
+        if ops.is_empty() {
+            continue;
+        }
         let add = also_named(merge, &ops);
         let also = if add.is_empty() {
             String::new()
@@ -218,7 +252,7 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Res
         e.conflict(
             Conflict::new(format!(
                 "replacing schema {} of {} would change operations outside the merge: {}",
-                text::visible(&key),
+                text::visible(key),
                 text::visible(&merge.ours.name),
                 text::visible(&ops.join(", "))
             ))
@@ -227,7 +261,6 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) -> Res
             )),
         );
     }
-    Ok(())
 }
 pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()> {
     let from = Inventory::new(merge.from.doc.document(), &merge.from.name)?;

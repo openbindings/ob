@@ -796,13 +796,14 @@ replaced, and which aliases were added, and with --dry-run what would be
 (would add operation acme.tasks.deleteTask). With -F json, the report
 adds them as five arrays: added (the locations of the entries added, the
 bindings and sources brought for operations <obi> already had included),
-skipped (the keys of the operations skipped as already compatible),
-bindingsSkipped (the locations in <from> of the bindings not brought,
-because their operation is compatible one way only, or a slot only one
-document states was not compared), replaced (the locations of the
-entries replaced) and aliasesAdded (the locations of the aliases added
-to operations <obi> already had, by --theirs). When there is nothing to
-bring in, the result is "no change".
+skipped (the keys of the operations skipped as already compatible, none
+of whose schemas the merge changes), bindingsSkipped (the locations in
+<from> of the bindings not brought, because their operation is
+compatible one way only, a slot only one document states was not
+compared, or --ours kept <obi>'s operation in a conflict), replaced (the
+locations of the entries replaced) and aliasesAdded (the locations of
+the aliases added to operations <obi> already had, by --theirs). When
+there is nothing to bring in, the result is "no change".
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input

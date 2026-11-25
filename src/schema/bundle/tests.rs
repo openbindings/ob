@@ -766,6 +766,43 @@ fn a_fragment_reference_through_a_redirect_is_refused() {
     );
 }
 
+/// The hint names only URIs ob fetches, since bundling any other fails at
+/// once (e2e9-security L14), and there is none where none is left.
+#[test]
+fn a_failed_uris_hint_names_only_others_ob_fetches() {
+    let hints = |uris: &[&str]| {
+        let refs: Vec<_> = uris
+            .iter()
+            .map(|uri| format!(r#"{{"$ref":"{uri}"}}"#))
+            .collect();
+        let src = format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"o":{{"input":{{"anyOf":[{}]}}}}}}}}"#,
+            refs.join(",")
+        );
+        let doc = Document::parse(&src).unwrap();
+        plan(&doc, "b.obi.json", &[], |uri| {
+            Err(Error::trouble(format!("cannot fetch {uri}")))
+        })
+        .err()
+        .unwrap()
+        .lines
+    };
+    assert_eq!(
+        hints(&[
+            "ftp://test/x",
+            "http://test/y",
+            "file:///etc/hosts",
+            "urn:x:y",
+            "https://user@test/z"
+        ]),
+        ["hint: ob bundle b.obi.json http://test/y bundles the others that ob fetches"]
+    );
+    assert_eq!(
+        hints(&["ftp://test/x", "file:///etc/hosts?key=private"]),
+        [""; 0]
+    );
+}
+
 /// Review rv-schema m1. Nothing is written when one URI fails, so the hint
 /// names the others, leaving out any whose copy reaches the failed one.
 #[test]

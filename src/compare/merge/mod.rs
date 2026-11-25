@@ -18,6 +18,9 @@ use std::collections::{BTreeMap, HashSet};
 /// comparison established nothing for it (choice 76).
 const NOT_COMPARED: &str = "a slot not compared";
 
+/// Why an operation --ours kept in a conflict brings no binding.
+const KEPT: &str = "kept in a conflict";
+
 #[derive(Default)]
 struct Edits {
     maps: BTreeMap<&'static str, BTreeMap<String, JsonValue>>,
@@ -41,6 +44,9 @@ struct Edits {
     copied: BTreeMap<String, String>,
     retained_with_bindings: Vec<(Operation, String)>,
     selected: BTreeSet<String>,
+    /// The operations of <obi> that reach each schema or operation the merge
+    /// replaces, by the replaced entry's path.
+    reach: BTreeMap<String, Vec<String>>,
     /// The bindings the result holds as <from> has them for an incoming
     /// operation, brought in or already identical: <from> vouches for them.
     from_bindings: BTreeSet<String>,
@@ -219,6 +225,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         bindings: !args.get_flag("no-bindings"),
     };
     let (mut edits, result, checked) = merge.candidate(args)?;
+    merge.unskip_changed(&mut edits, &checked);
     edits.in_document_order(&result, from.doc.document());
     if !edits.maps.is_empty() {
         // Every edit warns about an example it makes fail in one form.
@@ -270,6 +277,43 @@ impl Merge<'_> {
             self.ours.placeholder,
         )
     }
+    /// The slots of <obi>'s operation `key` whose schemas the merge changes,
+    /// or that a comparison cannot say it leaves as they are.
+    fn changed_slots(
+        &self,
+        after: &Side,
+        checked: &ConformantDocument,
+        key: &str,
+    ) -> Vec<&'static str> {
+        let (Some(old), Some(new)) = (self.ours.doc.operation(key), checked.operation(key)) else {
+            return Vec::new();
+        };
+        ["input", "output"]
+            .into_iter()
+            .filter(
+                |slot| match (old.value().get(slot), new.value().get(slot)) {
+                    (None, None) => false,
+                    (Some(o), Some(n)) => {
+                        !matches!(profile::identity(self.ours, o, after, n), Ok(true))
+                    }
+                    _ => true,
+                },
+            )
+            .collect()
+    }
+    /// An operation is skipped as already compatible only where the merge
+    /// leaves its schemas as they are: one that reaches what --theirs
+    /// replaces takes part of what <from> has (e2e9-steward 1).
+    fn unskip_changed(&self, e: &mut Edits, checked: &ConformantDocument) {
+        let reach: BTreeSet<&String> = e.reach.values().flatten().collect();
+        if reach.is_empty() {
+            return;
+        }
+        let after = self.result_side(checked);
+        e.skipped.retain(|key| {
+            !reach.contains(key) || self.changed_slots(&after, checked, key).is_empty()
+        });
+    }
     /// A binding <obi> keeps declares a realization of its operation as
     /// that operation was (spec §5.3). Where --theirs changed what the
     /// operation takes or returns, by replacing it or a schema it reaches,
@@ -283,22 +327,7 @@ impl Merge<'_> {
                 continue;
             }
             let key = binding.operation_key();
-            let (Some(old), Some(new)) = (self.ours.doc.operation(key), checked.operation(key))
-            else {
-                continue;
-            };
-            let slots: Vec<&str> = ["input", "output"]
-                .into_iter()
-                .filter(
-                    |slot| match (old.value().get(slot), new.value().get(slot)) {
-                        (None, None) => false,
-                        (Some(o), Some(n)) => {
-                            !matches!(profile::identity(self.ours, o, &after, n), Ok(true))
-                        }
-                        _ => true,
-                    },
-                )
-                .collect();
+            let slots = self.changed_slots(&after, checked, key);
             if slots.is_empty() {
                 continue;
             }
@@ -361,10 +390,12 @@ impl Merge<'_> {
         for group in rows.chunk_by(|a, b| a.required == b.required) {
             let row = &group[0];
             if group.len() > 1 {
-                let keys = group
+                let keys: Vec<_> = group.iter().filter_map(|r| r.provided.clone()).collect();
+                // Each is in the merge, which the conflict stops.
+                e.selected.extend(keys.iter().cloned());
+                let keys = keys
                     .iter()
-                    .filter_map(|r| r.provided.as_deref())
-                    .map(text::visible)
+                    .map(|key| text::visible(key))
                     .collect::<Vec<_>>()
                     .join(", ");
                 e.conflict(Conflict::new(format!(
@@ -464,23 +495,7 @@ impl Merge<'_> {
             e.skipped.push(key.into());
         }
         if let Some(why) = kept_out {
-            e.bindings_skipped.extend(
-                incoming
-                    .bindings()
-                    .iter()
-                    .map(|b| (entry("bindings", b.key()), why)),
-            );
-            // --theirs takes what <from> states, so it is a way on only where
-            // the two state a slot differently: where <obi> alone states it,
-            // --theirs would drop the schema (choice 76).
-            e.hints.insert(
-                if why == NOT_COMPARED {
-                    "write the binding in your editor"
-                } else {
-                    "take the incoming schemas with --theirs, or write the binding in your editor"
-                }
-                .into(),
-            );
+            self.leave_bindings(e, incoming, local, why)?;
             return Ok(true);
         }
         if has_bindings {
@@ -489,6 +504,45 @@ impl Merge<'_> {
         }
         self.bind(e, incoming, key)?;
         Ok(true)
+    }
+    /// List the bindings of `incoming` as not brought to `local`, the operation
+    /// the merge keeps, for `why`, with the way on. A binding <obi> already
+    /// has is not one left out.
+    fn leave_bindings(
+        &self,
+        e: &mut Edits,
+        incoming: &Operation,
+        local: &Operation,
+        why: &'static str,
+    ) -> Result<()> {
+        if !self.bindings {
+            return Ok(());
+        }
+        let before = e.bindings_skipped.len();
+        for binding in incoming.bindings() {
+            let new = attached(&binding, local.key())?;
+            let old = self.ours.doc.binding(binding.key());
+            if old.is_some_and(|old| old.value().to_owned().semantic_eq(&new) == Some(true)) {
+                continue;
+            }
+            e.bindings_skipped
+                .push((entry("bindings", binding.key()), why));
+        }
+        if e.bindings_skipped.len() == before {
+            return Ok(());
+        }
+        // --theirs takes what <from> states, so it is a way on only where
+        // the two state a slot differently: where <obi> alone states it,
+        // --theirs would drop the schema (choice 76).
+        e.hints.insert(
+            if why == NOT_COMPARED {
+                "write the binding in your editor"
+            } else {
+                "take the incoming schemas with --theirs, or write the binding in your editor"
+            }
+            .into(),
+        );
+        Ok(())
     }
     /// Why `incoming`'s bindings cannot come with `local`, an operation the
     /// merge keeps: a binding of <from>'s operation must take <obi>'s inputs
@@ -530,7 +584,7 @@ impl Merge<'_> {
     ) -> Result<()> {
         let key = local.key();
         match self.choice {
-            Choice::Ours => {}
+            Choice::Ours => self.leave_bindings(e, incoming, local, KEPT)?,
             Choice::Theirs => {
                 if e.copied.values().any(|kept| kept == key) {
                     e.conflict(Conflict::new(format!(
@@ -669,11 +723,7 @@ impl Merge<'_> {
             return Ok(());
         }
         for binding in incoming.bindings() {
-            let new = if binding.operation_key() == key {
-                binding.value().to_owned()
-            } else {
-                edit::with_field(binding.value(), "operation", crate::json::quoted(key))?
-            };
+            let new = attached(&binding, key)?;
             let existing = self.ours.doc.binding(binding.key());
             if let Some(old) = &existing
                 && old.value().to_owned().semantic_eq(&new) != Some(true)
@@ -762,6 +812,13 @@ impl Merge<'_> {
             existing.as_ref().map(|s| s.value()),
         );
     }
+}
+/// A binding of <from>, written to name <obi>'s operation `key`.
+fn attached(binding: &Binding, key: &str) -> Result<JsonValue> {
+    if binding.operation_key() == key {
+        return Ok(binding.value().to_owned());
+    }
+    edit::with_field(binding.value(), "operation", crate::json::quoted(key))
 }
 fn guard(path: &str, doc: &Document) -> Result<ConformantDocument> {
     let validation = doc
@@ -916,18 +973,22 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
     if !changed {
         parts.insert(0, "no change".into());
     }
-    // Entries of one part, one verb and one reason share a clause.
-    let mut groups: Vec<(output::Verb, &str, &str, Vec<String>)> = Vec::new();
+    // Entries of one part, one verb and one fact share a clause.
+    let mut groups: Vec<(output::Verb, &str, String, Vec<String>)> = Vec::new();
     let mut dropped_clauses = Vec::new();
-    let entries = [(output::ADD, &e.added), (output::REPLACE, &e.replaced)]
-        .into_iter()
-        .flat_map(|(action, paths)| paths.iter().map(move |path| (action, path, "")))
-        .chain(
-            e.bindings_skipped
-                .iter()
-                .map(|(path, why)| (output::SKIP, path, *why)),
-        );
-    for (action, path, why) in entries {
+    let added = e
+        .added
+        .iter()
+        .map(|path| (output::ADD, path, String::new()));
+    let replaced = e
+        .replaced
+        .iter()
+        .map(|path| (output::REPLACE, path, reached_by(e, path)));
+    let left = e
+        .bindings_skipped
+        .iter()
+        .map(|(path, why)| (output::SKIP, path, format!(" ({why})")));
+    for (action, path, fact) in added.chain(replaced).chain(left) {
         let (map, key) = path
             .trim_start_matches('/')
             .split_once('/')
@@ -944,14 +1005,19 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
         );
         match groups
             .iter_mut()
-            .find(|(a, m, w, _)| *a == action && *m == map && *w == why)
+            .find(|(a, m, f, _)| *a == action && *m == map && *f == fact)
         {
             Some((_, _, _, keys)) => keys.push(key),
-            None => groups.push((action, map, why, vec![key])),
+            None => groups.push((action, map, fact, vec![key])),
         }
     }
-    let skipped = (output::SKIP, "operations", "", e.skipped.clone());
-    for (action, map, why, keys) in groups.into_iter().chain([skipped]) {
+    let skipped = (
+        output::SKIP,
+        "operations",
+        " as already compatible".to_owned(),
+        e.skipped.clone(),
+    );
+    for (action, map, fact, keys) in groups.into_iter().chain([skipped]) {
         if keys.is_empty() {
             continue;
         }
@@ -960,11 +1026,6 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
             "sources" => "source",
             "bindings" => "binding",
             _ => "schema",
-        };
-        let fact = match (map, why) {
-            ("operations", _) if action == output::SKIP => " as already compatible".to_owned(),
-            (_, "") => String::new(),
-            (_, why) => format!(" ({why})"),
         };
         let keys_text = text::visible(&keys.join(", ")).into_owned();
         let action = tense.verb(action);
@@ -975,6 +1036,20 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
     }
     parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
     parts.join("; ")
+}
+/// The operations of <obi> that reach a replaced schema, so whose schemas
+/// the replacement may change: `, which get and list reach`. Empty for an
+/// entry none reaches, and for a part no operation reaches through schemas.
+fn reached_by(e: &Edits, path: &str) -> String {
+    let ops = match e.reach.get(path) {
+        Some(ops) if path.starts_with("/schemas/") => ops,
+        _ => return String::new(),
+    };
+    format!(
+        ", which {} {}",
+        text::visible(&text::series(ops, "and")),
+        if ops.len() == 1 { "reaches" } else { "reach" }
+    )
 }
 fn locations<'a>(doc: &Document, pointers: impl IntoIterator<Item = &'a String>) -> Result<Json> {
     let mut values = Vec::new();

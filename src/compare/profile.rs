@@ -137,7 +137,7 @@ pub(super) struct Issue {
     pub kind: &'static str,
     /// On an outside-profile issue, the keyword the profile left undecided,
     /// where the detail names the one: `pattern`, `additionalProperties`.
-    pub keyword: Option<&'static str>,
+    pub keyword: Option<String>,
     /// The slot compared, input or output; none for a missing operation.
     pub slot: Option<&'static str>,
     /// The position the profile names, as a JSON Pointer into the slot's
@@ -685,7 +685,7 @@ fn issue(slot: &'static str, c: &sdk::Comparison, pair: &Pair<'_>, role: Role) -
                 let text = forbidden(slot, &pointer, &flow)?;
                 Some((
                     at(format!("{text}; the profile does not decide this")),
-                    Some("additionalProperties"),
+                    Some("additionalProperties".to_owned()),
                 ))
             })
             .unwrap_or_else(|| (plain(), None));
@@ -996,7 +996,9 @@ fn every_type(rest: &str, slot: &str, pointer: &str, flow: &Flow<'_>) -> Option<
         )
     } else {
         let (schema, _) = schema_at(sender, slot, pointer)?;
-        if !literal(schema) || schema.get("type").is_some() {
+        // The profile reads true as {}.
+        let empty = schema.as_bool() == Some(true);
+        if !empty && (!literal(schema) || schema.get("type").is_some()) {
             return None;
         }
         let own = if pointer.is_empty() {
@@ -1243,14 +1245,32 @@ fn undecided(why: &str) -> String {
     }
 }
 
+/// Whether the profile leaves a keyword undecided where the schemas differ
+/// (its README, The profile boundary): one neither in its scope, nor an
+/// annotation, nor an extension.
+fn outside_profile(key: &str) -> bool {
+    !matches!(
+        key,
+        // In scope.
+        "$ref" | "$defs" | "allOf" | "oneOf" | "anyOf"
+            | "type" | "enum" | "const"
+            | "properties" | "required" | "additionalProperties" | "items"
+            | "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum"
+            | "minLength" | "maxLength" | "minItems" | "maxItems"
+            // Annotations.
+            | "title" | "description" | "examples" | "default" | "deprecated"
+            | "readOnly" | "writeOnly" | "$comment"
+            | "$schema" | "format" | "discriminator"
+    ) && !key.starts_with("x-")
+}
+
 /// Expand the SDK's boundary message only when the reported position is
 /// directly present and its cause is unambiguous: a sole outside-profile
 /// keyword, or a `oneOf`, which stops the profile at any position where the
 /// schemas differ (rule 0a; e2e4-dogfood F2). The SDK's reason names the
 /// position, never the keyword, so ob reads the schemas there, and returns
 /// the keyword it names with the words.
-fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String, &'static str)> {
-    const OUTSIDE: [&str; 4] = ["pattern", "maxProperties", "not", "uniqueItems"];
+fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String, String)> {
     let (pointer, reason) = position(reason);
     if reason != "outside-profile: differing position has no profile decision rule" {
         return None;
@@ -1262,26 +1282,31 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
         (pair.provided, &pair.candidate),
     ] {
         let (position, _) = schema_at(operation, slot, &pointer)?;
+        // The profile reads true as {}; false has no keyword to name.
+        if position.as_bool() == Some(true) {
+            continue;
+        }
         for m in position.members()? {
-            let key = m.name.as_str()?;
-            if let Some(keyword) = OUTSIDE.into_iter().find(|k| *k == key) {
-                outside.insert(keyword);
-                continue;
-            }
-            match key {
-                // Normalization keeps a oneOf as written (an allOf it may
-                // merge away, so an authored allOf names no cause).
+            match m.name.as_str()? {
+                // Normalization keeps a oneOf as written.
                 "oneOf" => unions.push(text::visible(&operation.0.name)),
-                // Simple schemas only: never attribute a normalized boundary
-                // to a keyword guessed at another position. A reference the
-                // SDK locates stands for its target (see `schema_at`).
-                "type" | "properties" | "required" | "title" | "description" | "anyOf" => {}
-                _ => return None,
+                // It may merge an allOf away, and joins a reference's target
+                // with what is beside it, so either may hide the cause. A
+                // reference the SDK locates stands for its target (see
+                // `schema_at`).
+                "$ref" | "allOf" => return None,
+                key if outside_profile(key) => {
+                    outside.insert(key);
+                }
+                _ => {}
             }
         }
     }
     let (why, keyword) = match (outside.first(), outside.len(), unions.as_slice()) {
-        (Some(keyword), 1, []) => (format!("{keyword} is outside the profile"), *keyword),
+        (Some(keyword), 1, []) => (
+            format!("{} is outside the profile", text::visible(keyword)),
+            *keyword,
+        ),
         (None, _, [one]) => (
             format!("{one} uses oneOf, which the profile does not decide where the schemas differ"),
             "oneOf",
@@ -1292,7 +1317,7 @@ fn boundary_wording(slot: &str, reason: &str, pair: &Pair<'_>) -> Option<(String
         ),
         _ => return None,
     };
-    Some((located(why, &pointer), keyword))
+    Some((located(why, &pointer), keyword.to_owned()))
 }
 
 /// A difference in words, then where it was found in the slot's schema,

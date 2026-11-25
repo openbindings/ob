@@ -273,16 +273,11 @@ impl<'a> Parts<'a> {
                     problem.into()
                 });
         }
-        let mut matches = self.identifying(name);
-        match (matches.next(), matches.next()) {
-            (Some(key), None) => Ok(key.into()),
-            (Some(a), Some(b)) => Err(Error::refused(format!(
-                "{} identifies both {} and {} (OBI-05)",
-                quoted(name),
-                text::visible(a),
-                text::visible(b)
-            ))),
-            _ => Err(self
+        let matches: Vec<_> = self.identifying(name).collect();
+        match matches.as_slice() {
+            [key] => Ok((*key).into()),
+            [_, _, ..] => Err(Error::refused(names::ambiguous(name, &matches))),
+            [] => Err(self
                 .unknown(
                     crate::validate::not_found(name, &self.loaded.name),
                     name,

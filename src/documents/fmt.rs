@@ -196,7 +196,7 @@ fn one(
         // gives each name exactly.
         writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))?;
     } else if writing && path == "-" {
-        storage::write(path, after.as_bytes(), true)?;
+        storage::write(path, after.as_bytes())?;
     } else if writing && changed {
         // Only if the file still holds what was read, as every edit
         // publishes: an editor's save made meanwhile is kept, and the
