@@ -978,20 +978,44 @@ fn warnings(
             }
         }
     }
+    // An addition is brought in by what needs it, so one nothing needs is
+    // left, and the pull says so (choice 77, item 25). One --add left, or a
+    // proposal not applied needs, is no such one.
+    let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
+    for label in &additions.unneeded {
+        notes.warn(format!(
+            "{key} returned {}, which no added binding or proposal needs; it {} written",
+            text::visible(label),
+            if dry || flag(m, "check") {
+                "would not be"
+            } else {
+                "was not"
+            }
+        ));
+    }
     for item in &p.proposals {
         if let Some(sources) = contests.remove(&item.label) {
-            // Of three or more, some may agree on one shape.
-            let others = if sources.len() == 2 {
-                "the other"
-            } else {
-                "each that differs"
-            };
-            notes.warn(format!(
-                "{} is contested by {}; pull one source with --apply={}, which leaves {others} stale",
-                item.label,
-                sources.into_iter().collect::<Vec<_>>().join(", "),
-                item.label
-            ));
+            let sources: Vec<_> = sources.into_iter().collect();
+            notes.warn(match sources.as_slice() {
+                // Two of one source's own proposals write one place
+                // differently, which no choice of sources settles.
+                [source] => format!(
+                    "{} is contested by another proposal of {source}; make the change you choose in your editor",
+                    item.label
+                ),
+                _ => format!(
+                    "{} is contested by {}; pull one source with --apply={}, which leaves {} stale",
+                    item.label,
+                    sources.join(", "),
+                    item.label,
+                    // Of three or more, some may agree on one shape.
+                    if sources.len() == 2 {
+                        "the other"
+                    } else {
+                        "each that differs"
+                    }
+                ),
+            });
         }
         if !p.applied.contains(&item.label) {
             continue;

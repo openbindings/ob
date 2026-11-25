@@ -523,6 +523,17 @@ impl ProposalEdit {
     }
 }
 
+/// The proposals `report` gives of entries in `doc`, the document with the
+/// pull's additions, in the report's order.
+pub(super) fn offered(report: &PullReport, doc: &Document) -> Vec<ProposalEdit> {
+    report
+        .existing()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| ProposalEdit::new(&entry, doc))
+        .collect()
+}
+
 /// The first entry `report` lists with a proposal of what the document
 /// already holds, by its place in the list and its label. Each member of a
 /// proposal appears where the puller would write it differently (Source

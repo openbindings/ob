@@ -348,13 +348,9 @@ fn stage(
         });
     }
     let differs = differing(&report, full.document());
-    let additions = Additions::select(&result, full.document(), m)?;
-    let proposals: Vec<_> = report
-        .existing()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| ProposalEdit::new(&entry, full.document()))
-        .collect();
+    let mut additions = Additions::select(&result, full.document(), m)?;
+    let proposals = proposal::offered(&report, full.document());
+    additions.find_unneeded(&report, full.document(), &proposals);
     let selective_snapshot =
         if !proposals.is_empty() && !many(m, "apply").is_empty() && additions.has_unselected() {
             reserve(remaining, full.document().as_bytes().len())?;
@@ -483,6 +479,8 @@ fn repull(
             Additions::after_apply(&observed.result, observed.full.document(), command.m)?;
         additions.apply(plan)?;
         let report = observed.result.report();
+        let proposals = proposal::offered(&report, observed.full.document());
+        additions.find_unneeded(&report, observed.full.document(), &proposals);
         p.differs = differing(&report, observed.full.document());
         p.after = Some(After { report, additions });
     }

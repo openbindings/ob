@@ -12,6 +12,11 @@ pub(super) struct Additions {
     /// What this pull wrote, as labels: not what another source of the run
     /// had already added.
     written: BTreeSet<String>,
+    /// What each added binding needs was traced, so what none needs is known.
+    traced: bool,
+    /// The additions no added binding and no proposal of the pull needs, as
+    /// labels, which nothing brings in.
+    pub unneeded: Vec<String>,
 }
 impl Additions {
     pub fn select(result: &PullResult, full: &Document, m: &ArgMatches) -> Result<Self> {
@@ -30,6 +35,8 @@ impl Additions {
             chosen: BTreeSet::new(),
             staged: BTreeSet::new(),
             written: BTreeSet::new(),
+            traced: false,
+            unneeded: Vec::new(),
         };
         let added = result.additions();
         for map in ["operations", "schemas", "bindings"] {
@@ -135,17 +142,66 @@ impl Additions {
                 s.edges.entry(from).or_default().push(target);
             }
         }
+        s.traced = true;
         s.include(roots);
         Ok(s)
     }
-    fn include(&mut self, mut queue: Vec<String>) {
+    fn include(&mut self, roots: Vec<String>) {
+        let mut chosen = std::mem::take(&mut self.chosen);
+        self.reach(&mut chosen, roots);
+        self.chosen = chosen;
+    }
+    /// Add to `reached` each of `roots` and what it needs in turn.
+    fn reach(&self, reached: &mut BTreeSet<String>, roots: Vec<String>) {
+        let mut queue = roots;
         while let Some(id) = queue.pop() {
-            if self.chosen.insert(id.clone())
+            if reached.insert(id.clone())
                 && let Some(needs) = self.edges.get(&id)
             {
                 queue.extend(needs.iter().cloned());
             }
         }
+    }
+    /// Find the additions that no binding `report` adds needs, whichever
+    /// --add names, and none of `proposals`, the pull's own, whichever are
+    /// applied. Where the references cannot be traced, none is claimed.
+    pub fn find_unneeded(
+        &mut self,
+        report: &PullReport,
+        full: &Document,
+        proposals: &[ProposalEdit],
+    ) {
+        if !self.traced {
+            return;
+        }
+        let mut reached = BTreeSet::new();
+        let added = report.added();
+        let bindings = added.map(|row| format!("bindings/{}", word(row.binding())));
+        self.reach(&mut reached, bindings.collect());
+        let spare = |reached: &BTreeSet<String>| -> Vec<String> {
+            let labels = self.values.iter().map(|(label, _)| label);
+            labels.filter(|l| !reached.contains(*l)).cloned().collect()
+        };
+        if spare(&reached).is_empty() {
+            return;
+        }
+        let mut roots: Vec<_> = proposals.iter().flat_map(|p| p.uses.clone()).collect();
+        // Proposals of two bindings may write one operation's schema, so what
+        // each writes of a place is traced in turn, all other places at once.
+        let mut writes: Vec<_> = proposals.iter().flat_map(|p| p.writes.clone()).collect();
+        while !writes.is_empty() {
+            let mut places = HashSet::new();
+            let (batch, rest) = writes
+                .into_iter()
+                .partition(|(place, _)| places.insert(place.clone()));
+            writes = rest;
+            let Ok(found) = needed(full, batch) else {
+                return;
+            };
+            roots.extend(found);
+        }
+        self.reach(&mut reached, roots);
+        self.unneeded = spare(&reached);
     }
     pub fn has_unselected(&self) -> bool {
         self.values
@@ -157,21 +213,7 @@ impl Additions {
             return Ok(());
         }
         let mut roots = proposal.uses.clone();
-        if proposal.writes.iter().any(|(p, v)| {
-            v.is_some() && (p.starts_with("/schemas/") || p.starts_with("/operations/"))
-        }) {
-            let mut scratch = Plan::new(full);
-            scratch.batch(proposal.writes.clone())?;
-            for (site, target) in references(&scratch.doc)? {
-                if proposal.writes.iter().any(|(p, _)| {
-                    site.strip_prefix(p)
-                        .is_some_and(|tail| tail.starts_with('/'))
-                }) && let Some(label) = part(&target)
-                {
-                    roots.push(label);
-                }
-            }
-        }
+        roots.extend(needed(full, proposal.writes.clone())?);
         self.include(roots);
         Ok(())
     }
@@ -264,6 +306,27 @@ impl Additions {
             self.written.contains(label)
         }
     }
+}
+/// What the schemas that `writes`, a pull's proposals, would write refer to,
+/// as labels, read in `full`, the document with the pull's additions.
+fn needed(full: &Document, writes: Vec<edit::Change>) -> Result<Vec<String>> {
+    let schemas: Vec<_> = writes
+        .iter()
+        .filter(|(p, v)| {
+            v.is_some() && (p.starts_with("/schemas/") || p.starts_with("/operations/"))
+        })
+        .map(|(p, _)| format!("{p}/"))
+        .collect();
+    if schemas.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut scratch = Plan::new(full);
+    scratch.batch(writes)?;
+    Ok(references(&scratch.doc)?
+        .into_iter()
+        .filter(|(site, _)| schemas.iter().any(|p| site.starts_with(p)))
+        .filter_map(|(_, target)| part(&target))
+        .collect())
 }
 /// The added bindings --add names, by key or by the label the report shows
 /// (`bindings/<key>`); a binding key holds no `/` (OBI-04).

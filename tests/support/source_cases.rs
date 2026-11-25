@@ -3074,6 +3074,93 @@ fn an_omitted_items_warning_gives_the_rule_before_the_message() {
     );
 }
 
+/// Choice 77 (item 25; e2e9-delegate F20): an addition no added binding and
+/// no proposal needs is not written, and the pull says so; one a selection
+/// left, or only a proposal not applied needs, is not such a one.
+#[test]
+fn an_addition_nothing_needs_is_not_written_and_is_warned_of() {
+    let s = Session::new();
+    let report = |existing: Value| {
+        json!({"exhaustive":true,"existing":existing,"added":[
+        {"binding":"a.s","operation":"a","uses":["schemas/Used"]},{"binding":"c.s","operation":"c"}]})
+    };
+    let additions = json!({
+        "operations":{"a":{"input":{"$ref":"#/schemas/In"}},"c":{"input":{"$ref":"#/schemas/Other"}},"lost":{"output":{"$ref":"#/schemas/Out"}}},
+        "schemas":{"In":{"$ref":"#/schemas/Deep"},"Deep":{},"Used":{},"Other":{},"Out":{},"Data":{},"Slot":{"$ref":"#/schemas/Within"},"Within":{},"Second":{},"Entry":{}},
+        "bindings":{"a.s":{"operation":"a","source":"s"},"c.s":{"operation":"c","source":"s"}}});
+    let stale = |target: &str, key: &str, proposal: Value| json!({target:key,"status":"stale","change":"non-breaking","proposal":proposal});
+    s.put_result(
+        report(json!([
+            stale(
+                "binding",
+                "b",
+                json!({"data":1,"uses":["schemas/Data"],"input":{"$ref":"#/schemas/Slot"}})
+            ),
+            stale(
+                "binding",
+                "b2",
+                json!({"input":{"$ref":"#/schemas/Second"}})
+            ),
+            stale(
+                "schema",
+                "Held",
+                json!({"schema":{"items":{"$ref":"#/schemas/Entry"}}})
+            )
+        ])),
+        additions.clone(),
+    );
+    let mut d = s.doc();
+    d["bindings"]["b2"] = json!({"source":"s","operation":"op"});
+    d["schemas"] = json!({"Held":{"type":"array"}});
+    let doc = d.to_string();
+    let needless = |done: &str| {
+        ["operations/lost", "schemas/Out"].map(|label| {
+            format!(
+                "s returned {label}, which no added binding or proposal needs; it {done} written"
+            )
+        })
+    };
+    for (args, code, done) in [
+        (&["--check"][..], 1, "would not be"),
+        (&["--dry-run"], 0, "would not be"),
+        (&[], 0, "was not"),
+        (&["--add", "a.s"], 0, "was not"),
+        (&["--apply=schemas/Held"], 0, "was not"),
+    ] {
+        s.put("doc", &doc);
+        let r = s.cmd(&[&["pull", "doc", "s", "-F", "json"], args].concat());
+        let r = r.code(code);
+        let warned: Vec<_> = r
+            .stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "))
+            .filter(|line| line.contains(" needs; "))
+            .collect();
+        assert_eq!(warned, needless(done), "{args:?}");
+        let warnings = r.json()["warnings"].clone();
+        let messages: Vec<_> = warnings
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|w| w["message"].as_str().filter(|m| m.contains(" needs; ")))
+            .collect();
+        assert_eq!(messages, needless(done));
+        let written = s.doc();
+        assert!(written["operations"].get("lost").is_none());
+        assert!(written["schemas"].get("Out").is_none());
+    }
+    assert!(s.doc()["schemas"].get("Entry").is_some());
+    // A pull that leaves nothing needless says nothing.
+    let mut whole = additions;
+    whole["operations"].as_object_mut().unwrap().remove("lost");
+    for schema in ["Out", "Data", "Slot", "Within", "Second", "Entry"] {
+        whole["schemas"].as_object_mut().unwrap().remove(schema);
+    }
+    s.put_result(report(json!([{"binding":"b","status":"current"}])), whole);
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+}
+
 /// Choice 77 (item 16; e2e9-migrator F1): the closing line counts what the
 /// pulls could not represent, conflicts apart, in every mode; a check does
 /// not fail on it.
@@ -3672,6 +3759,21 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc"]).code(0);
     assert!(
         r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        "{}",
+        r.stderr
+    );
+    // Two proposals of one source leave no source to choose.
+    let mut own = doc.clone();
+    own["sources"].as_object_mut().unwrap().remove("b");
+    own["bindings"]["bb"]["source"] = json!("a");
+    own["sources"]["a"]["data"]["result"]["report"]["existing"] = json!([
+        {"binding":"ba","status":"stale","change":"non-breaking","proposal":{"input":{"type":"string"}}},
+        {"binding":"bb","status":"stale","change":"non-breaking","proposal":{"input":{"type":"integer"}}}]);
+    s.put("doc", &own.to_string());
+    let r = s.cmd(&["pull", "doc", "--apply=bindings/ba"]).code(0);
+    assert_eq!(s.doc(), own);
+    assert!(
+        r.stderr.ends_with("\nno change; 2 proposals left as they are\nwarning: bindings/ba is contested by another proposal of a; make the change you choose in your editor\nwarning: bindings/bb is contested by another proposal of a; make the change you choose in your editor\n"),
         "{}",
         r.stderr
     );
