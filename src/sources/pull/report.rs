@@ -464,6 +464,8 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     conflicts: usize,
+    /// What the pulls could not represent, conflicts apart.
+    omitted: usize,
     /// Sources read, and sources skipped.
     read: usize,
     skipped: usize,
@@ -498,16 +500,17 @@ impl Totals {
                 _ => {}
             }
         }
-        self.conflicts += latest(p)
-            .omitted()
-            .into_iter()
-            .flatten()
-            .filter(|o| o.status() == OmittedStatus::Conflict)
-            .count();
+        for loss in latest(p).omitted().into_iter().flatten() {
+            if loss.status() == OmittedStatus::Conflict {
+                self.conflicts += 1;
+            } else {
+                self.omitted += 1;
+            }
+        }
     }
     /// The line that closes the report (STYLE S7): what was written, or
-    /// would be, then what is left, so nothing left is hidden behind a
-    /// "no change". What a bare --apply leaves it held back, shared or
+    /// would be, then what is left and what the pulls could not represent,
+    /// so nothing left is hidden behind a "no change". What a bare --apply leaves it held back, shared or
     /// contested, for --apply=<entry>. A check says what it found and what a
     /// pull would add.
     fn line(&self, mode: Mode, bare_apply: bool) -> String {
@@ -599,6 +602,9 @@ impl Totals {
                 }
                 parts.extend(left);
             }
+        }
+        if self.omitted > 0 {
+            parts.push(format!("{} omitted", self.omitted));
         }
         if self.skipped > 0 {
             parts.push(format!("{} skipped", count(self.skipped, "source")));

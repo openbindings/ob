@@ -313,12 +313,15 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     let r = s.cmd(&["pull", file, "httpApi"]).code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"
+        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings; 1 omitted\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"
     );
-    let j = s
-        .cmd(&["pull", file, "httpApi", "-F", "json"])
-        .code(0)
-        .json();
+    let r = s.cmd(&["pull", file, "httpApi", "-F", "json"]).code(0);
+    assert!(
+        r.stderr.ends_with("\nno change; 1 omitted\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
+        "{}",
+        r.stderr
+    );
+    let j = r.json();
     assert_eq!(j["change"], "no-change");
     let r = &j["sources"][0]["report"];
     assert_eq!(
@@ -3065,8 +3068,47 @@ fn an_omitted_items_warning_gives_the_rule_before_the_message() {
     let r = s.cmd(&["pull", "doc", "s"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  current     bindings/b\nno change\nwarning: s: excluded operations/hook under test@1 section 3: Hooks are not callable.\nwarning: s: excluded under test@1 section 4: Links are not callable.\nwarning: s: invalid schemas/S: S is malformed.\nwarning: s: implementation-unsupported: A protocol is not supported.\n"
+        "s   test@1   read in full\n  current     bindings/b\nno change; 4 omitted\nwarning: s: excluded operations/hook under test@1 section 3: Hooks are not callable.\nwarning: s: excluded under test@1 section 4: Links are not callable.\nwarning: s: invalid schemas/S: S is malformed.\nwarning: s: implementation-unsupported: A protocol is not supported.\n"
     );
+}
+
+/// Choice 77 (item 16; e2e9-migrator F1): the closing line counts what the
+/// pulls could not represent, conflicts apart, in every mode; a check does
+/// not fail on it.
+#[test]
+fn the_closing_line_counts_what_the_pulls_omitted() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[{"binding":"b","status":"current"}],"omitted":[
+            {"status":"excluded","item":"operations/hook","rule":"r","reasonCode":"e","message":"not callable"},
+            {"status":"implementation-unsupported","item":"operations/up","reasonCode":"u","message":"not supported"}]}),
+        json!({"operations":{"new":{}},"bindings":{"new.s":{"operation":"new","source":"s"}}}),
+    );
+    let closing = |args: &[&str], code: i32| {
+        let r = s.cmd(&[&["pull", "doc"], args].concat()).code(code);
+        let lines = format!("{}{}", r.stdout, r.stderr);
+        lines
+            .lines()
+            .find(|line| line.contains(" omitted"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        closing(&["--check"], 0),
+        "found nothing stale, unmatched or in conflict; a pull would add 1 operation and 1 binding; 2 omitted"
+    );
+    let mut d = s.doc();
+    d["sources"]["z"] = json!({"kind":"other@1"});
+    let omitted = &mut d["sources"]["s"]["data"]["result"]["report"]["omitted"];
+    omitted.as_array_mut().unwrap().push(json!({"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":false},"reasonCode":"c","message":"another shape"}));
+    s.put("doc", &d.to_string());
+    assert_eq!(
+        closing(&["--check"], 1),
+        "found 1 conflict; a pull would add 1 operation and 1 binding; 2 omitted; 1 source skipped"
+    );
+    let line = "add 1 operation and 1 binding; 1 conflict left out; 2 omitted; 1 source skipped";
+    assert_eq!(closing(&["--dry-run"], 4), format!("would {line}"));
+    assert_eq!(closing(&[], 4), line.replace("add ", "added "));
 }
 
 /// Choice 76: a pull's report, and an add's, carries each kind of warning the
