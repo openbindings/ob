@@ -21,6 +21,7 @@ use std::{
 };
 
 pub(crate) use compat::bind;
+pub(crate) use openbindings_cli::comparison::limits;
 pub(crate) use profile::{Side, realized};
 
 type Result<T> = std::result::Result<T, Error>;

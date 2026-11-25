@@ -2,7 +2,7 @@
 //! examples, or an instance-valued schema keyword never becomes an edge.
 use super::*;
 use openbindings::{Reference, ReferenceRefusalReason, ReferenceReport, ReferenceResolution};
-use openbindings_schema_comparison::{ComparisonContext, ComparisonLimits, identical};
+use openbindings_schema_comparison::{ComparisonContext, identical};
 
 struct Inventory(BTreeMap<String, Reference>);
 impl Inventory {
@@ -329,7 +329,7 @@ pub(super) fn rebound(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<Op
                     } else {
                         let l = merge.from.context.schema(left.to_owned());
                         let r = after.schema(right.to_owned());
-                        if identical(Some(&l), Some(&r), &ComparisonLimits::default()) != Ok(true) {
+                        if identical(Some(&l), Some(&r), &limits()) != Ok(true) {
                             return Ok(Some(differing(merge, e, reference, &src)));
                         }
                     }

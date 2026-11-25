@@ -380,9 +380,8 @@ impl ProposalEdit {
                     } else {
                         (&target, &candidate)
                     };
-                    let v =
-                        profile::compare(direction, t, c, &profile::ComparisonLimits::default())
-                            .map_or(profile::Verdict::Indeterminate, |c| c.verdict());
+                    let v = profile::compare(direction, t, c, &crate::compare::limits())
+                        .map_or(profile::Verdict::Indeterminate, |c| c.verdict());
                     verdict = profile::Verdict::collapse([verdict, v]);
                 }
             }
