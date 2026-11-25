@@ -238,10 +238,14 @@ pub(super) fn run(
         let Some(pull) = row.pulled.as_mut() else {
             continue;
         };
+        if pull.proposals.is_empty() {
+            continue;
+        }
         let binds = proposal::binds(pull).collect();
+        let pulled = pull.additions.read_into(&plan.doc);
         for p in &mut pull.proposals {
             p.find_affected(&plan.doc, &reach, &row.key, &binds, &mut remaining)?;
-            p.judge(&plan.doc, &pull.additions);
+            p.judge(&plan.doc, &pulled);
         }
     }
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;

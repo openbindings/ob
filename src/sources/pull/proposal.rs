@@ -376,19 +376,22 @@ impl ProposalEdit {
     /// before it, under the comparison profile, checked as the document
     /// uses the operation: realized when bindings name it, consumed when a
     /// dependency does. The kind's class is its own judgment; this is ob
-    /// compat's, shown beside it so the two scales cannot be confused. The
-    /// document after it holds what the pull adds, as the document with the
+    /// compat's, shown beside it so the two scales cannot be confused.
+    /// `pulled` is `doc` with what the pull adds, as the document with the
     /// proposal applied holds what the proposal refers to.
-    pub fn judge(&mut self, doc: &Document, additions: &Additions) {
+    pub fn judge(&mut self, doc: &Document, pulled: &Document) {
         if self.affected.iter().all(|a| a.slots.is_empty()) {
             return;
         }
-        let mut edits = additions.edits(doc);
-        edits.extend(self.writes.iter().map(|(path, value)| match value {
-            Some(v) => Edit::set_at(path.as_str(), v.clone()),
-            None => Edit::remove_at(path.as_str()),
-        }));
-        let Ok(after) = Document::from_json(doc.value().clone()).edit(&edits) else {
+        let edits: Vec<_> = self
+            .writes
+            .iter()
+            .map(|(path, value)| match value {
+                Some(v) => Edit::set_at(path.as_str(), v.clone()),
+                None => Edit::remove_at(path.as_str()),
+            })
+            .collect();
+        let Ok(after) = Document::from_json(pulled.value().clone()).edit(&edits) else {
             return;
         };
         let contexts = (

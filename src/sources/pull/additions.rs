@@ -217,9 +217,9 @@ impl Additions {
         self.include(roots);
         Ok(())
     }
-    /// The operations and schemas of these additions that `doc` lacks, as
-    /// edits of it: what a schema in it may refer to once they are written.
-    pub fn edits(&self, doc: &Document) -> Vec<Edit> {
+    /// `doc` with the operations and schemas of these additions it lacks,
+    /// which a schema the pull proposes may refer to.
+    pub fn read_into(&self, doc: &Document) -> Document {
         let mut edits = Vec::new();
         for map in ["operations", "schemas"] {
             let held = doc.value().get(map);
@@ -230,23 +230,20 @@ impl Additions {
                 .filter(|(key, _)| held.is_none_or(|held| held.get(key).is_none()))
                 .collect();
             if held.is_some() {
-                let at = |key| label(map, key);
-                edits.extend(
-                    lacking
-                        .iter()
-                        .map(|(key, v)| Edit::set_at(&at(key), (*v).clone())),
-                );
+                let set =
+                    |(key, v): &(&str, &JsonValue)| Edit::set_at(&label(map, key), (*v).clone());
+                edits.extend(lacking.iter().map(set));
             } else if !lacking.is_empty() {
                 let members: Vec<_> = lacking
                     .iter()
                     .map(|(key, v)| format!("{}:{}", json::quoted(key), v.text()))
                     .collect();
-                if let Ok(map_value) = JsonValue::parse(format!("{{{}}}", members.join(","))) {
-                    edits.push(Edit::set_at(&format!("/{map}"), map_value));
-                }
+                let entries = JsonValue::parse(format!("{{{}}}", members.join(",")));
+                edits.extend(entries.map(|entries| Edit::set_at(&format!("/{map}"), entries)));
             }
         }
-        edits
+        let doc = Document::from_json(doc.value().clone());
+        doc.edit(&edits).unwrap_or(doc)
     }
     pub fn apply(&mut self, plan: &mut Plan) -> Result<()> {
         let mut changes = Vec::new();
