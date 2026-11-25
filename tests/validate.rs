@@ -2741,7 +2741,7 @@ fn description_only_examples_are_present_without_values() {
 #[test]
 fn ambiguous_operation_refusal_names_the_matching_keys() {
     let dir = Dir::new();
-    dir.write("ambiguous", r#"{"openbindings":"0.2.0","operations":{"alpha":{"aliases":["beta"]},"beta":{},"gamma":{}}}"#);
+    dir.write("ambiguous", r#"{"openbindings":"0.2.0","operations":{"beta":{},"alpha":{"aliases":["beta"]},"gamma":{}}}"#);
     let run = dir.run(&[
         "validate",
         "ambiguous",
@@ -2751,9 +2751,11 @@ fn ambiguous_operation_refusal_names_the_matching_keys() {
         "null",
     ]);
     assert_eq!(run.code, 3, "{run:?}");
-    assert!(run.stderr.contains(r#""beta" identifies "alpha", "beta""#));
-    assert!(run.stderr.contains("ERR_DOCUMENT_NON_CONFORMANT"));
-    assert!(!run.stderr.contains("gamma"));
+    assert_eq!(
+        run.stderr.lines().next().unwrap(),
+        "error: ambiguous is non-conformant (OBI-05), so values cannot be checked against it; \
+         \"beta\" identifies two operations (OBI-05): beta, alpha (ERR_DOCUMENT_NON_CONFORMANT)"
+    );
     // --examples adds to the document check, so the name goes unresolved:
     // the document gets its OBI-05 finding, and examples are not checked.
     let run = dir.run(&["validate", "ambiguous", "--examples", "--operation", "beta"]);

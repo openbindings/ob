@@ -640,17 +640,18 @@ fn conformant(
         if let Some(name) = name
             && let Some(keys) = ambiguous_keys(&loaded, name)
         {
-            problem.message.push_str(&format!(
-                "; {} identifies {}",
-                quoted(name),
-                keys.join(", ")
-            ));
+            problem.message.push_str("; ");
+            problem
+                .message
+                .push_str(&crate::names::ambiguous(name, &keys));
         }
         problem
     })
 }
 
-fn ambiguous_keys(loaded: &Loaded, name: &str) -> Option<Vec<String>> {
+/// The keys of the operations `name` identifies, in document order, when a
+/// violation of OBI-05 gives it more than one.
+fn ambiguous_keys<'a>(loaded: &'a Loaded, name: &str) -> Option<Vec<&'a str>> {
     if loaded.validation.report().evidence.get("OBI-05") != Some(&Evidence::Violated) {
         return None;
     }
@@ -660,17 +661,15 @@ fn ambiguous_keys(loaded: &Loaded, name: &str) -> Option<Vec<String>> {
         .value()
         .get("operations")?
         .members()?;
-    let mut keys: Vec<_> = entries
+    let keys: Vec<_> = entries
         .filter_map(|entry| {
             let key = entry.name.as_str()?;
             let aliases = entry.value.get("aliases").and_then(|v| v.elements());
             (key == name
                 || aliases.is_some_and(|mut aliases| aliases.any(|a| a.as_str() == Some(name))))
-            .then(|| quoted(key))
+            .then_some(key)
         })
         .collect();
-    keys.sort_unstable();
-    keys.dedup();
     (keys.len() > 1).then_some(keys)
 }
 
