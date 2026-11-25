@@ -2907,6 +2907,40 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
     run(&["invoke", "api.obi.json", "get"]);
     assert_eq!(*paths.lock().unwrap(), ["/listKinds"]);
 }
+/// A kind a delegate supports for nothing has a cell and a row that say so
+/// (STYLE S8, S9; R14 I4, B-P9), as a kind nothing supports has.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, r#"[{"kind":"mini.none@1","supports":[]}]"#),
+        _ => (
+            200,
+            r#"{"kind":"mini.none@1","description":"Nothing.","supports":[]}"#,
+        ),
+    });
+    let s = seeded_for("pull", &doc);
+    let list = s.call(&["kind"], 0);
+    assert_eq!(
+        text(&list.stdout),
+        "KIND                SUPPORTS               PROVIDER\n\
+         example.openapi@1   check, pull, invoke    built in (preview)\n\
+         mini.none@1         -                      delegate d_0001\n"
+    );
+    let kind = s.call(&["kind", "mini.none@1"], 0);
+    assert!(
+        text(&kind.stdout)
+            .starts_with("mini.none@1 (delegate d_0001)\nNothing.\n\nSupports   none\n"),
+        "{}",
+        text(&kind.stdout)
+    );
+    for out in [&list, &kind] {
+        assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
+    }
+    // JSON says it as an empty array, as ever.
+    assert_eq!(s.json(&["kind"])["kinds"][1]["supports"], json!([]));
+    assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
+}
 /// A delegate ranked below the provider chosen cannot be chosen, so it is
 /// not asked, and one that never answers costs nothing and is not reported
 /// as unasked (R14 I3, B-P7). ob kind lists every candidate, so it asks.
