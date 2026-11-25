@@ -5,7 +5,6 @@ use openbindings_invocation::INVOKE_BINDING;
 use openbindings_kind_description::{
     CHECK_SOURCE, CheckFailure, CheckSourceRequest, CheckedSource, SourceCheckerExt,
 };
-use openbindings_source_pull::PULL_SOURCE;
 
 pub(super) fn run(
     loaded: &Loaded,
@@ -16,14 +15,14 @@ pub(super) fn run(
     warnings: &Warnings,
 ) -> Result<Status> {
     let key = one(m, "key");
-
+    grammar(loaded, key)?;
     let rt = runtime()?;
     let provider = select(m, registry, &rt)?;
     let desc = describe(provider, &rt)?;
     let Some(check) = desc.check() else {
-        return Err(no_check(provider.kind(), registry, &rt));
+        return Err(no_check(provider.kind(), &desc, registry, &rt));
     };
-    let data = proposed_data(provider.kind(), desc.source_data(), arg(m, "data"))?;
+    let data = proposed_data(provider, desc.source_data(), arg(m, "data"))?;
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
     // the key is replaced by nothing: an identical one is no change, and any
@@ -93,6 +92,21 @@ pub(super) fn run(
         io,
         warnings,
     )
+}
+/// A key that breaks the name grammar is refused before anything is asked,
+/// fetched or run, where the guard would refuse it after: in a document that
+/// meets OBI-04. One that already breaks the rule may take another such key,
+/// written with the guard's warning (R3).
+fn grammar(loaded: &Loaded, key: &str) -> Result<()> {
+    let met = loaded.validation.report().evidence.get("OBI-04") == Some(&Evidence::Met);
+    if !met || openbindings::is_valid_name(key) {
+        return Ok(());
+    }
+    Err(Error::refuse(format!(
+        "{} breaks the name grammar (OBI-04); nothing was written",
+        json::quoted(key)
+    ))
+    .hint("a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens"))
 }
 /// A checked entry, and the description an author wrote for the entry it
 /// replaces, kept in place of the kind's.
@@ -165,47 +179,42 @@ fn derived(
             .map(str::to_owned),
     )
 }
-/// What this ob supports a kind for, each operation from the provider ob
-/// would use for it: check and pull from the one it pulls the kind with (or,
-/// where nothing pulls it, invokes it with), invoke from the one it invokes
-/// it with, as ob kind attributes them.
-fn support(registry: &Registry, kind: &str, rt: &tokio::runtime::Runtime) -> Result<Vec<String>> {
-    let main = registry.get(kind);
-    let invoker = registry.for_invoke(kind);
-    let main_listing = main.map(|p| listed(p, rt)).transpose()?;
-    // One listing per provider: the same provider is asked once.
-    let invoke_listing = match invoker {
-        Some(p) if main.is_some_and(|m| std::ptr::eq(m, p)) => None,
-        Some(p) => Some(listed(p, rt)?),
-        None => None,
-    };
-    let mut words = Vec::new();
-    for (op, word, provider, listing) in [
-        (CHECK_SOURCE, "check", main, main_listing.as_ref()),
-        (PULL_SOURCE, "pull", main, main_listing.as_ref()),
-        (
-            INVOKE_BINDING,
-            "invoke",
-            invoker,
-            invoke_listing.as_ref().or(main_listing.as_ref()),
-        ),
-    ] {
-        if provider.is_some()
-            && let Some(listing) = listing
-            && listing.supports().any(|s| s.eq_str(op))
-        {
-            words.push(word.to_owned());
+/// What this ob supports a kind for that it cannot check, each operation from
+/// the provider ob would use for it: pull from the one `desc` is the
+/// description of, and invoke from the one it invokes the kind with, as ob
+/// kind attributes them.
+fn support(
+    registry: &Registry,
+    kind: &str,
+    desc: &KindDescription,
+    rt: &tokio::runtime::Runtime,
+) -> Vec<String> {
+    let described = registry.get(kind);
+    let invokes = registry.for_invoke(kind).is_some_and(|invoker| {
+        if described.is_some_and(|p| std::ptr::eq(p, invoker)) {
+            return desc.invoke().is_some();
         }
-    }
-    Ok(words)
+        listed(invoker, rt)
+            .is_ok_and(|listing| listing.supports().any(|op| op.eq_str(INVOKE_BINDING)))
+    });
+    [("pull", desc.pull().is_some()), ("invoke", invokes)]
+        .into_iter()
+        .filter(|(_, supported)| *supported)
+        .map(|(word, _)| word.to_owned())
+        .collect()
 }
 
 /// The refusal for a kind this ob supports, but whose check it cannot run:
 /// adding a source needs the check (draft J13), so the hint gives the way
 /// that needs none: the entry written in the editor, unchecked, and then
 /// ob validate --kinds, which checks its data where it can.
-fn no_check(kind: &str, registry: &Registry, rt: &tokio::runtime::Runtime) -> Error {
-    let supported = support(registry, kind, rt).unwrap_or_default();
+fn no_check(
+    kind: &str,
+    desc: &KindDescription,
+    registry: &Registry,
+    rt: &tokio::runtime::Runtime,
+) -> Error {
+    let supported = support(registry, kind, desc, rt);
     let what = if supported.is_empty() {
         format!(
             "adding a source needs the kind's check, which this ob cannot run for {}",
@@ -257,7 +266,7 @@ fn taken(key: &str) -> Error {
     ))
 }
 fn proposed_data(
-    kind: &str,
+    provider: &Provider,
     schema: Option<JsonValue>,
     input: Option<&str>,
 ) -> Result<Option<JsonValue>> {
@@ -269,15 +278,16 @@ fn proposed_data(
             ));
         }
         (Some(schema), input) => {
-            let value = if let Some(input) = input {
-                context::read_value(input, "--data")?
-            } else if prompt::terminal() {
-                prompt::data(&schema)?
-            } else {
+            if input.is_none() && !prompt::terminal() {
                 return Err(Error::usage("--data is required without a terminal")
                     .hint(syntax(CommandId::SourceAdd)));
+            }
+            let prepared = prompt::prepare(provider, &schema)?;
+            let value = match input {
+                Some(input) => context::read_value(input, "--data")?,
+                None => prompt::data(&schema)?,
             };
-            prompt::validate(kind, &schema, &value)?;
+            prompt::validate(provider, &prepared, &value)?;
             Some(value)
         }
     })
@@ -423,18 +433,27 @@ fn select<'a>(
 ) -> Result<&'a Provider> {
     if let Some(kind) = arg(m, "kind") {
         return registry.get(kind).ok_or_else(|| {
-            let e = Error::refuse(format!(
-                "this ob supports no kind named {}; nothing was written",
-                json::quoted(kind)
-            ));
-            match crate::names::closest_kind(kind, registry.iter().map(|p| p.kind())) {
-                Some(similar) => e.hint(format!("did you mean {}?", text::visible(similar))),
-                None if registry.unasked().is_empty() => e.hint(
-                    "write the entry in your editor, unchecked; this ob cannot check its data",
+            // A delegate that could not be asked may know the kind.
+            let unasked = unestablished(registry, kind, "check");
+            let close = crate::names::closest_kind(kind, registry.iter().map(|p| p.kind()))
+                .map(|similar| format!("did you mean {}?", text::visible(similar)));
+            let way = match &unasked {
+                Some(_) => Some(SHOWS_REGISTRATIONS),
+                None if close.is_some() => None,
+                None => {
+                    Some("write the entry in your editor, unchecked; this ob cannot check its data")
+                }
+            };
+            let mut e = Error::refuse(match unasked {
+                Some(cause) => format!("{cause}, so nothing was written"),
+                None => format!(
+                    "this ob supports no kind named {}; nothing was written",
+                    json::quoted(kind)
                 ),
-                // A delegate that could not be asked may know the kind.
-                None => e.hint(SHOWS_KINDS),
-            }
+            });
+            e.hints.extend(close);
+            e.hints.extend(way.map(str::to_owned));
+            e
         });
     }
     if !prompt::terminal() {
@@ -481,6 +500,10 @@ fn checked(
                 .check_source(request, CancellationToken::new()),
         )))
     };
+    let failure = format!("{} could not check the source", text::visible(kind));
+    // An answer that is not what checkSource returns (choice 73).
+    let unusable =
+        |why: &str| super::unusable(&failure, provider, CHECK_SOURCE, "check result", why);
     let mut result = call(context, false)?;
     let mut acquired = None;
     loop {
@@ -502,7 +525,9 @@ fn checked(
                 result = call(Some(ctx.clone()), true)?;
                 acquired = Some(ctx);
             }
-            Err(KindError::Cancelled) => return Err(Error::cancelled()),
+            Err(KindError::Cancelled | KindError::Provider(CheckFailure::Cancelled)) => {
+                return Err(Error::cancelled());
+            }
             // The kind's words follow ob's sentence after a colon, and its
             // code closes the line (STYLE S4).
             Err(KindError::Provider(CheckFailure::Rejected(r))) => {
@@ -519,19 +544,13 @@ fn checked(
                 .coded(r.code().as_str().unwrap_or("rejected")));
             }
             Err(KindError::Provider(CheckFailure::Operational(e))) => {
-                return Err(failed(
-                    format!("{} could not check the source", text::visible(kind)),
-                    &e,
-                    provider,
-                    openbindings_kind_description::CHECK_SOURCE,
-                ));
+                return Err(failed(failure, &e, provider, CHECK_SOURCE));
             }
-            Err(_) => {
-                return Err(Error::usage(format!(
-                    "{} could not check the source",
-                    text::visible(kind)
-                )));
+            Err(KindError::KindMismatch) => return Err(unusable("names another kind")),
+            Err(KindError::LimitExceeded(resource)) => {
+                return Err(unusable(&format!("exceeds ob's {resource} limit")));
             }
+            Err(_) => return Err(unusable("is not a check result ob can use")),
         }
     }
 }

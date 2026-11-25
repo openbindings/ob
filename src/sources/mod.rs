@@ -28,6 +28,8 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// The hint that names the kinds this ob supports (STYLE S6).
 const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for what";
+/// The hint for support ob could not establish (STYLE S4).
+const SHOWS_REGISTRATIONS: &str = "ob delegate list shows the registrations";
 
 #[derive(Debug)]
 struct Error {
@@ -467,6 +469,48 @@ fn unasked(error: &io::Error, provider: &Provider) -> Option<Error> {
             .coded(cause.code().unwrap_or_default())
             .hint(bridge::registration_hint(id)),
     )
+}
+/// A failure of `provider`'s `op` call in an answer ob cannot use, after
+/// ob's sentence `message` (choice 73, STYLE S4): the delegate that gave it,
+/// and what is wrong with it, `why` said after the answer. A built-in kind's
+/// is its `result`.
+fn unusable(
+    message: &str,
+    provider: &Provider,
+    op: &'static str,
+    result: &str,
+    why: &str,
+) -> Error {
+    let id = provider.origin();
+    if id == "built-in" {
+        return Error::usage(format!("{message}: its {result} {why}"));
+    }
+    Error::usage(format!(
+        "{message} through delegate {}: its {op} answer {why}",
+        text::visible(id)
+    ))
+    .hint(crate::install::bridge::registration_hint(id))
+}
+/// That nothing ob could ask supports `kind` for `what`, when a delegate
+/// could not be asked, which may support it; none when every one was.
+fn unestablished(registry: &Registry, kind: &str, what: &str) -> Option<String> {
+    let unasked = registry.unasked();
+    let ids: Vec<String> = unasked
+        .iter()
+        .map(|id| text::visible(id).into_owned())
+        .collect();
+    let noun = if ids.len() == 1 {
+        "delegate"
+    } else {
+        "delegates"
+    };
+    (!ids.is_empty()).then(|| {
+        format!(
+            "nothing that could be asked supports {} for {what}; {noun} {} could not be asked",
+            text::visible(kind),
+            edit::series(&ids)
+        )
+    })
 }
 fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread()

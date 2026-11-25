@@ -159,6 +159,12 @@ pub(super) fn run(
         .ok_or_else(|| Error::refuse("source pull requires a conformant document"))?;
     let mut proof = original.clone();
     let rt = runtime()?;
+    let command = Command {
+        loaded,
+        registry,
+        m,
+        rt: &rt,
+    };
     for key in keys {
         let source = entry(doc, m, key)?;
         let kind = source
@@ -175,17 +181,9 @@ pub(super) fn run(
             pulled: None,
             skipped: None,
         };
-        match observe(
-            registry,
-            kind,
-            key,
-            &proof,
-            Run::First(explicit.as_ref()),
-            m,
-            &rt,
-        ) {
+        match command.observe(kind, key, &proof, Run::First(explicit.as_ref())) {
             Ok(observed) => {
-                let mut pulled = stage(key, observed, m, &mut remaining)?;
+                let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
                 if flag(m, "check") {
                     status = status.and(verdict(&pulled.report));
                 } else {
@@ -230,7 +228,7 @@ pub(super) fn run(
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;
     let mut result = Finish::new(vec![], String::new());
     apply(&mut rows, &mut plan, &original, m, &mut result)?;
-    repull(&mut rows, &mut plan, registry, m, &rt, &mut remaining)?;
+    repull(&mut rows, &mut plan, command, &mut remaining)?;
     // -q, which only a check takes, answers through the exit status (R11).
     if flag(m, "quiet") {
         return Ok(status);
@@ -298,7 +296,15 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
     }
     Ok(selected)
 }
-fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -> Result<Pulled> {
+/// What the run keeps of one pull; `adds` is whether a source pulled before
+/// it has additions.
+fn stage(
+    key: &str,
+    observed: Observed,
+    m: &ArgMatches,
+    adds: bool,
+    remaining: &mut usize,
+) -> Result<Pulled> {
     let Observed {
         result,
         full,
@@ -312,7 +318,15 @@ fn stage(key: &str, observed: Observed, m: &ArgMatches, remaining: &mut usize) -
     reserve(remaining, schemas.bytes())?;
     let report = result.report();
     if flag(m, "prune") && !report.is_complete() {
-        return Err(incomplete(key, &report));
+        let error = incomplete(key, &report);
+        let adds = adds
+            || Additions::select(&result, full.document(), m)
+                .is_ok_and(|additions| additions.counts(true) != [0, 0, 0]);
+        return Err(if adds {
+            error.hint("omit --prune to keep the additions")
+        } else {
+            error
+        });
     }
     let differs = differing(&report, full.document());
     let additions = Additions::select(&result, full.document(), m)?;
@@ -422,9 +436,7 @@ fn resolves(conflict: &openbindings_source_pull::OmittedEntry, proposal: &Propos
 fn repull(
     rows: &mut [Row],
     plan: &mut Plan,
-    registry: &Registry,
-    m: &ArgMatches,
-    rt: &tokio::runtime::Runtime,
+    command: Command<'_>,
     remaining: &mut usize,
 ) -> Result<()> {
     for row in rows {
@@ -446,18 +458,12 @@ fn repull(
             continue;
         }
         let proof = conformant(&plan.doc)?;
-        let observed = observe(
-            registry,
-            &row.kind,
-            &row.key,
-            &proof,
-            Run::Again(p.used.as_ref()),
-            m,
-            rt,
-        )
-        .map_err(Skip::error)?;
+        let observed = command
+            .observe(&row.kind, &row.key, &proof, Run::Again(p.used.as_ref()))
+            .map_err(Skip::error)?;
         reserve(remaining, observed.result.value().value().text().len())?;
-        let mut additions = Additions::after_apply(&observed.result, observed.full.document(), m)?;
+        let mut additions =
+            Additions::after_apply(&observed.result, observed.full.document(), command.m)?;
         additions.apply(plan)?;
         let report = observed.result.report();
         p.differs = differing(&report, observed.full.document());
@@ -512,127 +518,159 @@ enum Run<'a> {
     First(Option<&'a Context>),
     Again(Option<&'a Context>),
 }
-fn observe(
-    registry: &Registry,
-    kind: &str,
-    key: &str,
-    doc: &ConformantDocument,
-    run: Run<'_>,
-    m: &ArgMatches,
-    rt: &tokio::runtime::Runtime,
-) -> std::result::Result<Observed, Skip> {
-    let (explicit, again) = match run {
-        Run::First(context) => (context, false),
-        Run::Again(context) => (context, true),
-    };
-    let no = || unsupported(registry, kind);
-    let provider = registry.get(kind).ok_or_else(no)?;
-    let puller = provider.puller().ok_or_else(no)?;
-    let kind_description = describe(provider, rt).map_err(unreadable)?;
-    let description = kind_description.pull().ok_or_else(no)?;
-    // A pull run again in the same command was already consented to.
-    if !again {
-        prompt::consent(
-            description.executes(),
-            description
-                .description()
-                .as_str()
-                .unwrap_or("the pull executes"),
+/// What every pull of one command is made with.
+#[derive(Clone, Copy)]
+struct Command<'a> {
+    loaded: &'a Loaded,
+    registry: &'a Registry,
+    m: &'a ArgMatches,
+    rt: &'a tokio::runtime::Runtime,
+}
+impl Command<'_> {
+    fn observe(
+        self,
+        kind: &str,
+        key: &str,
+        doc: &ConformantDocument,
+        run: Run<'_>,
+    ) -> std::result::Result<Observed, Skip> {
+        let Self {
+            loaded,
+            registry,
             m,
-        )
-        .map_err(unreadable)?;
-    }
-    let path = one(m, "obi");
-    let source = doc
-        .source(key)
-        .ok_or_else(|| unreadable(Error::usage("missing source")))?;
-    // ob source add refuses a kind whose description, from the provider
-    // pull uses too, has no check.
-    let re_add = source.value().get("data").is_some() && kind_description.check().is_some();
-    // A check reads the form the source's data takes; a run that writes
-    // keeps the schemas of what it writes.
-    let (form, schemas) = if flag(m, "check") {
-        let form = form(kind_description.source_data(), source.value().get("data"));
-        (form, data::Schemas::default())
-    } else {
-        (None, data::Schemas::of(&kind_description))
-    };
-    let builtin = provider.origin() == "built-in";
-    let mut ctx = if !builtin {
-        None
-    } else if explicit.is_some() || again {
-        explicit.cloned()
-    } else {
-        context::load(path, key, source.value()).map_err(unreadable)?
-    };
-    let mut acquired = None;
-    loop {
-        let used = ctx.clone();
-        let mut request = PullRequest::new(doc.clone(), key);
-        let answer =
-            crate::install::answer::Answer::pull(provider.origin(), &request, ctx.as_ref())
-                .map_err(|e| unreadable(Error::refuse(e.to_string())))?;
-        if let Some(value) = ctx.take() {
-            request = request.with_context(value);
+            rt,
+        } = self;
+        let (explicit, again) = match run {
+            Run::First(context) => (context, false),
+            Run::Again(context) => (context, true),
+        };
+        let no = || unsupported(registry, kind);
+        let provider = registry.get(kind).ok_or_else(no)?;
+        let puller = provider.puller().ok_or_else(no)?;
+        let kind_description = describe(provider, rt).map_err(unreadable)?;
+        let description = kind_description.pull().ok_or_else(no)?;
+        // A pull run again in the same command was already consented to.
+        if !again {
+            prompt::consent(
+                description.executes(),
+                description
+                    .description()
+                    .as_str()
+                    .unwrap_or("the pull executes"),
+                m,
+            )
+            .map_err(unreadable)?;
         }
-        match rt.block_on(crate::install::answer::run(
-            answer,
-            puller.pull_source(request, CancellationToken::new()),
-        )) {
-            Ok((result, full)) => {
-                return Ok(Observed {
-                    result,
-                    full,
-                    acquired,
-                    used,
-                    form,
-                    re_add,
-                    schemas,
-                });
+        let path = one(m, "obi");
+        let source = doc
+            .source(key)
+            .ok_or_else(|| unreadable(Error::usage("missing source")))?;
+        // ob source add refuses a kind whose description, from the provider
+        // pull uses too, has no check.
+        let re_add = source.value().get("data").is_some() && kind_description.check().is_some();
+        // A check reads the form the source's data takes; a run that writes
+        // keeps the schemas of what it writes.
+        let (form, schemas) = if flag(m, "check") {
+            let form = form(kind_description.source_data(), source.value().get("data"));
+            (form, data::Schemas::default())
+        } else {
+            (None, data::Schemas::of(&kind_description))
+        };
+        let builtin = provider.origin() == "built-in";
+        let mut ctx = if !builtin {
+            None
+        } else if explicit.is_some() || again {
+            explicit.cloned()
+        } else {
+            context::load(path, key, source.value()).map_err(unreadable)?
+        };
+        let mut acquired = None;
+        loop {
+            let used = ctx.clone();
+            let mut request = PullRequest::new(doc.clone(), key);
+            let answer =
+                crate::install::answer::Answer::pull(provider.origin(), &request, ctx.as_ref())
+                    .map_err(|e| unreadable(Error::refuse(e.to_string())))?;
+            if let Some(value) = ctx.take() {
+                request = request.with_context(value);
             }
-            Err(PullError::Provider(PullFailure::ContextRequired(c))) => {
-                let hint = if builtin {
-                    format!(
-                        "ob context set {} {} @FILE supplies context for this source",
-                        hint_document(path),
-                        text::shell(key)
-                    )
-                } else {
-                    format!(
-                        "configure context on delegate {}",
-                        text::visible(provider.origin())
-                    )
-                };
-                let v = prompt::challenge(&c, provider, key, hint)
-                    .map_err(|e| Skip::new("context-required", e))?;
-                if builtin {
-                    acquired = Some(v.clone());
+            match rt.block_on(crate::install::answer::run(
+                answer,
+                puller.pull_source(request, CancellationToken::new()),
+            )) {
+                Ok((result, full)) => {
+                    if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
+                        let why = format!(
+                            "proposes for {} what the document already holds (at /report/existing/{i})",
+                            text::visible(&entry)
+                        );
+                        return Err(unusable(kind, key, provider, &why));
+                    }
+                    return Ok(Observed {
+                        result,
+                        full,
+                        acquired,
+                        used,
+                        form,
+                        re_add,
+                        schemas,
+                    });
                 }
-                ctx = Some(v);
-            }
-            Err(PullError::Cancelled) => return Err(Skip::new("cancelled", Error::cancelled())),
-            Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
-            Err(PullError::Provider(PullFailure::Operational(e))) => {
-                if let Some(error) = unasked(&e, provider) {
-                    return Err(Skip::new("delegate-unavailable", error));
+                Err(PullError::Provider(PullFailure::ContextRequired(c))) => {
+                    let hint = if builtin {
+                        format!(
+                            "ob context set {} {} @FILE supplies context for this source",
+                            hint_document(path),
+                            text::shell(key)
+                        )
+                    } else {
+                        format!(
+                            "configure context on delegate {}",
+                            text::visible(provider.origin())
+                        )
+                    };
+                    let v = prompt::challenge(&c, provider, key, hint)
+                        .map_err(|e| Skip::new("context-required", e))?;
+                    if builtin {
+                        acquired = Some(v.clone());
+                    }
+                    ctx = Some(v);
                 }
-                return Err(unreadable(failed(
-                    format!(
+                Err(PullError::Cancelled) => {
+                    return Err(Skip::new("cancelled", Error::cancelled()));
+                }
+                Err(PullError::Validation(PullValidationError::Prospective(after))) => {
+                    return Err(refused_result(
+                        key,
+                        provider,
+                        loaded,
+                        after,
+                        flag(m, "quiet"),
+                    ));
+                }
+                Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
+                Err(PullError::Provider(PullFailure::Operational(e))) => {
+                    if let Some(error) = unasked(&e, provider) {
+                        return Err(Skip::new("delegate-unavailable", error));
+                    }
+                    return Err(unreadable(failed(
+                        format!(
+                            "{} could not read source {}",
+                            text::visible(kind),
+                            text::visible(key)
+                        ),
+                        &e,
+                        provider,
+                        openbindings_source_pull::PULL_SOURCE,
+                    )));
+                }
+                Err(_) => {
+                    return Err(unreadable(Error::usage(format!(
                         "{} could not read source {}",
                         text::visible(kind),
                         text::visible(key)
-                    ),
-                    &e,
-                    provider,
-                    openbindings_source_pull::PULL_SOURCE,
-                )));
-            }
-            Err(_) => {
-                return Err(unreadable(Error::usage(format!(
-                    "{} could not read source {}",
-                    text::visible(kind),
-                    text::visible(key)
-                ))));
+                    ))));
+                }
             }
         }
     }
@@ -653,32 +691,33 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
             why
         }
         PullValidationError::LimitExceeded(resource) => format!("exceeds ob's {resource} limit"),
-        PullValidationError::Prospective(validation) => {
-            return refused_result(key, provider, validation.report());
-        }
         _ => "is not a pull result ob can use".into(),
     };
+    unusable(kind, key, provider, &why)
+}
+/// The source could not be read: the kind answered with a pull result ob
+/// cannot use, `why` said after the answer.
+fn unusable(kind: &str, key: &str, provider: &Provider, why: &str) -> Skip {
     let message = format!(
         "{} could not read source {}",
         text::visible(kind),
         text::visible(key)
     );
-    let id = provider.origin();
-    unreadable(if id == "built-in" {
-        Error::usage(format!("{message}: its pull result {why}"))
-    } else {
-        Error::usage(format!(
-            "{message} through delegate {}: its {} answer {why}",
-            text::visible(id),
-            openbindings_source_pull::PULL_SOURCE
-        ))
-        .hint(crate::install::bridge::registration_hint(id))
-    })
+    let op = openbindings_source_pull::PULL_SOURCE;
+    unreadable(super::unusable(&message, provider, op, "pull result", why))
 }
 /// A pull result whose additions would break a rule the document met: a
 /// refusal (exit 3, never skipped), worded as ob's guard words any change
-/// that would break a rule (STYLE S4), since writing it would break one.
-fn refused_result(key: &str, provider: &Provider, report: &openbindings::ValidationReport) -> Skip {
+/// that would break a rule (STYLE S4), since writing it would break one, and
+/// with the findings that caused it (R7), each located as the guard's are.
+fn refused_result(
+    key: &str,
+    provider: &Provider,
+    before: &Loaded,
+    after: openbindings::DocumentValidation,
+    quiet: bool,
+) -> Skip {
+    let report = after.report();
     let named = |evidence: Evidence| {
         report
             .evidence
@@ -707,6 +746,20 @@ fn refused_result(key: &str, provider: &Provider, report: &openbindings::Validat
         text::visible(key),
         effects.join(" and ")
     ));
+    let text = after.document().map_or(&[][..], Document::as_bytes).into();
+    let after = Loaded {
+        name: before.name.clone(),
+        text,
+        validation: after,
+        within: None,
+    };
+    // A hint follows the finding it explains, and -q prints none (STYLE S11).
+    for (mut line, hints) in crate::documents::Guard::named("pull").refused(before, &after) {
+        for hint in hints.into_iter().filter(|_| !quiet) {
+            line.push_str(&format!("\nhint: {hint}"));
+        }
+        error = error.detail(line);
+    }
     let id = provider.origin();
     if id != "built-in" {
         error = error.hint(crate::install::bridge::registration_hint(id));
@@ -749,37 +802,16 @@ fn contradiction(kind: RelationshipErrorKind, key: &str) -> String {
 /// delegate registered for pull could not be asked, that is the cause the
 /// row names, as ob kind does: the delegate may support it.
 fn unsupported(registry: &Registry, kind: &str) -> Skip {
-    let kind_text = text::visible(kind);
-    let unasked = registry.unasked();
-    if unasked.is_empty() {
-        return Skip::refusal(
+    match unestablished(registry, kind, "pull") {
+        None => Skip::refusal(
             "unsupported-kind",
-            format!("this ob does not support {kind_text} for pull"),
+            format!("this ob does not support {} for pull", text::visible(kind)),
             "; nothing was written",
         )
-        .hint(SHOWS_KINDS);
+        .hint(SHOWS_KINDS),
+        Some(cause) => Skip::refusal("delegate-unavailable", cause, ", so nothing was written")
+            .hint(SHOWS_REGISTRATIONS),
     }
-    let ids: Vec<String> = unasked
-        .iter()
-        .map(|id| text::visible(id).into_owned())
-        .collect();
-    let noun = if ids.len() == 1 {
-        "delegate"
-    } else {
-        "delegates"
-    };
-    Skip::refusal(
-        "delegate-unavailable",
-        format!(
-            "nothing that could be asked supports {kind_text} for pull; {noun} {} could not be asked",
-            edit::series(&ids)
-        ),
-        ", so nothing was written",
-    )
-    .hint(format!(
-        "ob kind {} shows each candidate",
-        text::shell(kind)
-    ))
 }
 /// The one titled alternative of the kind's source-data schema (`oneOf` or
 /// `anyOf`) that the source's data satisfies, in the kind's own words. ob
@@ -811,32 +843,35 @@ fn form(schema: Option<JsonValue>, data: Option<JsonRef<'_>>) -> Option<Form> {
     }
     found
 }
+/// --prune needs a complete pull: the refusal of one that is not, naming
+/// each thing missing from it (the Source Puller's complete pull), as the
+/// report's rows and warnings name them.
 fn incomplete(key: &str, report: &PullReport) -> Error {
-    let reason = if let Some(l) = report.limitation() {
-        word(l.message())
-    } else if let Some(row) = report
-        .existing()
-        .into_iter()
-        .flatten()
-        .find(|r| r.status() == ExistingStatus::Unassessed)
-    {
-        row.message()
-            .map(word)
-            .unwrap_or_else(|| "an entry was unassessed".into())
-    } else {
-        report
-            .omitted()
-            .into_iter()
-            .flatten()
-            .find(|r| r.status() == OmittedStatus::ImplementationUnsupported)
-            .map_or("an item is unsupported".into(), |r| word(r.message()))
-    };
-    Error::refuse(format!(
-        "cannot prune {}: {}",
-        text::visible(key),
-        text::visible(&reason)
-    ))
-    .hint("omit --prune to keep the additions")
+    let mut error = Error::refuse(format!(
+        "cannot prune {}: the pull is not complete; nothing was written",
+        text::visible(key)
+    ));
+    if report.limitation().is_some() {
+        error = error.detail(report::completeness(report, ""));
+    }
+    for entry in report.existing().into_iter().flatten() {
+        if entry.status() == ExistingStatus::Unassessed {
+            let (map, key) = proposal::target(&entry);
+            let message = entry.message().map(|m| format!(": {}", word(m)));
+            let code = entry.reason_code().map(|c| format!(" ({})", word(c)));
+            error = error.detail(text::visible(&format!(
+                "unassessed {map}/{key}{}{}",
+                message.unwrap_or_default(),
+                code.unwrap_or_default()
+            )));
+        }
+    }
+    for loss in report.omitted().into_iter().flatten() {
+        if loss.status() == OmittedStatus::ImplementationUnsupported {
+            error = error.detail(report::omitted(&loss));
+        }
+    }
+    error
 }
 /// What --check answers for one source: a stale entry, an unmatched one in
 /// a complete pull, or an item left out as a conflict is a definite no. A

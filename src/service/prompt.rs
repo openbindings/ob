@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     io::{IsTerminal, Read},
 };
-pub(super) fn interactive() -> bool {
+pub(crate) fn interactive() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
@@ -78,7 +78,7 @@ impl TerminalInput {
 pub(super) async fn terminal_chunk() -> Result<Vec<u8>> {
     TERMINAL.lock().await.next().await
 }
-pub(super) async fn line(question: &str, hide: bool) -> Result<String> {
+pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     let _echo = hidden(hide)?;
     {
         let mut err = io::stderr().lock();
@@ -123,14 +123,17 @@ pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
 /// the schema the challenge gives it, or that is not the JSON its type
 /// needs, is never used or stored: ob says why, without the value, and asks
 /// for it again.
-pub(super) async fn acquire(
+pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     document: &ConformantDocument,
 ) -> Result<Context> {
     let schema = challenge.schema();
     let answers = Answers::new(&schema);
     let (schema, at) = branch(schema.value().view()).await?;
-    let Some(props) = schema.get("properties").and_then(JsonRef::members) else {
+    let properties = schema.get("properties").and_then(JsonRef::members);
+    // Alternatives with no title to choose by constrain the object, so it is
+    // asked for whole.
+    let Some(props) = properties.filter(|_| alternatives(schema).is_none()) else {
         loop {
             let answer = line("  context (JSON object; not echoed):", true).await?;
             match context::parse(answer.as_bytes()) {
@@ -373,34 +376,35 @@ async fn property(
         }
     }
 }
-/// The branch of the schema the person chooses, while it offers a choice,
-/// and its JSON Pointer in the schema.
+/// The alternatives a schema offers, with their keyword.
+fn alternatives(schema: JsonRef<'_>) -> Option<(&'static str, JsonRef<'_>)> {
+    ["oneOf", "anyOf"]
+        .into_iter()
+        .find_map(|k| schema.get(k).map(|v| (k, v)))
+        .filter(|(_, v)| v.elements().is_some())
+}
+/// The branch of the schema the person chooses, while it offers a choice of
+/// titled ones, and its JSON Pointer in the schema.
 async fn branch(mut schema: JsonRef<'_>) -> Result<(JsonRef<'_>, String)> {
     let mut at = String::new();
     loop {
-        let Some((keyword, branches)) = ["oneOf", "anyOf"]
-            .into_iter()
-            .find_map(|k| schema.get(k).map(|v| (k, v)))
-            .filter(|(_, v)| v.elements().is_some())
-        else {
+        let Some((keyword, branches)) = alternatives(schema) else {
             return Ok((schema, at));
         };
-        let choices = branches
+        let titled: Vec<_> = branches
             .elements()
             .into_iter()
             .flatten()
             .enumerate()
-            .map(|(i, b)| {
-                format!(
-                    "{}) {}",
-                    i + 1,
-                    text::visible(
-                        b.get("title")
-                            .and_then(JsonRef::as_str)
-                            .unwrap_or("alternative")
-                    )
-                )
-            })
+            .filter_map(|(i, b)| Some((i, b, b.get("title")?.as_str()?)))
+            .collect();
+        if titled.is_empty() {
+            return Ok((schema, at));
+        }
+        let choices = titled
+            .iter()
+            .enumerate()
+            .map(|(n, (_, _, title))| format!("{}) {}", n + 1, text::visible(title)))
             .collect::<Vec<_>>();
         writeln!(io::stderr(), "  {}", choices.join("   "))?;
         loop {
@@ -410,10 +414,10 @@ async fn branch(mut schema: JsonRef<'_>) -> Result<(JsonRef<'_>, String)> {
                 .parse::<usize>()
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .and_then(|i| branches.element(i).map(|b| (i, b)));
-            if let Some((i, chosen)) = chosen {
+                .and_then(|n| titled.get(n));
+            if let Some((i, chosen, _)) = chosen {
                 at.push_str(&format!("/{keyword}/{i}"));
-                schema = chosen;
+                schema = *chosen;
                 break;
             }
             writeln!(io::stderr(), "  choose 1 to {}", choices.len())?;

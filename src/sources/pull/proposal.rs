@@ -244,6 +244,16 @@ impl ProposalEdit {
         }
         Some(p)
     }
+    /// Whether applying the proposal would leave the document as it is, the
+    /// author's annotations kept.
+    fn changes_nothing(&self, doc: &ConformantDocument) -> bool {
+        self.carry(doc).is_ok_and(|(writes, _)| {
+            writes.iter().all(|(path, value)| {
+                let held = doc.document().value().at(path);
+                context::same(held, value.as_ref().map(JsonValue::view))
+            })
+        })
+    }
     /// Name what relies on each operation the proposal changes. A schema
     /// proposal changes every operation whose input or output reaches the
     /// schema; its own source's bindings are its view, so they are not named.
@@ -464,6 +474,22 @@ impl ProposalEdit {
         }
         Ok((writes, dropped))
     }
+}
+
+/// The first entry `report` lists with a proposal of what the document
+/// already holds, by its place in the list and its label. Each member of a
+/// proposal appears where the puller would write it differently (Source
+/// Puller, Existing), so such an entry is current.
+pub(super) fn unchanged(report: &PullReport, doc: &ConformantDocument) -> Option<(usize, String)> {
+    report
+        .existing()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .find_map(|(i, entry)| {
+            let proposal = ProposalEdit::new(&entry, doc.document())?;
+            proposal.changes_nothing(doc).then_some((i, proposal.label))
+        })
 }
 
 /// Whether the proposed schema itself supplies an annotation whose place it

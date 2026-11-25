@@ -1,48 +1,31 @@
 use super::*;
-use openbindings::{JsonLimits, ValueOutcome};
+use crate::{kind_data::KindSchema, service::prompt as answers};
+use openbindings::ValueOutcome;
 use openbindings_context::{Context, ContextChallenge};
-use std::io::{BufRead, IsTerminal, Read};
 
 pub(super) fn terminal() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    answers::interactive()
+}
+/// The answer to one of ob invoke's terminal prompts, which ask every
+/// question of a source command. A failure to answer, such as the end of the
+/// input, has no code here: the Operation Invoker's codes are a call's.
+fn ask<T>(
+    prompt: impl Future<Output = std::result::Result<T, crate::service::Error>>,
+) -> Result<T> {
+    runtime()?.block_on(prompt).map_err(|e| Error {
+        code: String::new(),
+        ..e.into()
+    })
 }
 fn line(label: &str, hidden: bool) -> Result<String> {
     if !terminal() {
         return Err(Error::refuse("a terminal is required for this answer"));
     }
-    #[cfg(unix)]
-    let restore = hidden
-        .then(crate::terminal::Hidden::new)
-        .transpose()
-        .map_err(|_| Error::refuse("cannot disable terminal echo"))?;
-    #[cfg(not(unix))]
-    if hidden {
-        return Err(Error::refuse(
-            "use --context @FILE for private input on this platform",
-        ));
-    }
-    eprint!("{} ", text::visible(label));
-    std::io::stderr().flush()?;
-    let mut bytes = Vec::new();
-    let limit = JsonLimits::default().max_bytes;
-    let n = std::io::stdin()
-        .lock()
-        .take(limit as u64 + 1)
-        .read_until(b'\n', &mut bytes)?;
-    #[cfg(unix)]
-    drop(restore);
-    if hidden {
-        eprintln!();
-    }
-    if n == 0 {
-        return Err(Error::refuse("the prompt ended without an answer"));
-    }
-    if n > limit {
-        return Err(Error::usage("the answer exceeds the JSON input limit"));
-    }
-    String::from_utf8(bytes)
-        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
-        .map_err(|_| Error::usage("the answer is not UTF-8"))
+    ask(answers::line(&format!("{} ", text::visible(label)), hidden))
+}
+/// Say why an answer is not one ob can use; the prompt asks for it again.
+fn again(why: impl std::fmt::Display) {
+    eprintln!("  {why}; enter it again");
 }
 pub(super) fn yes(label: &str) -> Result<bool> {
     Ok(terminal()
@@ -92,92 +75,207 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
     }
     // With one choice, Enter takes it, and the prompt says so.
     let only = options.len() == 1;
-    let answer = line(
-        &if only {
-            format!("{label} [1]")
-        } else {
-            label.to_owned()
-        },
-        false,
-    )?;
-    if only && answer.trim().is_empty() {
-        return Ok(0);
+    let label = if only {
+        format!("{label} [1]")
+    } else {
+        label.to_owned()
+    };
+    loop {
+        let answer = line(&label, false)?;
+        if only && answer.trim().is_empty() {
+            return Ok(0);
+        }
+        let chosen = answer
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|i| *i < options.len())
+            .or_else(|| options.iter().position(|(o, _)| *o == answer));
+        match chosen {
+            Some(i) => return Ok(i),
+            None => eprintln!("  choose 1 to {}", options.len()),
+        }
     }
-    answer
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .filter(|i| *i < options.len())
-        .or_else(|| options.iter().position(|(o, _)| *o == answer))
-        .ok_or_else(|| Error::usage("choose a listed number or name"))
 }
 /// Source data from answers to the kind's schema: its titled forms as a
 /// menu, then its members, never the raw schema (ob kind <kind> shows it).
+/// An answer ob cannot use is asked for again, as ob invoke asks: one that
+/// is not the JSON its schema needs, or that its schema rejects.
 pub(super) fn data(schema: &JsonValue) -> Result<JsonValue> {
-    fill(schema.view(), "Data", false, 0)
+    let form = Form {
+        schema: schema.view(),
+        at: String::new(),
+        label: "Data".into(),
+        private: false,
+    };
+    form.fill(schema, 0)
 }
-fn fill(schema: JsonRef<'_>, label: &str, private: bool, depth: usize) -> Result<JsonValue> {
-    let private = private || schema.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
-    if depth < 32 {
-        if let Some(branches) = schema
-            .get("oneOf")
-            .or_else(|| schema.get("anyOf"))
-            .and_then(JsonRef::elements)
-        {
-            let branches: Vec<_> = branches.collect();
-            let titles = branches
-                .iter()
-                .map(|b| {
-                    (
-                        b.get("title")
-                            .and_then(JsonRef::as_str)
-                            .unwrap_or("JSON value"),
-                        b.get("description").and_then(JsonRef::as_str),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let i = choose_described(&titles, "Choose a form:")?;
-            return fill(branches[i], label, private, depth + 1);
+/// A place in the kind's schema that a value is asked for.
+struct Form<'a> {
+    schema: JsonRef<'a>,
+    /// Its JSON Pointer in the kind's schema.
+    at: String,
+    label: String,
+    private: bool,
+}
+impl<'a> Form<'a> {
+    fn within(&self, schema: JsonRef<'a>, at: &str, label: &str) -> Form<'a> {
+        Form {
+            schema,
+            at: format!("{}/{at}", self.at),
+            label: label.to_owned(),
+            private: self.private,
         }
-        if let Some(properties) = schema.get("properties").and_then(JsonRef::members) {
-            let mut members = Vec::new();
-            for p in properties {
-                let name = p
-                    .name
-                    .as_str()
-                    .ok_or_else(|| Error::usage("the schema property name is not Unicode text"))?;
-                let required = schema
-                    .get("required")
-                    .and_then(JsonRef::elements)
-                    .is_some_and(|mut a| a.any(|x| x.as_str() == Some(name)));
-                if !required && !yes(&format!("Supply {name}?"))? {
-                    continue;
+    }
+    fn fill(mut self, root: &JsonValue, depth: usize) -> Result<JsonValue> {
+        let schema = self.schema;
+        self.private |= schema.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
+        if depth < 32 {
+            let forms = ["oneOf", "anyOf"]
+                .into_iter()
+                .find_map(|keyword| Some((keyword, schema.get(keyword)?.elements()?)));
+            if let Some((keyword, branches)) = forms {
+                let titled: Vec<_> = branches
+                    .enumerate()
+                    .filter_map(|(i, b)| Some((i, b, b.get("title")?.as_str()?)))
+                    .collect();
+                if !titled.is_empty() {
+                    let options: Vec<_> = titled
+                        .iter()
+                        .map(|(_, b, title)| {
+                            (*title, b.get("description").and_then(JsonRef::as_str))
+                        })
+                        .collect();
+                    let (i, branch, _) = titled[choose_described(&options, "Choose a form:")?];
+                    let chosen = self.within(branch, &format!("{keyword}/{i}"), &self.label);
+                    return chosen.fill(root, depth + 1);
                 }
-                let title = p
-                    .value
-                    .get("title")
-                    .and_then(JsonRef::as_str)
-                    .unwrap_or(name);
-                let value = fill(p.value, title, private, depth + 1)?;
-                members.push(format!("{}:{}", p.name.text(), value.text()));
+                // With no titled form to choose, the value is asked for
+                // whole: the alternatives constrain it, and its members
+                // alone could not say which one it takes.
+                if let Some(title) = schema.get("title").and_then(JsonRef::as_str) {
+                    self.label = title.to_owned();
+                }
+            } else if let Some(properties) = schema.get("properties").and_then(JsonRef::members) {
+                let mut members = Vec::new();
+                for p in properties {
+                    let name = p.name.as_str().ok_or_else(|| {
+                        Error::usage("the schema property name is not Unicode text")
+                    })?;
+                    let required = schema
+                        .get("required")
+                        .and_then(JsonRef::elements)
+                        .is_some_and(|mut a| a.any(|x| x.as_str() == Some(name)));
+                    if !required && !yes(&format!("Supply {name}?"))? {
+                        continue;
+                    }
+                    let title = p
+                        .value
+                        .get("title")
+                        .and_then(JsonRef::as_str)
+                        .unwrap_or(name);
+                    let at = format!("properties/{}", segment(name));
+                    let value = self.within(p.value, &at, title).fill(root, depth + 1)?;
+                    members.push(format!("{}:{}", p.name.text(), value.text()));
+                }
+                return JsonValue::parse(format!("{{{}}}", members.join(",")))
+                    .map_err(|e| Error::usage(e.to_string()));
             }
-            return JsonValue::parse(format!("{{{}}}", members.join(",")))
-                .map_err(|e| Error::usage(e.to_string()));
+        }
+        if let Some(v) = schema.get("const") {
+            return Ok(v.to_owned());
+        }
+        self.ask(root)
+    }
+    /// The value itself: a string as typed where the schema takes one, and
+    /// otherwise JSON.
+    fn ask(&self, root: &JsonValue) -> Result<JsonValue> {
+        let text = self.schema.get("type").and_then(JsonRef::as_str) == Some("string");
+        let label = text::visible(&self.label);
+        let question = if text {
+            format!("{}:", self.label)
+        } else {
+            format!("{} (JSON):", self.label)
+        };
+        let prepared = crate::kind_data::prepare_at(root, &self.at).ok();
+        loop {
+            let answer = line(&question, self.private)?;
+            let value = if text {
+                string(&answer)?
+            } else if let Ok(value) = JsonValue::parse(answer) {
+                value
+            } else {
+                again(format_args!("{label} takes a JSON value"));
+                continue;
+            };
+            let problems = prepared.as_ref().map(|p| self.problems(p, &value));
+            match problems.filter(|problems| !problems.is_empty()) {
+                None => return Ok(value),
+                Some(problems) => again(format_args!(
+                    "{label} fails the kind's schema: {}",
+                    problems.join("; ")
+                )),
+            }
         }
     }
-    if let Some(v) = schema.get("const") {
-        return Ok(v.to_owned());
+    /// Why the value fails the schema here; none when it satisfies it, or
+    /// when the schema gives no verdict. A secret is never worded back.
+    fn problems(&self, prepared: &KindSchema, value: &JsonValue) -> Vec<String> {
+        let outcome = if self.private {
+            prepared.unworded(value)
+        } else {
+            prepared.explain(value)
+        };
+        let ValueOutcome::Fails { problems, .. } = outcome else {
+            return vec![];
+        };
+        problems
+            .iter()
+            .map(|p| {
+                let detail = text::visible(&crate::kind_data::detail(p)).into_owned();
+                match p.instance.as_str() {
+                    Some("") => detail,
+                    _ => format!("{detail} (at {})", text::at(&p.instance)),
+                }
+            })
+            .collect()
     }
-    if schema.get("type").and_then(JsonRef::as_str) == Some("string") {
-        return string(&line(&format!("{label}:"), private)?);
+}
+/// The kind's source-data schema, as `provider` describes it, prepared to
+/// check data with.
+pub(super) fn prepare(provider: &Provider, schema: &JsonValue) -> Result<KindSchema> {
+    crate::kind_data::prepare(schema.clone())
+        .map_err(|_| unchecked(provider, "the schema is not one ob can use"))
+}
+/// Data ob cannot check against the kind's source-data schema: a refusal,
+/// since the schema is at fault and not the data.
+fn unchecked(provider: &Provider, why: &str) -> Error {
+    let id = provider.origin();
+    let delegate = id != "built-in";
+    let through = if delegate {
+        format!(" through delegate {}", text::visible(id))
+    } else {
+        String::new()
+    };
+    let error = Error::refuse(format!(
+        "cannot check the data against {}'s source-data schema{through}: {why}; nothing was written",
+        text::visible(provider.kind())
+    ));
+    if delegate {
+        error.hint(crate::install::bridge::registration_hint(id))
+    } else {
+        error
     }
-    let input = line(&format!("{label} (JSON):"), private)?;
-    JsonValue::parse(input).map_err(|_| Error::usage("the answer must be one JSON value"))
 }
 /// Source data, given or answered, against the kind's source-data schema,
 /// with each problem as ob validate --kinds reports one for binding data.
-pub(super) fn validate(kind: &str, schema: &JsonValue, value: &JsonValue) -> Result<()> {
-    let prepared = crate::kind_data::prepare(schema.clone()).map_err(Error::refuse)?;
+pub(super) fn validate(
+    provider: &Provider,
+    prepared: &KindSchema,
+    value: &JsonValue,
+) -> Result<()> {
+    let kind = provider.kind();
     match prepared.explain(value) {
         ValueOutcome::Satisfies => Ok(()),
         ValueOutcome::Fails { problems, .. } => {
@@ -198,9 +296,7 @@ pub(super) fn validate(kind: &str, schema: &JsonValue, value: &JsonValue) -> Res
                 text::shell(kind)
             )))
         }
-        _ => Err(Error::refuse(
-            "could not determine whether the data satisfies the kind's schema",
-        )),
+        _ => Err(unchecked(provider, "the schema gives no verdict")),
     }
 }
 pub(super) fn challenge(
@@ -230,5 +326,11 @@ pub(super) fn challenge(
         return Err(error);
     }
     eprintln!("{label}");
-    context::object(fill(schema.value().view(), "Context", true, 0)?)
+    // The challenge's schema is a resource of its own: no document takes
+    // part in checking an answer against it.
+    let document = openbindings::validate_document(r#"{"openbindings":"0.2.0","operations":{}}"#)
+        .ok()
+        .and_then(|v| v.conformant())
+        .ok_or_else(|| Error::refuse("cannot check the answers"))?;
+    ask(answers::acquire(challenge, &document))
 }
