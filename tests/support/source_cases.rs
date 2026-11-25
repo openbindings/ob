@@ -385,7 +385,8 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     assert_eq!(s.text(file), before);
 }
 /// A kind this ob supports only for invoke, through a delegate an earlier
-/// ob registered, cannot be added: adding a source needs the kind's check.
+/// ob registered, cannot be added: adding a source needs the kind's check,
+/// and the refusal names the delegate that has none (B-P3 of e2e10).
 /// The refusal says so in plain words and its hint gives the route that
 /// needs no check (e2e3-ci F10, e2e3-newcomer F2): the entry written in the
 /// editor, unchecked, and ob validate --kinds, which checks its data.
@@ -398,7 +399,7 @@ fn a_kind_supported_only_for_invoke_is_refused_with_the_editor_route() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: this ob supports invoke@1 only for invoke, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: delegate d_invoke, whose descriptor ob consults for invoke@1, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
     );
     assert_eq!(s.text("doc"), EMPTY);
 }
@@ -521,6 +522,12 @@ fn grammar_stdin_and_filters() {
         (r.stdout.as_str(), r.stderr.as_str()),
         ("no sources to pull\n", "")
     );
+    // A pull of none is closed as any that changes nothing (A-P7 of e2e10).
+    s.put("doc", EMPTY);
+    for mode in [&[][..], &["--dry-run"], &["-F", "json"]] {
+        let r = s.cmd(&[&["pull", "doc"], mode].concat()).code(0);
+        assert_eq!(r.stderr, "no sources to pull\nno change\n", "{mode:?}");
+    }
 
     for args in [
         vec!["pull", "doc", "--add", "b"],
@@ -821,6 +828,49 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
     .code(0);
     s.cmd(&["pull", "doc", "d", "--context", "@ctx"]).code(0);
 }
+/// B-P2 of e2e10 (e2e10-delegate 1): --context given for what a delegate
+/// checks or pulls is not sent to it, and source add and source pull say so
+/// in invoke's words, once for each delegate, in JSON too. What built-in
+/// support pulls in the same run gets it.
+#[test]
+fn context_given_for_a_delegate_is_warned_of_once() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    let warning = |id: &str| {
+        format!("warning: --context is not sent to delegate {id}, which acquires its own context\n")
+    };
+    let add = |key: &str, context: &[&str], more: &[&str]| {
+        let add = ["add", "doc", key, "--kind", "delegate@1", "--data", "null"];
+        s.cmd(&[&add[..], context, more].concat()).code(0)
+    };
+    let given = ["--context", "@ctx"];
+    for more in [&["--dry-run"][..], &["--dry-run", "-F", "json"], &[]] {
+        let r = add("d", &given, more);
+        assert_eq!(r.stderr.matches(&warning("d_test")).count(), 1);
+        assert!(r.stderr.starts_with(&warning("d_test")), "{}", r.stderr);
+    }
+    let r = add("e", &[], &[]);
+    assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+    let mut doc = s.doc();
+    doc["sources"]["p"] = json!({"kind":"private@1","data":null});
+    doc["sources"]["q"] = json!({"kind":"pull@1","data":null});
+    s.put("doc", &doc.to_string());
+    for mode in [&["--check"][..], &["--dry-run"], &["-F", "json"], &[]] {
+        let r = s
+            .cmd(&[&["pull", "doc"][..], &given, mode].concat())
+            .code(0);
+        assert!(
+            r.stderr
+                .starts_with(&format!("{}{}", warning("d_test"), warning("d_pull"))),
+            "{mode:?}: {}",
+            r.stderr
+        );
+        assert_eq!(r.stderr.matches("--context is not sent").count(), 2);
+    }
+    let r = s.cmd(&["pull", "doc", "d", "e", "q"]).code(0);
+    assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+}
 /// e2e4-newcomer F3: the context hint of add is the attempt again, data
 /// and all, so copying it (with a file for @FILE) works without a terminal.
 #[test]
@@ -1047,8 +1097,25 @@ fn selective_addition_carries_schema_and_opaque_closure() {
     assert_eq!(s.text("doc"), doc);
     s.cmd(&["pull", "doc", "s", "--check"]).code(0);
     assert_eq!(s.text("doc"), doc);
+    // What the run makes is told from what --add leaves out, which a pull
+    // without it would add (A-P4 of e2e10, choice 58, STYLE S10).
+    let rows = |makes: &str, counted: &str| {
+        format!(
+            "s   test@1   read in full\n  {makes:<18} operations/new, bindings/b\n  a pull would add   operations/unrelated, bindings/u\n  a pull would add   bindings/reuse (reused operations/old)\n  {makes:<18} schemas/Leaf, schemas/Opaque, schemas/Public\n{counted} 1 operation, 3 schemas and 1 binding\n"
+        )
+    };
+    let r = s
+        .cmd(&["pull", "doc", "s", "--add", "b", "--dry-run"])
+        .code(0);
+    assert_eq!(r.stderr, rows("would add", "would add"));
     let r = s.cmd(&["pull", "doc", "s", "--add", "b"]).code(0);
-    assert!(r.stderr.contains("would add"));
+    assert_eq!(
+        r.stderr,
+        format!(
+            "{}hint: ob source pull doc s applies the additions\n",
+            rows("added", "added")
+        )
+    );
     let d = s.doc();
     assert_eq!(
         d["schemas"].as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -1111,6 +1178,12 @@ fn shared_breaking_proposal_and_source_data_removal() {
         .code(0)
         .json();
     assert_eq!(j["sources"][0]["appliedProposals"], json!(["sources/s"]));
+    // The kind gives a schema of the data the proposal removes (B-P5 of
+    // e2e10), as it gives none of a binding's.
+    assert_eq!(
+        j["warnings"],
+        json!([{"message":"sources/s: the pull would write source data that fails test@1's schema","details":["source data is missing (at /sources/s)"]}])
+    );
     assert_eq!(
         j["sources"][0]["affected"][0]["dependencies"],
         json!(["consumer"])
@@ -2128,6 +2201,88 @@ fn source_data_that_fails_the_schema_names_each_problem() {
             .ends_with("hint: ob kind example.openapi@1 shows the source-data schema\n")
     );
 }
+/// A-P3 and C-P8 of e2e10: an OpenAPI description given as the data, which the
+/// built-in kind takes embedded, gets the route ob gives for such a document
+/// wherever it reads one, as the attempt again with every option it was given.
+#[test]
+fn an_openapi_description_given_as_source_data_gets_the_route_that_embeds_it() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let api = r#"{"openapi":"3.1.0","info":{}}"#;
+    s.put("the api.json", api);
+    let hint = |r: Reply| {
+        let stderr = r.code(2).stderr;
+        let (head, hint) = stderr.split_once("hint: ").unwrap();
+        assert!(
+            head.starts_with(
+                "error: example.openapi@1: source data does not satisfy the kind's schema\n  at /"
+            ),
+            "{stderr}"
+        );
+        hint.strip_prefix(
+            "it is an OpenAPI description, which a source of an OBI can stand for:\n    ",
+        )
+        .unwrap_or_else(|| panic!("{stderr}"))
+        .to_owned()
+    };
+    let add = |obi: &str, data: &str, more: &[&str], input: &str| {
+        let args = [
+            "add",
+            obi,
+            "x y",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            data,
+        ];
+        s.stdin(&[&args[..], more].concat(), input)
+    };
+    // The key breaks the name grammar only in a document that meets it.
+    s.put("doc", &EMPTY.replace("{}", r#"{"x y":{}}"#));
+    assert_eq!(
+        hint(add("doc", "@the api.json", &[], "")),
+        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
+    );
+    assert_eq!(
+        hint(add(
+            "doc",
+            "@the api.json",
+            &[
+                "--replace",
+                "--yes",
+                "--dry-run",
+                "-F",
+                "json",
+                "--context",
+                "@ctx"
+            ],
+            ""
+        )),
+        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --replace --yes --dry-run -F json --context @ctx\n"
+    );
+    for (data, input) in [("-", api), (api, "")] {
+        assert_eq!(
+            hint(add("doc", data, &[], input)),
+            "jq '{artifact: .}' <file> | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
+        );
+    }
+    // Both read again: the document, and context pasted on standard input.
+    assert_eq!(
+        hint(add("-", "@the api.json", &[], &s.text("doc"))),
+        "jq '{artifact: .}' 'the api.json' | ob source add <obi> 'x y' --kind example.openapi@1 --data -\n"
+    );
+    assert_eq!(
+        hint(add("doc", "@the api.json", &["--context", "-"], "{}")),
+        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --context @FILE\n"
+    );
+    // Any other data is shown the schema, under any kind.
+    for (kind, data) in [("example.openapi@1", r#"{"openapi":3}"#), ("forms@1", api)] {
+        let r = s.cmd(&["add", "doc", "x", "--kind", kind, "--data", data]);
+        assert!(r.code(2).stderr.ends_with(&format!(
+            "hint: ob kind {kind} shows the source-data schema\n"
+        )));
+    }
+}
 
 #[test]
 fn output_reaches_a_terminal_in_the_order_written() {
@@ -2584,6 +2739,61 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
         "error: no source named \"nosuch\" in doc; it has no sources\n"
     );
+    // Past a screenful, the command that lists them stands for the names
+    // (A-P6 of e2e10; 'ob help documents', "Names").
+    let keys: Vec<String> = (0..21).map(|n| format!("b{n:02}")).collect();
+    let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"bindings":{}});
+    let mut report = json!({"added":[],"exhaustive":true,"existing":[]});
+    let mut additions = json!({"operations":{},"bindings":{}});
+    for key in &keys {
+        let (new, operation) = (format!("n{key}"), format!("o{key}"));
+        doc["bindings"][key] = json!({"source":"s","operation":"op"});
+        let existing =
+            json!({"binding":key,"status":"stale","change":"non-breaking","proposal":{"data":1}});
+        report["existing"].as_array_mut().unwrap().push(existing);
+        additions["operations"][&operation] = json!({});
+        additions["bindings"][&new] = json!({"source":"s","operation":operation});
+        let added = json!({"binding":new,"operation":operation});
+        report["added"].as_array_mut().unwrap().push(added);
+    }
+    doc["sources"] =
+        json!({"s":{"kind":"test@1","data":{"result":{"report":report,"additions":additions}}}});
+    s.put("doc", &doc.to_string());
+    let hint = |keys: &str| format!("hint: ob source pull doc{keys} --check lists them\n");
+    for (args, what, keys) in [
+        (
+            &["s", "--add", "absent"][..],
+            "added binding named \"absent\"; the pull has 21 added bindings",
+            " s",
+        ),
+        (
+            &["s", "--apply=schemas/Unoffered"],
+            "proposal named \"schemas/Unoffered\"; the pull has 21 proposals",
+            " s",
+        ),
+        (
+            &["--apply=schemas/Unoffered"],
+            "proposal named \"schemas/Unoffered\"; the pull has 21 proposals",
+            "",
+        ),
+    ] {
+        assert_eq!(
+            s.cmd(&[&["pull", "doc"], args].concat()).code(2).stderr,
+            format!("error: no {what}\n{}", hint(keys))
+        );
+    }
+    let r = s.stdin(&["pull", "-", "s", "--add", "absent"], &doc.to_string());
+    assert!(
+        r.stderr
+            .ends_with("hint: ob source pull <obi> s --check lists them\n"),
+        "{}",
+        r.stderr
+    );
+    let listed = s.cmd(&["pull", "doc", "s", "--check"]).code(1).stdout;
+    for key in &keys {
+        assert!(listed.contains(&format!("bindings/{key}: ")));
+        assert!(listed.contains(&format!("bindings/n{key}\n")));
+    }
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
         json!({}),
@@ -2617,7 +2827,7 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
     for name in ["kept", "bindings/kept"] {
         let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(0);
         assert!(
-            r.stderr.contains("  current      bindings/kept\n")
+            r.stderr.contains("  current            bindings/kept\n")
                 && r.stderr.contains("\nno change; 1 proposal left as it is;")
                 && r.stderr.contains("; 1 unassessed entry left as it was"),
             "{}",
@@ -2746,8 +2956,10 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
 /// Choice 76: data a pull writes that its kind's own schema rejects, an
 /// added binding's, an applied proposal's or the source entry's, gets a
 /// warning with each problem where the written document holds it, for a
-/// built-in kind and a delegate's alike, and the exit status stays. A kind
-/// that gives no schema, or one that gives no verdict, says nothing.
+/// built-in kind and a delegate's alike, and the exit status stays. Data
+/// left out of a binding is missing where the kind gives a schema of it, as
+/// ob validate --kinds judges it. A kind that gives no schema, or one that
+/// gives no verdict on what the data is, says nothing of it.
 #[test]
 fn a_pull_warns_of_data_its_kinds_schema_rejects() {
     let s = Session::new();
@@ -2789,15 +3001,17 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
                 format!("warning: bindings/a.s: the pull {verb} binding data that fails {kind}'s schema\n"),
                 at("\"data\": ",
                     "{}", "required property \"col\" is missing", "/bindings/a.s/data"),
+                format!("warning: bindings/c.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                at("\"c.s\": ", "{", "binding data is missing", "/bindings/c.s"),
             ]
             .concat()
         };
         put();
         let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
         assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
-        // Only what the run writes: without --apply, the added binding's.
+        // Only what the run writes: without --apply, the added bindings'.
         let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
-        assert_eq!(r.stderr.matches("warning: ").count(), 1, "{}", r.stderr);
+        assert_eq!(r.stderr.matches("warning: ").count(), 2, "{}", r.stderr);
         let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
         assert!(
             r.stderr.ends_with(&warnings("would write", false)),
@@ -2812,10 +3026,18 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
             assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
         }
     }
-    for kind in ["typed@3", "test@1"] {
+    for (kind, missing) in [
+        (
+            "typed@3",
+            "warning: bindings/c.s: the pull wrote binding data that fails typed@3's schema\n  doc:1:",
+        ),
+        ("test@1", ""),
+    ] {
         s.put("doc", &doc(kind).to_string());
         let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
-        assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+        let warnings = r.stderr.matches("warning: ").count();
+        assert_eq!(warnings, usize::from(!missing.is_empty()), "{}", r.stderr);
+        assert!(r.stderr.contains(missing), "{}", r.stderr);
     }
 }
 
@@ -2876,13 +3098,45 @@ fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
         assert_eq!(
             r.stderr,
             format!(
-                "replaced source two ({kind}, 12 bytes{by})\nhint: ob source pull doc two brings in what changed\n"
+                "replaced source two ({kind}, 12 bytes{by})\nhint: ob source pull doc two pulls in what it offers\n"
             )
         );
         assert_eq!(r.json()["provider"], provider);
         let r = add(kind, r#"{"path":"p"}"#, &["-F", "json"], 0);
         assert_eq!(r.stderr, "no change\n");
         assert_eq!(r.json()["provider"], provider);
+    }
+    // Data the check dropped, where the kind gives a schema of it, is
+    // missing, as ob validate --kinds judges the same entry (B-P5 of e2e10).
+    for kind in ["typed@1", "typed@2"] {
+        s.put("doc", EMPTY);
+        let by = if kind == "typed@2" {
+            ", checked by delegate d_typed"
+        } else {
+            ""
+        };
+        let warning = |verb: &str, at: &str| {
+            format!(
+                "warning: sources/two: the source add {verb} source data that fails {kind}'s schema\n  {at}source data is missing (at /sources/two)\n"
+            )
+        };
+        let dropped = r#"{"path":"p","drops":true}"#;
+        let r = add(kind, dropped, &["--dry-run"], 0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "would add source two ({kind}{by})\n{}",
+                warning("would write", "")
+            )
+        );
+        let r = add(kind, dropped, &["-F", "json"], 0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "added source two ({kind}{by})\n{}hint: ob source pull doc two pulls in what it offers\n",
+                warning("wrote", "doc:5:12: ")
+            )
+        );
     }
     // A schema that gives no verdict on the data says nothing of it.
     s.put("doc", EMPTY);
@@ -3006,6 +3260,42 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
         r.stderr,
         "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
+    // A dry run leaves the proposal it names in the document, where the plain
+    // --apply it hints would hold it back; a run that applies it does not
+    // (B-P4 of e2e10).
+    let hint = |what: &str| {
+        format!(
+            "hint: ob source pull doc s --apply applies {what}, --apply=<entry> the named ones\n"
+        )
+    };
+    let named = ["pull", "doc", "s", "--apply=bindings/b"];
+    let r = s.cmd(&[&named[..], &["--dry-run"]].concat()).code(0);
+    assert!(
+        r.stderr.ends_with(&hint("the other proposals")),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("--apply=bindings/b applies"));
+    let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+    assert!(
+        r.stderr
+            .contains("\nwould apply 1 proposal; 1 proposal left for --apply=<entry>\n"),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/c", "--dry-run"])
+        .code(0);
+    assert!(
+        r.stderr.ends_with(
+            "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let r = s.cmd(&named).code(0);
+    assert!(r.stderr.ends_with(&hint("every proposal")), "{}", r.stderr);
+    s.put("doc", &doc.to_string());
     // With nothing else relying on op, --apply applies the breaking
     // proposal, and the row and the closing line still say it was breaking.
     let mut d = s.doc();
@@ -3669,7 +3959,7 @@ fn a_passing_check_offers_no_re_add_that_source_add_refuses() {
         .code(3);
     assert!(
         r.stderr.starts_with(
-            "error: this ob supports pull@1 only for pull, but adding a source needs the kind's check; nothing was written\n"
+            "error: delegate d_pull, whose descriptor ob consults for pull@1, does not check it, but adding a source needs the kind's check; nothing was written\n"
         ),
         "{}",
         r.stderr
@@ -3982,7 +4272,7 @@ fn an_add_says_what_the_kinds_description_supports() {
         s.cmd(&["add", "doc", "s", "--kind", "odd@3", "--data", "{}"])
             .code(3)
             .stderr,
-        "error: this ob supports odd@3 only for pull, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: delegate d_odd, whose descriptor ob consults for odd@3, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
     );
 }
 

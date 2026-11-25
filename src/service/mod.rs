@@ -2,7 +2,7 @@ pub(crate) mod context;
 mod credentials;
 mod declaration;
 mod fetch;
-pub(crate) use fetch::openapi_route;
+pub(crate) use fetch::{openapi_embedding, openapi_route};
 mod input;
 mod invoke;
 mod oauth;

@@ -125,7 +125,8 @@ data are unchanged, and never the old entry's context for a changed one.
 Otherwise --context gives it for this attempt, or ob asks at a terminal
 and offers to store the answer against the exact entry it writes;
 without a terminal it stops (exit 3) with a hint to give it with
---context @FILE. Before a check that runs something, such as starting a
+--context @FILE. A check through a delegate gets neither: the delegate
+acquires its own context (ob delegate --help). Before a check that runs something, such as starting a
 server to read it, ob says what the kind's check does and asks; --yes
 answers for a script.
 
@@ -135,7 +136,7 @@ change, with or without --replace. A replaced source keeps a description
 you wrote. Replacing a source is how a
 document takes a newer API description: ob reads nothing behind an
 embedded document on its own, so bringing a new version in is your act,
-and ob source pull then brings in what changed. Context stored for the
+and ob source pull then pulls what it offers. Context stored for the
 source is kept only when the new entry has the same kind and data. A
 newer API description is new data, so the
 context stored for the old entry is removed with it, and the summary says
@@ -366,12 +367,12 @@ last example does to catch the API drifting, says no change or replaced (ob
 source add --help compares a kind's forms). --dry-run writes nothing and
 prints the unified diff, its rows and closing line saying would.
 
-A kind may need context to read a source, such as a token: ob uses what is
-stored for the source's exact entry, or --context in its place, never merged
-(ob context --help); at a terminal it asks, and otherwise it stops (exit 3)
-and gives the ob context set command. A pull that runs something the
-source's data names, such as a server, is confirmed first, with what ob kind
-<kind> says the pull does; --yes answers for a script.
+A kind may need context to read a source, such as a token: built-in support
+gets what is stored for the source's exact entry, or --context in its place,
+never merged; a delegate gets neither (ob context --help). At a terminal ob
+asks, and otherwise it stops (exit 3) and gives the ob context set command.
+A pull that runs something the source's data names, such as a server, is
+confirmed first, with what ob kind <kind> says; --yes answers for a script.
 
 Pull refuses a document that is non-conformant or undetermined (exit 3), and
 never writes a result that violates a rule. Like every command that changes
@@ -379,7 +380,7 @@ a document, it changes <obi> in place, or filters - to standard output (see
 'ob help documents'). With -F json, the report holds the patch applied and,
 per source, the kind's report exactly as returned (added, existing, omitted,
 exhaustive, limitation) and ob's members: provider (built-in or a delegate's
-ID), appliedProposals, pruned, affected, contested, compatibility,
+ID), appliedProposals, pruned, affected, contested, compatibility, differs,
 reportAfterApply (the pull made again after --apply), droppedAnnotations and
 skipped; with --check, there is no patch.
 

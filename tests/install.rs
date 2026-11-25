@@ -2308,6 +2308,146 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
          hint: ob delegate list shows registration d_0001\n"
     );
 }
+/// B-P3 of e2e10 (e2e10-delegate 2): a delegate that does not check a kind
+/// says nothing of what this ob supports, so the refusal of an add names the
+/// delegate. Where another provider checks the kind, the hint shows the
+/// choice; otherwise it is the editor's route (the source add page).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn an_add_names_the_delegate_that_does_not_check_the_kind() {
+    const UNCHECKED: &str = r#"[{"kind":"example.openapi@1","supports":["openbindings.source-puller.pullSource"]},{"kind":"mini.text@1","supports":["openbindings.source-puller.pullSource"]}]"#;
+    let unchecked: Reply = |path| match path {
+        "/listKinds" => (200, UNCHECKED),
+        _ => (500, r#"{"message":"not asked"}"#),
+    };
+    let openapi: Reply = |path| match path {
+        "/listKinds" => (200, UNCHECKED),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"example.openapi@1","description":"Pulls.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    };
+    let text_kind: Reply = |path| match path {
+        "/listKinds" => (200, UNCHECKED),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Pulls.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    };
+    for (reply, kind, hint) in [
+        (
+            openapi,
+            "example.openapi@1",
+            "ob kind example.openapi@1 shows why",
+        ),
+        (
+            text_kind,
+            "mini.text@1",
+            "write it in your editor, unchecked; ob validate --kinds checks its data",
+        ),
+    ] {
+        let (s, _, _) = ranked("pull", mini_puller, reply, unchecked);
+        s.file(
+            "doc.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{}}"#,
+        );
+        let add = [
+            "source",
+            "add",
+            "doc.obi.json",
+            "t",
+            "--kind",
+            kind,
+            "--data",
+            r#"{"origin":"http://127.0.0.1:9/openapi.json"}"#,
+        ];
+        let add = s.call(&add, 3);
+        assert_eq!(
+            text(&add.stderr),
+            format!(
+                "error: delegate d_0001, whose descriptor ob consults for {kind}, does not check \
+                 it, but adding a source needs the kind's check; nothing was written\n\
+                 hint: {hint}\n"
+            )
+        );
+    }
+}
+/// B-P8 of e2e10 (e2e10-delegate 14): a delegate may list a check its OBI
+/// carries no operation or no one binding for, which no job requires. ob
+/// refuses the add, having called nothing, with the cause.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn an_add_says_why_a_listed_check_cannot_be_called() {
+    const CHECK: &str = "openbindings.kind-descriptor.checkSource";
+    let (doc, paths) = mini_puller(text_puller);
+    let mut absent = doc.clone();
+    absent["operations"].as_object_mut().unwrap().remove(CHECK);
+    absent["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("checkSource.http");
+    let mut unbound = doc.clone();
+    unbound["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("checkSource.http");
+    let mut ambiguous = doc.clone();
+    ambiguous["bindings"]["checkSource.again"] = doc["bindings"]["checkSource.http"].clone();
+    for (doc, cause) in [
+        (absent, format!("no operation of its OBI is {CHECK}")),
+        (
+            unbound,
+            format!("no binding of its {CHECK} uses a kind this ob invokes built in"),
+        ),
+        (
+            ambiguous,
+            format!(
+                "more than one binding of its {CHECK} uses a kind this ob invokes built in, and \
+                 nothing chooses between them"
+            ),
+        ),
+    ] {
+        let s = seeded_for("pull", &doc);
+        let add = |code: i32| {
+            let args = [
+                "source",
+                "add",
+                "doc.obi.json",
+                "t",
+                "--kind",
+                "mini.text@1",
+            ];
+            text(&s.call(&args, code).stderr).to_owned()
+        };
+        let empty = r#"{"openbindings":"0.2.0","operations":{}}"#;
+        s.file("doc.obi.json", empty);
+        assert_eq!(
+            add(3),
+            format!(
+                "error: delegate d_0001 cannot check mini.text@1: {cause}; nothing was written\n\
+                 hint: ob delegate list shows registration d_0001\n"
+            )
+        );
+        assert_eq!(fs::read_to_string(s.0.join("doc.obi.json")).unwrap(), empty);
+        // What needs no check is answered as it is with one.
+        s.file(
+            "doc.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+        );
+        assert_eq!(add(0), "no change\n");
+        s.file(
+            "doc.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1","data":1}}}"#,
+        );
+        assert_eq!(
+            add(3),
+            "error: source t already exists; give --replace to replace it\n"
+        );
+    }
+    assert!(!paths.lock().unwrap().contains(&"/checkSource".to_owned()));
+}
 /// A kind check that gets no verdict because of a delegate says which, and
 /// why: one warning for the delegate and kind, the cause in each row, and a
 /// reason of section 5's (R11 I2, B-P1 and B-P2).

@@ -501,8 +501,9 @@ fn unusable(
 }
 /// The warning that the data `written` holds at `entry`, a label, which
 /// `command` writes, fails `schema`, its kind's schema of it, with each
-/// problem where the written document holds it (choice 76); none when the
-/// data satisfies the schema, or the schema gives no verdict on it.
+/// problem where the written document holds it (choice 76), as data it does
+/// not hold fails one; none when the data satisfies the schema, or the schema
+/// gives no verdict on it.
 fn rejected_data(
     written: &Document,
     loaded: &Loaded,
@@ -513,21 +514,21 @@ fn rejected_data(
     command: &str,
 ) -> Option<Warning> {
     let (map, key) = entry.split_once('/')?;
-    let data = written.value().at(&format!("{}/data", label(map, key)))?;
-    let rejected = crate::validate::rejected(schema, data);
+    let part = if map == "bindings" {
+        "binding"
+    } else {
+        "source"
+    };
+    let held = written.value().at(&label(map, key))?;
+    let rejected = crate::validate::rejected(part, schema, held);
     if rejected.is_empty() {
         return None;
     }
     let dry = flag(m, "dry-run");
     let mut warning = Warning::new(format!(
-        "{}: the {command} {} {} data that fails {}'s schema",
+        "{}: the {command} {} {part} data that fails {}'s schema",
         text::visible(entry),
         if dry { "would write" } else { "wrote" },
-        if map == "bindings" {
-            "binding"
-        } else {
-            "source"
-        },
         text::visible(kind)
     ));
     for (value, message) in rejected {

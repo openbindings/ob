@@ -208,7 +208,7 @@ impl Checks {
                 (Ok(None), Some(data)) => {
                     issues.push((data, format!("{part} entries of this kind carry no data")))
                 }
-                (Ok(Some(_)), None) => issues.push((entry, format!("{part} data is missing"))),
+                (Ok(Some(_)), None) => issues.push((entry, missing(part))),
                 (Ok(Some(valid)), Some(data)) => match valid.explain(&data.to_owned()) {
                     // The kind's rule beyond its schema, such as a target the
                     // source's embedded document must hold.
@@ -508,17 +508,27 @@ pub(crate) fn unchecked_binding(
     )
 }
 
-/// Each value of `data` that a kind's schema rejects, and why, in the words
-/// ob validate --kinds gives; none where the schema accepts the data or
-/// gives no verdict.
+/// Each value of the data of `entry`, a `part` (`source` or `binding`), that
+/// its kind's schema of it rejects, and why, in the words ob validate --kinds
+/// gives: the entry itself where it holds no data. None where the schema
+/// accepts the data or gives no verdict.
 pub(crate) fn rejected<'a>(
+    part: &str,
     schema: &crate::kind_data::KindSchema,
-    data: JsonRef<'a>,
+    entry: JsonRef<'a>,
 ) -> Vec<(JsonRef<'a>, String)> {
+    let Some(data) = entry.get("data") else {
+        return vec![(entry, missing(part))];
+    };
     match schema.explain(&data.to_owned()) {
         ValueOutcome::Fails { problems, .. } => failures(data, &problems),
         _ => vec![],
     }
+}
+
+/// Why an entry without data fails a kind that gives a schema of it.
+fn missing(part: &str) -> String {
+    format!("{part} data is missing")
 }
 
 fn failures<'a>(data: JsonRef<'a>, problems: &[ValueProblem]) -> Vec<(JsonRef<'a>, String)> {

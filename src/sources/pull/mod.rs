@@ -3,8 +3,8 @@ use edit::{Finish, Plan};
 use openbindings::{ConformantDocument, JsonStringRef};
 use openbindings_context::Context;
 use openbindings_source_pull::{
-    Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure, PullLimits,
-    PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
+    AddedEntry, Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure,
+    PullLimits, PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
     SourcePullerExt,
 };
 use std::collections::HashSet;
@@ -168,6 +168,8 @@ pub(super) fn run(
     let keys = source_keys(doc, m)?;
     let all = !m.contains_id("key");
     let explicit = context::supplied(m)?;
+    // The delegates a warning has said --context is not sent to.
+    let mut unsent = HashSet::new();
     let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
     let mut rows = Vec::new();
     let mut plan = Plan::new(doc);
@@ -200,6 +202,12 @@ pub(super) fn run(
             pulled: None,
             skipped: None,
         };
+        if explicit.is_some()
+            && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
+            && unsent.insert(id.to_owned())
+        {
+            warnings.warn(crate::install::bridge::context_unsent(id));
+        }
         match command.observe(kind, key, &proof, Run::First(explicit.as_ref())) {
             Ok(observed) => {
                 let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;
@@ -318,6 +326,15 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
         }
     }
     Ok(selected)
+}
+/// The command whose rows list what the sources this run pulls offer.
+fn offers(m: &ArgMatches) -> String {
+    let mut command = format!("ob source pull {}", hint_document(one(m, "obi")));
+    for key in many(m, "key") {
+        command.push(' ');
+        command.push_str(&text::shell(key));
+    }
+    command + " --check"
 }
 /// What the run keeps of one pull; `adds` is whether a source pulled before
 /// it has additions.
@@ -955,7 +972,7 @@ fn apply(
             holder: "the pull",
             noun: ("proposal", "proposals"),
             names: &offered,
-            list: None,
+            list: Some(offers(m)),
         };
         // --apply takes any entry, and a bare name names an operation (R4).
         let parts: Vec<_> = offered

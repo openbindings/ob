@@ -20,9 +20,9 @@ pub(super) fn run(
     let provider = select(m, registry, &rt)?;
     let desc = describe(provider, &rt)?;
     let Some(check) = desc.check() else {
-        return Err(no_check(provider.kind(), &desc, registry, &rt));
+        return Err(no_check(provider, &desc, registry, &rt));
     };
-    let data = proposed_data(provider, desc.source_data(), arg(m, "data"))?;
+    let data = proposed_data(provider, desc.source_data(), m)?;
     let old = doc.value().get("sources").and_then(|s| s.get(key));
     // Without --replace or a terminal to confirm at, a source already under
     // the key is replaced by nothing: an identical one is no change, and any
@@ -62,7 +62,14 @@ pub(super) fn run(
             return Err(taken(key));
         }
     }
-    let ctx = check_context(m, provider, old, data.as_ref())?;
+    if let Some(cause) = rt.block_on(provider.unrouted(CHECK_SOURCE)) {
+        return Err(if quiet {
+            taken(key)
+        } else {
+            unrouted(provider, &cause)
+        });
+    }
+    let ctx = check_context(m, provider, old, data.as_ref(), warnings)?;
     if check.executes() {
         let execution = prompt::Execution {
             provider,
@@ -214,48 +221,76 @@ fn support(
 }
 
 /// The refusal for a kind this ob supports, but whose check it cannot run:
-/// adding a source needs the check (draft J13), so the hint gives the way
-/// that needs none: the entry written in the editor, unchecked, and then
-/// ob validate --kinds, which checks its data where it can.
+/// adding a source needs the check (draft J13). A delegate answers for itself
+/// alone, so its refusal names it. The hint gives the way that needs no check:
+/// the entry written in the editor, unchecked, and then ob validate --kinds,
+/// which checks its data where it can. Where another provider checks the
+/// kind, it is the choice of provider that keeps ob from its check, which ob
+/// kind shows.
 fn no_check(
-    kind: &str,
+    provider: &Provider,
     desc: &KindDescription,
     registry: &Registry,
     rt: &tokio::runtime::Runtime,
 ) -> Error {
-    let supported = support(registry, kind, desc, rt);
-    let what = if supported.is_empty() {
+    let kind = provider.kind();
+    let shown = text::visible(kind);
+    let id = provider.origin();
+    let what = if id != "built-in" {
         format!(
-            "adding a source needs the kind's check, which this ob cannot run for {}",
-            text::visible(kind)
+            "delegate {}, whose descriptor ob consults for {shown}, does not check it, but adding a source needs the kind's check",
+            text::visible(id)
         )
     } else {
-        format!(
-            "this ob supports {} only for {}, but adding a source needs the kind's check",
-            text::visible(kind),
-            edit::series(&supported)
-        )
+        match support(registry, kind, desc, rt).as_slice() {
+            [] => format!(
+                "adding a source needs the kind's check, which this ob cannot run for {shown}"
+            ),
+            supported => format!(
+                "this ob supports {shown} only for {}, but adding a source needs the kind's check",
+                edit::series(supported)
+            ),
+        }
     };
-    Error::refuse(format!("{what}; nothing was written"))
-        .hint("write it in your editor, unchecked; ob validate --kinds checks its data")
+    let checked = registry
+        .iter()
+        .filter(|p| p.kind() == kind && p.origin() != id)
+        .any(|p| listed(p, rt).is_ok_and(|s| s.supports().any(|op| op.eq_str(CHECK_SOURCE))));
+    let refusal = Error::refuse(format!("{what}; nothing was written"));
+    if checked {
+        refusal.hint(format!("ob kind {} shows why", text::shell(kind)))
+    } else {
+        refusal.hint("write it in your editor, unchecked; ob validate --kinds checks its data")
+    }
+}
+/// The refusal of a check ob found no way to call the delegate for, which was
+/// not called.
+fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
+    let id = delegate.origin();
+    Error::refuse(format!(
+        "delegate {} cannot check {}: {}; nothing was written",
+        text::visible(id),
+        text::visible(delegate.kind()),
+        cause.message()
+    ))
+    .hint(crate::install::bridge::registration_hint(id))
 }
 /// The command that makes this attempt again, as given (STYLE S6): the
 /// data inline or as @FILE, as typed, and `<data>` for data read from
-/// standard input, which cannot be read twice; and each option that
-/// decides what the attempt writes.
-fn attempt(m: &ArgMatches, kind: &str) -> String {
+/// standard input, which cannot be read twice, or `data` in its place; and
+/// each option that decides what the attempt writes.
+fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
     let mut command = format!(
         "ob source add {} {} --kind {}",
         hint_document(one(m, "obi")),
         text::shell(one(m, "key")),
         text::shell(kind)
     );
-    if let Some(data) = arg(m, "data") {
-        let data = if data == "-" {
-            "<data>".into()
-        } else {
-            text::shell(data)
-        };
+    let given = arg(m, "data").map(|given| match given {
+        "-" => "<data>".into(),
+        given => text::shell(given),
+    });
+    if let Some(data) = data.map(text::shell).or(given) {
         command.push_str(&format!(" --data {data}"));
     }
     for option in ["replace", "yes", "dry-run"] {
@@ -277,9 +312,9 @@ fn taken(key: &str) -> Error {
 fn proposed_data(
     provider: &Provider,
     schema: Option<JsonValue>,
-    input: Option<&str>,
+    m: &ArgMatches,
 ) -> Result<Option<JsonValue>> {
-    Ok(match (schema, input) {
+    Ok(match (schema, arg(m, "data")) {
         (None, None) => None,
         (None, Some(_)) => {
             return Err(Error::usage(
@@ -296,10 +331,28 @@ fn proposed_data(
                 Some(input) => context::read_value(input, "--data")?,
                 None => prompt::data(&schema)?,
             };
-            prompt::validate(provider, &prepared, &value)?;
+            prompt::validate(provider, &prepared, &value, embedding(provider, &value, m))?;
             Some(value)
         }
     })
+}
+/// The attempt again with its data embedded, as the hint of data that is an
+/// OpenAPI description itself, where the built-in kind takes it embedded: the
+/// route ob gives for such a document wherever it reads one. The description
+/// is the file given, or `<file>` where none was.
+fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<String> {
+    let kind = provider.kind();
+    if provider.origin() != "built-in" || kind != crate::kinds::OPENAPI {
+        return None;
+    }
+    let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
+    let mut add = attempt(m, kind, Some("-"));
+    match arg(m, "context") {
+        Some("-") => add.push_str(" --context @FILE"),
+        Some(context) => add.push_str(&format!(" --context {}", text::shell(context))),
+        None => {}
+    }
+    crate::service::openapi_embedding(data.view(), file, &add)
 }
 
 fn check_context(
@@ -307,9 +360,13 @@ fn check_context(
     provider: &Provider,
     old: Option<JsonRef<'_>>,
     data: Option<&JsonValue>,
+    warnings: &Warnings,
 ) -> Result<Option<Context>> {
     let explicit = context::supplied(m)?;
     Ok(if provider.origin() != "built-in" {
+        if explicit.is_some() {
+            warnings.warn(crate::install::bridge::context_unsent(provider.origin()));
+        }
         None
     } else if explicit.is_some() {
         explicit
@@ -422,14 +479,9 @@ fn write_checked(
     // next step (STYLE S6, the next-step policy every add follows).
     if !identical {
         result.hints.push(format!(
-            "ob source pull {} {} {}",
+            "ob source pull {} {} pulls in what it offers",
             hint_document(path),
-            text::shell(key),
-            if verb == crate::output::ADD {
-                "pulls in what it offers"
-            } else {
-                "brings in what changed"
-            }
+            text::shell(key)
         ));
     }
     edit::finish("source add", loaded, m, plan, result, io, warnings)?;
@@ -555,7 +607,7 @@ fn checked(
                 let hint = if provider.origin() == "built-in" {
                     format!(
                         "to supply context for this attempt:\n    {} --context @FILE",
-                        attempt(m, kind)
+                        attempt(m, kind, None)
                     )
                 } else {
                     format!(

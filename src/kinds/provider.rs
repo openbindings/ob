@@ -25,6 +25,8 @@ type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 type BindingRule = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> BindingCheck>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
+/// Why a delegate's operation cannot be called, None where it can.
+type Unrouted = Rc<dyn Fn(&'static str) -> Job<Option<super::Cause>>>;
 
 /// Where a call through a delegate failed before the delegate could answer
 /// it: the delegate's own binding, which ob calls it through, and that
@@ -103,6 +105,7 @@ pub struct Provider {
     binding_check: Option<BindingRule>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
+    unrouted: Option<Unrouted>,
     preview: bool,
     one_value: bool,
     own_errors: bool,
@@ -200,6 +203,7 @@ impl Provider {
             binding_check: None,
             target_input: None,
             carrier: None,
+            unrouted: None,
             preview: false,
             one_value: false,
             own_errors: false,
@@ -264,6 +268,24 @@ impl Provider {
     /// failure arose there rather than in the delegate's answer.
     pub fn carrier(&self, error: &InvocationError) -> Option<Carrier> {
         self.carrier.as_ref().and_then(|c| c(error))
+    }
+
+    /// Attach what says why one of a delegate's operations cannot be called,
+    /// calling nothing (installation code, for a delegate's provider).
+    #[must_use]
+    pub fn with_route(mut self, unrouted: Unrouted) -> Self {
+        self.unrouted = Some(unrouted);
+        self
+    }
+
+    /// Why a delegate's operation `op` cannot be called, found without calling
+    /// it: a kind it lists for a job is no promise that its OBI carries every
+    /// operation it advertises. None for built-in support.
+    pub async fn unrouted(&self, op: &'static str) -> Option<super::Cause> {
+        match &self.unrouted {
+            Some(unrouted) => unrouted(op).await,
+            None => None,
+        }
     }
 
     /// Attach the check of a built-in kind's binding data against its

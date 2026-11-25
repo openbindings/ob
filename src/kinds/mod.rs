@@ -37,6 +37,9 @@ pub use provider::{
     invocation_error, kind_code,
 };
 
+/// The built-in kind whose sources stand for OpenAPI descriptions.
+pub const OPENAPI: &str = openapi::KIND;
+
 #[derive(Clone, Default)]
 pub struct Registry {
     providers: Vec<Provider>,

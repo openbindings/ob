@@ -799,9 +799,8 @@ impl Call<'_> {
     async fn context(&self) -> Result<Option<Context>> {
         if self.provider.origin() != "built-in" {
             if self.opts.context.is_some() {
-                self.warnings.warn(format!(
-                    "--context is not sent to delegate {}, which acquires its own context",
-                    text::visible(self.provider.origin())
+                self.warnings.warn(crate::install::bridge::context_unsent(
+                    self.provider.origin(),
                 ));
             }
             return Ok(None);
