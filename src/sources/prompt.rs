@@ -55,7 +55,7 @@ pub(super) fn confirmed(execution: &Execution<'_>, m: &ArgMatches) -> Result<boo
     if !flag(m, "quiet") || !confirmed && terminal() {
         let id = execution.provider.origin();
         let provider = if id == "built-in" {
-            id.to_owned()
+            "built in".to_owned()
         } else {
             format!("delegate {}", text::visible(id))
         };

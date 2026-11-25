@@ -696,7 +696,7 @@ fn add_checked_data_confirmation_and_precision() {
 #[test]
 fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
     let s = Session::new();
-    for (kind, provider) in [("exec@1", "built-in"), ("exec@2", "delegate d_exec")] {
+    for (kind, provider) in [("exec@1", "built in"), ("exec@2", "delegate d_exec")] {
         s.put("doc", EMPTY);
         let says = |job: &str| {
             format!(
