@@ -13,6 +13,8 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
+mod cleanup;
+
 /// Serialize ob writers of one document. A waiter may have opened the old
 /// inode before its predecessor renamed the file; retry on the new inode.
 fn lock_current(path: &str) -> io::Result<Handle> {
@@ -117,7 +119,7 @@ struct Staged<'a> {
     path: &'a str,
     text: &'a [u8],
     dest: PathBuf,
-    temp: NamedTempFile,
+    temp: Temporary,
     over: Over,
 }
 
@@ -193,12 +195,80 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
     })
 }
 
-/// A file in `dir` under a temporary name, its owner's alone when `private`,
-/// that goes when this does. It is opened here, and written through
-/// `as_file`, so that a failure is the system's, which `obi::reason` words:
-/// the library's own add the temporary file's path to the text.
-pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<NamedTempFile> {
-    Builder::new().prefix(".ob-").make_in(dir, |path| {
+/// A file under a temporary name, which goes when this does, or when a signal
+/// ends ob.
+pub(crate) struct Temporary {
+    /// Until it is another's.
+    file: Option<NamedTempFile>,
+    mark: cleanup::Mark,
+}
+/// Why a temporary file did not take a name, and the file as it was.
+pub(crate) struct Unpersisted {
+    pub(crate) error: io::Error,
+    file: Temporary,
+}
+impl Temporary {
+    fn file(&self) -> &NamedTempFile {
+        self.file.as_ref().expect("the name is ob's until it goes")
+    }
+    pub(crate) fn path(&self) -> &Path {
+        self.file().path()
+    }
+    pub(crate) fn as_file(&self) -> &fs::File {
+        self.file().as_file()
+    }
+    /// The name is about to hold another file: from here on a signal waits
+    /// until what this run does with it is done.
+    fn hold(&self) {
+        self.mark.hold();
+    }
+    pub(crate) fn persist(self, dest: impl AsRef<Path>) -> std::result::Result<(), Unpersisted> {
+        self.named(|file| file.persist(dest))
+    }
+    fn persist_noclobber(self, dest: &Path) -> std::result::Result<(), Unpersisted> {
+        self.named(|file| file.persist_noclobber(dest))
+    }
+    fn named(
+        mut self,
+        rename: impl FnOnce(NamedTempFile) -> std::result::Result<fs::File, tempfile::PersistError>,
+    ) -> std::result::Result<(), Unpersisted> {
+        self.hold();
+        let file = self.file.take().expect("the name is ob's until it goes");
+        match rename(file) {
+            Ok(_) => Ok(()),
+            Err(failed) => {
+                self.file = Some(failed.file);
+                Err(Unpersisted {
+                    error: failed.error,
+                    file: self,
+                })
+            }
+        }
+    }
+    /// Leave the file where it is, under its temporary name.
+    fn leave(mut self) -> PathBuf {
+        self.hold();
+        let mut file = self.file.take().expect("the name is ob's until it goes");
+        file.disable_cleanup(true);
+        file.path().to_owned()
+    }
+}
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        self.hold();
+        self.file = None;
+    }
+}
+
+/// A temporary file in `dir`, its owner's alone when `private`. It is opened
+/// here, and written through `as_file`, so that a failure is the system's,
+/// which `obi::reason` words: the library's own add the temporary file's path
+/// to the text.
+pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<Temporary> {
+    let mut mark = None;
+    let file = Builder::new().prefix(".ob-").make_in(dir, |path| {
+        // Marked before it is there, and no longer if it is another's.
+        let name = cleanup::Mark::new(path);
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -208,7 +278,15 @@ pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<NamedTempFile> 
         }
         #[cfg(not(unix))]
         let _ = private;
-        options.open(path)
+        let file = options.open(path)?;
+        mark = Some(name);
+        Ok(file)
+    })?;
+    let mark = mark.expect("a file made was marked");
+    mark.own();
+    Ok(Temporary {
+        file: Some(file),
+        mark,
     })
 }
 
@@ -267,6 +345,7 @@ impl Staged<'_> {
         }
         #[cfg(test)]
         seam::reached(seam::Step::Looked);
+        self.temp.hold();
         match exchange(&self.temp, &self.dest) {
             Ok(()) => self.settle(old),
             Err(e) if e.kind() == io::ErrorKind::Unsupported => self.publish(),
@@ -313,13 +392,12 @@ impl Staged<'_> {
         let Err(failed) = self.temp.persist_noclobber(&self.dest) else {
             return changed(self.path);
         };
-        let mut kept = failed.file;
-        kept.disable_cleanup(true);
+        let kept = failed.file.leave();
         Error::usage(format!(
             "cannot restore {}, which changed after ob read it: {}; {} may hold what was saved",
             text::name(self.path),
             obi::reason(e),
-            text::name(&kept.path().to_string_lossy())
+            text::name(&kept.to_string_lossy())
         ))
     }
 
@@ -343,7 +421,7 @@ impl Staged<'_> {
 }
 
 /// Exchange a staged file and `dest` in one step.
-fn exchange(temp: &NamedTempFile, dest: &Path) -> io::Result<()> {
+fn exchange(temp: &Temporary, dest: &Path) -> io::Result<()> {
     #[cfg(test)]
     seam::failure()?;
     swap(temp, dest)?;
@@ -354,7 +432,7 @@ fn exchange(temp: &NamedTempFile, dest: &Path) -> io::Result<()> {
 
 /// [io::ErrorKind::Unsupported] where the file system cannot.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn swap(temp: &NamedTempFile, dest: &Path) -> io::Result<()> {
+fn swap(temp: &Temporary, dest: &Path) -> io::Result<()> {
     use rustix::{
         fs::{CWD, RenameFlags, renameat_with},
         io::Errno,
@@ -376,7 +454,7 @@ fn swap(temp: &NamedTempFile, dest: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn swap(_: &NamedTempFile, _: &Path) -> io::Result<()> {
+fn swap(_: &Temporary, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -880,6 +958,103 @@ mod tests {
                 format!("cannot write {}: permission denied", file.display())
             );
             alone(&file, "as read");
+        }
+
+        /// A signal ends an edit at once while the temporary name holds ob's
+        /// own text, which goes with it, and waits while it may hold a save,
+        /// whichever thread it comes to. Each case is a process of its own,
+        /// the test below, which the signal ends.
+        #[test]
+        fn a_signal_never_takes_a_save() {
+            use std::os::unix::process::ExitStatusExt;
+            for (case, holds, kept) in [
+                ("written", "as read", None),
+                ("written on another thread", "as read", None),
+                ("looked", "as read", None),
+                ("exchanged", "edited", None),
+                ("exchanged on another thread", "edited", None),
+                ("read", "edited", None),
+                ("saved", "saved", None),
+                ("saved in place", "saved", None),
+                ("saved again", "newer", None),
+                ("not put back", "edited", Some("saved")),
+            ] {
+                let (temp, file) = document();
+                let ended = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "storage::tests::exchanged::signalled",
+                        "--nocapture",
+                    ])
+                    .env("OB_TEST_SIGNALLED", case)
+                    .env("OB_TEST_DOCUMENT", &file)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    ended.status.signal(),
+                    Some(libc::SIGTERM),
+                    "{case}: {ended:?}"
+                );
+                assert_eq!(fs::read_to_string(&file).unwrap(), holds, "{case}");
+                let beside: Vec<_> = fs::read_dir(temp.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| *path != file)
+                    .map(|path| fs::read_to_string(path).unwrap())
+                    .collect();
+                assert_eq!(beside, Vec::from_iter(kept), "{case}");
+            }
+        }
+        #[test]
+        fn signalled() {
+            let (Ok(case), Some(file)) = (
+                std::env::var("OB_TEST_SIGNALLED"),
+                std::env::var_os("OB_TEST_DOCUMENT").map(PathBuf::from),
+            ) else {
+                return;
+            };
+            // SAFETY: raise takes no memory.
+            let signal = || assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let elsewhere = move || std::thread::spawn(signal).join().unwrap();
+            let save = |bytes, rename| seam::save(&file, bytes, rename);
+            match case.as_str() {
+                "written" => seam::at(Step::Written, signal),
+                "written on another thread" => seam::at(Step::Written, elsewhere),
+                "looked" => seam::at(Step::Looked, signal),
+                "exchanged" => seam::at(Step::Exchanged, signal),
+                "exchanged on another thread" => seam::at(Step::Exchanged, elsewhere),
+                "read" => seam::at(Step::Read, signal),
+                "saved" => {
+                    seam::at(Step::Looked, save(b"saved", true));
+                    seam::at(Step::Exchanged, signal);
+                }
+                "saved in place" => {
+                    let mut open = fs::OpenOptions::new().write(true).open(&file).unwrap();
+                    seam::at(Step::Read, move || {
+                        signal();
+                        open.set_len(0).unwrap();
+                        open.write_all(b"saved").unwrap();
+                    });
+                }
+                "saved again" => {
+                    seam::at(Step::Looked, save(b"saved", true));
+                    let newer = save(b"newer", true);
+                    seam::at(Step::Exchanged, move || {
+                        newer();
+                        signal();
+                    });
+                }
+                "not put back" => {
+                    seam::at(Step::Looked, save(b"saved", true));
+                    seam::at(Step::Exchanged, move || {
+                        seam::fail(io::ErrorKind::PermissionDenied);
+                        signal();
+                    });
+                }
+                other => panic!("{other}"),
+            }
+            let result = edit(&file);
+            panic!("the signal did not end the edit: {result:?}");
         }
 
         /// The new text is the document from the exchange on, so another ob

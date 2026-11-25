@@ -1,5 +1,6 @@
 //! Typing a person does not see, for every prompt that hides its answer.
 #![cfg(unix)]
+use crate::signals::{self, Caught};
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 use std::{
     io,
@@ -10,11 +11,10 @@ use std::{
 /// Standard input's terminal with its echo off, until this is dropped. A
 /// signal whose default ends the process runs no destructor, so while echo
 /// is off each of [SIGNALS] shows typing again, then ends ob as it would
-/// have (R11 I2, B-P18). One ob handles another way, as ob invoke handles
-/// Ctrl-C, or was started ignoring, as under nohup, is left as it is.
+/// have (R11 I2, B-P18).
 pub(crate) struct Hidden {
     old: rustix::termios::Termios,
-    handled: Vec<(libc::c_int, libc::sigaction)>,
+    _caught: Caught,
 }
 
 const SIGNALS: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
@@ -37,7 +37,7 @@ impl Hidden {
         // Caught first, so no signal finds echo off and nothing to show it.
         let hidden = Self {
             old,
-            handled: SIGNALS.into_iter().filter_map(catch).collect(),
+            _caught: Caught::new(&SIGNALS, show_and_end),
         };
         tcsetattr(io::stdin(), OptionalActions::Now, &new)?;
         Ok(hidden)
@@ -46,37 +46,9 @@ impl Hidden {
 impl Drop for Hidden {
     fn drop(&mut self) {
         let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.old);
-        for (signal, old) in &self.handled {
-            // Unless something else has taken the signal over since.
-            if action(*signal).is_some_and(|now| now.sa_sigaction == handler()) {
-                // SAFETY: `old` is the action sigaction gave for this signal.
-                unsafe { libc::sigaction(*signal, old, std::ptr::null_mut()) };
-            }
-        }
     }
 }
 
-fn handler() -> libc::sighandler_t {
-    show_and_end as extern "C" fn(libc::c_int) as libc::sighandler_t
-}
-/// What the process does on `signal`.
-fn action(signal: libc::c_int) -> Option<libc::sigaction> {
-    let mut now = MaybeUninit::uninit();
-    // SAFETY: a null new action only reads; sigaction fills `now` on success.
-    let read = unsafe { libc::sigaction(signal, std::ptr::null(), now.as_mut_ptr()) };
-    (read == 0).then(|| unsafe { now.assume_init() })
-}
-/// Catch `signal`, if its action is the default: what it was, to put back.
-fn catch(signal: libc::c_int) -> Option<(libc::c_int, libc::sigaction)> {
-    let old = action(signal).filter(|old| old.sa_sigaction == libc::SIG_DFL)?;
-    let mut new = old;
-    new.sa_sigaction = handler();
-    // The default is back before the handler runs, so raising it ends ob.
-    new.sa_flags = libc::SA_RESETHAND | libc::SA_NODEFER;
-    // SAFETY: the handler makes only async-signal-safe calls.
-    let caught = unsafe { libc::sigaction(signal, &raw const new, std::ptr::null_mut()) };
-    (caught == 0).then_some((signal, old))
-}
 /// Show typing again, then end as the signal would have. Every call here is
 /// async-signal-safe (POSIX.1-2017, 2.4.3).
 extern "C" fn show_and_end(signal: libc::c_int) {
@@ -98,6 +70,6 @@ extern "C" fn show_and_end(signal: libc::c_int) {
             }
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw const modes);
         }
-        libc::raise(signal);
     }
+    signals::end(signal);
 }

@@ -25,6 +25,7 @@ mod service;
 #[cfg(test)]
 #[path = "../tests/support/service_cases.rs"]
 mod service_cases;
+mod signals;
 #[cfg(test)]
 #[path = "../tests/support/source_cases.rs"]
 mod source_cases;
