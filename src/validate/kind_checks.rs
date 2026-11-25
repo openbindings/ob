@@ -1,10 +1,24 @@
 use super::*;
 use crate::kinds::{BindingCheck, Registry, Unchecked};
 use openbindings::{JsonRef, ValueOutcome, ValueProblem};
-use openbindings_kind_description::{CancellationToken, DescribeKindRequest, KindDescriptorExt};
+use openbindings_kind_description::{
+    CancellationToken, DESCRIBE_KIND, DescribeKindRequest, KindDescriptorExt,
+};
 use std::collections::HashMap;
 
-type Schema = Result<Option<crate::kind_data::KindSchema>, &'static str>;
+/// Why data of a kind gets no verdict: the reason, one of section 5's, and
+/// ob's sentence.
+#[derive(Clone)]
+struct NoVerdict {
+    reason: &'static str,
+    message: String,
+}
+impl NoVerdict {
+    fn new(reason: &'static str, message: String) -> Self {
+        Self { reason, message }
+    }
+}
+type Schema = Result<Option<crate::kind_data::KindSchema>, NoVerdict>;
 struct Schemas {
     origin: Option<String>,
     source: Schema,
@@ -12,42 +26,92 @@ struct Schemas {
 }
 
 impl Schemas {
-    fn unavailable(origin: Option<&str>, reason: &'static str) -> Self {
+    fn unavailable(origin: Option<&str>, why: NoVerdict) -> Self {
         Self {
             origin: origin.map(str::to_owned),
-            source: Err(reason),
-            binding: Err(reason),
+            source: Err(why.clone()),
+            binding: Err(why),
         }
     }
 
-    fn load(kind: &str, registry: &Registry, runtime: &tokio::runtime::Runtime) -> Self {
+    /// What the kind's provider describes, and a warning when the provider
+    /// is a delegate that could not describe it.
+    fn load(
+        kind: &str,
+        registry: &Registry,
+        runtime: &tokio::runtime::Runtime,
+        warnings: &mut Vec<Warning>,
+    ) -> Self {
+        let shown = text::visible(kind);
+        let unsupported =
+            || NoVerdict::new("kind-unsupported", format!("no provider describes {shown}"));
         let Some(provider) = registry.get(kind) else {
-            let reason = if registry.unasked().is_empty() {
-                "kind-unsupported"
-            } else {
-                "delegate-unavailable"
+            let ids: Vec<_> = registry
+                .unasked()
+                .into_iter()
+                .map(|id| text::visible(id).into_owned())
+                .collect();
+            // The warning about each says why it could not be asked.
+            let why = match ids.len() {
+                0 => unsupported(),
+                n => NoVerdict::new(
+                    "delegate-unavailable",
+                    format!(
+                        "nothing that could be asked describes {shown}; {} {} could not be asked",
+                        if n == 1 { "delegate" } else { "delegates" },
+                        text::series(&ids, "and")
+                    ),
+                ),
             };
-            return Self::unavailable(None, reason);
+            return Self::unavailable(None, why);
         };
+        let origin = provider.origin();
         let Ok(request) = DescribeKindRequest::new(kind) else {
-            return Self::unavailable(Some(provider.origin()), "kind-unsupported");
+            return Self::unavailable(Some(origin), unsupported());
         };
-        let Ok(desc) = runtime.block_on(
+        let described = runtime.block_on(
             provider
                 .descriptor()
                 .describe_kind(request, CancellationToken::new()),
-        ) else {
-            return Self::unavailable(Some(provider.origin()), "delegate-unavailable");
+        );
+        let desc = match described {
+            Ok(desc) => desc,
+            Err(error) => {
+                use crate::install::bridge;
+                let (warning, _) = bridge::undescribed(origin, kind, &error);
+                warnings.push(Warning::new(warning));
+                let why = NoVerdict::new(
+                    "delegate-unavailable",
+                    format!(
+                        "delegate {} could not describe it: {}",
+                        text::visible(origin),
+                        bridge::unanswered(DESCRIBE_KIND, &error)
+                    ),
+                );
+                return Self::unavailable(Some(origin), why);
+            }
         };
-        let prepare = |s: Option<openbindings::JsonValue>| {
-            s.map(crate::kind_data::prepare)
+        let prepare = |part: &str, schema: Option<openbindings::JsonValue>| {
+            schema
+                .map(crate::kind_data::prepare)
                 .transpose()
-                .map_err(|_| "schema-unavailable")
+                .map_err(|_| {
+                    let giver = match origin {
+                        "built-in" => "ob".into(),
+                        id => format!("delegate {}", text::visible(id)),
+                    };
+                    NoVerdict::new(
+                        "schema-undetermined",
+                        format!(
+                            "the {part}-data schema {giver} gives for {shown} is not one ob can use"
+                        ),
+                    )
+                })
         };
         Self {
-            origin: Some(provider.origin().to_owned()),
-            source: prepare(desc.source_data()),
-            binding: prepare(desc.binding_data()),
+            origin: Some(origin.to_owned()),
+            source: prepare("source", desc.source_data()),
+            binding: prepare("binding", desc.binding_data()),
         }
     }
 }
@@ -128,7 +192,7 @@ impl Checks {
         for (part, key, kind, entry, source_data) in entries {
             let schemas = cache
                 .entry(kind.clone())
-                .or_insert_with(|| Schemas::load(&kind, registry, &runtime));
+                .or_insert_with(|| Schemas::load(&kind, registry, &runtime, &mut checks.warnings));
             let schema = if part == "source" {
                 &schemas.source
             } else {
@@ -139,7 +203,7 @@ impl Checks {
             let mut warnings = Vec::new();
             let mut reason = None;
             match (schema, value) {
-                (Err(why), _) => reason = Some(*why),
+                (Err(why), _) => reason = Some(why.clone()),
                 (Ok(None), None) => {}
                 (Ok(None), Some(data)) => {
                     issues.push((data, format!("{part} entries of this kind carry no data")))
@@ -222,7 +286,12 @@ impl Checks {
                     ValueOutcome::Fails { problems, .. } => {
                         issues.extend(failures(data, &problems))
                     }
-                    _ => reason = Some("schema-undetermined"),
+                    _ => {
+                        reason = Some(NoVerdict::new(
+                            "schema-undetermined",
+                            format!("the descriptor schema for {kind} could not decide"),
+                        ));
+                    }
                 },
             }
             let mut fields = vec![
@@ -234,15 +303,8 @@ impl Checks {
                 fields.push(("provider", Json::string(id)));
             }
             // Members in section 5's order: outcome, then what explains it.
-            if let Some(reason) = reason {
+            if let Some(NoVerdict { reason, message }) = reason {
                 checks.unchecked += 1;
-                let message = match reason {
-                    "kind-unsupported" => format!("no provider describes {kind}"),
-                    "delegate-unavailable" => {
-                        format!("a descriptor for {kind} could not be reached")
-                    }
-                    _ => format!("the descriptor schema for {kind} could not decide"),
-                };
                 // The finding shape (R7), so every --kinds line locates its
                 // entry: no verdict in prose, its reason in parentheses.
                 if let Some(output) = listing {

@@ -2277,6 +2277,99 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     );
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
 }
+/// A kind check that gets no verdict because of a delegate says which, and
+/// why: one warning for the delegate and kind, the cause in each row, and a
+/// reason of section 5's (R11 I2, B-P1 and B-P2).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
+    let checked = |doc: &Value| {
+        let s = seeded_for("pull", doc);
+        s.file(
+            "doc.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{"o":{}},"sources":{"t":{"kind":"mini.text@1","data":{}}},"bindings":{"o.t":{"operation":"o","source":"t"}}}"#,
+        );
+        let text_run = s.call(&["validate", "doc.obi.json", "--kinds"], 4);
+        let json = s.call(&["validate", "doc.obi.json", "--kinds", "-F", "json"], 4);
+        let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+        (
+            text(&text_run.stdout).to_owned(),
+            text(&text_run.stderr).to_owned(),
+            report,
+        )
+    };
+    // An answer that describes another kind: the delegate answered.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        _ => (
+            200,
+            r#"{"kind":"mini.other@1","description":"Text.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+    });
+    let cause = "its openbindings.kind-descriptor.describeKind answer describes another kind";
+    let (out, err, report) = checked(&doc);
+    let row = |part: &str, at: &str, pointer: &str| {
+        format!(
+            "doc.obi.json:{at}: mini.text@1: {part} data: no verdict (delegate-unavailable): \
+             delegate d_0001 could not describe it: {cause} (at {pointer})\n"
+        )
+    };
+    assert!(
+        out.starts_with(&format!(
+            "{}{}",
+            row("source", "1:62", "/sources/t"),
+            row("binding", "1:114", "/bindings/o.t")
+        )),
+        "{out}"
+    );
+    let warning = format!("could not describe mini.text@1 through delegate d_0001: {cause}");
+    assert_eq!(err, format!("warning: {warning}\n"));
+    assert_eq!(
+        report["warnings"],
+        json!([{"message": warning, "details": []}])
+    );
+    for row in report["documents"][0]["kinds"].as_array().unwrap() {
+        assert_eq!(row["reason"], "delegate-unavailable");
+        assert_eq!(
+            row["message"],
+            format!("delegate d_0001 could not describe it: {cause}")
+        );
+    }
+    // A delegate that could not be asked at all: its warning says why.
+    let (doc, _) = mini_puller(|_| (500, r#"{"message":"not implemented"}"#));
+    let (out, err, report) = checked(&doc);
+    assert!(
+        err.starts_with("warning: delegate d_0001 could not be asked: ")
+            && err.lines().count() == 1,
+        "{err}"
+    );
+    let why =
+        "nothing that could be asked describes mini.text@1; delegate d_0001 could not be asked";
+    assert_eq!(out.matches(why).count(), 2, "{out}");
+    assert_eq!(report["documents"][0]["kinds"][0]["message"], why);
+    // A data schema ob cannot use: a reason of section 5's, and whose it is.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        _ => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false},"sourceData":{"type":"strng"}}"#,
+        ),
+    });
+    let (out, err, report) = checked(&doc);
+    assert_eq!(err, "");
+    assert!(
+        out.contains(
+            "source data: no verdict (schema-undetermined): the source-data schema delegate \
+             d_0001 gives for mini.text@1 is not one ob can use (at /sources/t)\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(
+        report["documents"][0]["kinds"][0]["reason"],
+        "schema-undetermined"
+    );
+}
+
 /// Require a bearer token for the operations at `paths` of the API
 /// [bound] wrote.
 fn secured(doc: &mut Value, paths: &[&str]) {
