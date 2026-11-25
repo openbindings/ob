@@ -101,7 +101,7 @@ impl Additions {
                 holder: "the pull",
                 noun: ("added binding", "added bindings"),
                 names: &offered,
-                list: None,
+                list: Some(offers(m)),
             };
             // --add names an added binding; an operation's key typed for it
             // gets that operation's one added binding (item 5).

@@ -667,6 +667,56 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     );
 }
 
+/// A-P5 of e2e10: --add with an --apply a conflict waits on pulls again, and
+/// what --add leaves is offered by both pulls; one addition has one row, and
+/// one warning of what it loses (STYLE S10).
+#[test]
+fn an_addition_left_by_a_pull_that_applies_is_listed_once() {
+    let s = Session::new();
+    embedded(&s, "c.json", V1);
+    let mut api: Value = serde_json::from_str(V3).unwrap();
+    for id in ["ping", "pong"] {
+        api["paths"][format!("/{id}")] =
+            json!({"get":{"operationId":id,"responses":{"204":{"description":"ok"}}}});
+    }
+    replace_embedded(&s, "c.json", &api.to_string());
+    let args = [
+        "source",
+        "pull",
+        "c.json",
+        "httpApi",
+        "--add",
+        "ping.httpApi",
+        "--apply=schemas/Task",
+    ];
+    for (more, makes) in [(&["--dry-run"][..], "would add"), (&[], "added")] {
+        let r = s.ob(&[&args[..], more].concat()).code(0);
+        let rows: Vec<_> = r
+            .stderr
+            .lines()
+            .filter(|line| line.contains("operations/") && line.starts_with("  "))
+            .collect();
+        let row =
+            |label: &str, op: &str| format!("  {label:<19}operations/{op}, bindings/{op}.httpApi");
+        assert_eq!(
+            rows,
+            [
+                row(makes, "ping"),
+                row("a pull would add", "pong"),
+                row("a pull would add", "searchTasks"),
+            ],
+            "{}",
+            r.stderr
+        );
+        assert!(
+            r.stderr
+                .contains(&format!("\n{makes} 1 operation and 1 binding; ")),
+            "{}",
+            r.stderr
+        );
+    }
+}
+
 #[test]
 fn a_conflict_over_an_operation_says_which_schemas_differ_and_offers_no_hand_binding() {
     // e2e7-newcomer F10 (item 27): an operation written by hand under the

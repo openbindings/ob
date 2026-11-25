@@ -145,7 +145,8 @@ pub(super) fn render(
         writeln!(report(io, m), "no sources to pull")?;
     }
     steps.write(&mut notes, m);
-    let summary = if rows.is_empty() {
+    // With nothing to check, a check says no more than that.
+    let summary = if rows.is_empty() && mode == Mode::Check {
         String::new()
     } else {
         totals.line(mode, many(m, "apply").contains(&""))
@@ -257,14 +258,31 @@ pub(super) fn completeness(report: &PullReport, through: &str) -> String {
         ),
     }
 }
-/// The additions of the pull and of a pull run again after applying, each
-/// set with its report rows.
-fn added(p: &Pulled) -> impl Iterator<Item = (&PullReport, &Additions)> {
-    std::iter::once((&p.report, &p.additions))
-        .chain(p.after.iter().map(|a| (&a.report, &a.additions)))
+/// The additions of the pull and of a pull run again after applying.
+fn additions(p: &Pulled) -> impl Iterator<Item = &Additions> {
+    std::iter::once(&p.additions).chain(p.after.iter().map(|a| &a.additions))
+}
+/// Each addition the source offers, once, and whether this run makes it: what
+/// --add left out of the pull is offered again by the pull run again after
+/// applying, or is a conflict there.
+fn added(p: &Pulled) -> Vec<(AddedEntry, bool)> {
+    let chosen = |report: &PullReport, additions: &Additions| {
+        let entries = report.added().map(|a| {
+            let binding = format!("bindings/{}", word(a.binding()));
+            let chosen = additions.chosen.contains(&binding);
+            (a, chosen)
+        });
+        entries.collect::<Vec<_>>()
+    };
+    let mut entries = chosen(&p.report, &p.additions);
+    if let Some(after) = &p.after {
+        entries.retain(|(_, chosen)| *chosen);
+        entries.extend(chosen(&after.report, &after.additions));
+    }
+    entries
 }
 fn counts(p: &Pulled, mode: Mode) -> [usize; 3] {
-    added(p).fold([0; 3], |mut sum, (_, additions)| {
+    additions(p).fold([0; 3], |mut sum, additions| {
         for (total, n) in sum.iter_mut().zip(additions.counts(mode == Mode::Check)) {
             *total += n;
         }
@@ -333,31 +351,24 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
             rows.extend(existing_entry(p, entry, mode));
         }
     }
-    let check = mode == Mode::Check;
-    for (report, additions) in added(p) {
-        for a in report.added() {
-            let b = word(a.binding());
-            let op = word(a.operation());
-            let value = if a.reused() {
-                format!("bindings/{b} (reused operations/{op})")
-            } else {
-                format!("operations/{op}, bindings/{b}")
-            };
-            let label = if !mode.written() || !additions.chosen.contains(&format!("bindings/{b}")) {
-                "would add"
-            } else {
-                "added"
-            };
-            rows.push((label, value));
-        }
+    let makes = if mode.written() { "added" } else { "would add" };
+    for (a, chosen) in added(p) {
+        let b = word(a.binding());
+        let op = word(a.operation());
+        let value = if a.reused() {
+            format!("bindings/{b} (reused operations/{op})")
+        } else {
+            format!("operations/{op}, bindings/{b}")
+        };
+        // What --add leaves out is for a pull without it (choice 58, STYLE
+        // S10).
+        rows.push((if chosen { makes } else { "a pull would add" }, value));
     }
     // Every schema the pull writes is named, so nothing is applied unsaid.
-    let schemas: Vec<_> = added(p).flat_map(|(_, a)| a.schemas(check)).collect();
+    let check = mode == Mode::Check;
+    let schemas: Vec<_> = additions(p).flat_map(|a| a.schemas(check)).collect();
     if !schemas.is_empty() {
-        rows.push((
-            if mode.written() { "added" } else { "would add" },
-            schemas.join(", "),
-        ));
+        rows.push((makes, schemas.join(", ")));
     }
     rows
 }
@@ -633,6 +644,9 @@ struct Steps {
     additions: Vec<String>,
     /// Each contested schema, as a label.
     contested: Vec<String>,
+    /// Whether a plain --apply of the document as a dry run leaves it would
+    /// hold back a proposal this run names.
+    dry_held: bool,
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
@@ -701,13 +715,7 @@ impl Steps {
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
         // leaves the rest, and a check applies none.
-        let unwritten = added(p).any(|(report, additions)| {
-            report.added().any(|a| {
-                !additions
-                    .chosen
-                    .contains(&format!("bindings/{}", word(a.binding())))
-            })
-        });
+        let unwritten = added(p).iter().any(|(_, chosen)| !chosen);
         let offered = p.report.added().len() > 0;
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
@@ -730,6 +738,7 @@ impl Steps {
                 continue;
             }
             if p.applied.contains(&item.label) {
+                self.dry_held |= mode == Mode::Dry && item.held().is_some();
                 continue;
             }
             if let Some(held) = item.held() {
@@ -884,8 +893,10 @@ impl Steps {
             ));
         }
         // What --apply leaves is named above it: each proposal it holds back
-        // by its own hint, each contested one by its warning.
-        let leaves = self.named.iter().any(|step| step.held.is_some())
+        // by its own hint, each contested one by its warning. One that a dry
+        // run named needs no hint: it is the command just typed.
+        let leaves = self.dry_held
+            || self.named.iter().any(|step| step.held.is_some())
             || self.read.iter().any(|(_, sources)| !sources.is_empty());
         if !self.proposals.is_empty() {
             notes.hint(format!(
@@ -966,16 +977,14 @@ fn warnings(
         }
         notes.warn(format!("{key}: {}", omitted(&loss)));
     }
-    for (report, _) in added(p) {
-        for a in report.added() {
-            for loss in a.lossy().into_iter().flatten() {
-                notes.warn(format!(
-                    "{key}: bindings/{}: {} ({})",
-                    text::visible(&word(a.binding())),
-                    text::visible(&word(loss.message())),
-                    text::visible(&word(loss.reason_code()))
-                ));
-            }
+    for (a, _) in added(p) {
+        for loss in a.lossy().into_iter().flatten() {
+            notes.warn(format!(
+                "{key}: bindings/{}: {} ({})",
+                text::visible(&word(a.binding())),
+                text::visible(&word(loss.message())),
+                text::visible(&word(loss.reason_code()))
+            ));
         }
     }
     // An addition is brought in by what needs it, so one nothing needs is

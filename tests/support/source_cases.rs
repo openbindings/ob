@@ -522,6 +522,12 @@ fn grammar_stdin_and_filters() {
         (r.stdout.as_str(), r.stderr.as_str()),
         ("no sources to pull\n", "")
     );
+    // A pull of none is closed as any that changes nothing (A-P7 of e2e10).
+    s.put("doc", EMPTY);
+    for mode in [&[][..], &["--dry-run"], &["-F", "json"]] {
+        let r = s.cmd(&[&["pull", "doc"], mode].concat()).code(0);
+        assert_eq!(r.stderr, "no sources to pull\nno change\n", "{mode:?}");
+    }
 
     for args in [
         vec!["pull", "doc", "--add", "b"],
@@ -1091,8 +1097,25 @@ fn selective_addition_carries_schema_and_opaque_closure() {
     assert_eq!(s.text("doc"), doc);
     s.cmd(&["pull", "doc", "s", "--check"]).code(0);
     assert_eq!(s.text("doc"), doc);
+    // What the run makes is told from what --add leaves out, which a pull
+    // without it would add (A-P4 of e2e10, choice 58, STYLE S10).
+    let rows = |makes: &str, counted: &str| {
+        format!(
+            "s   test@1   read in full\n  {makes:<18} operations/new, bindings/b\n  a pull would add   operations/unrelated, bindings/u\n  a pull would add   bindings/reuse (reused operations/old)\n  {makes:<18} schemas/Leaf, schemas/Opaque, schemas/Public\n{counted} 1 operation, 3 schemas and 1 binding\n"
+        )
+    };
+    let r = s
+        .cmd(&["pull", "doc", "s", "--add", "b", "--dry-run"])
+        .code(0);
+    assert_eq!(r.stderr, rows("would add", "would add"));
     let r = s.cmd(&["pull", "doc", "s", "--add", "b"]).code(0);
-    assert!(r.stderr.contains("would add"));
+    assert_eq!(
+        r.stderr,
+        format!(
+            "{}hint: ob source pull doc s applies the additions\n",
+            rows("added", "added")
+        )
+    );
     let d = s.doc();
     assert_eq!(
         d["schemas"].as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -2716,6 +2739,61 @@ fn add_and_apply_take_the_labels_the_report_shows() {
         s.cmd(&["pull", "doc", "nosuch"]).code(2).stderr,
         "error: no source named \"nosuch\" in doc; it has no sources\n"
     );
+    // Past a screenful, the command that lists them stands for the names
+    // (A-P6 of e2e10; 'ob help documents', "Names").
+    let keys: Vec<String> = (0..21).map(|n| format!("b{n:02}")).collect();
+    let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"bindings":{}});
+    let mut report = json!({"added":[],"exhaustive":true,"existing":[]});
+    let mut additions = json!({"operations":{},"bindings":{}});
+    for key in &keys {
+        let (new, operation) = (format!("n{key}"), format!("o{key}"));
+        doc["bindings"][key] = json!({"source":"s","operation":"op"});
+        let existing =
+            json!({"binding":key,"status":"stale","change":"non-breaking","proposal":{"data":1}});
+        report["existing"].as_array_mut().unwrap().push(existing);
+        additions["operations"][&operation] = json!({});
+        additions["bindings"][&new] = json!({"source":"s","operation":operation});
+        let added = json!({"binding":new,"operation":operation});
+        report["added"].as_array_mut().unwrap().push(added);
+    }
+    doc["sources"] =
+        json!({"s":{"kind":"test@1","data":{"result":{"report":report,"additions":additions}}}});
+    s.put("doc", &doc.to_string());
+    let hint = |keys: &str| format!("hint: ob source pull doc{keys} --check lists them\n");
+    for (args, what, keys) in [
+        (
+            &["s", "--add", "absent"][..],
+            "added binding named \"absent\"; the pull has 21 added bindings",
+            " s",
+        ),
+        (
+            &["s", "--apply=schemas/Unoffered"],
+            "proposal named \"schemas/Unoffered\"; the pull has 21 proposals",
+            " s",
+        ),
+        (
+            &["--apply=schemas/Unoffered"],
+            "proposal named \"schemas/Unoffered\"; the pull has 21 proposals",
+            "",
+        ),
+    ] {
+        assert_eq!(
+            s.cmd(&[&["pull", "doc"], args].concat()).code(2).stderr,
+            format!("error: no {what}\n{}", hint(keys))
+        );
+    }
+    let r = s.stdin(&["pull", "-", "s", "--add", "absent"], &doc.to_string());
+    assert!(
+        r.stderr
+            .ends_with("hint: ob source pull <obi> s --check lists them\n"),
+        "{}",
+        r.stderr
+    );
+    let listed = s.cmd(&["pull", "doc", "s", "--check"]).code(1).stdout;
+    for key in &keys {
+        assert!(listed.contains(&format!("bindings/{key}: ")));
+        assert!(listed.contains(&format!("bindings/n{key}\n")));
+    }
     s.put_result(
         json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
         json!({}),
@@ -2749,7 +2827,7 @@ fn an_add_of_a_binding_already_pulled_is_no_change() {
     for name in ["kept", "bindings/kept"] {
         let r = s.cmd(&["pull", "doc", "s", "--add", name]).code(0);
         assert!(
-            r.stderr.contains("  current      bindings/kept\n")
+            r.stderr.contains("  current            bindings/kept\n")
                 && r.stderr.contains("\nno change; 1 proposal left as it is;")
                 && r.stderr.contains("; 1 unassessed entry left as it was"),
             "{}",
@@ -3182,6 +3260,42 @@ fn plain_apply_leaves_only_a_breaking_proposal_others_rely_on_and_keeps_the_clas
         r.stderr,
         "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\nhint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
+    // A dry run leaves the proposal it names in the document, where the plain
+    // --apply it hints would hold it back; a run that applies it does not
+    // (B-P4 of e2e10).
+    let hint = |what: &str| {
+        format!(
+            "hint: ob source pull doc s --apply applies {what}, --apply=<entry> the named ones\n"
+        )
+    };
+    let named = ["pull", "doc", "s", "--apply=bindings/b"];
+    let r = s.cmd(&[&named[..], &["--dry-run"]].concat()).code(0);
+    assert!(
+        r.stderr.ends_with(&hint("the other proposals")),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("--apply=bindings/b applies"));
+    let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+    assert!(
+        r.stderr
+            .contains("\nwould apply 1 proposal; 1 proposal left for --apply=<entry>\n"),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/c", "--dry-run"])
+        .code(0);
+    assert!(
+        r.stderr.ends_with(
+            "hint: ob source pull doc s --apply=bindings/b applies this breaking change to op\n"
+        ),
+        "{}",
+        r.stderr
+    );
+    let r = s.cmd(&named).code(0);
+    assert!(r.stderr.ends_with(&hint("every proposal")), "{}", r.stderr);
+    s.put("doc", &doc.to_string());
     // With nothing else relying on op, --apply applies the breaking
     // proposal, and the row and the closing line still say it was breaking.
     let mut d = s.doc();

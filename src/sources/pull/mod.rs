@@ -3,8 +3,8 @@ use edit::{Finish, Plan};
 use openbindings::{ConformantDocument, JsonStringRef};
 use openbindings_context::Context;
 use openbindings_source_pull::{
-    Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure, PullLimits,
-    PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
+    AddedEntry, Change, ExistingEntry, ExistingStatus, OmittedStatus, PullError, PullFailure,
+    PullLimits, PullReport, PullRequest, PullResult, PullValidationError, RelationshipErrorKind,
     SourcePullerExt,
 };
 use std::collections::HashSet;
@@ -326,6 +326,15 @@ fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>>
         }
     }
     Ok(selected)
+}
+/// The command whose rows list what the sources this run pulls offer.
+fn offers(m: &ArgMatches) -> String {
+    let mut command = format!("ob source pull {}", hint_document(one(m, "obi")));
+    for key in many(m, "key") {
+        command.push(' ');
+        command.push_str(&text::shell(key));
+    }
+    command + " --check"
 }
 /// What the run keeps of one pull; `adds` is whether a source pulled before
 /// it has additions.
@@ -963,7 +972,7 @@ fn apply(
             holder: "the pull",
             noun: ("proposal", "proposals"),
             names: &offered,
-            list: None,
+            list: Some(offers(m)),
         };
         // --apply takes any entry, and a bare name names an operation (R4).
         let parts: Vec<_> = offered
