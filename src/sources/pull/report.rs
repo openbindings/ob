@@ -685,7 +685,7 @@ impl Named {
     }
 }
 /// Items as a sentence lists them, the first three and how many more.
-fn few(items: &[String]) -> String {
+pub(super) fn few(items: &[String]) -> String {
     const FEW: usize = 3;
     let mut shown: Vec<String> = items.iter().take(FEW).cloned().collect();
     if items.len() > FEW {
