@@ -36,7 +36,7 @@ fn registrations(filter: Option<&str>) -> Result<Registrations> {
     };
     let mut budget = super::SnapshotBudget::default();
     for id in store.scan(&mut found.warnings)? {
-        let row = match store.listed(&id, &mut found.warnings) {
+        let row = match store.listed(&id, &mut found.warnings)? {
             Some(Ok(row)) => row,
             Some(Err(why)) => {
                 found.unreadable.push((id, Cause::new(why, None)));

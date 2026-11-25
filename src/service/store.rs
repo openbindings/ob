@@ -328,12 +328,9 @@ impl Store {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options
-                .mode(0o600)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+            options.mode(0o600);
         }
-        #[cfg(windows)]
-        no_reparse(&mut options);
+        unfollowed(&mut options);
         let lock = self.dir.join(".lock");
         let file = options.open(&lock).map_err(failed(&self.dir, access))?;
         #[cfg(windows)]
@@ -388,15 +385,7 @@ impl Store {
         let damaged = || self.place(id, Backend::Files).damaged();
         let mut options = OpenOptions::new();
         options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(
-                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-            );
-        }
-        #[cfg(windows)]
-        no_reparse(&mut options);
+        unfollowed(&mut options);
         let path = self.dir.join(id);
         let file = match options.open(&path) {
             Ok(f) => f,
@@ -783,8 +772,47 @@ fn no_reparse(options: &mut OpenOptions) {
 /// user's alone. A refusal names the part and how to repair it.
 fn check_private(meta: &fs::Metadata, path: &Path, dir: bool) -> Result<()> {
     let shown = text::visible(&path.to_string_lossy()).into_owned();
-    let what = if dir { "a directory" } else { "a regular file" };
-    let invalid = || Error::usage(format!("the context store expects {shown} to be {what}"));
+    exposure(meta, dir).map_err(|exposure| match &exposure {
+        Exposure::Other(what) => {
+            Error::usage(format!("the context store expects {shown} to be {what}"))
+        }
+        Exposure::Owner => Error::usage(format!(
+            "{shown} belongs to another user; the context store must belong to the user running ob"
+        )),
+        Exposure::Open(_) => Error::usage(format!(
+            "{shown} is open to other users; the context store must allow only its owner"
+        ))
+        .hint(exposure.repair(path).unwrap_or_default()),
+    })
+}
+/// What makes a part of ob's per-user state, stored context or delegate
+/// registrations, one ob refuses to use: another user could have written it.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Exposure {
+    /// It is not `a directory` or `a regular file`, as it should be, but
+    /// something else, such as a symbolic link.
+    Other(&'static str),
+    Owner,
+    /// Other users may use it, so its permissions are to be this mode.
+    Open(&'static str),
+}
+impl Exposure {
+    /// The command that repairs the part at `path`, when one does.
+    pub(crate) fn repair(&self, path: &Path) -> Option<String> {
+        match self {
+            Self::Open(mode) => Some(format!(
+                "chmod {mode} {}",
+                text::shell(&path.to_string_lossy())
+            )),
+            _ => None,
+        }
+    }
+}
+/// Whether a part of ob's per-user state, a directory or a regular file, is
+/// the user's alone, from its own metadata, not that of what a symbolic link
+/// there names.
+pub(crate) fn exposure(meta: &fs::Metadata, dir: bool) -> std::result::Result<(), Exposure> {
+    let other = || Exposure::Other(if dir { "a directory" } else { "a regular file" });
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -792,32 +820,36 @@ fn check_private(meta: &fs::Metadata, path: &Path, dir: bool) -> Result<()> {
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
             != 0
         {
-            return Err(invalid());
+            return Err(other());
         }
     }
     if (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
-        return Err(invalid());
+        return Err(other());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(Error::usage(format!(
-                "{shown} belongs to another user; the context store must belong to the user running ob"
-            )));
+            return Err(Exposure::Owner);
         }
         if meta.mode() & 0o077 != 0 {
-            let mode = if dir { "700" } else { "600" };
-            return Err(Error::usage(format!(
-                "{shown} is open to other users; the context store must allow only its owner"
-            ))
-            .hint(format!(
-                "chmod {mode} {}",
-                text::shell(&path.to_string_lossy())
-            )));
+            return Err(Exposure::Open(if dir { "700" } else { "600" }));
         }
     }
     Ok(())
+}
+/// Open a file of ob's per-user state without following a symbolic link
+/// there, or waiting on one that is a pipe.
+pub(crate) fn unfollowed(options: &mut OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    #[cfg(windows)]
+    no_reparse(options);
 }
 
 #[cfg(all(test, target_os = "macos"))]

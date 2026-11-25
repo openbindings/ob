@@ -89,14 +89,28 @@ impl Install {
         let sequence = dir.join("sequence");
         let n = fs::read_to_string(&sequence).map_or(0, |n| n.parse::<u64>().unwrap()) + 1;
         let id = format!("d_{n:04x}");
+        let record = dir.join(format!("{id}.obi"));
         fs::write(
-            dir.join(format!("{id}.obi")),
+            &record,
             format!("{{\"jobs\":[\"{job}\"],\"preferences\":{{}}}}\n{doc}"),
         )
         .unwrap();
-        fs::write(sequence, n.to_string()).unwrap();
+        fs::write(&sequence, n.to_string()).unwrap();
+        private(&dir, 0o700);
+        private(&record, 0o600);
+        private(&sequence, 0o600);
         id
     }
+}
+/// Give a part of a store the mode ob gives it.
+fn private(path: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
 }
 /// An API on a loopback port nothing listens on: a call to it fails at
 /// once, sending nothing.
@@ -2917,6 +2931,65 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
         format!(
             "error: cannot read {}: permission denied (ERR_DELEGATE)\n",
             delegates.display()
+        )
+    );
+}
+
+/// Registrations another user could have written are refused before any is
+/// read, as the context store's records are, by every command that reads
+/// them (choice 77): the directory, its lock, a record, the sequence.
+#[cfg(unix)]
+#[test]
+fn registrations_open_to_other_users_are_refused() {
+    let s = Install::new();
+    s.add(&callable(PULL), "pull");
+    let store = s.0.join("config/delegates");
+    let expected = |path: &std::path::Path, mode: &str| {
+        let path = path.display();
+        format!(
+            "error: cannot read delegate registrations: {path} is open to other users (ERR_DELEGATE)\n\
+             hint: chmod {mode} {path}\n"
+        )
+    };
+    let list: &[&str] = &["delegate", "list"];
+    private(&store, 0o777);
+    let open = expected(&store, "700");
+    for args in [list, &["delegate", "remove", "d_0001"], &["kind"]] {
+        assert_eq!(text(&s.call(args, 2).stderr), open, "{args:?}");
+    }
+    let add: &[&str] = &["delegate", "add", "-", "--job", "pull"];
+    let added = s.input(add, callable(PULL).as_bytes(), 2);
+    assert_eq!((text(&added.stdout), text(&added.stderr)), ("", &*open));
+    private(&store, 0o700);
+    for (name, args) in [(".lock", list), ("d_0001.obi", list), ("sequence", add)] {
+        let path = store.join(name);
+        private(&path, 0o666);
+        let refused = s.input(args, callable(PULL).as_bytes(), 2);
+        assert_eq!(text(&refused.stderr), expected(&path, "600"));
+        private(&path, 0o600);
+    }
+    // A symbolic link is not followed, whatever it names.
+    let record = store.join("d_0001.obi");
+    let elsewhere = s.0.join("elsewhere");
+    fs::rename(&record, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+    assert_eq!(
+        text(&s.call(list, 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {} is not a regular file (ERR_DELEGATE)\n",
+            record.display()
+        )
+    );
+    fs::remove_file(&record).unwrap();
+    fs::rename(&elsewhere, &record).unwrap();
+    s.call(list, 0);
+    fs::rename(&store, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+    assert_eq!(
+        text(&s.call(list, 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {} is not a directory (ERR_DELEGATE)\n",
+            store.display()
         )
     );
 }

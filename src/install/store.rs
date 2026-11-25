@@ -1,6 +1,7 @@
 //! A locked directory of registrations. Each record has a JSON metadata line,
 //! then the original OBI bytes. One rename commits all fields of a registration.
 use super::{Problem, Result, trouble};
+use crate::service::store::{exposure, unfollowed};
 use openbindings::{ConformantDocument, JsonLimits, validate_document};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -104,7 +105,48 @@ fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
         .create_new(fresh);
     #[cfg(unix)]
     options.mode(0o600);
+    unfollowed(&mut options);
     options.open(path)
+}
+fn existing_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    unfollowed(&mut options);
+    options.open(path)
+}
+/// A registration chooses what ob runs a job through, so ob reads none
+/// that another user could have written: the check the context store makes
+/// of its own parts (choice 77), each in this store's words.
+fn check_private(path: &Path, meta: &fs::Metadata, dir: bool) -> Result<()> {
+    use crate::service::store::Exposure;
+    exposure(meta, dir).map_err(|exposure| {
+        let why = match &exposure {
+            Exposure::Other(what) => format!("is not {what}"),
+            Exposure::Owner => "belongs to another user".to_owned(),
+            Exposure::Open(_) => "is open to other users".to_owned(),
+        };
+        let problem = trouble(format!(
+            "cannot read delegate registrations: {} {why}",
+            shown(path)
+        ));
+        match exposure.repair(path) {
+            Some(hint) => problem.hint(hint),
+            None => problem,
+        }
+    })
+}
+/// Check the file at `path` before opening it, and once open, so one put in
+/// its place between is refused too; `open` gives it.
+fn opened(path: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> Result<io::Result<File>> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        check_private(path, &meta, false)?;
+    }
+    let file = open(path);
+    if let Ok(file) = &file {
+        let meta = file.metadata().map_err(failed(path, READ))?;
+        check_private(path, &meta, false)?;
+    }
+    Ok(file)
 }
 pub(super) struct Store {
     dir: PathBuf,
@@ -130,14 +172,17 @@ impl Store {
         #[cfg(unix)]
         builder.mode(0o700);
         builder.create(&dir).map_err(failed(&dir, WRITE))?;
+        let meta = fs::symlink_metadata(&dir).map_err(failed(&dir, READ))?;
+        check_private(&dir, &meta, true)?;
         // Named as the context store names its lock.
         let path = dir.join(".lock");
+        let create = |path: &Path| private_file(path, false);
         let lock = if write {
-            private_file(&path, false).map_err(failed(&dir, WRITE))?
+            opened(&path, create)?.map_err(failed(&dir, WRITE))?
         } else {
-            match File::open(&path) {
+            match opened(&path, existing_file)? {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    private_file(&path, false).map_err(failed(&dir, WRITE))?
+                    opened(&path, create)?.map_err(failed(&dir, WRITE))?
                 }
                 other => other.map_err(failed(&dir, READ))?,
             }
@@ -159,16 +204,20 @@ impl Store {
     /// A registration to list, none when there is no such record. One that
     /// cannot be read is skipped with a warning naming its file and the
     /// command that removes it, and answers why: it must not stop every
-    /// other registration from being listed or asked.
+    /// other registration from being listed or asked. One another user could
+    /// have written is refused, as the store it is in would be.
     pub fn listed(
         &self,
         id: &str,
         warnings: &mut Vec<String>,
-    ) -> Option<std::result::Result<Registration, String>> {
-        let path = self.record(id)?;
-        match self.load(id, &path) {
+    ) -> Result<Option<std::result::Result<Registration, String>>> {
+        let Some(path) = self.record(id) else {
+            return Ok(None);
+        };
+        Ok(match self.load(id, &path) {
             Ok(row) => Some(Ok(row)),
             Err(Unreadable::Missing) => None,
+            Err(Unreadable::Exposed(problem)) => return Err(problem),
             Err(failure) => {
                 let why = failure.reason(&path);
                 warnings.push(format!(
@@ -176,10 +225,11 @@ impl Store {
                 ));
                 Some(Err(why))
             }
-        }
+        })
     }
     fn load(&self, id: &str, path: &Path) -> std::result::Result<Registration, Unreadable> {
-        let file = File::open(path).map_err(|e| {
+        let file = opened(path, existing_file).map_err(Unreadable::Exposed)?;
+        let file = file.map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 Unreadable::Missing
             } else {
@@ -246,7 +296,7 @@ impl Store {
     }
     pub fn allocate(&self) -> Result<String> {
         let counter = self.dir.join("sequence");
-        let previous = match File::open(&counter) {
+        let previous = match opened(&counter, existing_file)? {
             Ok(file) => {
                 let mut text = String::new();
                 file.take(21)
@@ -341,6 +391,8 @@ impl Store {
 /// Why a stored record could not be read.
 enum Unreadable {
     Missing,
+    /// Another user could have written it.
+    Exposed(Problem),
     Io(io::Error),
     Invalid,
 }
@@ -348,6 +400,7 @@ impl Unreadable {
     fn reason(&self, path: &Path) -> String {
         match self {
             Self::Missing => format!("{} does not exist", shown(path)),
+            Self::Exposed(problem) => problem.message.clone(),
             Self::Io(e) => format!("cannot read {}: {}", shown(path), crate::obi::reason(e)),
             Self::Invalid => format!("{} is not a valid registration record", shown(path)),
         }

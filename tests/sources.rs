@@ -770,6 +770,14 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     )
     .unwrap();
     std::fs::write(store.join("sequence"), "1").unwrap();
+    // As ob writes its store: the user's alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in [(store.clone(), 0o700), (store.join("d_0001.obi"), 0o600)] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
     s.put(
         "t.json",
         r#"{"openbindings":"0.2.0","operations":{},"sources":{"text":{"kind":"example.text@1"}}}"#,

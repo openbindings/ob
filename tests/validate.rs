@@ -1440,6 +1440,17 @@ fn the_report_carries_every_warning_the_check_printed() {
         format!("{{\"jobs\":[\"invoke\"],\"preferences\":{{}}}}\n{unbound}"),
     )
     .unwrap();
+    // As ob writes its store: the user's alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&delegates, 0o700);
+        mode(&delegates.join("d_0001.obi"), 0o600);
+        mode(&delegates.join("d_0002.obi"), 0o600);
+    }
     let kinds = [
         format!(
             "ignored {}: its name is not a registration ID, so ob did not write it",

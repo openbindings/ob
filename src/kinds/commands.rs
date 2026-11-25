@@ -42,6 +42,9 @@ pub(crate) fn run(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
         Ok(found) => found,
         Err(e) => {
             crate::output::diagnostic(&mut io::stderr(), "error", e.text())?;
+            for hint in e.hints {
+                crate::output::diagnostic(&mut io::stderr(), "hint", hint)?;
+            }
             return Ok(e.status.code());
         }
     };
