@@ -410,7 +410,8 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
 /// scales never seem to disagree unsaid. The verdict compares the
 /// operation as proposed with the operation as the document holds it, not
 /// with any shared contract, and says so: `breaking; compat: incompatible
-/// with the current getTask`.
+/// with the current getTask`. A removal --apply leaves the proposal for is
+/// named where the kind's message stands in place of ob's words for it.
 fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String> {
     let mut judged = e.change()?.as_str().to_owned();
     let incompatible: Vec<String> = proposal
@@ -423,6 +424,15 @@ fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String
         judged.push_str(&format!(
             "; compat: incompatible with the current {}",
             series(&incompatible)
+        ));
+    }
+    if e.message().is_some()
+        && let Some((Risk::Removes(slots), operations)) = proposal.and_then(ProposalEdit::held)
+    {
+        judged.push_str(&format!(
+            "; removes {}'s {}",
+            series(&operations),
+            slots.join(" and ")
         ));
     }
     Some(judged)
@@ -615,9 +625,9 @@ struct Steps {
 struct Named {
     source: String,
     entry: String,
-    /// The kind's class and the operations others rely on, for one a plain
-    /// --apply leaves.
-    held: Option<(&'static str, Vec<String>)>,
+    /// Why a plain --apply leaves it, and the operations others rely on, for
+    /// one it leaves.
+    held: Option<(Risk, Vec<String>)>,
     /// The items left out until it is applied.
     waiting: Vec<String>,
 }
@@ -632,8 +642,8 @@ impl Named {
         };
         match &self.held {
             None => format!("applies the proposal {waiting} {need}, then pulls again"),
-            Some((class, operations)) => {
-                let change = format!("applies this {class} change to {}", operations.join(", "));
+            Some((risk, operations)) => {
+                let change = format!("applies {}", risk.change(operations));
                 if self.waiting.is_empty() {
                     change
                 } else {
@@ -690,18 +700,16 @@ impl Steps {
                 self.conflict(row, p, &loss);
             }
         }
-        // A plain --apply leaves a breaking or dangerous proposal on an
-        // operation others rely on (choices 59, 74 and 75); each gets its
-        // own --apply=<entry>, and the hint for --apply then speaks of the
-        // other proposals.
+        // A plain --apply leaves a proposal it holds back (choices 59, 74,
+        // 75 and 77); each gets its own --apply=<entry>, and the hint for
+        // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
             if p.applied.contains(&item.label) || !item.contested.is_empty() {
                 continue;
             }
-            if let Some(class) = item.held() {
-                let operations = item.shared().map(|(a, _)| a.operation.clone()).collect();
-                self.named(&key, &item.label).held = Some((class, operations));
+            if let Some(held) = item.held() {
+                self.named(&key, &item.label).held = Some(held);
             } else {
                 left = true;
             }

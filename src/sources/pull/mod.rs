@@ -14,7 +14,7 @@ mod describe;
 mod proposal;
 mod report;
 use additions::Additions;
-use proposal::{Dropped, ProposalEdit, Reach, Reliance};
+use proposal::{Dropped, ProposalEdit, Reach, Reliance, Risk};
 
 fn word(s: JsonStringRef<'_>) -> String {
     s.as_str()
@@ -222,7 +222,7 @@ pub(super) fn run(
         let binds = proposal::binds(pull).collect();
         for p in &mut pull.proposals {
             p.find_affected(&plan.doc, &reach, &row.key, &binds, &mut remaining)?;
-            p.judge(&plan.doc);
+            p.judge(&plan.doc, &pull.additions);
         }
     }
     proposal::contests(&mut rows, &plan.doc, &mut remaining)?;

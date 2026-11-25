@@ -180,7 +180,11 @@ fn formatted(text: &str) -> String {
 // The kind's class, and beside it what ob compat says of the operation after
 // the proposal against before it: an open input that gains a typed property
 // refuses a value the old one accepted (e2e2-provider: show both scales).
-const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp)\n";
+// Others rely on createTask, so a plain --apply leaves the proposal, and the
+// row gives each reason (choice 77).
+const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp; createTask carries the alias acme.tasks.createTask)\n";
+const APPLY_CREATE: &str = "hint: ob source pull tasks.obi.json httpApi --apply=bindings/createTask.http applies this incompatible change to createTask\n";
+const APPLY_OTHERS: &str = "hint: ob source pull tasks.obi.json httpApi --apply applies the other proposals, --apply=<entry> the named ones\n";
 const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done  (proposal, non-breaking)\n";
 #[test]
 fn j11_check_drift() {
@@ -198,20 +202,17 @@ fn j11_check_drift() {
             "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\n"
         )
     );
-    assert_eq!(
-        r.stderr,
-        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
+    let hints = format!(
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
     );
+    assert_eq!(r.stderr, hints);
     // With -F json, the JSON report is the result, in the text report's
     // place, and standard error keeps only the hints (STYLE S1: -F json
     // changes standard output only).
     let r = s
         .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
         .code(1);
-    assert_eq!(
-        r.stderr,
-        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
-    );
+    assert_eq!(r.stderr, hints);
     let j = r.json();
     assert!(j.get("patch").is_none());
     assert_eq!(j["applied"], false);
@@ -410,11 +411,10 @@ fn j16_partial_apply_all_and_repull() {
     // closing line counts what was added apart from what was applied, and
     // each hint carries its whole command.
     let header = "httpApi   example.openapi@1   read in full\n";
-    let apply = "hint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n";
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
-            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\nadded 1 operation and 1 binding; 2 proposals left as they are\n{apply}"
+            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\nadded 1 operation and 1 binding; 2 proposals left as they are\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     // An applied row says what it changed, as its proposal row did.
@@ -428,7 +428,7 @@ fn j16_partial_apply_all_and_repull() {
         .code(0)
         .stderr,
         format!(
-            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done  (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{apply}"
+            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done  (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{APPLY_CREATE}"
         )
     );
     let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
@@ -437,11 +437,22 @@ fn j16_partial_apply_all_and_repull() {
         json!({"operation":"completeTask","source":"httpApi","data":{"target":"#/paths/~1tasks~1{id}~1done/post"},"idempotent":true})
     );
     let current = "  current     bindings/createTask.http\n  current     bindings/listTasks.http\n  current     bindings/completeTask.http\n  current     bindings/deleteTask.httpApi\n";
+    // Other bindings realize createTask, and ob's own comparison finds the
+    // proposal incompatible with it, so --apply leaves it, whatever the kind
+    // judges, and --apply=<entry> applies it (choice 77, item 2).
+    let others = current.replacen("  current     bindings/createTask.http\n", "", 1);
     assert_eq!(
         s.cmd(&["pull", file, "httpApi", "--apply"]).code(0).stderr,
         format!(
-            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible with the current createTask)\n{}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n",
-            current.replacen("  current     bindings/createTask.http\n", "", 1)
+            "{header}{STALE_CREATE}{others}no change; 1 proposal left for --apply=<entry>\n{APPLY_CREATE}"
+        )
+    );
+    assert_eq!(
+        s.cmd(&["pull", file, "httpApi", "--apply=bindings/createTask.http"])
+            .code(0)
+            .stderr,
+        format!(
+            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible with the current createTask)\n{others}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes and the alias acme.tasks.createTask names; check that the change is right for createTask\n"
         )
     );
     let current = format!("{header}{current}no change\n");
@@ -2047,7 +2058,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     assert_eq!(
         merged,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     // A dry run's diff comes first on a terminal, then the report that
@@ -3102,17 +3113,141 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         r.stderr
     );
     assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
-    // A non-breaking proposal is applied, as it is on any operation, though
-    // the JSON still says the source does not bind exchange.
-    s.put("doc", &doc("non-breaking").to_string());
+    // A non-breaking proposal ob's own comparison does not decide is applied,
+    // as it is on any operation, though the JSON still says the source does
+    // not bind exchange.
+    let mut undecided = doc("non-breaking");
+    undecided["sources"]["httpApi"]["data"]["result"]["report"]["existing"][0]["proposal"]["schema"] =
+        json!({"type":"string","pattern":"^t"});
+    s.put("doc", &undecided.to_string());
     let r = s
         .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
         .code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   test@1   read in full\n  applied     schemas/Token: type string becomes object  (non-breaking; compat: incompatible with the current exchange and signIn)\n  current     bindings/b\napplied 1 proposal\n"
+        "httpApi   test@1   read in full\n  applied     schemas/Token: adds pattern  (non-breaking)\n  current     bindings/b\napplied 1 proposal\n"
     );
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
+}
+
+/// Choice 77 (item 2; e2e9-delegate F1): what ob's own comparison finds
+/// incompatible with an operation others rely on waits for --apply=<entry>,
+/// whatever the kind calls it, and so does the removal of its input or
+/// output, which the comparison gives no verdict on. The row and the closing
+/// line say so, the kind's class stays, and an operation others do not rely
+/// on takes the kind's word.
+#[test]
+fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_says() {
+    let s = Session::new();
+    let doc = |existing: Value, additions: Value| {
+        json!({"openbindings":"0.2.0",
+        "operations":{"report":{"input":{"type":"object","properties":{"day":{"type":"string"}}},"output":{"type":"string"},"aliases":["acme.report"]},"own":{"input":{"type":["string","integer"]}}},
+        "schemas":{"Day":{"type":["string","integer"]}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":{"added":[],"exhaustive":true,"existing":existing}}}}},
+        "bindings":{"b":{"source":"s","operation":"report"},"o":{"source":"s","operation":"own"}},
+        "dependencies":{"cons":{"operation":"report"}}})
+    };
+    let tightened =
+        json!({"type":"object","properties":{"day":{"type":"string"}},"required":["day"]});
+    let stale = |binding: &str, proposal: Value| json!({"binding":binding,"status":"stale","message":"a small change","change":"non-breaking","proposal":proposal});
+    let before = doc(
+        json!([
+            stale("b", json!({"input":tightened})),
+            stale("o", json!({"input":{"type":"string"}})),
+        ]),
+        json!({}),
+    );
+    s.put("doc", &before.to_string());
+    let row = "bindings/b: a small change  (proposal, non-breaking; compat: incompatible with the current report; report is consumed by cons; report carries the alias acme.report)\n";
+    let hint = "hint: ob source pull doc s --apply=bindings/b applies this incompatible change to report\n";
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(r.stdout.contains(row), "{}", r.stdout);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "{hint}hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
+        )
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "s   test@1   read in full\n  applied     bindings/o: a small change  (non-breaking; compat: incompatible with the current own)\n  stale       {row}applied 1 proposal; 1 proposal left for --apply=<entry>\n{hint}"
+        )
+    );
+    let source = &r.json()["sources"][0];
+    assert_eq!(source["appliedProposals"], json!(["bindings/o"]));
+    assert_eq!(source["report"]["existing"][0]["change"], "non-breaking");
+    assert_eq!(
+        source["compatibility"][0],
+        json!({"entry":"bindings/b","operation":"report","checkedAs":["realized","consumed"],"verdict":"incompatible"})
+    );
+    assert_eq!(
+        s.doc()["operations"]["report"],
+        before["operations"]["report"]
+    );
+    s.put("doc", &before.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert!(
+        r.stderr.contains("\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed report's input, which cons consumes and the alias acme.report names; check that the change is right for report\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["operations"]["report"]["input"], tightened);
+    // The proposal is judged with what the pull adds, which it refers to.
+    let referring = doc(
+        json!([stale("b", json!({"input":{"$ref":"#/schemas/Tight"}})), {"binding":"o","status":"current"}]),
+        json!({"schemas":{"Tight":{"type":"object","properties":{"day":{"$ref":"#/schemas/Tighter"}},"required":["day"]},"Tighter":{"type":"string"}}}),
+    );
+    for schemas in [true, false] {
+        let mut referring = referring.clone();
+        if !schemas {
+            referring.as_object_mut().unwrap().remove("schemas");
+        }
+        s.put("doc", &referring.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert!(r.stderr.contains(row), "{}", r.stderr);
+        assert_eq!(s.doc(), referring);
+    }
+    // A removal, in the row where the kind's message stands for ob's words.
+    let removed = doc(
+        json!([
+            stale("b", json!({"remove":["input","output"]})),
+            stale("o", json!({"remove":["input"]})),
+        ]),
+        json!({}),
+    );
+    s.put("doc", &removed.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/o: a small change  (non-breaking)\n  stale       bindings/b: a small change  (proposal, non-breaking; removes report's input and output; report is consumed by cons; report carries the alias acme.report)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this removal of report's input and output\n"
+    );
+    assert!(s.doc()["operations"]["own"].get("input").is_none());
+    let mut unsaid = removed.clone();
+    unsaid["sources"]["s"]["data"]["result"]["report"]["existing"] = json!([{"binding":"b","status":"stale","change":"non-breaking","proposal":{"remove":["output"]}}, {"binding":"o","status":"current"}]);
+    s.put("doc", &unsaid.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(
+        r.stderr.contains("bindings/b: removes report's output  (proposal, non-breaking; report is consumed by cons; report carries the alias acme.report)\n  current     bindings/o\nno change; 1 proposal left for --apply=<entry>\n"),
+        "{}",
+        r.stderr
+    );
+    s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert!(s.doc()["operations"]["report"].get("output").is_none());
+    // Removing what the operation does not state removes nothing from it.
+    let mut absent = unsaid.clone();
+    absent["operations"]["report"]
+        .as_object_mut()
+        .unwrap()
+        .remove("output");
+    absent["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"] =
+        json!({"data":{"t":1},"remove":["output"]});
+    s.put("doc", &absent.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(r.stderr.contains("\napplied 1 proposal\n"), "{}", r.stderr);
 }
 
 /// A binding this pull adds through the source realizes the operation, so it
