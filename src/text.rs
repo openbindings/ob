@@ -79,12 +79,39 @@ pub(crate) fn visible(text: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if needs_escape(c) {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
+            escape(&mut out, c);
         } else {
             out.push(c);
         }
     }
     Cow::Owned(out)
+}
+
+/// `c` as a JSON string escapes it: `\u202e`, or two surrogates.
+pub(crate) fn escape(out: &mut String, c: char) {
+    for unit in c.encode_utf16(&mut [0; 2]) {
+        let _ = write!(out, "\\u{unit:04x}");
+    }
+}
+
+/// JSON text, or a diff of it, as a terminal shows it: what [needs_escape]
+/// names is escaped, but for the tabs and line ends that lay it out. With it,
+/// how many characters are.
+pub(crate) fn displayed(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut escaped = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        // A carriage return that ends no line would hide the line before it.
+        let layout = matches!(c, '\t' | '\n') || c == '\r' && chars.peek() == Some(&'\n');
+        if needs_escape(c) && !layout {
+            escape(&mut out, c);
+            escaped += 1;
+        } else {
+            out.push(c);
+        }
+    }
+    (out, escaped)
 }
 
 /// A name as text shows it, such as a document's file name (STYLE S3):
@@ -100,7 +127,7 @@ pub(crate) fn name(text: &str) -> Cow<'_, str> {
         if c == '\\' {
             out.push_str("\\\\");
         } else if needs_escape(c) {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
+            escape(&mut out, c);
         } else {
             out.push(c);
         }
@@ -127,11 +154,14 @@ pub(crate) fn compact(json: &str) -> String {
         .collect()
 }
 
-/// Unicode Bidi_Control, line/paragraph separators, and C0/C1 controls.
+/// Unicode Bidi_Control, line/paragraph separators, C0/C1 controls, tag
+/// characters and the zero width space. The joiners (U+200C, U+200D) are
+/// text, which Persian, Hindi and emoji use (choice 77).
 pub(crate) fn needs_escape(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' |
-        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' |
+        '\u{e0000}'..='\u{e007f}')
 }
 
 /// A pointer in a line of text; the root, the empty pointer, shows as `/`,
@@ -210,6 +240,30 @@ mod tests {
             name(r#"back\slash "q".obi.json"#),
             r#"back\\slash "q".obi.json"#
         );
+    }
+
+    #[test]
+    fn a_terminal_shows_a_text_laid_out_and_its_hidden_characters_escaped() {
+        // Tabs and line ends lay a text out; a carriage return anywhere else
+        // returns to the line's start, over what is there.
+        assert_eq!(
+            displayed("{\r\n\t\"a\": 1,\r\"b\": 2\r\r\n}\n\r"),
+            (
+                "{\r\n\t\"a\": 1,\\u000d\"b\": 2\\u000d\r\n}\n\\u000d".into(),
+                3
+            )
+        );
+        // The joiners stay; the rest are JSON escapes of the same string.
+        let text =
+            "\"\u{1b}\u{7f}\u{85}\u{200b}\u{200c}\u{200d}\u{202e}\u{e0001}\u{e007f}\u{1f1ec}\"";
+        let (shown, escaped) = displayed(text);
+        assert_eq!(escaped, 7);
+        assert_eq!(
+            shown,
+            "\"\\u001b\\u007f\\u0085\\u200b\u{200c}\u{200d}\\u202e\\udb40\\udc01\\udb40\\udc7f\u{1f1ec}\""
+        );
+        // A text view escapes the same ones, the same way.
+        assert_eq!(visible(&text[2..]), shown[7..]);
     }
 
     #[test]

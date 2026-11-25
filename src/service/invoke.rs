@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     kinds::{self, Provider, Registry},
-    output::Warning,
+    output::{Warning, display},
     validate,
 };
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
@@ -441,9 +441,11 @@ async fn execute(
             context.as_ref(),
         )
         .map_err(|e| Error::usage(e.to_string()))?;
-        let outcome =
-            crate::install::answer::run(answer, drive(invocation, &mut inputs, opts.frames, &op))
-                .await?;
+        let outcome = crate::install::answer::run(
+            answer,
+            drive(invocation, &mut inputs, opts.frames, &op, warnings),
+        )
+        .await?;
         match outcome {
             None => return Ok(0),
             Some(error) => {
@@ -935,13 +937,12 @@ impl Call<'_> {
                     .unwrap_or("null");
                 // Keep the exact challenge, compacting only when its whitespace would split the report.
                 let value = carrier(raw);
-                writeln!(
-                    io::stdout(),
-                    "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}",
+                let answer = format!(
+                    "{{\"binding\":{},\"source\":{},\"challenge\":{value}}}\n",
                     quoted(self.binding.key()),
                     quoted(self.binding.source_key())
-                )
-                .map_err(Error::output)?;
+                );
+                display(&mut io::stdout(), answer, self.warnings).map_err(Error::output)?;
                 if let Some(ch) = &challenge {
                     return Err(self.unmet(ch, context.as_ref()));
                 }
@@ -1198,6 +1199,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     inputs: &mut [input::Input],
     frames: bool,
     op: &Operation,
+    warnings: &Warnings,
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
@@ -1229,12 +1231,12 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
             Some(OutputEvent::Output(v)) => {
                 outputs += 1;
                 let value = text::compact(v.text());
-                if frames {
-                    writeln!(out, "{{\"kind\":\"output\",\"value\":{value}}}")
-                        .map_err(Error::output)?;
+                let line = if frames {
+                    format!("{{\"kind\":\"output\",\"value\":{value}}}\n")
                 } else {
-                    writeln!(out, "{value}").map_err(Error::output)?;
-                }
+                    value + "\n"
+                };
+                display(&mut out, line, warnings).map_err(Error::output)?;
             }
             Some(OutputEvent::Complete) => {
                 if frames {

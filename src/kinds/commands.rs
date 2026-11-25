@@ -330,7 +330,7 @@ fn render_description(
 ) -> io::Result<()> {
     let (id, preview) = (about.id, about.preview);
     if as_json {
-        writeln!(out, "{{\n  \"formatVersion\": 1,")?;
+        let mut text = b"{\n  \"formatVersion\": 1,\n".to_vec();
         for m in d.value().value().view().members().into_iter().flatten() {
             // The members ob adds are its own alone.
             if matches!(
@@ -339,16 +339,17 @@ fn render_description(
             ) {
                 continue;
             }
-            write!(out, "  {}: ", m.name.text())?;
-            json_value(out, m.value, 1)?;
-            writeln!(out, ",")?;
+            write!(text, "  {}: ", m.name.text())?;
+            json_value(&mut text, m.value, 1)?;
+            writeln!(text, ",")?;
         }
-        write!(out, "  \"provider\": {}", json::quoted(id))?;
+        write!(text, "  \"provider\": {}", json::quoted(id))?;
         if preview {
-            write!(out, ",\n  \"preview\": true")?;
+            write!(text, ",\n  \"preview\": true")?;
         }
         let jobs = Json::Array(about.jobs.iter().map(Choice::report).collect());
-        write!(out, ",\n  \"jobs\": {}", json::member_text(&jobs, 1))?;
+        write!(text, ",\n  \"jobs\": {}", json::member_text(&jobs, 1))?;
+        crate::output::display(out, text, warnings)?;
         write!(out, "{}", json::closing(warnings))?;
     } else {
         show_description(out, d, id, preview)?;

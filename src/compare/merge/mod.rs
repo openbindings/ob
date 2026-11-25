@@ -888,7 +888,7 @@ fn finish(
     let mut err = io::stderr().lock();
     if !dry {
         if path == "-" {
-            io::stdout().lock().write_all(result.as_bytes())?;
+            output::display(&mut io::stdout().lock(), result.as_bytes(), warnings)?;
         } else if changed {
             crate::storage::replace(path, original.as_bytes(), result.as_bytes())?;
         }
@@ -903,7 +903,7 @@ fn finish(
             .map_err(|_| trouble("document is not UTF-8"))?;
         let after =
             std::str::from_utf8(result.as_bytes()).map_err(|_| trouble("document is not UTF-8"))?;
-        crate::storage::diff(&text::visible(&merge.ours.name), before, after)?;
+        crate::storage::diff(&text::visible(&merge.ours.name), before, after, warnings)?;
     }
     // A dry run says what the merge would do, as the merge says what it did.
     crate::output::summary(&mut err, summary(e, changed, Tense::of(dry)))?;

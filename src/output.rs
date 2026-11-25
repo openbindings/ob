@@ -1,6 +1,6 @@
 //! Shared text output for the CLI. Callers choose stdout or stderr and
 //! supply the content specific to the command.
-use crate::json::Json;
+use crate::{json::Json, text};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -115,6 +115,23 @@ impl From<String> for Warning {
     }
 }
 
+/// Write what a command prints as it is (a diff, a value, a frame or a report):
+/// its bytes, unless standard output is a terminal, where the characters a
+/// text view escapes are JSON escapes and the run's last warning says so (R6,
+/// choice 77).
+pub(crate) fn display(
+    out: &mut impl Write,
+    text: impl AsRef<[u8]>,
+    warnings: &Warnings,
+) -> io::Result<()> {
+    if !warnings.terminal {
+        return out.write_all(text.as_ref());
+    }
+    let (shown, escaped) = text::displayed(&String::from_utf8_lossy(text.as_ref()));
+    warnings.escaped.set(warnings.escaped.get() + escaped);
+    out.write_all(shown.as_bytes())
+}
+
 /// The warnings of one run, in the order it prints them, made where the run
 /// starts and passed to whatever may warn. A warning has one way out: added
 /// here, it is printed as its line and is an entry of the JSON report, which
@@ -124,16 +141,21 @@ impl From<String> for Warning {
 #[derive(Default)]
 pub(crate) struct Warnings {
     quiet: bool,
+    /// Whether standard output is a terminal.
+    terminal: bool,
+    /// The characters [display] escaped, until their warning is added.
+    escaped: Cell<usize>,
     added: RefCell<Vec<Warning>>,
     printed: Cell<usize>,
     reported: Cell<bool>,
 }
 impl Warnings {
     /// With `quiet` (`-q`), a run prints no warning and no report (STYLE
-    /// S11), so it takes none.
-    pub(crate) fn new(quiet: bool) -> Self {
+    /// S11), so it takes none. `terminal` says whether standard output is one.
+    pub(crate) fn new(quiet: bool, terminal: bool) -> Self {
         Self {
             quiet,
+            terminal,
             ..Self::default()
         }
     }
@@ -151,10 +173,25 @@ impl Warnings {
     /// once: a closed standard error leaves nothing to tell.
     pub(crate) fn warn(&self, warning: impl Into<Warning>) {
         self.add(warning);
-        let _ = self.print(&mut io::stderr().lock());
+        let _ = self.print_added(&mut io::stderr().lock());
     }
-    /// Prints the warnings not printed yet, in order.
+    /// Prints the warnings not printed yet, in order: the run has shown what
+    /// it shows.
     pub(crate) fn print(&self, err: &mut impl Write) -> io::Result<()> {
+        self.add_escaped();
+        self.print_added(err)
+    }
+    fn add_escaped(&self) {
+        let shown = match self.escaped.take() {
+            0 => return,
+            1 => "1 character is".to_owned(),
+            n => format!("{n} characters are"),
+        };
+        self.add(format!(
+            "{shown} shown escaped; redirect standard output for the exact bytes"
+        ));
+    }
+    fn print_added(&self, err: &mut impl Write) -> io::Result<()> {
         for warning in &self.added.borrow()[self.printed.get()..] {
             self.printed.set(self.printed.get() + 1);
             warning.print(err)?;
@@ -164,6 +201,7 @@ impl Warnings {
     /// The last member of the run's report (section 5), complete: nothing
     /// is added once it is taken.
     pub(crate) fn report(&self) -> Json {
+        self.add_escaped();
         self.reported.set(true);
         Json::Array(self.added.borrow().iter().map(Warning::json).collect())
     }
@@ -261,9 +299,48 @@ mod tests {
         );
     }
 
+    /// What the run shows is one warning, after the others, however often it
+    /// shows something and whatever warning it prints meanwhile.
+    #[test]
+    fn what_a_terminal_shows_escaped_is_one_warning() {
+        let shown = |warnings: &Warnings, text: &str| {
+            let mut out = Vec::new();
+            display(&mut out, text, warnings).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let printed = |warnings: &Warnings| {
+            let mut err = Vec::new();
+            warnings.print(&mut err).unwrap();
+            String::from_utf8(err).unwrap()
+        };
+        let warnings = Warnings::new(false, true);
+        assert_eq!(shown(&warnings, "\u{202e}\u{9b}\n"), "\\u202e\\u009b\n");
+        warnings.add("as it goes".to_owned());
+        warnings.print_added(&mut Vec::new()).unwrap();
+        assert_eq!(shown(&warnings, "\u{200b}"), "\\u200b");
+        warnings.add("last".to_owned());
+        assert_eq!(
+            printed(&warnings),
+            "warning: last\nwarning: 3 characters are shown escaped; redirect standard output for the exact bytes\n"
+        );
+        assert_eq!(printed(&warnings), "");
+        let warnings = Warnings::new(false, true);
+        shown(&warnings, "\u{200b}");
+        let one = "1 character is shown escaped; redirect standard output for the exact bytes";
+        assert!(report(&warnings).contains(one));
+        assert_eq!(printed(&warnings), format!("warning: {one}\n"));
+        // Nothing to escape, or no terminal, and nothing to say.
+        let warnings = Warnings::new(false, true);
+        shown(&warnings, "a\tb\r\n\u{200d}");
+        assert_eq!(printed(&warnings), "");
+        let warnings = Warnings::new(false, false);
+        assert_eq!(shown(&warnings, "\u{202e}"), "\u{202e}");
+        assert_eq!(printed(&warnings), "");
+    }
+
     #[test]
     fn a_quiet_run_takes_no_warning() {
-        let warnings = Warnings::new(true);
+        let warnings = Warnings::new(true, false);
         warnings.add("a".to_owned());
         let mut err = Vec::new();
         warnings.print(&mut err).unwrap();

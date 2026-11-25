@@ -141,7 +141,7 @@ impl Output<'_> {
 
     fn entry(&mut self, make: impl FnOnce() -> Json) -> io::Result<()> {
         match &mut self.report {
-            Some(report) => report.entry(make()),
+            Some(report) => report.entry(make(), self.warnings),
             None => Ok(()),
         }
     }

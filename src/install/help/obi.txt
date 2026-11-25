@@ -57,7 +57,8 @@ with its line and column; ob fmt then makes the layout consistent and
 puts fields in ob's order. The smallest pieces:
 
   an operation   "archiveTask": {"input": {"$ref": "#/schemas/TaskId"}}
-                 under operations
+                 under operations; its fields are description,
+                 deprecated, tags, aliases, input, output and examples
   an example     "basic": {"input": "t_1"} under the operation's examples,
                  which ob validate --examples checks
   a binding      "archiveTask.http": {"operation": "archiveTask",

@@ -23,13 +23,14 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let mut result = Status::Done;
     let mut listed = false;
     for path in paths {
-        let done = storage::read(path).and_then(|loaded| one(path, loaded, several, m, shown));
+        let done =
+            storage::read(path).and_then(|loaded| one(path, loaded, several, m, shown, warnings));
         let status = match done {
             Ok(done) => {
                 listed |= done.listed;
                 if let Some(report) = &mut report {
                     let changed = done.changes.any();
-                    report.entry(Json::Object(vec![
+                    let entry = Json::Object(vec![
                         ("document", Json::string(path.as_str())),
                         (
                             "change",
@@ -40,7 +41,8 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                             Json::Array(done.changes.tokens().map(Json::string).collect()),
                         ),
                         ("applied", Json::Bool(done.applied)),
-                    ]))?;
+                    ]);
+                    report.entry(entry, warnings)?;
                 }
                 done.status
             }
@@ -55,7 +57,7 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
                     }
                 }
                 if let Some(report) = &mut report {
-                    report.entry(failed.json(path))?;
+                    report.entry(failed.json(path), warnings)?;
                 }
                 failed.status
             }
@@ -156,6 +158,7 @@ fn one(
     several: bool,
     m: &ArgMatches,
     shown: bool,
+    warnings: &Warnings,
 ) -> Result<Done> {
     let writing = !m.get_flag("canonical") && !m.get_flag("check") && !m.get_flag("dry-run");
     let doc = loaded
@@ -165,7 +168,7 @@ fn one(
     require_version(&loaded, path, "ob does not format it")?;
     if m.get_flag("canonical") {
         let rendered = canonical::render(doc.value(), &loaded)?;
-        io::stdout().lock().write_all(rendered.as_bytes())?;
+        output::display(&mut io::stdout().lock(), rendered, warnings)?;
         return Ok(Done {
             status: Status::Done,
             changes: Changes::default(),
@@ -189,14 +192,14 @@ fn one(
     let check = m.get_flag("check");
     let listed = changed && check && !dry && shown;
     if changed && dry && shown {
-        storage::diff(&loaded.name, before, &after)?;
+        storage::diff(&loaded.name, before, &after, warnings)?;
     } else if listed {
         // One file a line, its name escaped as validate escapes it, so a
         // name holding a newline cannot read as two files (e2e2-ci); -F json
         // gives each name exactly.
         writeln!(io::stdout().lock(), "{}", text::name(&loaded.name))?;
     } else if writing && path == "-" {
-        storage::write(path, after.as_bytes())?;
+        output::display(&mut io::stdout().lock(), after, warnings)?;
     } else if writing && changed {
         // Only if the file still holds what was read, as every edit
         // publishes: an editor's save made meanwhile is kept, and the
@@ -308,7 +311,7 @@ mod tests {
             } else {
                 fs::write(&file, SAVED).unwrap();
             }
-            let Err(failure) = one(path, loaded, false, &m, true) else {
+            let Err(failure) = one(path, loaded, false, &m, true, &Warnings::default()) else {
                 panic!("fmt published over a save made while it ran");
             };
             let failed = Failed::of(failure);

@@ -2,7 +2,7 @@
 //! written in one layout: two spaces per level, one member per line, except
 //! that an array of scalars, and an object the report marks as a `Line` (a
 //! location, an error), is written on one line.
-use crate::output::Warnings;
+use crate::output::{Warnings, display};
 use openbindings::Pointer;
 use std::io::{self, Write};
 
@@ -264,7 +264,7 @@ pub(crate) struct Documents {
 }
 
 impl Documents {
-    pub(crate) fn entry(&mut self, entry: Json) -> io::Result<()> {
+    pub(crate) fn entry(&mut self, entry: Json, warnings: &Warnings) -> io::Result<()> {
         if self.disconnected {
             return Ok(());
         }
@@ -277,7 +277,7 @@ impl Documents {
         entry.render(&mut text, 2);
         self.started = true;
         let mut out = io::stdout().lock();
-        match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        match display(&mut out, text, warnings).and_then(|()| out.flush()) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                 // Keep processing later documents as before, even if stdout closed early.
                 self.disconnected = true;
@@ -345,19 +345,26 @@ pub(crate) fn closing(warnings: &Warnings) -> String {
 }
 
 /// Write a report of `members`: they follow its format version, and the
-/// run's warnings follow them (section 5).
+/// run's warnings follow them (section 5), which say what [display] escaped
+/// in them.
 pub(crate) fn report(
     out: &mut impl Write,
     members: Members,
     warnings: &Warnings,
 ) -> io::Result<()> {
-    let mut report = vec![("formatVersion", Json::Number(1))];
-    report.extend(members);
-    report.push(("warnings", warnings.report()));
-    write(out, &Json::Object(report))
+    let mut text = String::from("{\n  \"formatVersion\": 1");
+    for (name, value) in &members {
+        text.push_str(",\n  ");
+        text.push_str(&quoted(name));
+        text.push_str(": ");
+        value.render(&mut text, 1);
+    }
+    display(out, text, warnings)?;
+    out.write_all(closing(warnings).as_bytes())
 }
 
 /// Write a value followed by a newline.
+#[cfg(test)]
 pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
     let mut text = String::new();
     report.render(&mut text, 0);
@@ -384,7 +391,7 @@ pub(crate) fn write_list(
         out.write_all(b"\n    ")?;
         buffer.clear();
         entry.render(&mut buffer, 2);
-        out.write_all(buffer.as_bytes())?;
+        display(out, &buffer, warnings)?;
     }
     if !first {
         out.write_all(b"\n  ")?;
@@ -405,7 +412,7 @@ pub(crate) fn quoted(value: &str) -> String {
             '\n' => text.push_str("\\n"),
             '\r' => text.push_str("\\r"),
             '\t' => text.push_str("\\t"),
-            c if crate::text::needs_escape(c) => text.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c if crate::text::needs_escape(c) => crate::text::escape(&mut text, c),
             c => text.push(c),
         }
     }

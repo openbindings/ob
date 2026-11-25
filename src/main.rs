@@ -25,6 +25,7 @@ mod service;
 #[cfg(test)]
 #[path = "../tests/support/service_cases.rs"]
 mod service_cases;
+mod signals;
 #[cfg(test)]
 #[path = "../tests/support/source_cases.rs"]
 mod source_cases;
@@ -43,7 +44,7 @@ use clap::error::ErrorKind;
 use command_id::CommandId;
 use std::{
     borrow::Cow,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
 };
 
@@ -342,7 +343,7 @@ fn run() -> io::Result<u8> {
         return usage_error(usage);
     }
     let quiet = leaf.try_get_one::<bool>("quiet").ok().flatten();
-    let warnings = output::Warnings::new(quiet == Some(&true));
+    let warnings = output::Warnings::new(quiet == Some(&true), io::stdout().is_terminal());
     let status = dispatch(id, &path, leaf, &warnings);
     // A run that stopped before it printed a warning it took, such as at a
     // closed standard output, prints it here.

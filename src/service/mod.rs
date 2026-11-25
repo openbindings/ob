@@ -16,7 +16,7 @@ use crate::{
     command_id::CommandId,
     json::quoted,
     obi::{self, Loaded, Problem},
-    output::Warnings,
+    output::{self, Warnings},
     text,
 };
 use clap::ArgMatches;
@@ -50,7 +50,7 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Option<
                 .await
                 .map_err(Error::from)
         });
-        return Some(finish(id, m, result));
+        return Some(finish(id, m, result, warnings));
     }
     run_using(id, m, crate::kinds::Registry::default, warnings)
 }
@@ -67,13 +67,18 @@ pub(crate) fn run_using(
         ContextSet | ContextList | ContextRemove => context::run(id, m, warnings),
         _ => return None,
     };
-    Some(finish(id, m, result))
+    Some(finish(id, m, result, warnings))
 }
 
-fn finish(id: CommandId, m: &ArgMatches, result: Result<u8>) -> io::Result<u8> {
+fn finish(
+    id: CommandId,
+    m: &ArgMatches,
+    result: Result<u8>,
+    warnings: &Warnings,
+) -> io::Result<u8> {
     match result {
         Ok(status) => Ok(status),
-        Err(error) => error.print(id == CommandId::Invoke && m.get_flag("frames")),
+        Err(error) => error.print(id == CommandId::Invoke && m.get_flag("frames"), warnings),
     }
 }
 
@@ -104,8 +109,23 @@ impl Error {
         self.hints.push(hint.into());
         self
     }
-    fn print(self, frames: bool) -> io::Result<u8> {
+    fn print(self, frames: bool, warnings: &Warnings) -> io::Result<u8> {
+        // Made first, as a warning may be about it.
+        let mut frame = Vec::new();
+        if frames && !self.code.is_empty() {
+            let data = self
+                .data
+                .as_ref()
+                .map(|v| format!(",\"data\":{}", carrier(v.text())))
+                .unwrap_or_default();
+            let error = format!(
+                "{{\"kind\":\"error\",\"error\":{{\"code\":{}{data}}}}}\n",
+                quoted(&self.code)
+            );
+            output::display(&mut frame, error, warnings)?;
+        }
         let mut err = io::stderr().lock();
+        warnings.print(&mut err)?;
         if !self.message.is_empty() {
             let line = crate::output::error_line(&self.message, &self.code);
             crate::output::diagnostic(&mut err, "error", line)?;
@@ -124,18 +144,7 @@ impl Error {
         for hint in self.hints {
             writeln!(err, "hint: {hint}")?;
         }
-        if frames && !self.code.is_empty() {
-            let data = self
-                .data
-                .as_ref()
-                .map(|v| format!(",\"data\":{}", carrier(v.text())))
-                .unwrap_or_default();
-            writeln!(
-                io::stdout(),
-                "{{\"kind\":\"error\",\"error\":{{\"code\":{}{data}}}}}",
-                quoted(&self.code)
-            )?;
-        }
+        io::stdout().write_all(&frame)?;
         Ok(self.status)
     }
 }

@@ -143,7 +143,7 @@ pub(super) fn finish(
     found.append(&mut result.warnings);
     if !dry {
         if path == "-" {
-            io.out().write_all(plan.doc.as_bytes())?;
+            crate::output::display(&mut io.out(), plan.doc.as_bytes(), warnings)?;
         } else if changed || !result.stored.is_empty() {
             let old = loaded
                 .validation
@@ -179,7 +179,7 @@ pub(super) fn finish(
         let new = std::str::from_utf8(plan.doc.as_bytes())
             .map_err(|_| Error::usage("invalid UTF-8 document"))?;
         let name = text::visible(obi::name(path));
-        crate::storage::diff_to(&mut io.out(), &name, old, new)?;
+        crate::storage::diff_to(&mut io.out(), &name, old, new, warnings)?;
     }
     if !result.summary.is_empty() {
         crate::output::summary(&mut io.err(), result.summary)?;
