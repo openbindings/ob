@@ -115,7 +115,8 @@ const PAGE_SHOW: &str = r####"Show what a document describes
 Usage: ob show [options] <obi> [<part>]
 
 Print an overview of a document, or, given a part, that part in full.
--F json prints the document, or the part, exactly as stored.
+-F json prints the document, or the part, exactly as stored; at a
+terminal, hidden characters show as escapes (ob help output).
 
 The overview gives the document's name, interface-version label, declared
 OpenBindings version and description; its operations, each with its
@@ -165,7 +166,7 @@ binding's data means is read under its kind, which ob show does not
 consult ('ob kind <kind>' describes a kind). For the dependency
 assigneeNotifier in tasks.obi.json, the hint is:
 
-  hint: ob compat <candidate> tasks.obi.json --dependency assigneeNotifier
+  hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier
 
 <obi> is a path, - for standard input, or a URL. A bare origin such as
 https://api.example.com is looked up at /.well-known/openbindings (HTTP

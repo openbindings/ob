@@ -33,7 +33,8 @@ URLs: ob fetches https and http, follows redirects (never from https to
 http), gives up on a retrieval that has not finished within 30 seconds
 (exit 2), and refuses no address by range or name: it runs as the user,
 on the user's network. Its fetches use the proxy the environment names
-(HTTP_PROXY, HTTPS_PROXY, NO_PROXY); what a kind sends follows the kind.
+(HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY); what a kind sends follows
+the kind.
 
 Limits: ob admits a document, from a file, standard input or a URL, up
 to the SDK's default admission limits, 32 MiB (33,554,432 bytes),

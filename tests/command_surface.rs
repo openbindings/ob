@@ -680,7 +680,18 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         (
             "documents",
             "Its fetches use the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
-             NO_PROXY); what a kind sends follows the kind.",
+             ALL_PROXY, NO_PROXY); what a kind sends follows the kind.",
+        ),
+        (
+            "output",
+            "At a terminal, the hidden characters of a value or a diff (control, bidirectional, \
+             tag and zero-width space characters) are shown as JSON escapes, with a line saying \
+             so; piped or redirected, the bytes are exact.",
+        ),
+        (
+            "show",
+            "-F json prints the document, or the part, exactly as stored; at a terminal, hidden \
+             characters show as escapes (ob help output).",
         ),
         (
             "documents",
