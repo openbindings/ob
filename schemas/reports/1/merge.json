@@ -1,113 +1,256 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ob merge report, format version 1",
-  "type": "object",
-  "properties": {
-    "formatVersion": {
-      "const": 1
+  "oneOf": [
+    {
+      "$ref": "#/$defs/edit"
     },
-    "document": {
-      "type": "string"
-    },
-    "change": {
-      "enum": [
-        "changed",
-        "no-change"
-      ]
-    },
-    "applied": {
-      "type": "boolean"
-    },
-    "patch": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "op": {
-            "enum": [
-              "add",
-              "remove",
-              "replace"
-            ]
-          },
-          "path": {
-            "type": "string"
-          },
-          "value": {}
+    {
+      "$ref": "#/$defs/refused"
+    }
+  ],
+  "$defs": {
+    "edit": {
+      "description": "A merge that was written, or would be.",
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
         },
-        "required": [
-          "op",
-          "path"
-        ],
-        "if": {
-          "properties": {
-            "op": {
-              "const": "remove"
+        "document": {
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "changed",
+            "no-change"
+          ]
+        },
+        "applied": {
+          "type": "boolean"
+        },
+        "patch": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "enum": [
+                  "add",
+                  "remove",
+                  "replace"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "op",
+              "path"
+            ],
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "remove"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "value"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "value"
+              ]
             }
           }
         },
-        "then": {
-          "not": {
-            "required": [
-              "value"
-            ]
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/location"
           }
         },
-        "else": {
-          "required": [
-            "value"
-          ]
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bindingsSkipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/location"
+          }
+        },
+        "replaced": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/location"
+          }
+        },
+        "kept": {
+          "description": "The locations in <obi> of the entries --ours kept in a conflict.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/location"
+          }
+        },
+        "aliasesAdded": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/location"
+          }
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
         }
+      },
+      "required": [
+        "formatVersion",
+        "document",
+        "change",
+        "applied",
+        "patch",
+        "added",
+        "skipped",
+        "bindingsSkipped",
+        "replaced",
+        "kept",
+        "aliasesAdded",
+        "warnings"
+      ]
+    },
+    "refused": {
+      "description": "A merge refused for its conflicts.",
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 1
+        },
+        "document": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "applied": {
+          "const": false
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "part": {
+                "enum": [
+                  "operation",
+                  "schema",
+                  "binding",
+                  "source"
+                ]
+              },
+              "key": {
+                "description": "The entry's key: for an operation the two documents hold differently, its key in <from>; for one several operations of <from> match, its key in <obi>.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "differs: the two documents hold the entry differently, and --ours or --theirs chooses a side. rebinds: a reference or binding of <from> would be read against another entry, whichever side is chosen. used-outside: operations outside the merge use the schema --theirs would replace. several: an operation of one document identifies several of the other.",
+                "enum": [
+                  "differs",
+                  "rebinds",
+                  "used-outside",
+                  "several"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "locations": {
+                "type": "array",
+                "items": {
+                  "$ref": "common.json#/$defs/place"
+                }
+              },
+              "issues": {
+                "$ref": "common.json#/$defs/issues"
+              },
+              "notCompared": {
+                "$ref": "common.json#/$defs/notCompared"
+              }
+            },
+            "required": [
+              "part",
+              "key",
+              "reason",
+              "message",
+              "locations"
+            ],
+            "if": {
+              "properties": {
+                "part": {
+                  "const": "operation"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "issues",
+                "notCompared"
+              ]
+            },
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "issues"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "notCompared"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "minItems": 1
+        },
+        "warnings": {
+          "$ref": "common.json#/$defs/warnings"
+        }
+      },
+      "required": [
+        "formatVersion",
+        "document",
+        "from",
+        "applied",
+        "conflicts",
+        "warnings"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "change"
+            ]
+          },
+          {
+            "required": [
+              "patch"
+            ]
+          }
+        ]
       }
     },
-    "added": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/location"
-      }
-    },
-    "skipped": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "bindingsSkipped": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/location"
-      }
-    },
-    "replaced": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/location"
-      }
-    },
-    "aliasesAdded": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/location"
-      }
-    },
-    "warnings": {
-      "$ref": "common.json#/$defs/warnings"
-    }
-  },
-  "required": [
-    "formatVersion",
-    "document",
-    "change",
-    "applied",
-    "patch",
-    "added",
-    "skipped",
-    "bindingsSkipped",
-    "replaced",
-    "aliasesAdded",
-    "warnings"
-  ],
-  "$defs": {
     "location": {
       "type": "object",
       "properties": {

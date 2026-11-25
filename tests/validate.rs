@@ -113,9 +113,10 @@ impl Run {
 
 // ---- The sessions, byte for byte
 
-/// J5 at a terminal. Choice 74 adds the did-you-mean after each finding
-/// whose name is close to one that exists, which the session predates.
+/// J5 at a terminal. Choice 77 adds the hint after a field an operation does
+/// not have that no did-you-mean answers, which the session predates.
 const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: "summary" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)
+hint: ob help obi lists an operation's fields
 draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
 hint: did you mean #/schemas/Task?
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
@@ -134,7 +135,7 @@ fn draft_stdout() -> String {
 }
 
 /// J5's standard error: the hints.
-const DRAFT_HINTS: &str = "hint: did you mean #/schemas/Task?\nhint: did you mean createTask?\n";
+const DRAFT_HINTS: &str = "hint: ob help obi lists an operation's fields\nhint: did you mean #/schemas/Task?\nhint: did you mean createTask?\n";
 
 const DRAFT_JSON: &str = r##"{
   "formatVersion": 1,
@@ -872,7 +873,7 @@ none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
             serde_json::json!({
                 "document": "missing.obi.json",
                 "conclusion": "not-checked",
-                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist"}
+                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
             })
         );
     }
@@ -948,7 +949,7 @@ hint: ob help documents says which versions this ob reads
         serde_json::json!({
             "document": "missing.obi.json",
             "conclusion": "not-checked",
-            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist"}
+            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
         })
     );
     assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
@@ -1791,6 +1792,7 @@ fn an_idempotent_claim_on_an_operation_is_told_it_is_a_bindings() {
 hint: idempotent is a field of a binding
 claims.obi.json:4:50: OBI-02: "idempotent" is not a field OpenBindings defines for an example (at /operations/a/examples/e/idempotent)
 claims.obi.json:5:11: OBI-02: "idempotnt" is not a field OpenBindings defines for an operation (at /operations/b/idempotnt)
+hint: ob help obi lists an operation's fields
 claims.obi.json:5:30: OBI-02: "preference" is not a field OpenBindings defines for an operation (at /operations/b/preference)
 claims.obi.json:6:11: OBI-02: "x" is not a field OpenBindings defines for an operation (at /operations/c/x)
 claims.obi.json:6:20: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/c/idempotent)
@@ -1803,7 +1805,10 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     );
     let run = dir.run(&["validate", "claims.obi.json", "-F", "json"]);
     let hint = "hint: idempotent is a field of a binding\n";
-    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(2)));
+    // The topic that lists the fields is hinted once, whatever asks for it
+    // (STYLE S6).
+    let hints = format!("{hint}hint: ob help obi lists an operation's fields\n{hint}");
+    assert_eq!((run.code, run.stderr.as_str()), (1, hints.as_str()));
     for finding in run.json()["documents"][0]["findings"].as_array().unwrap() {
         let members: Vec<_> = finding.as_object().unwrap().keys().collect();
         assert_eq!(
@@ -1814,6 +1819,112 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     }
     let quiet = dir.run(&["validate", "claims.obi.json", "-q"]);
     assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+}
+
+/// A keyword the SDK gives no fact for is worded from its value in the
+/// schema, in text and in JSON alike, its code kept; a string checked is
+/// never repeated (choice 77).
+#[test]
+fn value_problems_name_the_schemas_operand() {
+    let dir = Dir::new();
+    dir.write(
+        "words.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"properties":{
+        "c":{"const":"required"},"m":{"multipleOf":3.0},"n":{"const":2},
+        "p":{"$ref":"#/schemas/P"},"q":{"$ref":"https://example.com/q.json"},
+        "u":{"uniqueItems":true}}}}},
+        "schemas":{"P":{"pattern":"^x\\d\u0007$"},
+        "Q":{"$id":"https://example.com/q.json","pattern":"^q$"}}}"##,
+    );
+    let input = r#"{"c":"s3cret","m":4,"n":3,"p":"s3cret","q":"s3cret","u":["s3cret","s3cret"]}"#;
+    let args = [
+        "validate",
+        "words.obi.json",
+        "--operation",
+        "a",
+        "--input",
+        input,
+    ];
+    let run = dir.run(&args);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stdout,
+        r"a
+  input 1    fails
+             at /c: const: the string is not the value the schema requires
+             at /m: multipleOf: 4 is not a multiple of 3.0
+             at /n: const: 3 is not the value the schema requires
+             at /p: pattern: the string does not match the pattern ^x\d\u0007$
+             at /q: pattern: the string does not match the pattern ^q$
+             at /u: uniqueItems: the array has repeated items
+"
+    );
+    assert!(!run.stdout.contains("s3cret"));
+    let json = dir.run(&[&args[..], &["-F", "json"]].concat()).json();
+    let problems = json["documents"][0]["results"][0]["problems"]
+        .as_array()
+        .unwrap();
+    assert_eq!(problems[1]["code"], "multipleOf");
+    assert_eq!(problems[1]["message"], "4 is not a multiple of 3.0");
+    assert_eq!(problems[5]["message"], "the array has repeated items");
+}
+
+/// A reference to a schema of the document in another shape, as OpenAPI
+/// writes one or a bare name, is told the reference that identifies it, never
+/// taken for it, and only where that reference does, in the scope of an $id
+/// around it (choice 77).
+#[test]
+fn a_reference_of_another_shape_is_told_the_one_that_identifies_its_schema() {
+    let dir = Dir::new();
+    dir.write(
+        "shapes.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {"input": {"$ref": "NewLoan"}},
+    "b": {"input": {"$ref": "#/schema/NewLoan"}},
+    "c": {"input": {"$ref": "#schemas/NewLoan"}},
+    "d": {"input": {"$ref": "#/components/schemas/NewLoan"}},
+    "none1": {"input": {"$ref": "newloan"}},
+    "none2": {"input": {"$ref": "schemas/NewLoan"}},
+    "none3": {"input": {"$ref": "#/components/schemas/Other"}},
+    "none4": {"input": {"$ref": "#/components/schemas/NewLoan/properties"}},
+    "none5": {"input": {"$id": "https://example.com/e.json", "$ref": "#/schema/NewLoan"}}
+  },
+  "schemas": {"NewLoan": {"type": "object", "properties": {}}}
+}
+"##,
+    );
+    let hint = "hint: did you mean #/schemas/NewLoan?\n";
+    let run = dir.run(&["validate", "shapes.obi.json"]);
+    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(4)));
+    let run = dir.run(&["validate", "shapes.obi.json", "-F", "json"]);
+    satisfies_report_schema(&run);
+    let json = run.json();
+    let findings = json["documents"][0]["findings"].as_array().unwrap();
+    let found: Vec<_> = findings
+        .iter()
+        .map(|f| {
+            let at = f["location"]["pointer"].as_str().unwrap();
+            (at.split('/').nth(2).unwrap(), f["suggestion"].as_str())
+        })
+        .collect();
+    let named = Some("#/schemas/NewLoan");
+    assert_eq!(
+        found,
+        [
+            ("a", named),
+            ("b", named),
+            ("c", named),
+            ("d", named),
+            ("none1", None),
+            ("none2", None),
+            ("none3", None),
+            ("none4", None),
+            ("none5", None),
+        ]
+    );
+    assert_eq!(findings[0]["rule"], "OBI-11");
 }
 
 /// A suggestion is only ever a name that would meet the rule: never a field
@@ -1838,7 +1949,12 @@ fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
     );
     let run = dir.run(&["validate", "near.obi.json"]);
     assert_eq!(run.code, 1);
-    assert_eq!(run.stderr, "", "{}", run.stdout);
+    // exmaples is no suggestion's, so only the topic that lists the fields.
+    assert_eq!(
+        run.stderr, "hint: ob help obi lists an operation's fields\n",
+        "{}",
+        run.stdout
+    );
     let json = dir.run(&["validate", "near.obi.json", "-F", "json"]).json();
     let findings = json["documents"][0]["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 4, "{findings:?}");
@@ -2480,6 +2596,70 @@ fn an_origin_is_read_through_http_discovery() {
             format!("error: {absent}/tasks.obi.json does not exist (ERR_DOCUMENT_UNREADABLE)\n")
         )
     );
+}
+
+/// A JSON error says why ob could not read a document, and the status a
+/// server answered, by what failed; its code and its sentence stay, and a
+/// failure of another class has neither (section 5, choice 77).
+#[test]
+#[ignore = "requires a loopback listener"]
+fn an_unreadable_document_says_why_in_json() {
+    let dir = Dir::new();
+    dir.write(
+        "future.obi.json",
+        r#"{"openbindings":"9.0.0","operations":{}}"#,
+    );
+    let (absent, gated, failing) = (serve(404, ""), serve(403, ""), serve(503, ""));
+    let refused = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/x.json", listener.local_addr().unwrap())
+    };
+    let file = |origin: &str| format!("{origin}/x.json");
+    let (absent_file, gated_file) = (file(&absent), file(&gated));
+    let (failing_file, moved) = (file(&failing), file(&serve(302, "")));
+    let cases: [(&str, Option<&str>, Option<u16>); 12] = [
+        ("missing.obi.json", Some("not-found"), None),
+        (".", Some("not-readable"), None),
+        (&absent_file, Some("not-found"), Some(404)),
+        (&gated_file, Some("sign-in"), Some(403)),
+        (&gated, Some("sign-in"), Some(403)),
+        (&failing_file, Some("http-status"), Some(503)),
+        (&failing, Some("http-status"), Some(503)),
+        (&moved, Some("redirect"), Some(302)),
+        (&refused, Some("unreachable"), None),
+        ("https://u:p@example.com/x", Some("not-a-url"), None),
+        (&absent, None, None),
+        ("future.obi.json", None, None),
+    ];
+    let documents: Vec<&str> = cases.iter().map(|(document, ..)| *document).collect();
+    let run = dir.run(&[&["validate"], &documents[..], &["-F", "json"]].concat());
+    satisfies_report_schema(&run);
+    let report = run.json();
+    for (entry, (document, reason, status)) in
+        report["documents"].as_array().unwrap().iter().zip(&cases)
+    {
+        let error = &entry["error"];
+        assert_eq!(
+            (error["reason"].as_str(), error["status"].as_u64()),
+            (*reason, status.map(u64::from)),
+            "{document}: {error}"
+        );
+        assert_eq!(
+            error["code"] == "ERR_DOCUMENT_UNREADABLE",
+            reason.is_some(),
+            "{document}: {error}"
+        );
+    }
+    // A file that names nothing at the pointer, and one that is not JSON.
+    dir.write("broken.json", "{");
+    for (file, reason) in [
+        ("tasks.obi.json", "not-found"),
+        ("broken.json", "not-readable"),
+    ] {
+        let run = dir.run(&["validate", file, "--at", "/none", "-F", "json"]);
+        satisfies_report_schema(&run);
+        assert_eq!(run.json()["documents"][0]["error"]["reason"], reason);
+    }
 }
 
 /// ob source pull reads a path or -, never a URL (R1), so the command that
@@ -3378,7 +3558,8 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c14
             "conclusion": "not-checked",
             "error": {
                 "code": "ERR_DOCUMENT_UNREADABLE",
-                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value"
+                "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value",
+                "reason": "not-readable"
             }
         })
     );

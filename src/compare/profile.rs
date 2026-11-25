@@ -133,6 +133,7 @@ pub(super) fn status(verdict: Verdict) -> Status {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Issue {
     pub kind: &'static str,
     /// On an outside-profile issue, the keyword the profile left undecided,
@@ -173,6 +174,7 @@ impl Issue {
     }
 }
 /// A place in one of the two documents.
+#[derive(Clone)]
 pub(super) struct Location {
     pub document: String,
     pub pointer: String,
@@ -181,7 +183,7 @@ pub(super) struct Location {
     pub offset: usize,
 }
 impl Location {
-    fn new(side: &Side, pointer: &str) -> Option<Self> {
+    pub fn new(side: &Side, pointer: &str) -> Option<Self> {
         let document = side.doc.document();
         let at = document.value().locate(&pointer.parse().ok()?)?;
         Some(Self {
@@ -195,6 +197,7 @@ impl Location {
 }
 /// A slot only one of the two operations states a schema for, once for the
 /// pair, however many sides it is checked as.
+#[derive(Clone)]
 pub(super) struct NotCompared {
     pub slot: &'static str,
     /// The document whose operation states none.
@@ -324,7 +327,12 @@ impl Row {
             Err(error) => {
                 self.error = true;
                 let side = failing(error, pair, role);
-                let detail = if let Some((cause, hint)) = external(error, pair, role) {
+                let detail = if past_limit(error) {
+                    format!(
+                        "the comparison of {} reached ob's fixed work limit, so it gives no verdict",
+                        text::visible(pair.candidate.key())
+                    )
+                } else if let Some((cause, hint)) = external(error, pair, role) {
                     self.hints.push(hint);
                     cause
                 } else {
@@ -415,13 +423,19 @@ pub(super) fn interface(
                 }
             })
         },
-        &sdk::ComparisonLimits::default(),
+        &limits(),
     )
     .map_err(|e| {
-        Error::Diagnostic(
-            Status::NoVerdict,
-            format!("cannot compare the documents: {e}"),
-        )
+        let message = if past_limit(&e) {
+            format!(
+                "the comparison of {} and {} reached ob's fixed work limit, so it gives no verdict",
+                text::visible(&provided.name),
+                text::visible(&required.name)
+            )
+        } else {
+            format!("cannot compare the documents: {e}")
+        };
+        Error::Diagnostic(Status::NoVerdict, message)
     })?;
     let mut rows = Vec::<Row>::new();
     for checked in answer.operations() {
@@ -583,12 +597,7 @@ pub(super) fn explicit(
             } else {
                 (&t, &c)
             };
-            row.add(
-                slot,
-                &sdk::compare(direction, t, c, &sdk::ComparisonLimits::default()),
-                &pair,
-                flow,
-            );
+            row.add(slot, &sdk::compare(direction, t, c, &limits()), &pair, flow);
         }
     }
     row
@@ -634,6 +643,12 @@ fn external(
         )
     };
     Some((cause, hint))
+}
+
+/// Whether a comparison reached ob's work limit (`limits`), which says
+/// nothing of the documents.
+fn past_limit(error: &sdk::ComparisonFailure) -> bool {
+    error.kind() == sdk::ComparisonFailureKind::LimitExceeded("work")
 }
 
 /// The document a comparison failure is in, when the SDK names its side.
@@ -1334,5 +1349,5 @@ pub(super) fn identity(
 ) -> std::result::Result<bool, sdk::ComparisonFailure> {
     let l = a.context.schema(left.to_owned());
     let r = b.context.schema(right.to_owned());
-    sdk::identical(Some(&l), Some(&r), &sdk::ComparisonLimits::default())
+    sdk::identical(Some(&l), Some(&r), &limits())
 }

@@ -18,6 +18,7 @@ pub(crate) const APPLY: Verb = ("apply", "applied");
 pub(crate) const DROP: Verb = ("drop", "dropped");
 pub(crate) const EMBED: Verb = ("embed", "embedded");
 pub(crate) const FORMAT: Verb = ("format", "formatted");
+pub(crate) const KEEP: Verb = ("keep", "kept");
 pub(crate) const PRUNE: Verb = ("prune", "pruned");
 pub(crate) const REPLACE: Verb = ("replace", "replaced");
 pub(crate) const SKIP: Verb = ("skip", "skipped");

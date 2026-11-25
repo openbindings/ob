@@ -227,25 +227,12 @@ impl Entry {
                     "namesNotCarried",
                     report::strings(r.not_carried.iter().map(String::as_str)),
                 ),
-                (
-                    "notCompared",
-                    Json::Array(
-                        r.not_compared
-                            .iter()
-                            .map(|unstated| {
-                                Json::Object(vec![
-                                    ("slot", Json::string(unstated.slot)),
-                                    ("document", Json::string(&unstated.document)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
+                ("notCompared", report::not_compared(&r.not_compared)),
             ]);
         }
         object.extend([
             ("verdict", Json::string(r.label())),
-            ("issues", Json::Array(r.issues.iter().map(issue).collect())),
+            ("issues", report::issues(&r.issues)),
         ]);
         if let Some(remedies) = &self.remedies {
             object.push(("remedies", remedies.json()));
@@ -259,42 +246,6 @@ impl Entry {
         }
         Json::Object(object)
     }
-}
-
-/// An issue in JSON: what the text line says, with its parts as members.
-fn issue(i: &Issue) -> Json {
-    let mut fields = vec![("issue", Json::string(i.kind))];
-    if let Some(keyword) = &i.keyword {
-        fields.push(("keyword", Json::string(keyword)));
-    }
-    if let Some(role) = i.role {
-        fields.push(("checkedAs", Json::string(role_name(role))));
-    }
-    if let Some(slot) = i.slot {
-        fields.push(("slot", Json::string(slot)));
-    }
-    if let Some(pointer) = &i.pointer {
-        fields.push(("pointer", Json::string(pointer)));
-    }
-    fields.push(("detail", Json::string(&i.detail)));
-    fields.push((
-        "locations",
-        Json::Array(
-            i.locations
-                .iter()
-                .map(|l| {
-                    Json::Line(vec![
-                        ("document", Json::string(&l.document)),
-                        ("pointer", Json::string(&l.pointer)),
-                        ("line", Json::Number(l.line)),
-                        ("column", Json::Number(l.column)),
-                        ("offset", Json::Number(l.offset)),
-                    ])
-                })
-                .collect(),
-        ),
-    ));
-    Json::Object(fields)
 }
 
 fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
@@ -528,15 +479,28 @@ fn judged(side: &Side, operand: &str, entry: &Entry, key: Option<&str>) -> (&'st
     )
 }
 
+/// Whether the run would be compatible with --check-as realized: it is not
+/// now, and each row that is not compatible is of an operation --check-as
+/// decides for and fails only as consumed.
+fn only_consumed_fails(entries: &[Entry]) -> bool {
+    let mut failing = entries
+        .iter()
+        .filter(|e| e.row.verdict != Verdict::Compatible)
+        .peekable();
+    let consumed = |i: &Issue| i.role == Some(Role::Consumed);
+    failing.peek().is_some() && failing.all(|e| e.defaulted && e.row.issues.iter().all(consumed))
+}
+
 /// The next step after a result that is not compatible. An unbound
 /// operation is checked both ways by default, and the rows say whose
 /// callers each side breaks. When only the consumed side (callers of <obi>
-/// served by an implementation of <shared-contract>) fails, --check-as
-/// realized asks the narrower question a new version is often checked for:
-/// whether <obi> serves the callers of <shared-contract> (J31). The hint
-/// names that question, so it hides no break the default found. Any other
-/// undecided pair is judged by hand, with the two operations side by side,
-/// or the named schemas their slots only reference.
+/// served by an implementation of <shared-contract>) fails in the whole run,
+/// --check-as realized asks the narrower question a new version is often
+/// checked for: whether <obi> serves the callers of <shared-contract> (J31).
+/// The hint names that question, so it hides no break the default found, and
+/// prints only where the run it names would be compatible (STYLE S6, choice
+/// 77). Any other undecided pair is judged by hand, with the two operations
+/// side by side, or the named schemas their slots only reference.
 fn undecided_hints(
     args: &ArgMatches,
     sides: (&Side, &Side),
@@ -550,20 +514,16 @@ fn undecided_hints(
         validate::operand(arg(args, "obi"), "<obi>"),
         validate::operand(arg(args, "shared-contract"), "<shared-contract>"),
     );
-    let mut realized = false;
+    if defaulted && only_consumed_fails(entries) {
+        return vec![format!(
+            "ob compat {obi} {shared} --check-as realized checks only whether {} serves the callers of {}",
+            text::visible(&provided.name),
+            text::visible(&required.name)
+        )];
+    }
     let mut hints = Vec::new();
-    for entry in entries
-        .iter()
-        .filter(|e| e.row.provided.is_some() && e.row.verdict != Verdict::Compatible)
-    {
-        let consumed_only = entry
-            .row
-            .issues
-            .iter()
-            .all(|i| i.role == Some(Role::Consumed));
-        if defaulted && entry.defaulted && consumed_only {
-            realized = true;
-        } else if entry.row.label() == "indeterminate" {
+    for entry in entries.iter().filter(|e| e.row.provided.is_some()) {
+        if entry.row.label() == "indeterminate" {
             // Each row already names the position and, where the documents
             // say, the cause. What is left is the judgement, also between
             // two versions of a document (e2e3-contracts).
@@ -584,16 +544,6 @@ fn undecided_hints(
                 hints.push(hint);
             }
         }
-    }
-    if realized {
-        hints.insert(
-            0,
-            format!(
-                "ob compat {obi} {shared} --check-as realized checks only whether {} serves the callers of {}",
-                text::visible(&provided.name),
-                text::visible(&required.name)
-            ),
-        );
     }
     hints
 }

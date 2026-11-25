@@ -124,6 +124,130 @@
         ],
         "additionalProperties": false
       }
+    },
+    "place": {
+      "description": "A place in one of the documents a report compares.",
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "pointer": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "document",
+        "pointer",
+        "line",
+        "column",
+        "offset"
+      ]
+    },
+    "issues": {
+      "description": "What a comparison of two operations found, in ob compat's words.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "issue": {
+            "enum": [
+              "missing",
+              "input-incompatible",
+              "output-incompatible",
+              "outside-profile",
+              "unresolved",
+              "comparison-error"
+            ]
+          },
+          "keyword": {
+            "description": "On an outside-profile issue, the keyword the profile left undecided, such as pattern or additionalProperties, where the detail names it.",
+            "type": "string"
+          },
+          "checkedAs": {
+            "enum": [
+              "realized",
+              "consumed"
+            ]
+          },
+          "slot": {
+            "enum": [
+              "input",
+              "output"
+            ]
+          },
+          "pointer": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "locations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/place"
+            }
+          }
+        },
+        "required": [
+          "issue",
+          "detail",
+          "locations"
+        ]
+      }
+    },
+    "notCompared": {
+      "description": "Each slot only one document states a schema for, with the document that states none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "enum": [
+              "input",
+              "output"
+            ]
+          },
+          "document": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot",
+          "document"
+        ]
+      }
+    },
+    "unreadReason": {
+      "description": "Why ob could not read a document, an open string.",
+      "type": "string",
+      "minLength": 1,
+      "examples": [
+        "not-found",
+        "sign-in",
+        "http-status",
+        "redirect",
+        "unreachable",
+        "deadline",
+        "not-a-url",
+        "not-readable"
+      ]
+    },
+    "unreadStatus": {
+      "description": "The HTTP status, when a server answered.",
+      "type": "integer"
     }
   }
 }

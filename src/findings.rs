@@ -134,8 +134,9 @@ pub(crate) struct Shown<'a> {
     pub(crate) hint: Option<AliasHint>,
     /// The did-you-mean, for a finding no other hint explains.
     pub(crate) suggestion: Option<Suggestion>,
-    /// Where the field the finding names belongs: a hint's text alone.
-    misplaced: Option<&'static str>,
+    /// What else a hint says of a field no did-you-mean answers: where it
+    /// belongs, or what lists the fields an operation has. Text alone.
+    field: Option<&'static str>,
 }
 
 pub(crate) struct AliasHint {
@@ -168,12 +169,12 @@ impl Suggestion {
 
 impl Shown<'_> {
     /// The hint that follows the finding: the alias hint where it applies
-    /// (R3), where a misplaced field belongs, or the did-you-mean.
+    /// (R3), the did-you-mean, or what else it says of a field.
     pub(crate) fn hint_message(&self) -> Option<&str> {
         match (&self.hint, &self.suggestion) {
             (Some(hint), _) => Some(&hint.message),
             (None, Some(suggestion)) => Some(&suggestion.message),
-            (None, None) => self.misplaced,
+            (None, None) => self.field,
         }
     }
 
@@ -275,9 +276,9 @@ pub(crate) fn lines<'a>(shown: &'a [Shown<'a>], document: &str) -> Vec<(String, 
 /// findings, a line for each run, and the command that lists them all.
 /// `operand` is the document as a copyable command names it.
 pub(crate) fn unreadable(loaded: &Loaded, operand: &str) -> Problem {
-    let mut problem = Problem::new(
-        crate::exit::Status::Trouble,
-        "ERR_DOCUMENT_UNREADABLE",
+    let mut problem = crate::obi::unread(
+        crate::obi::Unread::NotReadable,
+        None,
         format!(
             "cannot read {} as an OpenBindings document",
             text::name(&loaded.name)
@@ -331,29 +332,46 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
             suggestion: None,
-            misplaced: misplaced(finding),
+            field: misplaced(finding),
         })
         .collect();
     if let Some(document) = document {
         suggest(&mut shown, document);
+        list_fields(&mut shown);
     }
     shown
 }
 
+/// Where no did-you-mean answers a field an operation does not have, the
+/// topic that lists those it has, once, at the first such finding (STYLE S6;
+/// choice 77).
+fn list_fields(shown: &mut [Shown<'_>]) {
+    let unanswered = shown
+        .iter_mut()
+        .find(|s| s.hint_message().is_none() && operation_field(s.finding).is_some());
+    if let Some(item) = unanswered {
+        item.field = Some("ob help obi lists an operation's fields");
+    }
+}
+
+/// The rules on what a schema's reference may be.
+const REFERENCE: [&str; 2] = ["OBI-11", "OBI-12"];
+
 /// The did-you-mean of each finding no other hint explains (choice 74). A
 /// suggested reference is kept only where the SDK, judging the document with
-/// every suggested reference in its place, finds that it identifies a schema
-/// the document contains (OBI-12): what a reference identifies rests on the
-/// document's schemas and their identifiers, never on another reference, so
-/// one judgement serves them all.
+/// every suggested reference in its place, finds that it meets OBI-11 and
+/// identifies a schema the document contains (OBI-12), in the scope of any
+/// `$id` around it: what a reference identifies rests on the document's
+/// schemas and their identifiers, never on another reference, so one
+/// judgement serves them all.
 fn suggest(shown: &mut [Shown<'_>], document: &Document) {
     let mut references = Vec::new();
     for (index, item) in shown.iter_mut().enumerate() {
-        if item.hint.is_some() || item.misplaced.is_some() {
+        if item.hint.is_some() || item.field.is_some() {
             continue;
         }
         item.suggestion = suggestion(item.finding, document);
-        if item.suggestion.is_some() && item.finding.rule == "OBI-12" {
+        if item.suggestion.is_some() && REFERENCE.contains(&item.finding.rule) {
             references.push(index);
         }
     }
@@ -375,7 +393,8 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
     let report = judged.as_ref().map(|validation| validation.report());
     // A judgement that stopped short says nothing of the findings it left out.
     let report = report.filter(|report| {
-        !report.findings_truncated || report.evidence.get("OBI-12") == Some(&Evidence::Met)
+        let met = |rule| report.evidence.get(rule) == Some(&Evidence::Met);
+        !report.findings_truncated || REFERENCE.into_iter().all(met)
     });
     for index in references {
         let at = shown[index]
@@ -385,7 +404,7 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
             .and_then(|l| l.pointer.as_ref());
         let resolves = report.is_some_and(|report| {
             !report.findings.iter().any(|finding| {
-                finding.rule == "OBI-12"
+                REFERENCE.contains(&finding.rule)
                     && finding.location.as_ref().and_then(|l| l.pointer.as_ref()) == at
             })
         });
@@ -399,8 +418,10 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
 /// for an OBI-02 field, a field the specification defines for that object
 /// and the object does not have; for OBI-06 and OBI-08, an operation key; for
 /// OBI-07, a source key; for OBI-12, a reference of the same form to a
-/// schema the document contains, which [suggest] confirms. A key the
-/// document may not hold (OBI-04) is never one: naming it meets no rule.
+/// schema the document contains, and for OBI-11 and OBI-12, the reference to
+/// the schema one of another shape names, both of which [suggest] confirms.
+/// A key the document may not hold (OBI-04) is never one: naming it meets no
+/// rule.
 fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
     let pointer = finding.location.as_ref()?.pointer.as_ref()?;
     let root = document.value().view();
@@ -420,7 +441,10 @@ fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
         }
         ("OBI-06" | "OBI-08", "unknown-operation", _) => named("operations"),
         ("OBI-07", "unknown-source", _) => named("sources"),
-        ("OBI-12", "reference-target", _) => schema_suggestion(root, pointer),
+        ("OBI-12", "reference-target", _) => {
+            schema_suggestion(root, pointer).or_else(|| reshaped(root, pointer))
+        }
+        ("OBI-11", "reference-form", _) => reshaped(root, pointer),
         _ => None,
     }
 }
@@ -465,6 +489,26 @@ fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Opti
         &schema_reference(key, rest),
         Some(("schemas", &name)),
     ))
+}
+
+/// For a reference that names a schema of the document in another shape, as
+/// OpenAPI or a bare name does, the reference that identifies it:
+/// #/schemas/Task for #/components/schemas/Task, #/schema/Task,
+/// #schemas/Task or Task (choice 77).
+fn reshaped(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Option<Suggestion> {
+    const SHAPES: [&str; 4] = [
+        "#/schemas/",
+        "#/schema/",
+        "#schemas/",
+        "#/components/schemas/",
+    ];
+    let reference = root.at_pointer(pointer)?.as_str()?;
+    let name = SHAPES
+        .into_iter()
+        .find_map(|shape| reference.strip_prefix(shape))
+        .unwrap_or(reference);
+    let key = valid_keys(root, "schemas").find(|key| *key == name)?;
+    Some(Suggestion::new(&schema_reference(key, ""), None))
 }
 
 const FRAGMENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -780,13 +824,18 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
 /// 75): the claim is each binding's (§5.3), and the one misplaced field ob
 /// says so of.
 fn misplaced(finding: &Finding) -> Option<&'static str> {
+    (operation_field(finding)? == "idempotent").then_some("idempotent is a field of a binding")
+}
+
+/// The field an OBI-02 finding says OpenBindings does not define for an
+/// operation.
+fn operation_field(finding: &Finding) -> Option<String> {
     if (finding.rule, finding.keyword) != ("OBI-02", Some("additionalProperties")) {
         return None;
     }
-    let at = segments(finding.location.as_ref()?.pointer.as_ref()?)?;
-    let (field, parent) = at.split_last()?;
-    (field == "idempotent" && defined(parent) == Some(Some("operations")))
-        .then_some("idempotent is a field of a binding")
+    let mut at = segments(finding.location.as_ref()?.pointer.as_ref()?)?;
+    let field = at.pop()?;
+    (defined(&at) == Some(Some("operations"))).then_some(field)
 }
 
 /// A pointer's decoded segments, or `None` through an unpaired surrogate.

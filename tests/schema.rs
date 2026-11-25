@@ -268,9 +268,9 @@ fn every_report_schema_requires_the_runs_warnings() {
         let text = fs::read_to_string(file.unwrap().path()).unwrap();
         reports(&parse(&text), &mut found);
     }
-    // source add's and source pull's are source-edit.json's, and kind has
-    // three.
-    assert_eq!(found.len(), 12);
+    // source add's and source pull's are source-edit.json's, kind has three,
+    // and merge has two.
+    assert_eq!(found.len(), 13);
     for report in found {
         assert_eq!(
             report["properties"]["warnings"],

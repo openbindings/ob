@@ -502,26 +502,27 @@ Each pair is checked the way <obi> uses its operation:
              or it breaks the callers of <obi> served by an
              implementation of <shared-contract>
 
-An operation with both bindings and dependencies is checked both ways;
-one with neither, as --check-as says: realized, consumed, or both (the
-default). A row that is not compatible says, per side, whose callers its
-definite differences break, then whose its undecided ones may. A side
-for which either operation states no schema is not compared, and where
-only one states it, the row says so: output not compared: new.obi.json
-states no output schema. In an <obi> with bindings, a row notes an
-operation with no binding that no dependency consumes, with hints to
-pull or write one. The verdict line counts both, and stays: compatible
-(4 compatible; 1 slot not compared; 3 have no binding).
+An operation with both bindings and dependencies is checked both ways; one
+with neither, as --check-as says: realized, consumed, or both (the default).
+A row that is not compatible says, per side, whose callers its definite
+differences break, then whose its undecided ones may. A side for which
+either operation states no schema is not compared, and where only one states
+it, the row says so: output not compared: new.obi.json states no output
+schema. In an <obi> with bindings, a row notes an operation with no binding
+that no dependency consumes, with hints to pull or write one. The verdict
+line counts both, and stays: compatible (4 compatible; 1 slot not compared;
+3 have no binding).
 
 Any OBI can serve as the shared contract. To check a new version of a
-document, compare the new with the old: ob compat new.obi.json
-old.obi.json. An operation renamed with its old key kept as an alias still
-corresponds, and a row names each published name it no longer carries,
-such as a dropped alias. A contract that neither realizes nor consumes its
-operations is checked both ways by default: as realized, whether the new
-version serves existing callers; as consumed, whether existing
-implementations serve callers of the new one. When only the second fails,
-a hint gives --check-as realized, which asks the first alone.
+document, compare the new with the old: ob compat new.obi.json old.obi.json.
+An operation renamed with its old key kept as an alias still corresponds,
+and a row names each published name it no longer carries, such as a dropped
+alias. A contract that neither realizes nor consumes its operations is
+checked both ways by default: as realized, whether the new version serves
+existing callers; as consumed, whether existing implementations of the
+operations both have serve its callers. --check-as never changes which
+operations are looked for. When only the second fails, a hint gives
+--check-as realized, which asks the first alone.
 
 An operation of the shared contract that no operation of <obi> carries is
 missing, and counts as incompatible: it breaks the callers of
@@ -551,21 +552,20 @@ An indeterminate pair's hint shows the two operations, or the named
 schemas a slot only references, to judge by hand.
 
 With -F json, the report adds profileVersion and additionalOperations, the
-keys listed after the table (omitted with --operation or --dependency).
-An identified operation's entry adds unbound, true when it has no
-bindings; namesNotCarried, the published names it does not carry; and
-notCompared, each slot only one document states a schema for, with the
-document that states none. Each issue is missing, input-incompatible,
-output-incompatible (the profile's input_incompatible and
-output_incompatible), outside-profile (with keyword, the keyword left
-undecided), unresolved or comparison-error, with checkedAs (the side),
-slot (input or output), pointer (into the slot's schema, "" at its root),
-detail (the text's words) and locations: where each document states that
-position, or the shared contract a missing operation, each a location
-(ob help output) with the document's name. A missing operation's remedies
-are remedy alias, with alias, the name to add to an operation's aliases,
-then remedy merge, with command (quoted for the shell) and argv (its
-arguments, ob first, each placeholder an element of its own).
+keys listed after the table (omitted with --operation or --dependency). An
+identified operation's entry adds unbound, true when it has no bindings;
+namesNotCarried, the published names it does not carry; and notCompared,
+each slot only one document states a schema for, with the document that
+states none. Each issue is missing, input-incompatible, output-incompatible
+(the profile's input_incompatible and output_incompatible), outside-profile
+(with keyword, the keyword left undecided), unresolved or comparison-error,
+with checkedAs (the side), slot (input or output), pointer (into the slot's
+schema, "" at its root), detail (the text's words) and locations: where each
+document states that position, or the shared contract a missing operation,
+each a location (ob help output) with the document's name. A missing
+operation's remedies are remedy alias, with alias, the name to add to an
+operation's aliases, then remedy merge, with command (quoted for the shell)
+and argv (its arguments, ob first, each placeholder an element of its own).
 
 --dependency checks a candidate for a dependency; <shared-contract> is
 then the document that declares the dependency, and <obi> the candidate,
@@ -573,13 +573,12 @@ such as the OBI of a service that might serve it:
 
   ob compat <candidate> <document> --dependency <key>
 
-ob reads the operation the dependency consumes, and its kinds, and
-checks each operation of <obi> that one of that operation's published
-names identifies, always as realized, since the candidate's bindings
-would carry the calls. It lists that operation's bindings, each with its
-source's kind, and marks those that meet the dependency's kinds: the
-source's kind is the same string as one of them. A dependency without
-kinds accepts every kind.
+ob reads the operation the dependency consumes, and its kinds, and checks
+each operation of <obi> that one of that operation's published names
+identifies, always as realized, since the candidate's bindings would carry
+the calls. It lists that operation's bindings, each with its source's kind,
+and marks those that meet the dependency's kinds: the source's kind is the
+same string as one of them. A dependency without kinds accepts every kind.
 
 An operation serves when it has a binding that meets the kinds and its
 comparison is compatible; the answer says which slots were not compared.
@@ -761,10 +760,13 @@ aliases and gains every identifier <from> gives it, its key and its
 aliases, except the kept key, so each name that identified it in either
 document still identifies it. There is no option to replace the aliases
 instead: like git's -X theirs, --theirs settles only what conflicts, and
-dropping a name stays an edit of your own. The summary lists the fields of
-each replaced operation, binding or source that the entry taken from
-<from> does not have, and a warning names each binding <obi> keeps for
-an operation whose schemas --theirs changed, with ob source pull --check.
+dropping a name stays an edit of your own. An operation left as
+identical or skipped as already compatible gains those identifiers too
+under --theirs, and nothing else of <from>'s. The summary lists the
+fields of each replaced operation, binding or source that the entry
+taken from <from> does not have, and a warning names each binding <obi>
+keeps for an operation whose schemas --theirs changed, with ob source
+pull --check, and each dependency that consumes one.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
@@ -791,19 +793,24 @@ output (only one of <obi> and <from> may be -); --dry-run prints the
 change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
-already compatible, which bindings were not brought, which entries were
-replaced, and which aliases were added, and with --dry-run what would be
-(would add operation acme.tasks.deleteTask). With -F json, the report
-adds them as five arrays: added (the locations of the entries added, the
-bindings and sources brought for operations <obi> already had included),
-skipped (the keys of the operations skipped as already compatible, none
-of whose schemas the merge changes), bindingsSkipped (the locations in
-<from> of the bindings not brought, because their operation is
-compatible one way only, a slot only one document states was not
-compared, or --ours kept <obi>'s operation in a conflict), replaced (the
-locations of the entries replaced) and aliasesAdded (the locations of
-the aliases added to operations <obi> already had, by --theirs). When
-there is nothing to bring in, the result is "no change".
+already compatible, which bindings were not brought, what --ours kept in
+a conflict, which entries were replaced, and which aliases were added,
+and with --dry-run what would be (would add operation
+acme.tasks.deleteTask). With -F json, the report adds them as six
+arrays: added (the locations of the entries added, the bindings and
+sources brought for operations <obi> already had included), skipped (the
+keys of the operations skipped as already compatible, none of whose
+schemas the merge changes), bindingsSkipped (the locations in <from> of
+the bindings not brought, because their operation is compatible one way
+only, a slot only one document states was not compared, or --ours kept
+<obi>'s operation in a conflict), replaced (the locations of the entries
+replaced), kept (the locations in <obi> of the entries --ours kept in a
+conflict) and aliasesAdded (the locations of the aliases added to
+operations <obi> already had, by --theirs). When there is nothing to
+bring in, the result is "no change". A merge refused for its conflicts
+prints, with -F json, a report of its own: applied false and conflicts,
+each with part, key, reason, message and locations, and for an operation
+the issues and notCompared ob compat gives.
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input

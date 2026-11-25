@@ -409,7 +409,7 @@ fn differing(report: &PullReport, full: &Document) -> Vec<Option<Differs>> {
                         schema(operation.get(slot)).as_ref(),
                         schema(offered.get(slot)).as_ref(),
                         &|_| true,
-                        &profile::ComparisonLimits::default(),
+                        &crate::compare::limits(),
                     );
                     !matches!(identical, Ok(true))
                 })

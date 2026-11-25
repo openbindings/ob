@@ -68,25 +68,7 @@
             }
           },
           "notCompared": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "slot": {
-                  "enum": [
-                    "input",
-                    "output"
-                  ]
-                },
-                "document": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "slot",
-                "document"
-              ]
-            }
+            "$ref": "common.json#/$defs/notCompared"
           },
           "verdict": {
             "enum": [
@@ -97,82 +79,7 @@
             ]
           },
           "issues": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "issue": {
-                  "enum": [
-                    "missing",
-                    "input-incompatible",
-                    "output-incompatible",
-                    "outside-profile",
-                    "unresolved",
-                    "comparison-error"
-                  ]
-                },
-                "keyword": {
-                  "description": "On an outside-profile issue, the keyword the profile left undecided, such as pattern or additionalProperties, where the detail names it.",
-                  "type": "string"
-                },
-                "checkedAs": {
-                  "enum": [
-                    "realized",
-                    "consumed"
-                  ]
-                },
-                "slot": {
-                  "enum": [
-                    "input",
-                    "output"
-                  ]
-                },
-                "pointer": {
-                  "type": "string"
-                },
-                "detail": {
-                  "type": "string"
-                },
-                "locations": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "document": {
-                        "type": "string"
-                      },
-                      "pointer": {
-                        "type": "string"
-                      },
-                      "line": {
-                        "type": "integer",
-                        "minimum": 1
-                      },
-                      "column": {
-                        "type": "integer",
-                        "minimum": 1
-                      },
-                      "offset": {
-                        "type": "integer",
-                        "minimum": 0
-                      }
-                    },
-                    "required": [
-                      "document",
-                      "pointer",
-                      "line",
-                      "column",
-                      "offset"
-                    ]
-                  }
-                }
-              },
-              "required": [
-                "issue",
-                "detail",
-                "locations"
-              ]
-            }
+            "$ref": "common.json#/$defs/issues"
           },
           "remedies": {
             "type": "array",

@@ -4,7 +4,7 @@ mod edit;
 mod references;
 
 use super::{
-    profile::{self, NotCompared, Role, Roles, Row, Side, Verdict},
+    profile::{self, Issue, Location, NotCompared, Role, Roles, Row, Side, Verdict},
     *,
 };
 use crate::{
@@ -30,6 +30,11 @@ struct Edits {
     skipped: Vec<String>,
     /// The bindings of <from> not brought, each by its path, and why.
     bindings_skipped: Vec<(String, &'static str)>,
+    /// The entries of <obi> --ours kept in a conflict, by path (choice 77).
+    kept: Vec<String>,
+    /// The identifiers --theirs adds to each operation the merge leaves as
+    /// it is, by the operation's entry path (choice 77).
+    identifiers: Vec<(String, Vec<String>)>,
     /// Each replaced operation's sentence, by the operation's entry path.
     messages: Vec<(String, Replaced)>,
     /// The guard's, for the examples the merge makes fail, then the others.
@@ -89,19 +94,56 @@ impl Edits {
         }
         true
     }
+    /// Record an entry of <obi> that --ours kept in a conflict, once.
+    fn keep(&mut self, map: &str, key: &str) {
+        let path = entry(map, key);
+        if !self.kept.contains(&path) {
+            self.kept.push(path);
+        }
+    }
+    /// Record the identifiers `local`, an operation the merge leaves as it
+    /// is, gains from `incoming` under --theirs: those of <from>'s operation
+    /// it has neither as its key nor among its aliases (choice 77).
+    fn gain(&mut self, incoming: &Operation, local: &Operation) {
+        let path = entry("operations", local.key());
+        let at = self.identifiers.iter().position(|(p, _)| *p == path);
+        let known = at.map_or(&[][..], |at| &self.identifiers[at].1);
+        let gained: Vec<String> = gained(incoming, local)
+            .into_iter()
+            .filter(|name| !known.contains(name))
+            .collect();
+        if gained.is_empty() {
+            return;
+        }
+        let held = local.aliases().into_iter().flatten().count() + known.len();
+        for index in held..held + gained.len() {
+            self.aliases.push(format!("{path}/aliases/{index}"));
+        }
+        match at {
+            Some(at) => self.identifiers[at].1.extend(gained),
+            None => self.identifiers.push((path, gained)),
+        }
+    }
     /// Puts each list in the order of the document it locates (STYLE S12),
     /// for the summary and the report: the entries the merge added,
-    /// replaced, gave aliases or skipped, as the result holds them (the
-    /// entries it adds in <from>'s order), and the bindings it did not
+    /// replaced, kept, gave aliases or skipped, as the result holds them
+    /// (the entries it adds in <from>'s order), and the bindings it did not
     /// bring, as <from> holds them.
     fn in_document_order(&mut self, result: &Document, from: &Document) {
         let place = |doc: &Document, pointer: &str| {
             let pointer = pointer.parse::<openbindings::Pointer>().ok()?;
             doc.value().locate(&pointer).map(|at| at.byte_offset)
         };
-        for list in [&mut self.added, &mut self.replaced, &mut self.aliases] {
+        for list in [
+            &mut self.added,
+            &mut self.replaced,
+            &mut self.kept,
+            &mut self.aliases,
+        ] {
             list.sort_by_cached_key(|pointer| place(result, pointer));
         }
+        self.identifiers
+            .sort_by_cached_key(|(pointer, _)| place(result, pointer));
         self.skipped
             .sort_by_cached_key(|key| place(result, &entry("operations", key)));
         self.messages
@@ -114,12 +156,16 @@ impl Edits {
             self.conflicts.push(conflict);
         }
     }
+}
+/// The conflicts a merge is refused for, as text and as JSON, so the two
+/// cannot differ (section 5, choice 77).
+struct Conflicts(Vec<Conflict>);
+impl Conflicts {
     /// Every conflict, reported once (STYLE S2: one error line per run): one
     /// conflict as its own error, several under one summary line, each with
     /// its detail lines, then each distinct hint once.
-    fn finish_conflicts(&self, ours: &Side, from: &Side) -> Result<()> {
-        let mut message = match self.conflicts.as_slice() {
-            [] => return Ok(()),
+    fn refusal(&self, ours: &Side, from: &Side) -> Error {
+        let mut message = match self.0.as_slice() {
             [one] => format!("{}; nothing was written", one.message),
             many => format!(
                 "{} conflicts between {} and {}, so nothing was written",
@@ -128,10 +174,10 @@ impl Edits {
                 text::visible(&from.name)
             ),
         };
-        let indent = if self.conflicts.len() == 1 { "" } else { "  " };
+        let indent = if self.0.len() == 1 { "" } else { "  " };
         let mut hints: Vec<&String> = Vec::new();
-        for conflict in &self.conflicts {
-            if self.conflicts.len() > 1 {
+        for conflict in &self.0 {
+            if self.0.len() > 1 {
                 message.push_str(&format!("\n  {}", conflict.message));
             }
             for detail in &conflict.details {
@@ -146,27 +192,117 @@ impl Edits {
         for hint in hints {
             message.push_str(&format!("\nhint: {hint}"));
         }
-        Err(refused(message))
+        refused(message)
+    }
+    /// The report -F json prints beside the refusal.
+    fn report(&self, ours: &Side, from: &Side) -> Members {
+        vec![
+            ("document", Json::string(&ours.name)),
+            ("from", Json::string(&from.name)),
+            ("applied", Json::Bool(false)),
+            (
+                "conflicts",
+                Json::Array(self.0.iter().map(Conflict::json).collect()),
+            ),
+        ]
     }
 }
-/// One reason a merge cannot be written: what conflicts, the lines that
-/// explain it, and the hints that resolve it.
+/// Why a merge cannot be written as asked.
+#[derive(Clone, Copy)]
+enum Reason {
+    /// The two documents hold the entry differently: --ours or --theirs is a
+    /// side to choose.
+    Differs,
+    /// A reference or a binding of <from> would be read against another
+    /// entry than in <from>, whichever side is chosen.
+    Rebinds,
+    /// Operations outside the merge use the entry --theirs would replace.
+    UsedOutside,
+    /// An operation of one document identifies several of the other.
+    Several,
+}
+impl Reason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Differs => "differs",
+            Self::Rebinds => "rebinds",
+            Self::UsedOutside => "used-outside",
+            Self::Several => "several",
+        }
+    }
+}
+/// One reason a merge cannot be written: the entry that conflicts, and why,
+/// the lines that explain it, and the hints that resolve it.
 struct Conflict {
+    /// The entry's map, and its key there.
+    map: &'static str,
+    key: String,
+    reason: Reason,
     message: String,
     details: Vec<String>,
     hints: Vec<String>,
+    /// Where each document holds what conflicts, <from>'s first.
+    places: Vec<Location>,
+    /// For an operation, the comparison's issues and the slots it skipped,
+    /// as compat reports them.
+    issues: Vec<Issue>,
+    not_compared: Vec<NotCompared>,
 }
 impl Conflict {
-    fn new(message: String) -> Self {
+    fn new(map: &'static str, key: &str, reason: Reason, message: String) -> Self {
         Self {
+            map,
+            key: key.to_owned(),
+            reason,
             message,
             details: Vec::new(),
             hints: Vec::new(),
+            places: Vec::new(),
+            issues: Vec::new(),
+            not_compared: Vec::new(),
         }
     }
     fn hint(mut self, hint: String) -> Self {
         self.hints.push(hint);
         self
+    }
+    /// Adds the places of `keys`, entries of the conflict's map in `side`.
+    fn at<'a>(mut self, side: &Side, keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let map = self.map;
+        self.places.extend(
+            keys.into_iter()
+                .filter_map(|key| Location::new(side, &entry(map, key))),
+        );
+        self
+    }
+    /// Adds what comparing the two operations of `row` found.
+    fn compared(mut self, row: &Row) -> Self {
+        self.issues.extend(row.issues.iter().cloned());
+        self.not_compared.extend(row.not_compared.iter().cloned());
+        self
+    }
+    fn json(&self) -> Json {
+        let mut fields = vec![
+            ("part", Json::string(noun(self.map))),
+            ("key", Json::string(&self.key)),
+            ("reason", Json::string(self.reason.as_str())),
+            ("message", Json::string(&self.message)),
+            ("locations", report::places(&self.places)),
+        ];
+        if self.map == "operations" {
+            fields.push(("issues", report::issues(&self.issues)));
+            fields.push(("notCompared", report::not_compared(&self.not_compared)));
+        }
+        Json::Object(fields)
+    }
+}
+/// What an entry of `map` is called.
+fn noun(map: &str) -> &'static str {
+    match map {
+        "operations" => "operation",
+        "sources" => "source",
+        "bindings" => "binding",
+        _ => "schema",
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -224,7 +360,17 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         },
         bindings: !args.get_flag("no-bindings"),
     };
-    let (mut edits, result, checked) = merge.candidate(args)?;
+    let (mut edits, result, checked) = match merge.candidate(args)? {
+        Ok(candidate) => candidate,
+        // Refused for its conflicts, a merge still prints them with -F json
+        // (section 5, choice 77).
+        Err(conflicts) => {
+            if arg(args, "format") == "json" {
+                report::write(conflicts.report(&ours, &from), warnings)?;
+            }
+            return Err(conflicts.refusal(&ours, &from));
+        }
+    };
     merge.unskip_changed(&mut edits, &checked);
     edits.in_document_order(&result, from.doc.document());
     if !edits.maps.is_empty() {
@@ -234,12 +380,17 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     }
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
+        merge.consumer_warnings(&mut edits, &checked);
     }
     finish(args, &merge, &edits, &result, warnings)
 }
 
 impl Merge<'_> {
-    fn candidate(&self, args: &ArgMatches) -> Result<(Edits, Document, ConformantDocument)> {
+    /// The merge's edits and its result, or the conflicts it is refused for.
+    fn candidate(
+        &self,
+        args: &ArgMatches,
+    ) -> Result<std::result::Result<(Edits, Document, ConformantDocument), Conflicts>> {
         let keys = selected(args, self.from)?;
         let original = self.ours.doc.document();
         let same = original
@@ -252,10 +403,14 @@ impl Merge<'_> {
             if !same {
                 self.plan(&mut edits, &keys, &affected)?;
             }
-            edits.finish_conflicts(self.ours, self.from)?;
+            if !edits.conflicts.is_empty() {
+                return Ok(Err(Conflicts(edits.conflicts)));
+            }
             let result = edit::document(original, self.from.doc.document(), &edits)?;
-            if !edits.copied.is_empty() {
-                references::verify(self, &edits, &result)?;
+            if !edits.copied.is_empty()
+                && let Some(conflict) = references::rebound(self, &edits, &result)?
+            {
+                return Ok(Err(Conflicts(vec![conflict])));
             }
             let checked = guard(&self.ours.argument, &result)?;
             // An edit to another operation or named schema can change a
@@ -264,7 +419,7 @@ impl Merge<'_> {
             let previous = affected.len();
             affected.extend(self.changed_contracts(&edits, &checked));
             if affected.len() == previous {
-                return Ok((edits, result, checked));
+                return Ok(Ok((edits, result, checked)));
             }
         }
     }
@@ -356,6 +511,28 @@ impl Merge<'_> {
             )));
         }
     }
+    /// A dependency of <obi> relies on the operation it consumes as that
+    /// operation was (spec §5.4), so where --theirs changed what the
+    /// operation takes or returns, warn of each, with the check of a
+    /// candidate against it as it is now (choice 77).
+    fn consumer_warnings(&self, e: &mut Edits, checked: &ConformantDocument) {
+        let after = self.result_side(checked);
+        let document = validate::operand(&self.ours.argument, "<obi>");
+        for dependency in self.ours.doc.dependencies().into_iter().flatten() {
+            let key = dependency.operation_key();
+            let slots = self.changed_slots(&after, checked, key);
+            if slots.is_empty() {
+                continue;
+            }
+            e.warnings.push(Warning::new(format!(
+                "dependency {} consumes {}, whose {} --theirs changed; ob compat <candidate> {document} --dependency {} checks a candidate",
+                text::visible(dependency.key()),
+                text::visible(key),
+                slots.join(" and "),
+                text::visible(&text::shell(dependency.key()))
+            )));
+        }
+    }
     fn changed_contracts(&self, edits: &Edits, checked: &ConformantDocument) -> Vec<String> {
         if edits.copied.is_empty() || edits.retained_with_bindings.is_empty() {
             return Vec::new();
@@ -393,17 +570,25 @@ impl Merge<'_> {
                 let keys: Vec<_> = group.iter().filter_map(|r| r.provided.clone()).collect();
                 // Each is in the merge, which the conflict stops.
                 e.selected.extend(keys.iter().cloned());
-                let keys = keys
+                let named = keys
                     .iter()
                     .map(|key| text::visible(key))
                     .collect::<Vec<_>>()
                     .join(", ");
-                e.conflict(Conflict::new(format!(
-                    "{} in {} identifies more than one operation of {}: {keys}",
-                    text::visible(&row.required),
-                    text::visible(&self.from.name),
-                    text::visible(&self.ours.name)
-                )));
+                let conflict = Conflict::new(
+                    "operations",
+                    &row.required,
+                    Reason::Several,
+                    format!(
+                        "{} in {} identifies more than one operation of {}: {named}",
+                        text::visible(&row.required),
+                        text::visible(&self.from.name),
+                        text::visible(&self.ours.name)
+                    ),
+                )
+                .at(self.from, [row.required.as_str()])
+                .at(self.ours, keys.iter().map(String::as_str));
+                e.conflict(group.iter().fold(conflict, Conflict::compared));
                 continue;
             }
             self.plan_op(e, row, affected.contains(&row.required))?;
@@ -412,26 +597,33 @@ impl Merge<'_> {
         // A replacement must not silently replace the contract just used
         // to attach the other one's bindings.
         let destinations: BTreeSet<_> = e.copied.values().collect();
-        let mut matches = BTreeMap::<&str, Vec<&str>>::new();
+        let mut matches = BTreeMap::<&str, Vec<&Row>>::new();
         for row in &rows {
             if let Some(key) = &row.provided
                 && destinations.contains(key)
             {
-                matches.entry(key).or_default().push(&row.required);
+                matches.entry(key).or_default().push(row);
             }
         }
-        for (key, sources) in matches {
-            if sources.len() > 1 {
-                e.conflict(
-                    Conflict::new(format!(
+        for (key, matched) in matches {
+            if matched.len() > 1 {
+                let sources: Vec<&str> = matched.iter().map(|r| r.required.as_str()).collect();
+                let conflict = Conflict::new(
+                    "operations",
+                    key,
+                    Reason::Several,
+                    format!(
                         "{} in {} would receive competing operations of {}: {}",
                         text::visible(key),
                         text::visible(&self.ours.name),
                         text::visible(&self.from.name),
                         text::visible(&sources.join(", "))
-                    ))
-                    .hint("select one with --operation".into()),
-                );
+                    ),
+                )
+                .hint("select one with --operation".into())
+                .at(self.from, sources)
+                .at(self.ours, [key]);
+                e.conflict(matched.into_iter().fold(conflict, Conflict::compared));
             }
         }
         if !e.copied.is_empty() {
@@ -493,6 +685,9 @@ impl Merge<'_> {
         }
         if !same {
             e.skipped.push(key.into());
+        }
+        if self.choice == Choice::Theirs {
+            e.gain(incoming, local);
         }
         if let Some(why) = kept_out {
             self.leave_bindings(e, incoming, local, why)?;
@@ -584,15 +779,33 @@ impl Merge<'_> {
     ) -> Result<()> {
         let key = local.key();
         match self.choice {
-            Choice::Ours => self.leave_bindings(e, incoming, local, KEPT)?,
+            Choice::Ours => {
+                e.keep("operations", key);
+                self.leave_bindings(e, incoming, local, KEPT)?;
+            }
             Choice::Theirs => {
                 if e.copied.values().any(|kept| kept == key) {
-                    e.conflict(Conflict::new(format!(
-                        "more than one operation of {} would replace {} in {}",
-                        text::visible(&self.from.name),
-                        text::visible(key),
-                        text::visible(&self.ours.name)
-                    )));
+                    let first = e.copied.iter().filter(|(_, kept)| *kept == key);
+                    let sources: Vec<String> = first
+                        .map(|(incoming, _)| incoming.clone())
+                        .chain([row.required.clone()])
+                        .collect();
+                    e.conflict(
+                        Conflict::new(
+                            "operations",
+                            key,
+                            Reason::Several,
+                            format!(
+                                "more than one operation of {} would replace {} in {}",
+                                text::visible(&self.from.name),
+                                text::visible(key),
+                                text::visible(&self.ours.name)
+                            ),
+                        )
+                        .at(self.from, sources.iter().map(String::as_str))
+                        .at(self.ours, [key])
+                        .compared(row),
+                    );
                     return Ok(());
                 }
                 e.copied.insert(row.required.clone(), key.into());
@@ -617,11 +830,19 @@ impl Merge<'_> {
                 // Name both documents: the two operations often share a key
                 // (the newcomer user test read "createTask conflicts with
                 // createTask").
-                let mut conflict = Conflict::new(format!(
-                    "{published} in {} conflicts with {key} in {}{matched}",
-                    text::visible(&self.from.name),
-                    text::visible(&self.ours.name)
-                ));
+                let mut conflict = Conflict::new(
+                    "operations",
+                    &row.required,
+                    Reason::Differs,
+                    format!(
+                        "{published} in {} conflicts with {key} in {}{matched}",
+                        text::visible(&self.from.name),
+                        text::visible(&self.ours.name)
+                    ),
+                )
+                .at(self.from, [row.required.as_str()])
+                .at(self.ours, [local.key()])
+                .compared(row);
                 // The lines compat prints for the pair, where they are why it
                 // conflicts: each schema only <from> states, then whose
                 // callers each side breaks, with that side's issues.
@@ -653,19 +874,14 @@ impl Merge<'_> {
             .flatten()
             .map(str::to_owned)
             .collect();
-        let mut known: HashSet<String> = aliases.iter().cloned().collect();
-        known.insert(key.into());
         let initial = aliases.len();
-        for name in std::iter::once(incoming.key()).chain(incoming.aliases().into_iter().flatten())
-        {
-            if known.insert(name.into()) {
-                e.aliases.push(format!(
-                    "{}/aliases/{}",
-                    entry("operations", key),
-                    aliases.len()
-                ));
-                aliases.push(name.into());
-            }
+        for name in gained(incoming, local) {
+            e.aliases.push(format!(
+                "{}/aliases/{}",
+                entry("operations", key),
+                aliases.len()
+            ));
+            aliases.push(name);
         }
         let replacement =
             if aliases.is_empty() && incoming.aliases().is_none() && local.aliases().is_none() {
@@ -710,6 +926,29 @@ impl Merge<'_> {
         ));
         Ok(())
     }
+    /// A conflict over an entry both documents hold under one key, with its
+    /// place in each.
+    fn both(&self, conflict: Conflict) -> Conflict {
+        let key = conflict.key.clone();
+        conflict
+            .at(self.from, [key.as_str()])
+            .at(self.ours, [key.as_str()])
+    }
+    /// A binding or source the two documents hold differently.
+    fn differing(&self, map: &'static str, key: &str) -> Conflict {
+        self.both(Conflict::new(
+            map,
+            key,
+            Reason::Differs,
+            format!(
+                "{} {} differs between {} and {}",
+                noun(map),
+                text::visible(key),
+                text::visible(&self.ours.name),
+                text::visible(&self.from.name)
+            ),
+        ))
+    }
     /// The two ways through a conflict, in the help's words for the options.
     fn sides_hint(&self) -> String {
         format!(
@@ -729,16 +968,14 @@ impl Merge<'_> {
                 && old.value().to_owned().semantic_eq(&new) != Some(true)
             {
                 match self.choice {
-                    Choice::Ours => continue,
+                    Choice::Ours => {
+                        e.keep("bindings", binding.key());
+                        continue;
+                    }
                     Choice::Neither => {
                         e.conflict(
-                            Conflict::new(format!(
-                                "binding {} differs between {} and {}",
-                                text::visible(binding.key()),
-                                text::visible(&self.ours.name),
-                                text::visible(&self.from.name)
-                            ))
-                            .hint(self.sides_hint()),
+                            self.differing("bindings", binding.key())
+                                .hint(self.sides_hint()),
                         );
                     }
                     Choice::Theirs => {}
@@ -775,11 +1012,16 @@ impl Merge<'_> {
             };
             if !same_data || old.kind() != source.kind() {
                 e.conflict(
-                    Conflict::new(format!(
-                        "source {} has a different kind or data in {} than in {}",
-                        text::visible(key),
-                        text::visible(&self.from.name),
-                        text::visible(&self.ours.name)
+                    self.both(Conflict::new(
+                        "sources",
+                        key,
+                        Reason::Rebinds,
+                        format!(
+                            "source {} has a different kind or data in {} than in {}",
+                            text::visible(key),
+                            text::visible(&self.from.name),
+                            text::visible(&self.ours.name)
+                        ),
                     ))
                     .hint(
                         "rename one of the two sources in your editor, with the bindings that name it, to make room"
@@ -789,17 +1031,12 @@ impl Merge<'_> {
                 return;
             }
             match self.choice {
-                Choice::Ours => return,
+                Choice::Ours => {
+                    e.keep("sources", key);
+                    return;
+                }
                 Choice::Neither => {
-                    e.conflict(
-                        Conflict::new(format!(
-                            "source {} differs between {} and {}",
-                            text::visible(key),
-                            text::visible(&self.ours.name),
-                            text::visible(&self.from.name)
-                        ))
-                        .hint(self.sides_hint()),
-                    );
+                    e.conflict(self.differing("sources", key).hint(self.sides_hint()));
                     return;
                 }
                 Choice::Theirs => {}
@@ -812,6 +1049,18 @@ impl Merge<'_> {
             existing.as_ref().map(|s| s.value()),
         );
     }
+}
+/// The identifiers of `incoming`, its key then its aliases, that `local` has
+/// neither as its key nor among its aliases: those --theirs adds to it
+/// (choices 38, 77).
+fn gained(incoming: &Operation, local: &Operation) -> Vec<String> {
+    let mut known: HashSet<&str> = local.aliases().into_iter().flatten().collect();
+    known.insert(local.key());
+    std::iter::once(incoming.key())
+        .chain(incoming.aliases().into_iter().flatten())
+        .filter(|name| !known.contains(name))
+        .map(str::to_owned)
+        .collect()
 }
 /// A binding of <from>, written to name <obi>'s operation `key`.
 fn attached(binding: &Binding, key: &str) -> Result<JsonValue> {
@@ -925,14 +1174,9 @@ struct Replaced {
 }
 impl Replaced {
     fn sentence(&self, e: &Edits, tense: Tense) -> String {
-        let added = match self.aliases.len() {
-            0 => String::new(),
-            n => format!(
-                "; {} {} {}",
-                tense.verb(output::ADD),
-                if n == 1 { "alias" } else { "aliases" },
-                text::visible(&self.aliases.join(", "))
-            ),
+        let added = match self.aliases.as_slice() {
+            [] => String::new(),
+            aliases => format!("; {}", aliases_added(aliases, tense)),
         };
         let dropped = dropped(e, "operations", &self.key, tense);
         format!(
@@ -944,6 +1188,19 @@ impl Replaced {
             self.kept
         )
     }
+}
+/// `added alias a`, `would add aliases a, b`.
+fn aliases_added(aliases: &[String], tense: Tense) -> String {
+    format!(
+        "{} {} {}",
+        tense.verb(output::ADD),
+        if aliases.len() == 1 {
+            "alias"
+        } else {
+            "aliases"
+        },
+        text::visible(&aliases.join(", "))
+    )
 }
 /// The summary clause for the fields --theirs dropped from an entry it
 /// replaced, which its replacement does not have; empty when none.
@@ -988,7 +1245,11 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
         .bindings_skipped
         .iter()
         .map(|(path, why)| (output::SKIP, path, format!(" ({why})")));
-    for (action, path, fact) in added.chain(replaced).chain(left) {
+    let kept = e
+        .kept
+        .iter()
+        .map(|path| (output::KEEP, path, " in a conflict".to_owned()));
+    for (action, path, fact) in added.chain(replaced).chain(left).chain(kept) {
         let (map, key) = path
             .trim_start_matches('/')
             .split_once('/')
@@ -1021,12 +1282,7 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
         if keys.is_empty() {
             continue;
         }
-        let part = match map {
-            "operations" => "operation",
-            "sources" => "source",
-            "bindings" => "binding",
-            _ => "schema",
-        };
+        let part = noun(map);
         let keys_text = text::visible(&keys.join(", ")).into_owned();
         let action = tense.verb(action);
         parts.push(match keys.len() {
@@ -1035,6 +1291,14 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
         });
     }
     parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
+    parts.extend(e.identifiers.iter().map(|(path, aliases)| {
+        let key = path.rsplit('/').next().expect("entry path");
+        format!(
+            "{} to {}",
+            aliases_added(aliases, tense),
+            text::visible(&key.replace("~1", "/").replace("~0", "~"))
+        )
+    }));
     parts.join("; ")
 }
 /// The operations of <obi> that reach a replaced schema, so whose schemas
@@ -1092,6 +1356,7 @@ fn edit_report(
                 )?,
             ),
             ("replaced", locations(result, &e.replaced)?),
+            ("kept", locations(result, &e.kept)?),
             ("aliasesAdded", locations(result, &e.aliases)?),
         ],
     ))

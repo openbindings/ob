@@ -11,7 +11,7 @@ use crate::{
     exit::Status,
     findings::{self, Within},
     json::{Json, quoted},
-    obi::{self, Loaded, Problem, Reader},
+    obi::{self, Loaded, Problem, Reader, Unread},
     text, values,
 };
 use openbindings::{JsonKind, JsonLimits, JsonRef, JsonValue, Pointer, validate_document};
@@ -76,7 +76,7 @@ impl Carrier {
                     Some(passed) => format!("{shown} {} {}", passed.passes, passed.limit),
                     None => values::not_json(&shown, &error, 0),
                 };
-                unreadable(message)
+                unread(Unread::NotReadable, message)
             })?;
         Ok(Self { name, value })
     }
@@ -107,10 +107,13 @@ impl Carrier {
     fn find(&self, pointer: &Pointer) -> Result<JsonRef<'_>, Problem> {
         let shown = text::name(&self.name);
         let missing = || {
-            unreadable(format!(
-                "{shown} has no value at {}",
-                text::visible(&pointer.to_string())
-            ))
+            unread(
+                Unread::NotFound,
+                format!(
+                    "{shown} has no value at {}",
+                    text::visible(&pointer.to_string())
+                ),
+            )
         };
         let full = pointer.as_str().expect("an argument is Unicode text");
         let names = findings::segments(pointer).expect("an argument is Unicode text");
@@ -125,12 +128,15 @@ impl Carrier {
                     .filter(|m| m.name.as_string().is_some_and(|n| n.eq_str(name)));
                 if let (Some(_), Some(_)) = (named.next(), named.next()) {
                     let object = node.location().pointer.expect("a value has a pointer");
-                    return Err(unreadable(format!(
-                        "{shown} repeats the member {} in the object at {}, so {} identifies no one value",
-                        quoted(name),
-                        text::at(&object),
-                        text::visible(full)
-                    )));
+                    return Err(unread(
+                        Unread::NotReadable,
+                        format!(
+                            "{shown} repeats the member {} in the object at {}, so {} identifies no one value",
+                            quoted(name),
+                            text::at(&object),
+                            text::visible(full)
+                        ),
+                    ));
                 }
             }
             node = node.at_pointer(&step).ok_or_else(missing)?;
@@ -140,6 +146,6 @@ impl Carrier {
 }
 
 /// Input ob cannot read: exit 2, with its code on the error line (R7).
-fn unreadable(message: String) -> Problem {
-    Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
+fn unread(why: Unread, message: String) -> Problem {
+    obi::unread(why, None, message)
 }

@@ -129,13 +129,7 @@ impl Output<'_> {
         if !entry.iter().any(|(name, _)| *name == "conclusion") {
             entry.push(("conclusion", Json::string("not-checked")));
         }
-        entry.push((
-            "error",
-            Json::Line(vec![
-                ("code", Json::string(problem.code)),
-                ("message", Json::string(&problem.message)),
-            ]),
-        ));
+        entry.push(("error", problem.json()));
         self.entry(|| Json::Object(entry))
     }
 

@@ -1,7 +1,7 @@
 use super::*;
 use openbindings::{Operation as ObOperation, Schema};
 use openbindings_schema_comparison::{
-    ComparisonContext, ComparisonLimits, Direction, SchemaInput, Verdict, compare_with_control,
+    ComparisonContext, Direction, SchemaInput, Verdict, compare_with_control,
     identical_with_references_and_control,
 };
 
@@ -83,7 +83,7 @@ impl<'a> Comparison<'a> {
                             .strip_prefix("#/schemas/")
                             .is_some_and(|name| self.catalog.schemas.contains_key(name))
             },
-            &ComparisonLimits::default(),
+            &crate::comparison::limits(),
             self.control,
         )
         .map_err(|_| UNKNOWN)
@@ -163,7 +163,7 @@ impl<'a> Comparison<'a> {
                     direction,
                     &SchemaInput::from(old),
                     &self.context.schema(new.clone()),
-                    &ComparisonLimits::default(),
+                    &crate::comparison::limits(),
                     self.control,
                 )
                 .map_or(Verdict::Indeterminate, |c| c.verdict()),

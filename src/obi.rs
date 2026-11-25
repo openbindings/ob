@@ -2,7 +2,7 @@
 //! input, or a URL, judged by the SDK's document validation. A URL is read
 //! by ob's one network policy (`network`): an origin at its well-known path,
 //! any other URL as given.
-use crate::{exit::Status, network, output::Warnings, text};
+use crate::{exit::Status, json::Json, network, output::Warnings, text};
 use openbindings::{DocumentValidation, JsonLimits, VersionRefusal, validate_document};
 use std::{
     io::{self, Read},
@@ -22,6 +22,44 @@ pub(crate) struct Loaded {
     pub(crate) within: Option<crate::findings::Within>,
 }
 
+/// Why ob could not read a document, as a JSON error's `reason` says it
+/// (section 5, choice 77): told by what failed, never by its sentence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Unread {
+    /// Nothing is there: no such file, a URL that answered 404, or a pointer
+    /// (ob validate --at) that reaches no value.
+    NotFound,
+    /// A server answered 401 or 403.
+    SignIn,
+    /// A server answered another status that gives no document.
+    HttpStatus,
+    /// A server redirected to a URL ob does not go to.
+    Redirect,
+    /// The connection could not be made, or broke off.
+    Unreachable,
+    /// No answer within ob's deadline.
+    Deadline,
+    /// Not a URL ob can fetch.
+    NotAUrl,
+    /// What is there cannot be read: a file ob may not open, a directory, or
+    /// bytes that hold no document.
+    NotReadable,
+}
+impl Unread {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not-found",
+            Self::SignIn => "sign-in",
+            Self::HttpStatus => "http-status",
+            Self::Redirect => "redirect",
+            Self::Unreachable => "unreachable",
+            Self::Deadline => "deadline",
+            Self::NotAUrl => "not-a-url",
+            Self::NotReadable => "not-readable",
+        }
+    }
+}
+
 /// Why a document was not judged, or a check of it was not made.
 #[derive(Debug)]
 pub(crate) struct Problem {
@@ -36,6 +74,18 @@ pub(crate) struct Problem {
     /// text only.
     pub(crate) details: Vec<String>,
     pub(crate) hints: Vec<String>,
+    /// For a document ob could not read, why, and the HTTP status when a
+    /// server answered: a JSON report's alone.
+    pub(crate) unread: Option<(Unread, Option<u16>)>,
+}
+
+/// A document ob could not read (STYLE S4): `message` as the text says it,
+/// and why, with the HTTP status when a server answered, as its JSON does.
+pub(crate) fn unread(why: Unread, status: Option<u16>, message: String) -> Problem {
+    Problem {
+        unread: Some((why, status)),
+        ..Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
+    }
 }
 
 impl Problem {
@@ -46,7 +96,23 @@ impl Problem {
             message,
             details: Vec::new(),
             hints: Vec::new(),
+            unread: None,
         }
+    }
+
+    /// The `error` of a report's entry: its code, where it has one, its
+    /// sentence, and for a document ob could not read, why (section 5).
+    pub(crate) fn json(&self) -> Json {
+        let mut members = Vec::new();
+        if !self.code.is_empty() {
+            members.push(("code", Json::string(self.code)));
+        }
+        members.push(("message", Json::string(&self.message)));
+        if let Some((why, status)) = self.unread {
+            members.push(("reason", Json::string(why.as_str())));
+            members.extend(status.map(|status| ("status", Json::Number(status.into()))));
+        }
+        Json::Line(members)
     }
 
     pub(crate) fn hint(mut self, hint: String) -> Self {
@@ -231,9 +297,9 @@ pub(crate) fn gated(requested: &str, status: u16) -> Problem {
 }
 
 pub(crate) fn gated_with_hint(requested: &str, status: u16, hint: String) -> Problem {
-    Problem::new(
-        Status::Trouble,
-        "ERR_DOCUMENT_UNREADABLE",
+    unread(
+        Unread::SignIn,
+        Some(status),
         format!(
             "{} asks for sign-in ({status}), which ob does not supply",
             text::public_url(requested)
@@ -267,15 +333,15 @@ pub(crate) fn unreadable(argument: &str, error: &io::Error) -> Problem {
         argument
     };
     let message = format!("cannot read {}: {}", text::name(source), reason(error));
-    Problem::new(Status::Trouble, "ERR_DOCUMENT_UNREADABLE", message)
+    unread(Unread::NotReadable, None, message)
 }
 
 /// A document argument that names no file, which reads one way in every
 /// command (J19, STYLE S4), also where ob finds it before the command runs.
 pub(crate) fn missing(path: &str) -> Problem {
-    Problem::new(
-        Status::Trouble,
-        "ERR_DOCUMENT_UNREADABLE",
+    unread(
+        Unread::NotFound,
+        None,
         format!("{} does not exist", text::name(path)),
     )
 }
