@@ -632,9 +632,9 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     let (_, output, _) = run_in(path, &["help", "output"]);
     assert!(!output.contains("result, and with -F json standard output is exactly one JSON value"));
     for said in [
-        "A command that stops with an error: line prints no result, in text or\nin JSON",
+        "A command that stops with an error: line prints no result, in text or in\nJSON",
         "with -F json one for each document it\ncould not check, carrying the error",
-        "Otherwise, with -F json, standard output is exactly one JSON\nvalue.",
+        "Otherwise, with -F json, standard output is exactly one\nJSON value.",
         "the root of a document or value as /, where JSON gives the\npointer \"\"",
         "Text numbers the values of a run from 1 (input 1, input 2);\nJSON gives their index from 0.",
     ] {
@@ -651,11 +651,17 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         "and ob source pull's report, which is its summary, except with --check, where it \
          is its result.",
         // Every warning is in the report; what only the text shows is no
-        // fact of the result (choice 76).
-        "JSON carries every fact the text shows: each report's warnings array holds every \
-         warning: line the run printed, its message and, indented below it in text, its \
-         details. hint: lines, progress lines and questions are not facts of the result and \
-         stay text.",
+        // fact of the result (choice 76), nor words it holds in other members
+        // (choice 77).
+        "JSON carries every fact the text shows, though not words ob derives from members it \
+         holds whole, such as a pull row's summary of a proposal: each report's warnings array \
+         holds every warning: line the run printed, its message and, indented below it in \
+         text, its details. hint: lines, progress lines and questions are not facts of the \
+         result and stay text.",
+        // What a failure's JSON holds beside its code (choice 77).
+        "for a document ob could not read, reason, such as not-found, sign-in, http-status, \
+         unreachable or deadline, and status, the HTTP status when a server answered",
+        "ob merge, refused for its conflicts, prints them with -F json.",
         // The exit status is the run's answer, and an entry's conclusion is
         // conformance and nothing more (choice 75).
         "The exit status is the run's answer (ob help exit-codes): a validate entry's \
@@ -663,6 +669,28 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
          data fail beside it.",
     ] {
         assert!(output.contains(said), "{said}");
+    }
+    // An operation's fields, whose requests go through a proxy, and what an
+    // interrupted change leaves (choice 77).
+    for (topic, said) in [
+        (
+            "obi",
+            "its fields are description, deprecated, tags, aliases, input, output and examples",
+        ),
+        (
+            "documents",
+            "Its fetches use the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
+             NO_PROXY); what a kind sends follows the kind.",
+        ),
+        (
+            "documents",
+            "An interrupted change removes the temporary file (.ob- and a suffix) it was \
+             writing beside the document; a killed one can leave it.",
+        ),
+    ] {
+        let (_, page, _) = run_in(path, &["help", topic]);
+        let page: Vec<_> = page.split_whitespace().collect();
+        assert!(page.join(" ").contains(said), "{topic}: {said}");
     }
     // The interfaces topic names every command a name that identifies no
     // operation is a coded failure in (choice 75).
