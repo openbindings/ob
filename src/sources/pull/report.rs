@@ -1,5 +1,6 @@
 use super::*;
 use crate::output::{ADD, APPLY, PRUNE, Tense};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a pull prints after its report and summary, in STYLE S2's order:
 /// the warnings, then the next-step hints.
@@ -86,6 +87,7 @@ pub(super) fn render(
     let mut sources = Vec::new();
     let mut totals = Totals::default();
     let mut steps = Steps::default();
+    let mut contests = contests(rows);
     for (row, entries) in rows.iter().zip(&entries) {
         let mut fields = vec![
             ("source", Json::string(&row.key)),
@@ -134,7 +136,7 @@ pub(super) fn render(
                 )?;
             }
             totals.add(p, mode);
-            warnings(&mut notes, row, p, m);
+            warnings(&mut notes, row, p, &mut contests, m);
             steps.collect(row, p, m, mode);
         }
         sources.push(Json::Object(fields));
@@ -149,6 +151,19 @@ pub(super) fn render(
         totals.line(mode, many(m, "apply").contains(&""))
     };
     Ok((Json::Array(sources), notes, summary))
+}
+/// Each contested entry with every source that contests it: the report of
+/// each names the entry, and the run warns of it once.
+fn contests(rows: &[Row]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut contests: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    let proposals = rows.iter().filter_map(|row| row.pulled.as_ref());
+    for item in proposals.flat_map(|p| &p.proposals) {
+        if !item.contested.is_empty() {
+            let sources = contests.entry(item.label.clone()).or_default();
+            sources.extend(item.contested.iter().cloned());
+        }
+    }
+    contests
 }
 fn details(p: &Pulled) -> edit::Fields {
     let mut affected = Vec::new();
@@ -569,23 +584,87 @@ impl Totals {
 }
 
 /// The next steps a run leaves, each one hint with its whole command
-/// (STYLE S6), for every source it applies to: the additions a pull would
-/// apply, each breaking or dangerous proposal a plain --apply leaves, the
-/// other proposals left, the unmatched bindings left, and, after a --check
-/// that found nothing, what it compared.
+/// (STYLE S6), for every source it applies to: each proposal that a conflict
+/// waits on or that a plain --apply leaves, what else settles a conflict, the
+/// additions a pull would apply, the other proposals left, the unmatched
+/// bindings left, and, after a --check that found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
+    /// Each source read, with every source that contests a proposal of its.
+    read: Vec<(String, BTreeSet<String>)>,
+    named: Vec<Named>,
+    /// Whether a conflict is over an operation the author settles in the
+    /// editor.
+    operation: bool,
+    /// Each source with such conflicts, and whether more than one schema of
+    /// what it offers is in them.
+    offered: Vec<(String, bool)>,
     additions: Vec<String>,
     proposals: Vec<String>,
-    /// Each proposal a plain --apply leaves: the source, the entry, the
-    /// kind's class and the operations others rely on.
-    held: Vec<(String, String, &'static str, Vec<String>)>,
     prune: Vec<String>,
     compared: Vec<String>,
 }
+/// A proposal whose own `--apply=<entry>` is a next step: one a conflict
+/// waits on, one a plain --apply leaves, or both, which is one step.
+struct Named {
+    source: String,
+    entry: String,
+    /// The kind's class and the operations others rely on, for one a plain
+    /// --apply leaves.
+    held: Option<(&'static str, Vec<String>)>,
+    /// The items left out until it is applied.
+    waiting: Vec<String>,
+}
+impl Named {
+    /// What its command does, said after the command.
+    fn does(&self) -> String {
+        let waiting = few(&self.waiting);
+        let need = if self.waiting.len() == 1 {
+            "needs"
+        } else {
+            "need"
+        };
+        match &self.held {
+            None => format!("applies the proposal {waiting} {need}, then pulls again"),
+            Some((class, operations)) => {
+                let change = format!("applies this {class} change to {}", operations.join(", "));
+                if self.waiting.is_empty() {
+                    change
+                } else {
+                    format!("{change}, which {waiting} {need}, then pulls again")
+                }
+            }
+        }
+    }
+}
+/// Items as a sentence lists them, the first three and how many more.
+fn few(items: &[String]) -> String {
+    const FEW: usize = 3;
+    let mut shown: Vec<String> = items.iter().take(FEW).cloned().collect();
+    if items.len() > FEW {
+        shown.push(format!("{} more", items.len() - FEW));
+    }
+    series(&shown)
+}
 impl Steps {
+    fn named(&mut self, source: &str, entry: &str) -> &mut Named {
+        let found = self
+            .named
+            .iter()
+            .position(|n| n.source == source && n.entry == entry);
+        let index = found.unwrap_or_else(|| {
+            self.named.push(Named {
+                source: source.to_owned(),
+                entry: entry.to_owned(),
+                held: None,
+                waiting: vec![],
+            });
+            self.named.len() - 1
+        });
+        &mut self.named[index]
+    }
     fn collect(&mut self, row: &Row, p: &Pulled, m: &ArgMatches, mode: Mode) {
-        let key = text::shell(&row.key).into_owned();
+        let key = row.key.clone();
         let applying = many(m, "apply");
         // A plain pull applies its additions; one that names some with --add
         // leaves the rest, and a check applies none.
@@ -600,6 +679,11 @@ impl Steps {
         if (mode == Mode::Check && offered) || (mode == Mode::Applied && unwritten) {
             self.additions.push(key.clone());
         }
+        for loss in latest(p).omitted().into_iter().flatten() {
+            if loss.status() == OmittedStatus::Conflict {
+                self.conflict(row, p, &loss);
+            }
+        }
         // A plain --apply leaves a breaking or dangerous proposal on an
         // operation others rely on (choices 59, 74 and 75); each gets its
         // own --apply=<entry>, and the hint for --apply then speaks of the
@@ -610,12 +694,8 @@ impl Steps {
                 continue;
             }
             if let Some(class) = item.held() {
-                self.held.push((
-                    key.clone(),
-                    item.label.clone(),
-                    class,
-                    item.shared().map(|(a, _)| a.operation.clone()).collect(),
-                ));
+                let operations = item.shared().map(|(a, _)| a.operation.clone()).collect();
+                self.named(&key, &item.label).held = Some((class, operations));
             } else {
                 left = true;
             }
@@ -626,6 +706,8 @@ impl Steps {
         if !flag(m, "prune") && p.report.is_complete() && unmatched(p) {
             self.prune.push(key.clone());
         }
+        let contesting = p.proposals.iter().flat_map(|q| q.contested.iter().cloned());
+        self.read.push((key, contesting.collect()));
         // A check that passes says what it compared: the source data the
         // document holds, in the form the kind titles, the title quoted as
         // the form's name so no capitalized phrase of the kind's runs inside
@@ -651,41 +733,118 @@ impl Steps {
                 ));
             }
             let doc = hint_document(one(m, "obi"));
+            let key = text::shell(&row.key);
             self.compared.push(format!(
                 "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data <data> < {doc} > <copy> && ob source pull <copy> {key} --check",
                 text::shell(&row.kind)
             ));
         }
     }
+    /// The remedy for a conflict, as the pull page lists them (item 27). When
+    /// a proposal of the same pull writes what the item conflicts with,
+    /// applying it lets the same run pull again, which adds the item or names
+    /// the next entry it meets: the conflict names one. An operation the
+    /// item's identifiers identify is the author's to settle in the editor:
+    /// the same operation takes the source's schemas, and the pull then
+    /// reuses it; one that is not the source's takes another key. A binding
+    /// written by hand is never offered, since it would claim a realization
+    /// the schemas contradict (§5.3). Otherwise what the item meets, a
+    /// schema, another operation's schema or an identifier's place, is the
+    /// author's to change. Either way the report's offered member shows the
+    /// source's, as offered.
+    fn conflict(&mut self, row: &Row, p: &Pulled, loss: &openbindings_source_pull::OmittedEntry) {
+        if let Some(proposal) = p.proposals.iter().find(|q| super::resolves(loss, q)) {
+            if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
+                let item = loss.item().map_or_else(|| "it".into(), word);
+                let item = text::visible(&item).into_owned();
+                let waiting = &mut self.named(&row.key, &proposal.label).waiting;
+                if !waiting.contains(&item) {
+                    waiting.push(item);
+                }
+            }
+            return;
+        }
+        let existing = loss.existing().map(word).unwrap_or_default();
+        let operation = existing
+            .strip_prefix("operations/")
+            .is_some_and(|key| !key.contains('/'));
+        self.operation |= operation;
+        match self.offered.iter_mut().find(|(key, _)| *key == row.key) {
+            Some((_, several)) => *several = true,
+            None => self.offered.push((row.key.clone(), operation)),
+        }
+    }
+    /// The sources a plain --apply is hinted for: each with a proposal it
+    /// would apply, and each that contests a proposal of one of them, so the
+    /// command leaves what this run left and takes no side (the pull page).
+    fn applying(&self) -> Vec<String> {
+        let mut named: BTreeSet<&str> = self.proposals.iter().map(String::as_str).collect();
+        let mut pending: Vec<&str> = named.iter().copied().collect();
+        while let Some(key) = pending.pop() {
+            let contesting = self.read.iter().filter(|(read, _)| read == key);
+            for other in contesting.flat_map(|(_, sources)| sources) {
+                if named.insert(other) {
+                    pending.push(other);
+                }
+            }
+        }
+        let read = self.read.iter().map(|(key, _)| key);
+        read.filter(|key| named.contains(key.as_str()))
+            .cloned()
+            .collect()
+    }
     fn write(self, notes: &mut Notes, m: &ArgMatches) {
         let doc = hint_document(one(m, "obi"));
         let command = |keys: &[String], option: &str| {
-            let mut c = format!("ob source pull {doc} {}", keys.join(" "));
+            let mut c = format!("ob source pull {doc}");
+            for key in keys {
+                c.push(' ');
+                c.push_str(&text::shell(key));
+            }
             if !option.is_empty() {
                 c.push(' ');
                 c.push_str(option);
             }
             c
         };
+        let apply = |step: &Named| {
+            let keys = std::slice::from_ref(&step.source);
+            let command = command(keys, &format!("--apply={}", step.entry));
+            format!("{command} {}", step.does())
+        };
+        let (waited, held): (Vec<_>, Vec<_>) =
+            self.named.iter().partition(|step| !step.waiting.is_empty());
+        for step in waited {
+            notes.hint(apply(step));
+        }
+        if self.operation {
+            notes.hint("if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key".into());
+        }
+        for (key, several) in &self.offered {
+            notes.hint(format!(
+                "{} shows the {} the source offers, as offered",
+                command(std::slice::from_ref(key), "--check -F json"),
+                if *several { "schemas" } else { "schema" }
+            ));
+        }
         if !self.additions.is_empty() {
             notes.hint(format!(
                 "{} applies the additions",
                 command(&self.additions, "")
             ));
         }
-        let held = !self.held.is_empty();
-        for (key, label, class, operations) in self.held {
-            notes.hint(format!(
-                "{} applies this {class} change to {}",
-                command(&[key], &format!("--apply={label}")),
-                operations.join(", ")
-            ));
+        for step in held {
+            notes.hint(apply(step));
         }
+        // What --apply leaves is named above it: each proposal it holds back
+        // by its own hint, each contested one by its warning.
+        let leaves = self.named.iter().any(|step| step.held.is_some())
+            || self.read.iter().any(|(_, sources)| !sources.is_empty());
         if !self.proposals.is_empty() {
             notes.hint(format!(
                 "{} applies {}, --apply=<entry> the named ones",
-                command(&self.proposals, "--apply"),
-                if held {
+                command(&self.applying(), "--apply"),
+                if leaves {
                     "the other proposals"
                 } else {
                     "every proposal"
@@ -727,13 +886,18 @@ fn counts_text(counts: [usize; 3]) -> Vec<String> {
 fn latest(p: &Pulled) -> &PullReport {
     p.after.as_ref().map_or(&p.report, |a| &a.report)
 }
-fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
+fn warnings(
+    notes: &mut Notes,
+    row: &Row,
+    p: &Pulled,
+    contests: &mut BTreeMap<String, BTreeSet<String>>,
+    m: &ArgMatches,
+) {
     let dry = flag(m, "dry-run");
     let key = text::visible(&row.key);
     for loss in latest(p).omitted().into_iter().flatten() {
         // A conflict is a row of the report; its remedy is a next step.
         if loss.status() == OmittedStatus::Conflict {
-            conflict_remedy(notes, row, p, &loss, m);
             continue;
         }
         // The rule comes before the message: a final parenthesis would hold
@@ -764,15 +928,11 @@ fn warnings(notes: &mut Notes, row: &Row, p: &Pulled, m: &ArgMatches) {
         }
     }
     for item in &p.proposals {
-        if !item.contested.is_empty() {
+        if let Some(sources) = contests.remove(&item.label) {
             notes.warn(format!(
                 "{} is contested by {}; pull one source with --apply={}",
                 item.label,
-                item.contested
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                sources.into_iter().collect::<Vec<_>>().join(", "),
                 item.label
             ));
         }
@@ -830,50 +990,4 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> 
         .map(|r| format!(" ({})", word(r)))
         .unwrap_or_default();
     format!("{what}: {}{rule}", word(loss.message()))
-}
-/// The remedy for a conflict, as the pull page lists them (item 27). When a
-/// proposal of the same pull writes what the item conflicts with, applying
-/// it lets the same run pull again, which adds the item or names the next
-/// entry it meets: the conflict names one. An operation the item's
-/// identifiers identify is the author's to settle in the editor: the same
-/// operation takes the source's schemas, and the pull then reuses it; one
-/// that is not the source's takes another key. A binding written by hand is
-/// never offered, since it would claim a realization the schemas contradict
-/// (§5.3). Otherwise what the item meets, a schema, another operation's
-/// schema or an identifier's place, is the author's to change. Either way
-/// the report's offered member shows the source's, as offered.
-fn conflict_remedy(
-    notes: &mut Notes,
-    row: &Row,
-    p: &Pulled,
-    loss: &openbindings_source_pull::OmittedEntry,
-    m: &ArgMatches,
-) {
-    let doc = hint_document(one(m, "obi"));
-    let key = text::shell(&row.key);
-    let item = loss.item().map(word).unwrap_or_else(|| "it".into());
-    let proposal = p.proposals.iter().find(|q| super::resolves(loss, q));
-    if let Some(proposal) = proposal {
-        if proposal.contested.is_empty() && !p.applied.contains(&proposal.label) {
-            notes.hint(format!(
-                "ob source pull {doc} {key} --apply={} applies the proposal {} needs, then pulls again",
-                proposal.label,
-                text::visible(&item)
-            ));
-        }
-        return;
-    }
-    let existing = loss.existing().map(word).unwrap_or_default();
-    let operation = existing
-        .strip_prefix("operations/")
-        .is_some_and(|key| !key.contains('/'));
-    if operation {
-        notes.hint(
-            "if it is the same operation, make its schemas equal to the source's in your editor and pull again; if not, give yours another key".into(),
-        );
-    }
-    notes.hint(format!(
-        "ob source pull {doc} {key} --check -F json shows the {} the source offers, as offered",
-        if operation { "schemas" } else { "schema" }
-    ));
 }

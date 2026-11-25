@@ -3187,3 +3187,94 @@ fn pull_reports_lay_out_the_role_report() {
         r.stdout
     );
 }
+
+// Round eleven: the ninth end-to-end round (FIXQUEUE-R11.md, section b).
+
+#[test]
+fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
+    // e2e9-operator F3: --apply "applies every proposal" was printed beside a
+    // contested one, which it leaves, and each source warned of the contest.
+    let s = Session::new();
+    let source = |schema: &str, binding: &str| {
+        json!({"kind":"test@1","data":{"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[
+            {"schema":"Item","status":"stale","change":"non-breaking","proposal":{"schema":{"type":schema}}},
+            {"binding":binding,"status":"stale","change":"non-breaking","proposal":{"data":{"t":1}}}]}}}})
+    };
+    let mut doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"schemas":{"Item":{"type":"integer"}},
+        "sources":{"a":source("string","ba"),"b":source("boolean","bb")},
+        "bindings":{"ba":{"source":"a","operation":"op"},"bb":{"source":"b","operation":"op"}}});
+    // Only a has a proposal left; the command names b too, which contests
+    // one of a's, so it takes no side.
+    doc["sources"]["b"]["data"]["result"]["report"]["existing"][1] =
+        json!({"binding":"bb","status":"current"});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "--check"]).code(1);
+    assert_eq!(
+        r.stderr,
+        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+    );
+    let j = s
+        .cmd(&["pull", "doc", "--check", "-F", "json"])
+        .code(1)
+        .json();
+    assert_eq!(j["warnings"].as_array().unwrap().len(), 1);
+    for row in j["sources"].as_array().unwrap() {
+        assert_eq!(
+            row["contested"],
+            json!([{"entry":"schemas/Item","sources":["a","b"]}])
+        );
+    }
+    // The command does what its hint says.
+    let r = s.cmd(&["pull", "doc", "a", "b", "--apply"]).code(0);
+    assert!(
+        r.stderr
+            .contains("\napplied 1 proposal; 2 proposals left for --apply=<entry>\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    assert_eq!(s.doc()["bindings"]["ba"]["data"], json!({"t":1}));
+    // Sources that contest no entry keep the hint they had.
+    doc["sources"]["b"]["data"]["result"]["report"]["existing"] =
+        json!([{"binding":"bb","status":"current"}]);
+    doc["sources"]["a"]["data"]["result"]["report"]["existing"][0] =
+        json!({"schema":"Item","status":"current"});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc"]).code(0);
+    assert!(
+        r.stderr.ends_with("\nno change; 1 proposal left as it is\nhint: ob source pull doc a --apply applies every proposal, --apply=<entry> the named ones\n"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn one_command_is_hinted_once_whatever_asks_for_it() {
+    // e2e9-migrator F11: one --apply=<entry> was hinted once for each
+    // conflict that waited on it, and again as a proposal held back.
+    let s = Session::new();
+    let conflict = |item: &str, schema: &str| json!({"status":"conflict","item":item,"existing":format!("schemas/{schema}"),"offered":{"type":"string"},"reasonCode":"c","message":"another shape"});
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current"},
+        {"schema":"Held","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}},
+        {"schema":"Free","status":"stale","change":"non-breaking","proposal":{"schema":{"type":"string"}}}],
+        "omitted":[conflict("operations/v","Held"),conflict("operations/w","Held"),conflict("operations/x","Held"),
+            conflict("operations/y","Held"),conflict("operations/z","Held"),conflict("operations/z","Held"),
+            conflict("operations/p","Free"),conflict("operations/q","Free"),
+            conflict("operations/m","Own"),conflict("operations/n","Own")]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"$ref":"#/schemas/Held"}}},
+        "schemas":{"Held":{"type":"integer"},"Free":{"type":"integer"},"Own":{"type":"integer"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"b":{"source":"s","operation":"op"}},
+        "dependencies":{"d":{"operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert_eq!(
+        r.stderr,
+        "hint: ob source pull doc s --apply=schemas/Held applies this dangerous change to op, which operations/v, operations/w, operations/x and 2 more need, then pulls again\n\
+         hint: ob source pull doc s --apply=schemas/Free applies the proposal operations/p and operations/q need, then pulls again\n\
+         hint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n\
+         hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
+    );
+}
