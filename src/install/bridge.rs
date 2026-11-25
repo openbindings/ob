@@ -24,6 +24,7 @@ use std::{future::Future, pin::Pin, rc::Rc, time::Duration};
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) type Task<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+type Described = Result<KindDescription, Fault>;
 type Call<T> = Result<T, InvocationError>;
 type Invoker = DefaultOperationInvoker<Host, DefaultEvaluator>;
 
@@ -35,6 +36,9 @@ pub(crate) struct Delegate {
     /// The last call this delegate's own binding failed to carry, until
     /// the caller asks where it failed.
     failed: Rc<std::cell::Cell<Option<Carried>>>,
+    /// Its answer for each kind it was asked to describe, so a command asks
+    /// once and every choice it makes rests on one answer.
+    described: Rc<std::cell::RefCell<std::collections::BTreeMap<String, Described>>>,
     /// An answer entered for one challenge on this pinned registration.
     /// Registry providers always start without one.
     prompted: Option<Rc<Prompted>>,
@@ -216,6 +220,7 @@ pub(super) fn answered(
 /// How a call to a delegate's own operation failed: as the binding
 /// carrying it reported, or in an answer that is not what the operation
 /// returns.
+#[derive(Clone)]
 pub(crate) enum Fault {
     Call(InvocationError),
     Unsupplied(Unsupplied),
@@ -526,6 +531,7 @@ impl Delegate {
             id: id.into(),
             label: super::store::label(&interface).into(),
             failed: Rc::default(),
+            described: Rc::default(),
             prompted: None,
             interface,
             host,
@@ -791,16 +797,28 @@ impl KindDescriptor for Delegate {
         control: CancellationToken,
     ) -> Self::Describe<'_> {
         Box::pin(async move {
+            let kind = request.kind().as_str().map(str::to_owned);
+            if let Some(kind) = &kind
+                && let Some(described) = self.described.borrow().get(kind)
+            {
+                return described.clone();
+            }
             let query = self.one(
                 DESCRIBE_KIND,
                 Some(request.value().value().clone()),
                 control,
             );
             // ob cancels a query its delegate has not answered by the deadline.
-            let value = tokio::time::timeout(DEADLINE, query)
-                .await
-                .map_err(|_| InvocationError::cancelled())??;
-            KindDescription::from_json(value.clone()).map_err(|e| unread(DESCRIBE_KIND, &value, e))
+            let described = match tokio::time::timeout(DEADLINE, query).await {
+                Err(_) => Err(InvocationError::cancelled().into()),
+                Ok(Err(fault)) => Err(fault),
+                Ok(Ok(value)) => KindDescription::from_json(value.clone())
+                    .map_err(|e| unread(DESCRIBE_KIND, &value, e)),
+            };
+            if let Some(kind) = kind {
+                self.described.borrow_mut().insert(kind, described.clone());
+            }
+            described
         })
     }
 }

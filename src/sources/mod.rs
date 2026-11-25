@@ -275,10 +275,13 @@ fn dispatch(
     }
     let doc = readable(&loaded, arg)?;
     // source add consults the kind it names, or offers every kind at a
-    // terminal; pull consults the kinds the document's sources name.
+    // terminal; pull consults the kinds of the sources it pulls.
     let kinds = match id {
         SourceAdd => self::arg(m, "kind").map(|kind| vec![kind.to_owned()]),
-        _ => Some(crate::installed_kinds::source_kinds(doc.value().view())),
+        _ => {
+            let keys = many(m, "key");
+            Some(crate::installed_kinds::kinds_of(doc.value().view(), &keys))
+        }
     };
     let registry = || installed(kinds.as_deref()).map_err(Error::from);
     match id {

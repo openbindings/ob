@@ -401,11 +401,24 @@ impl Provider {
     pub fn invoker(&self) -> Option<&(impl BindingInvoker + InvocationSupport)> {
         self.invoke.as_ref().map(|_| self)
     }
-    pub(super) fn pull_preference(&self) -> Option<&Decimal> {
-        self.pull.as_ref().map(|p| &p.0)
+    /// Its preference for `role`, when it has the role. No preference ranks
+    /// the providers that only describe a kind.
+    pub(super) fn preference(&self, role: super::Role) -> Option<Option<&Decimal>> {
+        match role {
+            super::Role::Pull => self.pull.as_ref().map(|p| Some(&p.0)),
+            super::Role::Invoke => self.invoke.as_ref().map(|i| Some(&i.0)),
+            super::Role::Describe => Some(None),
+        }
     }
-    pub(super) fn invoke_preference(&self) -> Option<&Decimal> {
-        self.invoke.as_ref().map(|p| &p.0)
+    pub(super) fn drop_role(&mut self, role: super::Role) {
+        match role {
+            super::Role::Pull => self.pull = None,
+            super::Role::Invoke => {
+                self.invoke = None;
+                self.preflight = None;
+            }
+            super::Role::Describe => {}
+        }
     }
 }
 

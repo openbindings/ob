@@ -107,7 +107,9 @@ fn the_job_rule_selects_the_advertised_bridge_byte_for_byte() {
             {"provider":"d_4e07","preference":0,"supported":true}
         ])
     );
-    assert_eq!(count.get(), 2);
+    // Each is asked what it lists, and the one that lists the kind to
+    // describe it, which decides.
+    assert_eq!(count.get(), 3);
 }
 fn target() -> ConformantDocument {
     openbindings::validate_document(br#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"remote":{"kind":"test.remote@1"}},"bindings":{"echo.remote":{"operation":"echo","source":"remote"}}}"#).unwrap().conformant().unwrap()
@@ -235,7 +237,7 @@ fn descriptor_and_job_roles_are_selected_independently() {
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
             let rows = vec![inv, pull, unreachable];
-            let (registry, warnings) = resolve::assemble(builtins.clone(), rows.clone())
+            let (registry, warnings) = resolve::assemble(builtins.clone(), rows.clone(), &[])
                 .await
                 .unwrap_or_else(|p| panic!("{}", p.text()));
             assert_eq!(registry.iter().count(), 3);
@@ -736,7 +738,7 @@ fn a_failed_chosen_invocation_does_not_dispatch_to_the_runner_up() {
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
-            let (registry, warnings) = resolve::assemble(builtins, vec![first, second])
+            let (registry, warnings) = resolve::assemble(builtins, vec![first, second], &[])
                 .await
                 .unwrap_or_else(|p| panic!("{}", p.text()));
             assert!(warnings.is_empty());

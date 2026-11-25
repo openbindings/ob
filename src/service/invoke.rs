@@ -134,8 +134,8 @@ async fn conformant(
     )
     .hint(format!("ob validate {} lists the findings", copyable(name))))
 }
-/// `kinds` gives the registry the call selects from, for the kinds the
-/// document's sources name; asking delegates for it is part of what the
+/// `kinds` gives the registry the call selects from, for the kinds of the
+/// operation's bindings; asking delegates for it is part of what the
 /// deadline and Ctrl-C cover.
 pub(super) fn run(
     m: &ArgMatches,
@@ -228,8 +228,13 @@ async fn call(
     })?;
     references::check(&op, opts.doc)?;
     // Asked once the document is read, only the delegates that could decide
-    // which provider serves one of its kinds are asked at all.
-    let registry = kinds(crate::installed_kinds::source_kinds(proof.value())).await?;
+    // which provider serves one of the operation's bindings are asked at all.
+    let mut wanted: Vec<_> = (ordered_bindings(&op).iter())
+        .map(|b| b.source().kind().to_owned())
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    let registry = kinds(wanted).await?;
     execute(opts, op, &registry, control, deadline, warnings).await
 }
 /// The keys of the dependencies that consume the operation, in document order.
