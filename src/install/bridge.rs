@@ -43,6 +43,11 @@ pub(crate) struct Delegate {
     invoker: Rc<Invoker>,
 }
 
+/// What the delegate pages say of registering and of how ob reaches a
+/// delegate (ob delegate add --help, ob delegate --help).
+const UNREACHABLE: &str = "registering calls nothing; ob reaches a delegate only through \
+bindings of a kind it invokes built in, which ob kind lists";
+
 /// Why ob could not ask a delegate, said in a warning after "could not be
 /// asked" or "ob cannot ask this delegate ...".
 pub(crate) enum Unasked {
@@ -305,6 +310,20 @@ impl Unasked {
             Self::Failed(op, failure) => format!("its {op} call failed{}", failure.words()),
             Self::Unsupplied(unsupplied) => unsupplied.to_string(),
             Self::Malformed(unfit) => unfit.to_string(),
+        }
+    }
+    /// The next step for an operation ob found no way to call, by its key
+    /// in the delegate's OBI, `operation`: for two bindings that nothing
+    /// chooses between, which are already of a kind ob invokes, to keep one;
+    /// otherwise how ob reaches a delegate, which names the bindings to
+    /// write.
+    pub(super) fn remedy(&self, operation: &str) -> String {
+        match self {
+            Self::Ambiguous(_) => format!(
+                "keep one binding of {} in the delegate's OBI",
+                crate::text::visible(operation)
+            ),
+            _ => UNREACHABLE.to_owned(),
         }
     }
     /// Why, as a line about the delegate and ob kind's report give it: the

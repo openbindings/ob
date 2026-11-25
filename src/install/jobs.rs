@@ -20,27 +20,31 @@ pub(super) fn operation(job: &str) -> &'static str {
     }
 }
 
-/// The delegate's operation that `accepted`, an accepted interface's key,
-/// identifies, named by its own key and, when that is another, the
-/// accepted key after it: `invoke (openbindings.binding-invoker.invokeBinding)`.
+/// The key in the delegate's OBI of the operation that `accepted`, an
+/// accepted interface's key, identifies; `accepted` when none does.
+pub(super) fn key(document: &ConformantDocument, accepted: &str) -> String {
+    document.resolve_operation(accepted).map_or_else(
+        || accepted.to_owned(),
+        |operation| operation.key().to_owned(),
+    )
+}
+/// The delegate's operation that `accepted` identifies, named by its own
+/// key and, when that is another, the accepted key after it:
+/// `invoke (openbindings.binding-invoker.invokeBinding)`.
 fn named(document: &ConformantDocument, accepted: &str) -> String {
-    match document.resolve_operation(accepted) {
-        Some(operation) if operation.key() != accepted => {
-            format!("{} ({accepted})", visible(operation.key()))
-        }
-        _ => accepted.to_owned(),
+    let key = key(document, accepted);
+    if key == accepted {
+        key
+    } else {
+        format!("{} ({accepted})", visible(&key))
     }
 }
 
-/// Why ob could not call a delegate for a job: the refusal, and whether any
-/// of its reasons is a route failure, an operation with no binding ob would
-/// call it through, which how ob reaches a delegate explains. A binding
-/// that cannot carry invokeBinding's frames is not one: it already uses a
-/// kind ob invokes built in, and no kind built into this ob carries frames
-/// (choice 74), so no step follows it.
-pub(super) struct Uncallable {
-    pub(super) refusal: Problem,
-    pub(super) unrouted: bool,
+/// The refusal of a registration for `job` (STYLE S4).
+fn cannot_register(job: &str, reason: impl std::fmt::Display) -> Problem {
+    refused(format!(
+        "cannot register for {job}: {reason}; nothing was registered"
+    ))
 }
 
 /// Refuse a delegate ob could not call for `job`: one where the job's
@@ -54,21 +58,27 @@ pub(super) struct Uncallable {
 /// many for it (choice 74). Registering calls nothing: this reads the OBI
 /// and ob's own built-in support. One operation's reason is the error's
 /// sentence; two are each a detail line under a sentence that counts them,
-/// whatever each reason is.
+/// whatever each reason is. A route failure has a next step, hinted once
+/// (S6); a binding that cannot carry invokeBinding's frames has none: it
+/// already uses a kind ob invokes built in, and no kind built into this ob
+/// carries frames (choice 74).
 pub(super) async fn callable(
     delegate: &Delegate,
     builtins: &Registry,
     document: &ConformantDocument,
     job: &str,
-) -> std::result::Result<(), Uncallable> {
+) -> Result<()> {
     use openbindings_invocation::INVOKE_BINDING;
     let mut reasons = Vec::new();
-    let mut unrouted = false;
+    let mut hints = Vec::new();
     for op in [operation(job), openbindings_kind_description::LIST_KINDS] {
         let subject = named(document, op);
         match delegate.route(op).await {
             Err(cause) => {
-                unrouted = true;
+                let hint = cause.remedy(&key(document, op));
+                if !hints.contains(&hint) {
+                    hints.push(hint);
+                }
                 reasons.push(cause.why(&subject));
             }
             Ok(binding)
@@ -84,20 +94,21 @@ pub(super) async fn callable(
             Ok(_) => (),
         }
     }
-    let (message, details) = match reasons.as_slice() {
+    let mut refusal = match reasons.as_slice() {
         [] => return Ok(()),
-        [reason] => (format!("cannot register for {job}: {reason}"), Vec::new()),
-        many => (
-            format!(
-                "cannot register for {job}: ob could not call {} of the delegate's operations",
+        [reason] => cannot_register(job, reason),
+        many => {
+            let many = format!(
+                "ob could not call {} of the delegate's operations",
                 many.len()
-            ),
-            reasons,
-        ),
+            );
+            let mut refusal = cannot_register(job, many);
+            refusal.details = reasons;
+            refusal
+        }
     };
-    let mut refusal = refused(format!("{message}; nothing was registered"));
-    refusal.details = details;
-    Err(Uncallable { refusal, unrouted })
+    refusal.hints.extend(hints);
+    Err(refusal)
 }
 fn and(names: &[String]) -> String {
     crate::text::series(names, "and")
@@ -176,11 +187,8 @@ pub(super) fn admit(
         } else {
             "operations"
         };
-        return Err(refused(format!(
-            "cannot register for {job}: missing {noun} {}",
-            and(&missing)
-        ))
-        .hint(
+        let missing = format!("missing {noun} {}", and(&missing));
+        return Err(cannot_register(job, missing).hint(
             "ob delegate --help lists each job's operation keys and the commands that copy them in"
                 .into(),
         ));
@@ -226,11 +234,14 @@ pub(super) fn admit(
     // line with its differences under it, as merge lists its conflicts.
     let mut problem = match incompatible.as_slice() {
         [] => return Ok(warnings),
-        [(sentence, _)] => refused(format!("cannot register for {job}: {sentence}")),
-        many => refused(format!(
-            "cannot register for {job}: {} operations are incompatible with the interfaces the job accepts",
-            many.len()
-        )),
+        [(sentence, _)] => cannot_register(job, sentence),
+        many => cannot_register(
+            job,
+            format!(
+                "{} operations are incompatible with the interfaces the job accepts",
+                many.len()
+            ),
+        ),
     };
     let several = incompatible.len() > 1;
     for (sentence, differences) in incompatible {

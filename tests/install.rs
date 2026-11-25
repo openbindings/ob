@@ -641,7 +641,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         assert_eq!(
             text(&output.stderr),
             format!(
-                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0 (ERR_DELEGATE)\n  {difference}\n"
+                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0; nothing was registered (ERR_DELEGATE)\n  {difference}\n"
             )
         );
         assert!(output.stdout.is_empty());
@@ -657,7 +657,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     );
     // No code outside R7's classes, and the hint that lists each job's keys
     // and the commands that copy them in, for a file as for standard input.
-    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind (ERR_DELEGATE)\n\
+    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind; nothing was registered (ERR_DELEGATE)\n\
          hint: ob delegate --help lists each job's operation keys and the commands that copy them in\n";
     assert_eq!(text(&no.stderr), missing);
     s.file("-bridge.json", doc.to_string());
@@ -958,7 +958,7 @@ fn an_admission_refusal_names_every_missing_operation() {
              openbindings.binding-invoker.invokeBinding, \
              openbindings.binding-invoker.preflightBinding, \
              openbindings.kind-descriptor.describeKind and \
-             openbindings.kind-descriptor.listKinds (ERR_DELEGATE)\n\
+             openbindings.kind-descriptor.listKinds; nothing was registered (ERR_DELEGATE)\n\
              hint: ob delegate --help lists each job's operation keys"
         ),
         "{}",
@@ -983,7 +983,7 @@ fn an_admission_refusal_names_every_difference_in_compats_words() {
     let refused = s.call(&["delegate", "add", "toy.obi.json", "--job", "pull"], 3);
     assert_eq!(
         text(&refused.stderr),
-        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts (ERR_DELEGATE)\n  \
+        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts; nothing was registered (ERR_DELEGATE)\n  \
          openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1.0\n    \
          output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow, at /\n  \
          openbindings.source-puller.pullSource is incompatible with Source Puller 0.1.0\n    \
@@ -1900,7 +1900,8 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
         format!(
             "error: cannot register for invoke: more than one binding of invoke \
              (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
-             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n\
+             hint: keep one binding of invoke in the delegate's OBI\n"
         )
     );
     // Pull takes and returns one value per operation: the same route serves it.
@@ -2711,7 +2712,8 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
         refusal(&twice.to_string(), "pull"),
         format!(
             "error: cannot register for pull: more than one binding of {list} {built_in}, \
-             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n\
+             hint: keep one binding of {list} in the delegate's OBI\n"
         )
     );
     // Both reasons, one detail line each.
@@ -2722,7 +2724,8 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
         format!(
             "error: cannot register for pull: ob could not call 2 of the delegate's \
              operations; nothing was registered (ERR_DELEGATE)\n  no binding of {pull} {built_in}\n  \
-             more than one binding of {list} {built_in}, and nothing chooses between them\n{REACH}"
+             more than one binding of {list} {built_in}, and nothing chooses between them\n\
+             {REACH}hint: keep one binding of {list} in the delegate's OBI\n"
         )
     );
     assert_eq!(s.json(&["delegate", "list"]), none);
@@ -2743,6 +2746,27 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
              openbindings.kind-descriptor.describeKind {built_in}\n{REACH}"
         )
     );
+    s.call(&["delegate", "remove", "d_0001"], 0);
+    // Two bindings of it are already of a kind ob invokes: keep one (S6).
+    let describe = "openbindings.kind-descriptor.describeKind";
+    let mut doubled: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let bindings = doubled["bindings"].as_object_mut().unwrap();
+    let again = bindings["describeKind.http"].clone();
+    bindings.insert("describeKind.again".into(), again);
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        doubled.to_string().as_bytes(),
+        0,
+    );
+    assert_eq!(
+        text(&added.stderr),
+        format!(
+            "added registration d_0002 (Source Puller with Kind Descriptor)\n\
+             warning: ob cannot ask this delegate to describe a kind: more than one binding of \
+             its {describe} {built_in}, and nothing chooses between them\n\
+             hint: keep one binding of {describe} in the delegate's OBI\n"
+        )
+    );
     let fine = s.input(
         &["delegate", "add", "-", "--job", "pull"],
         callable(PULL).as_bytes(),
@@ -2750,7 +2774,7 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     );
     assert_eq!(
         text(&fine.stderr),
-        "added registration d_0002 (Source Puller with Kind Descriptor)\n"
+        "added registration d_0003 (Source Puller with Kind Descriptor)\n"
     );
 }
 
