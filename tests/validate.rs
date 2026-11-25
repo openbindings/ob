@@ -113,9 +113,10 @@ impl Run {
 
 // ---- The sessions, byte for byte
 
-/// J5 at a terminal. Choice 74 adds the did-you-mean after each finding
-/// whose name is close to one that exists, which the session predates.
+/// J5 at a terminal. Choice 77 adds the hint after a field an operation does
+/// not have that no did-you-mean answers, which the session predates.
 const DRAFT_TEXT: &str = r##"draft.obi.json:6:7: OBI-02: "summary" is not a field OpenBindings defines for an operation (at /operations/createTask/summary)
+hint: ob help obi lists an operation's fields
 draft.obi.json:12:27: OBI-12: "#/schemas/Tasks" identifies no schema (at /operations/createTask/output/$ref)
 hint: did you mean #/schemas/Task?
 draft.obi.json:23:16: OBI-02: a source must be an object (at /sources/httpApi)
@@ -134,7 +135,7 @@ fn draft_stdout() -> String {
 }
 
 /// J5's standard error: the hints.
-const DRAFT_HINTS: &str = "hint: did you mean #/schemas/Task?\nhint: did you mean createTask?\n";
+const DRAFT_HINTS: &str = "hint: ob help obi lists an operation's fields\nhint: did you mean #/schemas/Task?\nhint: did you mean createTask?\n";
 
 const DRAFT_JSON: &str = r##"{
   "formatVersion": 1,
@@ -1791,6 +1792,7 @@ fn an_idempotent_claim_on_an_operation_is_told_it_is_a_bindings() {
 hint: idempotent is a field of a binding
 claims.obi.json:4:50: OBI-02: "idempotent" is not a field OpenBindings defines for an example (at /operations/a/examples/e/idempotent)
 claims.obi.json:5:11: OBI-02: "idempotnt" is not a field OpenBindings defines for an operation (at /operations/b/idempotnt)
+hint: ob help obi lists an operation's fields
 claims.obi.json:5:30: OBI-02: "preference" is not a field OpenBindings defines for an operation (at /operations/b/preference)
 claims.obi.json:6:11: OBI-02: "x" is not a field OpenBindings defines for an operation (at /operations/c/x)
 claims.obi.json:6:20: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/c/idempotent)
@@ -1803,7 +1805,10 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     );
     let run = dir.run(&["validate", "claims.obi.json", "-F", "json"]);
     let hint = "hint: idempotent is a field of a binding\n";
-    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(2)));
+    // The topic that lists the fields is hinted once, whatever asks for it
+    // (STYLE S6).
+    let hints = format!("{hint}hint: ob help obi lists an operation's fields\n{hint}");
+    assert_eq!((run.code, run.stderr.as_str()), (1, hints.as_str()));
     for finding in run.json()["documents"][0]["findings"].as_array().unwrap() {
         let members: Vec<_> = finding.as_object().unwrap().keys().collect();
         assert_eq!(
@@ -1838,7 +1843,12 @@ fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
     );
     let run = dir.run(&["validate", "near.obi.json"]);
     assert_eq!(run.code, 1);
-    assert_eq!(run.stderr, "", "{}", run.stdout);
+    // exmaples is no suggestion's, so only the topic that lists the fields.
+    assert_eq!(
+        run.stderr, "hint: ob help obi lists an operation's fields\n",
+        "{}",
+        run.stdout
+    );
     let json = dir.run(&["validate", "near.obi.json", "-F", "json"]).json();
     let findings = json["documents"][0]["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 4, "{findings:?}");

@@ -134,8 +134,9 @@ pub(crate) struct Shown<'a> {
     pub(crate) hint: Option<AliasHint>,
     /// The did-you-mean, for a finding no other hint explains.
     pub(crate) suggestion: Option<Suggestion>,
-    /// Where the field the finding names belongs: a hint's text alone.
-    misplaced: Option<&'static str>,
+    /// What else a hint says of a field no did-you-mean answers: where it
+    /// belongs, or what lists the fields an operation has. Text alone.
+    field: Option<&'static str>,
 }
 
 pub(crate) struct AliasHint {
@@ -168,12 +169,12 @@ impl Suggestion {
 
 impl Shown<'_> {
     /// The hint that follows the finding: the alias hint where it applies
-    /// (R3), where a misplaced field belongs, or the did-you-mean.
+    /// (R3), the did-you-mean, or what else it says of a field.
     pub(crate) fn hint_message(&self) -> Option<&str> {
         match (&self.hint, &self.suggestion) {
             (Some(hint), _) => Some(&hint.message),
             (None, Some(suggestion)) => Some(&suggestion.message),
-            (None, None) => self.misplaced,
+            (None, None) => self.field,
         }
     }
 
@@ -331,13 +332,26 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
                 .unwrap_or_else(|| finding.message.clone()),
             hint: document.and_then(|document| alias_hint(finding, document)),
             suggestion: None,
-            misplaced: misplaced(finding),
+            field: misplaced(finding),
         })
         .collect();
     if let Some(document) = document {
         suggest(&mut shown, document);
+        list_fields(&mut shown);
     }
     shown
+}
+
+/// Where no did-you-mean answers a field an operation does not have, the
+/// topic that lists those it has, once, at the first such finding (STYLE S6;
+/// choice 77).
+fn list_fields(shown: &mut [Shown<'_>]) {
+    let unanswered = shown
+        .iter_mut()
+        .find(|s| s.hint_message().is_none() && operation_field(s.finding).is_some());
+    if let Some(item) = unanswered {
+        item.field = Some("ob help obi lists an operation's fields");
+    }
 }
 
 /// The did-you-mean of each finding no other hint explains (choice 74). A
@@ -349,7 +363,7 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
 fn suggest(shown: &mut [Shown<'_>], document: &Document) {
     let mut references = Vec::new();
     for (index, item) in shown.iter_mut().enumerate() {
-        if item.hint.is_some() || item.misplaced.is_some() {
+        if item.hint.is_some() || item.field.is_some() {
             continue;
         }
         item.suggestion = suggestion(item.finding, document);
@@ -780,13 +794,18 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
 /// 75): the claim is each binding's (§5.3), and the one misplaced field ob
 /// says so of.
 fn misplaced(finding: &Finding) -> Option<&'static str> {
+    (operation_field(finding)? == "idempotent").then_some("idempotent is a field of a binding")
+}
+
+/// The field an OBI-02 finding says OpenBindings does not define for an
+/// operation.
+fn operation_field(finding: &Finding) -> Option<String> {
     if (finding.rule, finding.keyword) != ("OBI-02", Some("additionalProperties")) {
         return None;
     }
-    let at = segments(finding.location.as_ref()?.pointer.as_ref()?)?;
-    let (field, parent) = at.split_last()?;
-    (field == "idempotent" && defined(parent) == Some(Some("operations")))
-        .then_some("idempotent is a field of a binding")
+    let mut at = segments(finding.location.as_ref()?.pointer.as_ref()?)?;
+    let field = at.pop()?;
+    (defined(&at) == Some(Some("operations"))).then_some(field)
 }
 
 /// A pointer's decoded segments, or `None` through an unpaired surrogate.
