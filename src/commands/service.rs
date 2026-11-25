@@ -54,15 +54,15 @@ indirectly, to one the document does not contain, ob refuses before
 sending (ERR_EXTERNAL_SCHEMA), names each, and gives the ob bundle command
 that embeds them, through ob show for a document read from a URL.
 
-Errors: an error's message goes to standard error and, when the failure
-has a code, ends with it: one the interfaces define for the call, such as
+Errors: an error's message goes to standard error and, when the failure has
+a code, ends with it: one the interfaces define for the call, such as
 ERR_BINDING_NOT_FOUND or CONTEXT_REQUIRED; one the kind defines, such as
 example.openapi.unreachable when the built-in kind could not reach the
-service (exit 2, nothing sent; a hint gives each other binding ob can
-invoke); or one of ob's own, such as ERR_DOCUMENT_UNREADABLE. ob help
-interfaces lists them all. Bad arguments, and input or context ob cannot
-read before the call, have none (exit 2). The binding that carried the
-call is named on standard error, so a script knows where to store context.
+service (exit 2, nothing sent; hints give the other bindings); or one of
+ob's own, such as ERR_DOCUMENT_UNREADABLE. ob help interfaces lists all but
+the kind's. Bad arguments, and input or context ob cannot read before the
+call, have none (exit 2). The binding that carried the call is named on
+standard error, so a script knows where to store context.
 
 --frames prints every frame of the call on standard output instead of the
 output values, one JSON object per line, as the interfaces define them and
