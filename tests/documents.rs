@@ -1262,6 +1262,47 @@ fn init_over_a_dangling_link_creates_with_the_callers_umask() {
     assert_eq!(mode("new"), 0o600);
 }
 
+/// A text that is no URL is refused as that (STYLE S4; e2e9-security L5), not
+/// for the scheme it has or credentials it lacks; what a URL may hide, its
+/// credentials and its query, is hidden there too.
+#[test]
+fn a_url_that_is_not_one_is_named_as_such() {
+    let d = Dir::new();
+    let not = "it is not a valid URL; percent-encode the characters a URL cannot hold";
+    let refused = "ob fetches only http and https URLs without credentials";
+    for (url, shown, cause) in [
+        ("http://127.0.0.1:1/`x`", "http://127.0.0.1:1/`x`", not),
+        ("http://127.0.0.1:1/a b", "http://127.0.0.1:1/a b", not),
+        ("http://127.0.0.1:1/%zz", "http://127.0.0.1:1/%zz", not),
+        (
+            "http://127.0.0.1:1/\u{e9}",
+            "http://127.0.0.1:1/\u{e9}",
+            not,
+        ),
+        ("http://[::1", "http://[::1", not),
+        ("http:///x", "http:///x", not),
+        ("https://127.0.0.1:99999", "https://127.0.0.1:99999", not),
+        (
+            "http://user:SECRET@127.0.0.1:1/|?SECRET",
+            "http://127.0.0.1:1/|",
+            not,
+        ),
+        (
+            "http://user:SECRET@127.0.0.1:1/x?SECRET",
+            "http://127.0.0.1:1/x",
+            refused,
+        ),
+        ("http://user@127.0.0.1:1", "http://127.0.0.1:1", refused),
+    ] {
+        let run = d.run(&["show", url], "");
+        run.code(2);
+        assert_eq!(
+            run.err(),
+            format!("error: cannot fetch {shown}: {cause} (ERR_DOCUMENT_UNREADABLE)\n")
+        );
+    }
+}
+
 /// A write the system fails is worded as the system's, without its number or
 /// the temporary file's path, for a document and for stored context (STYLE
 /// S4; e2e9-operator 15).

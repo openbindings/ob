@@ -52,6 +52,8 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("ob/", env!("CARGO_PKG_VERSION"));
 const SCHEMA_ACCEPT: &str = "application/schema+json, application/json";
 const FETCHABLE: &str = "ob fetches only http and https URLs without credentials";
+/// Why ob does not fetch a text that is not a URL at all (STYLE S4).
+const NOT_A_URL: &str = "it is not a valid URL; percent-encode the characters a URL cannot hold";
 const SCHEMA_SIGN_IN: &str = "fetch the schema with a tool that can sign in and embed it under schemas with its URI as its $id";
 
 /// What a read is for: it decides the `Accept` header, what a 404 means and
@@ -207,18 +209,30 @@ impl From<Failure> for error::Error {
 
 /// A URL ob fetches: http or https, with a host and without userinfo.
 pub(crate) fn checked_url(uri: &str) -> Result<Uri<&str>, Failure> {
-    fetchable(uri).ok_or_else(|| {
-        Failure::other(
-            Purpose::Document,
-            format!("cannot fetch {}: {FETCHABLE}", without_credentials(uri)),
-        )
-    })
+    fetchable(uri).ok_or_else(|| unfetchable(uri, Purpose::Document))
+}
+
+/// Why ob does not fetch `uri`, a URL it was given: one of another scheme or
+/// with credentials, or no http or https URL at all.
+fn unfetchable(uri: &str, purpose: Purpose) -> Failure {
+    let refused = Uri::parse(uri)
+        .is_ok_and(|url| !web(&url) || url.authority().is_some_and(|a| a.userinfo().is_some()));
+    let cause = if refused { FETCHABLE } else { NOT_A_URL };
+    Failure::other(
+        purpose,
+        format!("cannot fetch {}: {cause}", without_credentials(uri)),
+    )
+}
+
+/// Whether a URL's scheme is http or https.
+fn web(url: &Uri<&str>) -> bool {
+    let scheme = url.scheme().as_str();
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
 }
 
 fn fetchable(uri: &str) -> Option<Uri<&str>> {
     Uri::parse(uri).ok().filter(|url| {
-        let scheme = url.scheme().as_str();
-        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        web(url)
             && url
                 .authority()
                 .is_some_and(|a| a.userinfo().is_none() && !a.host().is_empty())
@@ -590,12 +604,9 @@ where
         timeout: Some(limit),
     };
     let fail = |message: String| Failure::other(purpose, message);
-    let endpoint = options.endpoint(url).map_err(|_| {
-        fail(format!(
-            "cannot fetch {}: {FETCHABLE}",
-            without_credentials(url)
-        ))
-    })?;
+    let endpoint = options
+        .endpoint(url)
+        .map_err(|_| unfetchable(url, purpose))?;
     let (mut requests, mut last) = (0usize, endpoint.clone());
     let result = discovery::discover(
         url,

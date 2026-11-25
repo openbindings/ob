@@ -139,12 +139,22 @@ pub(super) fn plan(
 }
 
 /// Nothing is written, so every schema stays external. The hint names the
-/// others, which bundle without the one that failed.
+/// others, which bundle without the one that failed: those at a URL ob
+/// fetches, since one at any other fails as it did (STYLE S6).
 fn naming_the_rest<'a>(error: Error, obi: &str, rest: impl Iterator<Item = &'a String>) -> Error {
-    let rest: Vec<_> = rest.collect();
+    let all: Vec<_> = rest.collect();
+    let rest: Vec<_> = all
+        .iter()
+        .filter(|uri| crate::network::checked_url(uri).is_ok())
+        .collect();
     if rest.is_empty() {
         return error;
     }
+    let others = if rest.len() == all.len() {
+        "the others without it"
+    } else {
+        "the others that ob fetches"
+    };
     // A query can hold a secret; such a command is left for you to complete.
     let uris = if rest.iter().any(|uri| uri.contains('?')) {
         "<uri>...".to_owned()
@@ -155,7 +165,7 @@ fn naming_the_rest<'a>(error: Error, obi: &str, rest: impl Iterator<Item = &'a S
             .join(" ")
     };
     error.hint(format!(
-        "ob bundle {} {uris} bundles the others without it",
+        "ob bundle {} {uris} bundles {others}",
         text::document_argument(obi)
     ))
 }
