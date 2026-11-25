@@ -23,6 +23,7 @@ impl From<Failure> for InvocationError {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Answered(error) | Failure::Carrying(Fault::Call(error)) => error,
+            Failure::Carrying(Fault::Unsupplied(unsupplied)) => unsupplied.0,
             Failure::Carrying(Fault::Answer(_)) => InvocationError::frame_protocol(),
         }
     }

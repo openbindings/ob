@@ -1081,7 +1081,7 @@ fn context_json_reports_validate_against_their_published_schemas() {
 
 #[cfg(unix)]
 #[test]
-fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
+fn overexposed_and_linked_store_entries_refuse_without_releasing_values() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let d = Dir::new();
     d.store();
@@ -1100,18 +1100,6 @@ fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
     assert!(unsafe_file.out.is_empty());
     assert!(unsafe_file.err.contains("only its owner"));
     fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(&entry, b"{private-fixture-key").unwrap();
-    for args in [
-        &show[..],
-        &["context", "list"],
-        &["context", "set", "tasks.obi.json", "httpApi", "-"],
-    ] {
-        let r = d.run(args, "{}");
-        assert_eq!(r.code, 2);
-        assert!(r.out.is_empty());
-        assert!(!r.err.contains("private-fixture-key"));
-        assert_eq!(fs::read(&entry).unwrap(), b"{private-fixture-key");
-    }
     fs::remove_file(&entry).unwrap();
     fs::write(d.path("elsewhere"), &original).unwrap();
     symlink(d.path("elsewhere"), &entry).unwrap();
@@ -1123,6 +1111,95 @@ fn damaged_and_overexposed_store_entries_refuse_without_releasing_values() {
     d.store();
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
+}
+
+/// A record ob cannot read is named with the command that removes it, and
+/// stops only what needs it: listing lists the rest, storing replaces it,
+/// and removing removes it (STYLE S4; R11 I2, B-P17).
+#[test]
+fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
+    let d = Dir::new();
+    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    let set = |doc: &str, value: &str| {
+        let r = d.run(&["context", "set", doc, "httpApi", "-"], value);
+        r.exact(0, "", &format!("stored context for {doc} httpApi\n"));
+    };
+    set("other.obi.json", "{\"b\":1}");
+    set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+    let record = fs::read_dir(d.path("config/contexts"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("tasks.obi.json")))
+        .unwrap();
+    let whole = fs::read_to_string(&record).unwrap();
+    let id = record.file_name().unwrap().to_str().unwrap().to_owned();
+    let invalid = format!("{id} is not a valid context record");
+    let remove = "ob context remove tasks.obi.json httpApi removes it";
+    // Cut short after the source it was stored for, then beyond telling.
+    let cut = whole.find("fixture-key").unwrap();
+    for (bytes, known) in [
+        (&whole[..cut], true),
+        ("", false),
+        ("{private", false),
+        ("private", false),
+    ] {
+        fs::write(&record, bytes).unwrap();
+        let only = d.run(&["context", "list", "tasks.obi.json", "httpApi"], "");
+        assert_eq!(only.code, 0, "{}", only.err);
+        assert!(only.out.starts_with("DOCUMENT") && only.out.lines().count() == 1);
+        let all = d.run(&["context", "list"], "");
+        assert_eq!(all.code, 0, "{}", all.err);
+        assert!(all.out.lines().count() == 2 && all.out.contains("other.obi.json"));
+        let named = "warning: cannot read the context stored for tasks.obi.json httpApi: ";
+        let unnamed = "warning: cannot read a stored context record: ";
+        assert!(
+            all.err.starts_with(if known { named } else { unnamed })
+                && all.err.contains(&format!("{invalid}; "))
+                && all.err.lines().count() == 1,
+            "{}",
+            all.err
+        );
+        assert!(
+            all.err.ends_with(&if known {
+                format!("; {remove}\n")
+            } else {
+                format!("{id} removes it\n")
+            }),
+            "{}",
+            all.err
+        );
+        assert!(only.err.starts_with(named) && only.err.ends_with(&format!("; {remove}\n")));
+        // The JSON report holds the warning, which Dir::run checks.
+        let json = d.run(&["context", "list", "-F", "json"], "");
+        assert_eq!(json.code, 0);
+        let call = d.invoke(&["listTasks"]);
+        assert_eq!(call.code, 2, "{}", call.err);
+        assert!(
+            call.err.starts_with(
+                "using binding listTasks.http\nerror: cannot read the context stored for \
+                 tasks.obi.json httpApi: "
+            ) && call.err.ends_with(&format!("{invalid}\nhint: {remove}\n")),
+            "{}",
+            call.err
+        );
+        for r in [&only, &all, &json, &call] {
+            assert!(!r.err.contains("private") && !r.out.contains("fixture-key"));
+        }
+        // The other source's record is used as ever.
+        assert!(d.stored("other.obi.json", "httpApi").is_some());
+        // Storing replaces it; so does removing, then storing.
+        set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+        assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+        fs::write(&record, bytes).unwrap();
+        d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
+            .exact(
+                0,
+                "",
+                "removed the context stored for tasks.obi.json httpApi\n",
+            );
+        assert!(!record.exists());
+        set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+    }
 }
 
 #[test]

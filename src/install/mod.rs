@@ -79,7 +79,6 @@ struct Answer {
     warnings: Vec<Warning>,
     /// What an edit changed, on standard error (spine, R5 and R7).
     summary: Option<String>,
-    hint: Option<&'static str>,
 }
 impl Answer {
     fn text(text: String) -> Self {
@@ -87,7 +86,6 @@ impl Answer {
             output: Output::Text(text),
             warnings: Vec::new(),
             summary: None,
-            hint: None,
         }
     }
     fn report(key: &'static str, value: Json) -> Self {
@@ -95,23 +93,18 @@ impl Answer {
             output: Output::Report(vec![(key, value)]),
             warnings: Vec::new(),
             summary: None,
-            hint: None,
         }
     }
     fn warnings(mut self, warnings: Vec<Warning>) -> Self {
         self.warnings = warnings;
         self
     }
-    fn hint(mut self, hint: &'static str) -> Self {
-        self.hint = Some(hint);
-        self
-    }
     fn summary(mut self, summary: String) -> Self {
         self.summary = Some(summary);
         self
     }
-    /// The result, then on standard error the summary, the warnings and the
-    /// hint, in that order (S2).
+    /// The result, then on standard error the summary and the warnings, each
+    /// with its hints, in that order (S2).
     fn write(
         self,
         out: &mut impl Write,
@@ -129,11 +122,7 @@ impl Answer {
         if let Some(summary) = self.summary {
             crate::output::summary(err, summary)?;
         }
-        warnings.print(err)?;
-        if let Some(hint) = self.hint {
-            writeln!(err, "hint: {hint}")?;
-        }
-        Ok(())
+        warnings.print(err)
     }
 }
 pub(crate) fn dispatch(

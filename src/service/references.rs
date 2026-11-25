@@ -73,7 +73,7 @@ pub(super) fn check(op: &Operation, doc: &str) -> Result<()> {
         "ERR_EXTERNAL_SCHEMA",
         format!(
             "{phrase} {} does not contain, so nothing was sent",
-            text::visible(obi::name(doc))
+            obi::label(doc)
         ),
     )
     .hint(hint);

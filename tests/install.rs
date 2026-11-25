@@ -641,7 +641,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
         assert_eq!(
             text(&output.stderr),
             format!(
-                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0 (ERR_DELEGATE)\n  {difference}\n"
+                "error: cannot register for pull: describeOne ({key}) is incompatible with Kind Descriptor 0.1.0; nothing was registered (ERR_DELEGATE)\n  {difference}\n"
             )
         );
         assert!(output.stdout.is_empty());
@@ -657,7 +657,7 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
     );
     // No code outside R7's classes, and the hint that lists each job's keys
     // and the commands that copy them in, for a file as for standard input.
-    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind (ERR_DELEGATE)\n\
+    let missing = "error: cannot register for pull: missing operation openbindings.kind-descriptor.describeKind; nothing was registered (ERR_DELEGATE)\n\
          hint: ob delegate --help lists each job's operation keys and the commands that copy them in\n";
     assert_eq!(text(&no.stderr), missing);
     s.file("-bridge.json", doc.to_string());
@@ -958,7 +958,7 @@ fn an_admission_refusal_names_every_missing_operation() {
              openbindings.binding-invoker.invokeBinding, \
              openbindings.binding-invoker.preflightBinding, \
              openbindings.kind-descriptor.describeKind and \
-             openbindings.kind-descriptor.listKinds (ERR_DELEGATE)\n\
+             openbindings.kind-descriptor.listKinds; nothing was registered (ERR_DELEGATE)\n\
              hint: ob delegate --help lists each job's operation keys"
         ),
         "{}",
@@ -983,7 +983,7 @@ fn an_admission_refusal_names_every_difference_in_compats_words() {
     let refused = s.call(&["delegate", "add", "toy.obi.json", "--job", "pull"], 3);
     assert_eq!(
         text(&refused.stderr),
-        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts (ERR_DELEGATE)\n  \
+        "error: cannot register for pull: 2 operations are incompatible with the interfaces the job accepts; nothing was registered (ERR_DELEGATE)\n  \
          openbindings.kind-descriptor.describeKind is incompatible with Kind Descriptor 0.1.0\n    \
          output: toy.obi.json may produce the type \"string\", which Kind Descriptor 0.1.0 does not allow, at /\n  \
          openbindings.source-puller.pullSource is incompatible with Source Puller 0.1.0\n    \
@@ -1897,11 +1897,10 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     );
     assert_eq!(
         text(&refused.stderr),
-        format!(
-            "error: cannot register for invoke: more than one binding of invoke \
-             (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
-             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
-        )
+        "error: cannot register for invoke: more than one binding of invoke \
+         (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
+         and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n\
+         hint: keep one binding of invoke in the delegate's OBI\n"
     );
     // Pull takes and returns one value per operation: the same route serves it.
     let combined_doc = {
@@ -2277,6 +2276,224 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause_and_the_registration() {
     );
     assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
 }
+/// A kind check that gets no verdict because of a delegate says which, and
+/// why: one warning for the delegate and kind, the cause in each row, and a
+/// reason of section 5's (R11 I2, B-P1 and B-P2).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
+    let checked = |doc: &Value| {
+        let s = seeded_for("pull", doc);
+        s.file(
+            "doc.obi.json",
+            r#"{"openbindings":"0.2.0","operations":{"o":{}},"sources":{"t":{"kind":"mini.text@1","data":{}}},"bindings":{"o.t":{"operation":"o","source":"t"}}}"#,
+        );
+        let text_run = s.call(&["validate", "doc.obi.json", "--kinds"], 4);
+        let json = s.call(&["validate", "doc.obi.json", "--kinds", "-F", "json"], 4);
+        let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+        (
+            text(&text_run.stdout).to_owned(),
+            text(&text_run.stderr).to_owned(),
+            report,
+        )
+    };
+    // An answer that describes another kind: the delegate answered.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        _ => (
+            200,
+            r#"{"kind":"mini.other@1","description":"Text.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+    });
+    let cause = "its openbindings.kind-descriptor.describeKind answer describes another kind";
+    let (out, err, report) = checked(&doc);
+    let row = |part: &str, at: &str, pointer: &str| {
+        format!(
+            "doc.obi.json:{at}: mini.text@1: {part} data: no verdict (delegate-unavailable): \
+             delegate d_0001 could not describe it: {cause} (at {pointer})\n"
+        )
+    };
+    assert!(
+        out.starts_with(&format!(
+            "{}{}",
+            row("source", "1:62", "/sources/t"),
+            row("binding", "1:114", "/bindings/o.t")
+        )),
+        "{out}"
+    );
+    let warning = format!("could not describe mini.text@1 through delegate d_0001: {cause}");
+    assert_eq!(err, format!("warning: {warning}\n"));
+    assert_eq!(
+        report["warnings"],
+        json!([{"message": warning, "details": []}])
+    );
+    for row in report["documents"][0]["kinds"].as_array().unwrap() {
+        assert_eq!(row["reason"], "delegate-unavailable");
+        assert_eq!(
+            row["message"],
+            format!("delegate d_0001 could not describe it: {cause}")
+        );
+    }
+    // A delegate that could not be asked at all: its warning says why.
+    let (doc, _) = mini_puller(|_| (500, r#"{"message":"not implemented"}"#));
+    let (out, err, report) = checked(&doc);
+    assert!(
+        err.starts_with("warning: delegate d_0001 could not be asked: ")
+            && err.lines().count() == 1,
+        "{err}"
+    );
+    let why =
+        "nothing that could be asked describes mini.text@1; delegate d_0001 could not be asked";
+    assert_eq!(out.matches(why).count(), 2, "{out}");
+    assert_eq!(report["documents"][0]["kinds"][0]["message"], why);
+    // A data schema ob cannot use: a reason of section 5's, and whose it is.
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        _ => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false},"sourceData":{"type":"strng"}}"#,
+        ),
+    });
+    let (out, err, report) = checked(&doc);
+    assert_eq!(err, "");
+    assert!(
+        out.contains(
+            "source data: no verdict (schema-undetermined): the source-data schema delegate \
+             d_0001 gives for mini.text@1 is not one ob can use (at /sources/t)\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(
+        report["documents"][0]["kinds"][0]["reason"],
+        "schema-undetermined"
+    );
+}
+
+/// Require a bearer token for the operations at `paths` of the API
+/// [bound] wrote.
+fn secured(doc: &mut Value, paths: &[&str]) {
+    let artifact = &mut doc["sources"]["http"]["data"]["artifact"];
+    artifact["components"] =
+        json!({"securitySchemes": {"token": {"type": "http", "scheme": "bearer"}}});
+    for path in paths {
+        artifact["paths"][format!("/{path}")]["post"]["security"] = json!([{"token": []}]);
+    }
+}
+const UNSUPPLIED: &str = "the API it is reached through needs context, which ob never sends a \
+     delegate: The HTTP API requires credentials. (CONTEXT_REQUIRED)\n";
+
+/// The kind carrying ob's call to a delegate asks for context before the
+/// call reaches the delegate. Stored context and --context never go to a
+/// delegate (ob delegate --help), so the delegate could not be asked: ob
+/// neither says the delegate asks for context nor prompts for an answer
+/// nothing would take (R11 I1).
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
+    let (mut doc, paths) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    });
+    secured(&mut doc, &["checkSource", "pullSource"]);
+    let s = seeded_for("pull", &doc);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let refused = format!(
+        "error: delegate d_0001 could not be asked: {UNSUPPLIED}\
+         hint: ob delegate list shows registration d_0001\n"
+    );
+    let pull = s.call(&["source", "pull", "doc.obi.json", "t"], 3);
+    assert_eq!(text(&pull.stderr), refused);
+    let add = ["source", "add", "doc.obi.json", "u", "--kind"];
+    let add = s.call(&[&add[..], &["mini.text@1"]].concat(), 3);
+    assert_eq!(text(&add.stderr), refused);
+    // A pull of every source skips this one, as one whose delegate could
+    // not be asked.
+    let check = ["source", "pull", "doc.obi.json", "--check", "-F", "json"];
+    let check = s.call(&check, 4);
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["sources"][0]["skipped"], "delegate-unavailable");
+    assert_eq!(
+        text(&check.stderr),
+        "hint: ob delegate list shows registration d_0001\n"
+    );
+    let asked = paths.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .all(|p| p == "/listKinds" || p == "/describeKind")
+    );
+
+    // The queries ob asks on its own behalf.
+    for (secure, command, status) in [
+        ("listKinds", vec!["kind"], 0),
+        ("describeKind", vec!["kind", "mini.text@1"], 4),
+    ] {
+        let mut doc = doc.clone();
+        doc["sources"]["http"]["data"]["artifact"]["paths"]["/listKinds"]["post"]
+            .as_object_mut()
+            .unwrap()
+            .remove("security");
+        secured(&mut doc, &[secure]);
+        let s = seeded_for("pull", &doc);
+        let out = s.call(&command, status);
+        let expected = if secure == "listKinds" {
+            format!("warning: delegate d_0001 could not be asked: {UNSUPPLIED}")
+        } else {
+            format!(
+                "error: could not describe mini.text@1 through delegate d_0001: {UNSUPPLIED}\
+                 hint: ob delegate list shows registration d_0001\n"
+            )
+        };
+        assert_eq!(text(&out.stderr), expected);
+    }
+}
+
+/// The same for a call: invokeBinding's wire call and preflightBinding end
+/// in the carrying kind's challenge, not in the delegate's answer.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn an_invoke_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
+    let (mut doc, paths) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+        _ => (500, r#"{"message":"not asked"}"#),
+    });
+    secured(&mut doc, &["invokeBinding", "preflightBinding"]);
+    let s = seeded(&doc);
+    s.file(
+        "echo.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"e":{"kind":"mini.echo@1"}},"bindings":{"echo.e":{"operation":"echo","source":"e"}}}"#,
+    );
+    let call = s.call(&["invoke", "echo.obi.json", "echo"], 3);
+    assert_eq!(
+        text(&call.stderr),
+        format!("using binding echo.e\nerror: delegate d_0001 could not be asked: {UNSUPPLIED}")
+    );
+    // A preflight reports a requirement only as its result, so the failure
+    // claims no cause and the binding could not answer.
+    let preflight = s.call(&["invoke", "echo.obi.json", "echo", "--preflight"], 4);
+    assert_eq!(
+        text(&preflight.stderr),
+        format!("error: delegate d_0001 could not be asked: {UNSUPPLIED}")
+            .replace("CONTEXT_REQUIRED", "ERR_EXECUTION_FAILED")
+    );
+    let asked = paths.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .all(|p| p == "/listKinds" || p == "/describeKind")
+    );
+}
 const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
 
 /// An answer that is not what its operation returns is named by where it
@@ -2493,7 +2710,8 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
         refusal(&twice.to_string(), "pull"),
         format!(
             "error: cannot register for pull: more than one binding of {list} {built_in}, \
-             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n{REACH}"
+             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n\
+             hint: keep one binding of {list} in the delegate's OBI\n"
         )
     );
     // Both reasons, one detail line each.
@@ -2504,7 +2722,8 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
         format!(
             "error: cannot register for pull: ob could not call 2 of the delegate's \
              operations; nothing was registered (ERR_DELEGATE)\n  no binding of {pull} {built_in}\n  \
-             more than one binding of {list} {built_in}, and nothing chooses between them\n{REACH}"
+             more than one binding of {list} {built_in}, and nothing chooses between them\n\
+             {REACH}hint: keep one binding of {list} in the delegate's OBI\n"
         )
     );
     assert_eq!(s.json(&["delegate", "list"]), none);
@@ -2525,6 +2744,27 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
              openbindings.kind-descriptor.describeKind {built_in}\n{REACH}"
         )
     );
+    s.call(&["delegate", "remove", "d_0001"], 0);
+    // Two bindings of it are already of a kind ob invokes: keep one (S6).
+    let describe = "openbindings.kind-descriptor.describeKind";
+    let mut doubled: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let bindings = doubled["bindings"].as_object_mut().unwrap();
+    let again = bindings["describeKind.http"].clone();
+    bindings.insert("describeKind.again".into(), again);
+    let added = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        doubled.to_string().as_bytes(),
+        0,
+    );
+    assert_eq!(
+        text(&added.stderr),
+        format!(
+            "added registration d_0002 (Source Puller with Kind Descriptor)\n\
+             warning: ob cannot ask this delegate to describe a kind: more than one binding of \
+             its {describe} {built_in}, and nothing chooses between them\n\
+             hint: keep one binding of {describe} in the delegate's OBI\n"
+        )
+    );
     let fine = s.input(
         &["delegate", "add", "-", "--job", "pull"],
         callable(PULL).as_bytes(),
@@ -2532,7 +2772,7 @@ fn registration_refuses_a_job_ob_could_not_call_the_delegate_for() {
     );
     assert_eq!(
         text(&fine.stderr),
-        "added registration d_0002 (Source Puller with Kind Descriptor)\n"
+        "added registration d_0003 (Source Puller with Kind Descriptor)\n"
     );
 }
 

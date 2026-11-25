@@ -125,7 +125,7 @@ fn unknown_source(doc: &str, source: &str, sources: Option<JsonRef<'_>>) -> Erro
     let mut err = Error::usage(format!(
         "no source named {} in {}",
         quoted(source),
-        text::visible(doc)
+        obi::label(doc)
     ));
     if let Some(close) = crate::names::closest(source, names.iter().copied()) {
         err.hints
@@ -152,7 +152,7 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
         return Ok(());
     }
     let source = text::visible(source);
-    let mut line = format!("stored context for {} {source}", text::visible(doc));
+    let mut line = format!("stored context for {} {source}", obi::label(doc));
     if stored.earlier {
         line.push_str(&format!(
             "; replaced the context stored when {source} had a different kind or data"
@@ -242,7 +242,7 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
         CommandId::ContextRemove => {
             // A stored record is removed whatever the document now holds,
             // so a stale one is removed too (choice 73).
-            let (shown, key) = (text::visible(doc), text::visible(source));
+            let (shown, key) = (obi::label(doc), text::visible(source));
             if store.remove(doc, source)? {
                 writeln!(io::stderr(), "removed the context stored for {shown} {key}")?;
             } else {
@@ -260,8 +260,10 @@ pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<
 #[cfg(test)]
 pub(crate) fn stored_text(doc: &str, source: &str) -> Option<String> {
     let store = Store::configured().ok()?;
-    let (_, value) = store.record(&document_name(doc).ok()?, source).ok()??;
-    Some(value.value().value().text().to_owned())
+    let document = document_name(doc).ok()?;
+    let text = |_, context: &Context| context.value().value().text().to_owned();
+    let (found, _) = store.list(Some((&document, source)), text).ok()?;
+    found.into_iter().next()
 }
 pub(super) fn members(context: &Context) -> Vec<(String, openbindings::JsonRef<'_>)> {
     let mut fields: Vec<_> = context
@@ -371,7 +373,7 @@ fn freshness(record: &Key, documents: &mut HashMap<String, Option<Loaded>>) -> F
 /// path under the current directory relative to it, as every other context
 /// command's messages name it; any other path absolute, and a URL as stored.
 /// JSON keeps the store's key, the absolute path.
-fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     if obi::is_url(document) {
         return document.into();
     }
@@ -396,23 +398,24 @@ fn list(
         let names: Vec<_> = members(c).into_iter().map(|(name, _)| name).collect();
         (record, names, masked(c))
     };
-    let mut rows = match &only {
-        Some((_, document, Some(source))) => store
-            .record(document, source)?
-            .map(|(record, c)| row(record, &c))
-            .into_iter()
-            .collect(),
-        Some((_, document, None)) => {
-            let mut rows = store.list(row)?;
-            rows.retain(|(record, ..)| &record.document == document);
-            rows
-        }
-        None => store.list(row)?,
+    let one = match &only {
+        Some((_, document, Some(source))) => Some((document.as_str(), *source)),
+        _ => None,
     };
+    let (mut rows, mut unlisted) = store.list(one, row)?;
+    if let Some((_, document, _)) = &only {
+        rows.retain(|(record, ..)| &record.document == document);
+        unlisted.retain(|record| record.may_be_of(document));
+    }
     if let Some((doc, _, source)) = only
         && rows.is_empty()
+        && unlisted.is_empty()
     {
         named(doc, source, warnings)?;
+    }
+    // Each is a warning after the report, which holds it too.
+    for record in unlisted {
+        warnings.add(record.warning());
     }
     rows.sort_by(|a, b| (&a.0.document, &a.0.source).cmp(&(&b.0.document, &b.0.source)));
     let rows: Vec<_> = rows
@@ -470,6 +473,7 @@ fn list(
             writeln!(out, "{}", crate::output::row(&row, &widths)).map_err(Error::output)?;
         }
     }
+    warnings.print(&mut io::stderr().lock())?;
     let stale: Vec<_> = rows.iter().filter(|r| r.3 == Some(true)).collect();
     let hint = match stale.as_slice() {
         [] => None,

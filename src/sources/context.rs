@@ -146,7 +146,10 @@ pub(super) fn commit(
             if write_failed.get() {
                 e.into()
             } else {
-                Error::refuse(e.message)
+                Error {
+                    hints: e.hints,
+                    ..Error::refuse(e.message)
+                }
             }
         })?;
     // The store reports a removal; only a forgotten entry is one.

@@ -194,7 +194,7 @@ async fn call(
     if opts.operation.is_empty() {
         let mut e = Error::usage("ob invoke needs <operation>");
         // What there is to call, then the command that calls one.
-        listing(&mut e, obi::name(opts.doc), opts.doc, &proof);
+        listing(&mut e, &obi::shown_name(opts.doc), opts.doc, &proof);
         let keys = operation_keys(&proof);
         if keys.iter().all(|key| unbound(&proof, key)) {
             // No call can reach one yet: the hints bind them, as compat's
@@ -446,12 +446,14 @@ async fn execute(
                 .await?;
         match outcome {
             None => return Ok(0),
-            Some(error) => match error.context_required() {
-                Some(challenge) => {
+            Some(error) => {
+                // A challenge is the binding's, unless the kind carrying the
+                // call to a delegate raised it, which no answer reaches.
+                let carrier = call.provider.carrier(&error);
+                let challenge = error.context_required().filter(|_| carrier.is_none());
+                if let Some(challenge) = challenge {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
-                }
-                None => {
-                    let carrier = call.provider.carrier(&error);
+                } else {
                     let mut err = terminal(&error, false, &call.binding, carrier.as_ref());
                     // The binding's own refusal of a call that gave it
                     // nothing, not that of a delegate's binding, which
@@ -462,7 +464,7 @@ async fn execute(
                     }
                     return Err(call.other_bindings(err, &op, registry));
                 }
-            },
+            }
         }
     }
 }
@@ -1175,6 +1177,9 @@ fn terminal(
         ),
         _ => (1, format!("{b} did not complete")),
     };
+    // A call that could not reach a delegate, for want of context ob never
+    // sends one, says so in its own sentence, whatever its code.
+    let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
     let message = match e.data().and_then(|d| d.view().as_str()) {
         Some(relayed) => format!("{sentence}: {}", text::visible(relayed)),
         None => sentence,

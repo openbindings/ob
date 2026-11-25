@@ -613,6 +613,9 @@ fn observe(
             Err(PullError::Cancelled) => return Err(Skip::new("cancelled", Error::cancelled())),
             Err(PullError::Validation(e)) => return Err(invalid(kind, key, provider, e)),
             Err(PullError::Provider(PullFailure::Operational(e))) => {
+                if let Some(error) = unasked(&e, provider) {
+                    return Err(Skip::new("delegate-unavailable", error));
+                }
                 return Err(unreadable(failed(
                     format!(
                         "{} could not read source {}",

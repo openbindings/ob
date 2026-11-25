@@ -49,16 +49,17 @@ impl Backend {
             Self::Windows => Some(b"ob:windows-credentials:1\n"),
         }
     }
-    pub fn from_marker(bytes: &[u8]) -> Result<Self> {
+    /// The store a record's file names; None for a file ob does not write.
+    pub fn from_marker(bytes: &[u8]) -> Option<Self> {
         match bytes {
             #[cfg(target_os = "macos")]
-            b"ob:macos-keychain:1\n" => Ok(Self::Keychain),
+            b"ob:macos-keychain:1\n" => Some(Self::Keychain),
             #[cfg(target_os = "linux")]
-            b"ob:secret-service:1\n" => Ok(Self::SecretService),
+            b"ob:secret-service:1\n" => Some(Self::SecretService),
             #[cfg(windows)]
-            b"ob:windows-credentials:1\n" => Ok(Self::Windows),
-            _ if bytes.first() == Some(&b'{') => Ok(Self::Files),
-            _ => Err(Error::usage("unrecognized context store record")),
+            b"ob:windows-credentials:1\n" => Some(Self::Windows),
+            _ if bytes.first() == Some(&b'{') => Some(Self::Files),
+            _ => None,
         }
     }
     pub fn read(self, id: &str) -> Result<Option<Vec<u8>>> {

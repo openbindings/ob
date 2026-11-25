@@ -116,11 +116,6 @@ fn admit(
     Ok(warnings)
 }
 
-/// What the delegate pages say of registering and of how ob reaches a
-/// delegate (ob delegate add --help, ob delegate --help).
-const UNREACHABLE: &str = "registering calls nothing; ob reaches a delegate only through \
-bindings of a kind it invokes built in, which ob kind lists";
-
 /// Refuse, calling nothing, a job ob could not call this delegate for, by
 /// ob's own built-in support (choice 74). Then warn when ob could never ask
 /// it to describe a kind all the same.
@@ -129,9 +124,7 @@ fn reachability(document: &ConformantDocument, jobs: &BTreeSet<String>) -> Resul
 }
 /// [reachability] with `builtins` as ob's built-in support: each job by
 /// [jobs::callable], then a warning when describeKind has no binding ob
-/// would call it through, for any reason a call would find. A refusal
-/// carries the hint on how ob reaches a delegate only when a route failed;
-/// a binding that cannot carry frames has no next step (S6).
+/// would call it through, for any reason a call would find.
 pub(super) fn reach(
     document: &ConformantDocument,
     jobs: &BTreeSet<String>,
@@ -140,36 +133,21 @@ pub(super) fn reach(
     let delegate = Delegate::new(String::new(), document.clone(), builtins.clone());
     super::runtime()?.block_on(async {
         for job in jobs {
-            jobs::callable(&delegate, &builtins, document, job)
-                .await
-                .map_err(|jobs::Uncallable { refusal, unrouted }| {
-                    if unrouted {
-                        refusal.hint(UNREACHABLE.into())
-                    } else {
-                        refusal
-                    }
-                })?;
+            jobs::callable(&delegate, &builtins, document, job).await?;
         }
         Ok(delegate
             .unreachable(DESCRIBE_KIND)
             .await
             .map(|cause| {
+                let hint = cause.remedy(&jobs::key(document, DESCRIBE_KIND));
                 Warning::new(format!(
                     "ob cannot ask this delegate to describe a kind: {cause}"
                 ))
+                .hints(vec![hint])
             })
             .into_iter()
             .collect())
     })
-}
-fn warn(answer: Answer, admission: Vec<Warning>, reachability: Vec<Warning>) -> Answer {
-    let unreachable = !reachability.is_empty();
-    let answer = answer.warnings(admission.into_iter().chain(reachability).collect());
-    if unreachable {
-        answer.hint(UNREACHABLE)
-    } else {
-        answer
-    }
 }
 
 pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<Answer> {
@@ -206,11 +184,9 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
         Some(label) => format!("added registration {} ({label})", row.id),
         None => format!("added registration {}", row.id),
     };
-    Ok(warn(
-        single(json, &row, &row.id).summary(summary),
-        admission,
-        unreachable,
-    ))
+    Ok(single(json, &row, &row.id)
+        .summary(summary)
+        .warnings(admission.into_iter().chain(unreachable).collect()))
 }
 
 pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {

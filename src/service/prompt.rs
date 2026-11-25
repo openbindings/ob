@@ -11,33 +11,21 @@ pub(super) fn interactive() -> bool {
 }
 
 #[cfg(unix)]
-pub(super) struct Echo(Option<rustix::termios::Termios>);
+pub(super) struct Echo(Option<crate::terminal::Hidden>);
 #[cfg(unix)]
 impl Drop for Echo {
     fn drop(&mut self) {
-        if let Some(old) = self.0.take() {
-            let _ = rustix::termios::tcsetattr(
-                io::stdin(),
-                rustix::termios::OptionalActions::Now,
-                &old,
-            );
+        if self.0.take().is_some() {
             let _ = writeln!(io::stderr());
         }
     }
 }
 #[cfg(unix)]
 pub(super) fn hidden(hide: bool) -> Result<Echo> {
-    use rustix::termios::*;
-    if !hide {
-        return Ok(Echo(None));
-    }
-    let old = tcgetattr(io::stdin()).map_err(|_| Error::usage("cannot disable terminal echo"))?;
-    let mut new = old.clone();
-    new.local_modes
-        .remove(LocalModes::ECHO | LocalModes::ECHONL);
-    tcsetattr(io::stdin(), OptionalActions::Now, &new)
-        .map_err(|_| Error::usage("cannot disable terminal echo"))?;
-    Ok(Echo(Some(old)))
+    let hidden = hide.then(crate::terminal::Hidden::new).transpose();
+    hidden
+        .map(Echo)
+        .map_err(|_| Error::usage("cannot disable terminal echo"))
 }
 #[cfg(windows)]
 pub(super) use super::windows::hidden;
