@@ -316,7 +316,7 @@
           "type": "string"
         },
         "suggestion": {
-          "description": "On a finding whose name is close to one name that would meet its rule, where the alias hint does not apply: that name, which the did-you-mean gives. A field the specification defines for the object (OBI-02), an operation key (OBI-06, OBI-08), a source key (OBI-07), or a reference that identifies a schema the document contains (OBI-12).",
+          "description": "On a finding whose name is close to one name that would meet its rule, where the alias hint does not apply: that name, which the did-you-mean gives. A field the specification defines for the object (OBI-02), an operation key (OBI-06, OBI-08), a source key (OBI-07), or a reference that identifies a schema the document contains (OBI-11, OBI-12), in place of one whose name is close or whose shape is another's.",
           "type": "string"
         }
       },

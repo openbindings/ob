@@ -1821,6 +1821,64 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
 }
 
+/// A reference to a schema of the document in another shape, as OpenAPI
+/// writes one or a bare name, is told the reference that identifies it, never
+/// taken for it, and only where that reference does, in the scope of an $id
+/// around it (choice 77).
+#[test]
+fn a_reference_of_another_shape_is_told_the_one_that_identifies_its_schema() {
+    let dir = Dir::new();
+    dir.write(
+        "shapes.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "a": {"input": {"$ref": "NewLoan"}},
+    "b": {"input": {"$ref": "#/schema/NewLoan"}},
+    "c": {"input": {"$ref": "#schemas/NewLoan"}},
+    "d": {"input": {"$ref": "#/components/schemas/NewLoan"}},
+    "none1": {"input": {"$ref": "newloan"}},
+    "none2": {"input": {"$ref": "schemas/NewLoan"}},
+    "none3": {"input": {"$ref": "#/components/schemas/Other"}},
+    "none4": {"input": {"$ref": "#/components/schemas/NewLoan/properties"}},
+    "none5": {"input": {"$id": "https://example.com/e.json", "$ref": "#/schema/NewLoan"}}
+  },
+  "schemas": {"NewLoan": {"type": "object", "properties": {}}}
+}
+"##,
+    );
+    let hint = "hint: did you mean #/schemas/NewLoan?\n";
+    let run = dir.run(&["validate", "shapes.obi.json"]);
+    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(4)));
+    let run = dir.run(&["validate", "shapes.obi.json", "-F", "json"]);
+    satisfies_report_schema(&run);
+    let json = run.json();
+    let findings = json["documents"][0]["findings"].as_array().unwrap();
+    let found: Vec<_> = findings
+        .iter()
+        .map(|f| {
+            let at = f["location"]["pointer"].as_str().unwrap();
+            (at.split('/').nth(2).unwrap(), f["suggestion"].as_str())
+        })
+        .collect();
+    let named = Some("#/schemas/NewLoan");
+    assert_eq!(
+        found,
+        [
+            ("a", named),
+            ("b", named),
+            ("c", named),
+            ("d", named),
+            ("none1", None),
+            ("none2", None),
+            ("none3", None),
+            ("none4", None),
+            ("none5", None),
+        ]
+    );
+    assert_eq!(findings[0]["rule"], "OBI-11");
+}
+
 /// A suggestion is only ever a name that would meet the rule: never a field
 /// the object already has, and never a reference the specification would
 /// still find identifies no schema the document contains, as the SDK judges
