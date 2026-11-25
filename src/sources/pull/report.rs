@@ -616,8 +616,9 @@ impl Totals {
 /// The next steps a run leaves, each one hint with its whole command
 /// (STYLE S6), for every source it applies to: each proposal that a conflict
 /// waits on or that a plain --apply leaves, what else settles a conflict, the
-/// additions a pull would apply, the other proposals left, the unmatched
-/// bindings left, and, after a --check that found nothing, what it compared.
+/// additions a pull would apply, what settles a contested schema, the other
+/// proposals left, the unmatched bindings left, and, after a --check that
+/// found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
     /// Each source read, with every source that contests a proposal of its.
@@ -630,6 +631,8 @@ struct Steps {
     /// what it offers is in them.
     offered: Vec<(String, bool)>,
     additions: Vec<String>,
+    /// Each contested schema, as a label.
+    contested: Vec<String>,
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
@@ -719,7 +722,14 @@ impl Steps {
         // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if p.applied.contains(&item.label) || !item.contested.is_empty() {
+            if !item.contested.is_empty() {
+                let label = &item.label;
+                if label.starts_with("schemas/") && !self.contested.contains(label) {
+                    self.contested.push(label.clone());
+                }
+                continue;
+            }
+            if p.applied.contains(&item.label) {
                 continue;
             }
             if let Some(held) = item.held() {
@@ -864,6 +874,15 @@ impl Steps {
         for step in held {
             notes.hint(apply(step));
         }
+        // A pull of one source takes its shape of a contested schema and
+        // leaves the others stale; under names of their own, every source's
+        // shape stays (choice 77, item 23).
+        if !self.contested.is_empty() {
+            notes.hint(format!(
+                "to settle {}, give each source's schema a name of its own in your editor",
+                few(&self.contested)
+            ));
+        }
         // What --apply leaves is named above it: each proposal it holds back
         // by its own hint, each contested one by its warning.
         let leaves = self.named.iter().any(|step| step.held.is_some())
@@ -961,8 +980,14 @@ fn warnings(
     }
     for item in &p.proposals {
         if let Some(sources) = contests.remove(&item.label) {
+            // Of three or more, some may agree on one shape.
+            let others = if sources.len() == 2 {
+                "the other"
+            } else {
+                "each that differs"
+            };
             notes.warn(format!(
-                "{} is contested by {}; pull one source with --apply={}",
+                "{} is contested by {}; pull one source with --apply={}, which leaves {others} stale",
                 item.label,
                 sources.into_iter().collect::<Vec<_>>().join(", "),
                 item.label

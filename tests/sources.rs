@@ -463,6 +463,18 @@ fn pulling_two_sources_that_share_a_schema_converges() {
         admin["affected"],
         json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[],"bound":false}])
     );
+    // Choosing one source's shape leaves the other stale, as the warning says.
+    let choose = "--apply=schemas/NewTask";
+    s.ob(&["source", "pull", "two.json", "adminApi", choose])
+        .code(0);
+    let r = s
+        .ob(&["source", "pull", "two.json", "httpApi", "--check"])
+        .code(1);
+    assert!(
+        r.stdout.contains("\n  stale       schemas/NewTask: "),
+        "{}",
+        r.stdout
+    );
 }
 
 /// A conflict names one entry it meets, so its hint promises the proposal

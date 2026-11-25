@@ -1790,7 +1790,9 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         json!({"entry":"schemas/Item","operation":"op","bindings":["bx","bz"],"dependencies":["d"]})
     );
     assert!(r.stderr.contains(
-        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item\n"
+        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item, which leaves the other stale\n"
+    ) && r.stderr.contains(
+        "warning: bindings/ba is contested by a, z; pull one source with --apply=bindings/ba, which leaves the other stale\n"
     ));
     assert_eq!(s.text("doc"), before);
     // Pulled alone, a's dangerous schema proposal on an operation others
@@ -3646,7 +3648,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -3659,6 +3661,21 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
             json!([{"entry":"schemas/Item","sources":["a","b"]}])
         );
     }
+    // Choice 77 (item 23; e2e9-operator F4): choosing one source's shape
+    // moves the drift to each that differs, and separate names settle it.
+    let mut three = doc.clone();
+    three["sources"]["c"] = source("null", "bc");
+    three["sources"]["c"]["data"]["result"]["report"]["existing"][1] =
+        json!({"binding":"bc","status":"current"});
+    three["bindings"]["bc"] = json!({"source":"c","operation":"op"});
+    s.put("doc", &three.to_string());
+    let r = s.cmd(&["pull", "doc"]).code(0);
+    assert!(
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        "{}",
+        r.stderr
+    );
+    s.put("doc", &doc.to_string());
     // The command does what its hint says.
     let r = s.cmd(&["pull", "doc", "a", "b", "--apply"]).code(0);
     assert!(
