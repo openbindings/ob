@@ -112,7 +112,7 @@ try:
         said = [line.strip() for line in seen.replace(b"\r\n", b"\n").split(b"\n") if line.strip()]
         said = [line for line in said if not line.startswith(b"running ")]
         if said != [
-            b"Read the test description.",
+            b"exec@1 (built-in) says of its pull of source e: Read the test description.",
             b"Run it? [y/N] y",
             b"private@1 asks for context for source p: A credential is needed.",
             b"token (not echoed):",

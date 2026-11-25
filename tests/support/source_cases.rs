@@ -686,6 +686,66 @@ fn add_checked_data_confirmation_and_precision() {
     s.cmd(&["pull", "doc", "x"]).code(3);
     s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
 }
+/// Choice 77 (item 7; e2e9-security M3, e2e9-delegate F15): what executes is
+/// told as the kind's words, with the kind, the provider, the job and the
+/// source, and a refusal says what it left undone: nothing written, or, for
+/// a source a pull of every source skips, that source not run.
+#[test]
+fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
+    let s = Session::new();
+    for (kind, provider) in [("exec@1", "built-in"), ("exec@2", "delegate d_exec")] {
+        s.put("doc", EMPTY);
+        let says = |job: &str| {
+            format!(
+                "{kind} ({provider}) says of its {job} of source x: Read the test description.\n"
+            )
+        };
+        let refusal = "error: execution was not confirmed; nothing was written\nhint: give --yes to confirm the disclosed execution\n";
+        let add = ["add", "doc", "x", "--kind", kind, "--data", "null"];
+        let r = s.cmd(&add).code(3);
+        assert_eq!(r.stderr, format!("{}{refusal}", says("check")));
+        assert_eq!(s.text("doc"), EMPTY);
+        let r = s.cmd(&[&add[..], &["--yes"]].concat()).code(0);
+        assert!(
+            r.stderr
+                .starts_with(&format!("{}added source x (", says("check"))),
+            "{}",
+            r.stderr
+        );
+        for format in [&[][..], &["-F", "json"]] {
+            let pull = ["pull", "doc", "x"];
+            let r = s.cmd(&[&pull[..], format].concat()).code(3);
+            assert_eq!(
+                (r.stdout.as_str(), r.stderr),
+                ("", format!("{}{refusal}", says("pull")))
+            );
+        }
+        let r = s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
+        assert!(
+            r.stderr
+                .starts_with(&format!("{}x   {kind}   read in full", says("pull"))),
+            "{}",
+            r.stderr
+        );
+        // A pull of every source writes what the others give.
+        let mut d = s.doc();
+        d["sources"]["t"] = json!({"kind":"test@1","data":{"result":{"additions":{"operations":{"new":{}},"bindings":{"new.t":{"operation":"new","source":"t"}}},"report":{"added":[{"binding":"new.t","operation":"new"}],"existing":[],"exhaustive":true}}}});
+        s.put("doc", &d.to_string());
+        let r = s.cmd(&["pull", "doc", "-F", "json"]).code(4);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "{}t   test@1   read in full\n  added       operations/new, bindings/new.t\nx   {kind}   skipped: execution was not confirmed; source x was not run\nadded 1 operation and 1 binding; 1 source skipped\n",
+                says("pull")
+            )
+        );
+        assert_eq!(
+            r.json()["sources"][1]["message"],
+            "execution was not confirmed; source x was not run"
+        );
+        assert!(s.doc()["operations"].get("new").is_some());
+    }
+}
 #[test]
 fn context_is_separate_and_never_sent_to_a_delegate() {
     let s = Session::new();
@@ -1284,7 +1344,11 @@ fn a_quiet_check_answers_through_the_exit_status() {
     check(4, &[], "");
     check(4, &["--yes"], "");
     check(0, &["x", "--yes"], "");
-    check(3, &["x"], "error: execution was not confirmed\n");
+    check(
+        3,
+        &["x"],
+        "error: execution was not confirmed; nothing was written\n",
+    );
     let before = s.text("doc");
     for args in [&[][..], &["--dry-run"], &["--apply"], &["--check=false"]] {
         let r = s.cmd(&[&["pull", "doc", "-q"], args].concat()).code(2);

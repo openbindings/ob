@@ -63,14 +63,17 @@ pub(super) fn run(
         }
     }
     let ctx = check_context(m, provider, old, data.as_ref())?;
-    prompt::consent(
-        check.executes(),
-        check
-            .description()
-            .as_str()
-            .unwrap_or("the source check executes"),
-        m,
-    )?;
+    if check.executes() {
+        let execution = prompt::Execution {
+            provider,
+            job: "check",
+            source: key,
+            sentence: check.description().as_str().unwrap_or("the check executes"),
+        };
+        if !prompt::confirmed(&execution, m)? {
+            return Err(prompt::unconfirmed());
+        }
+    }
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
         // A check that could not say what the data stands for cannot show
         // the entry identical; the key stays taken.

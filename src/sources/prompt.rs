@@ -36,23 +36,43 @@ pub(super) fn yes(label: &str) -> Result<bool> {
             "y" | "yes"
         ))
 }
-/// Confirm what executes, saying first what it does. A run that prints
-/// nothing (-q) still asks, and says what it asks about; with no question to
-/// ask, it says nothing.
-pub(super) fn consent(executes: bool, what: &str, m: &ArgMatches) -> Result<()> {
-    if !executes {
-        return Ok(());
-    }
+/// What a kind says one of its jobs on a source would run.
+pub(super) struct Execution<'a> {
+    pub provider: &'a Provider,
+    /// The job, as a reader names it: `check` or `pull`.
+    pub job: &'a str,
+    /// The source's key.
+    pub source: &'a str,
+    /// The kind's own sentence.
+    pub sentence: &'a str,
+}
+/// Whether what executes is confirmed, saying first what it is: the kind and
+/// the provider whose words the sentence is, the job and the source (STYLE
+/// S4). A run that prints nothing (-q) still asks, and says what it asks
+/// about; with no question to ask, it says nothing.
+pub(super) fn confirmed(execution: &Execution<'_>, m: &ArgMatches) -> Result<bool> {
     let confirmed = flag(m, "yes");
     if !flag(m, "quiet") || !confirmed && terminal() {
-        eprintln!("{}", text::visible(what));
+        let id = execution.provider.origin();
+        let provider = if id == "built-in" {
+            id.to_owned()
+        } else {
+            format!("delegate {}", text::visible(id))
+        };
+        eprintln!(
+            "{} ({provider}) says of its {} of source {}: {}",
+            text::visible(execution.provider.kind()),
+            execution.job,
+            text::visible(execution.source),
+            text::visible(execution.sentence)
+        );
     }
-    if confirmed || yes("Run it?")? {
-        Ok(())
-    } else {
-        Err(Error::refuse("execution was not confirmed")
-            .hint("give --yes to confirm the disclosed execution"))
-    }
+    Ok(confirmed || yes("Run it?")?)
+}
+/// The refusal of an execution not confirmed (STYLE S4).
+pub(super) fn unconfirmed() -> Error {
+    Error::refuse("execution was not confirmed; nothing was written")
+        .hint("give --yes to confirm the disclosed execution")
 }
 pub(super) fn choose(options: &[&str], label: &str) -> Result<usize> {
     choose_described(

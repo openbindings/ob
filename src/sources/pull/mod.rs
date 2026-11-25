@@ -127,6 +127,18 @@ impl Skip {
 fn unreadable(error: Error) -> Skip {
     Skip::new("unreadable", error)
 }
+/// A source whose pull executes and was not confirmed: refused when it is
+/// named, and not run in a pull of every source, which still writes what the
+/// others give.
+fn unconfirmed(key: &str) -> Skip {
+    Skip {
+        cause: Some(format!(
+            "execution was not confirmed; source {} was not run",
+            text::visible(key)
+        )),
+        ..unreadable(prompt::unconfirmed())
+    }
+}
 
 // One command retains checked results from several independent role calls. Also
 // account for the lists ob expands to describe shared and contested edits.
@@ -550,16 +562,19 @@ impl Command<'_> {
         let kind_description = describe(provider, rt).map_err(unreadable)?;
         let description = kind_description.pull().ok_or_else(no)?;
         // A pull run again in the same command was already consented to.
-        if !again {
-            prompt::consent(
-                description.executes(),
-                description
+        if !again && description.executes() {
+            let execution = prompt::Execution {
+                provider,
+                job: "pull",
+                source: key,
+                sentence: description
                     .description()
                     .as_str()
                     .unwrap_or("the pull executes"),
-                m,
-            )
-            .map_err(unreadable)?;
+            };
+            if !prompt::confirmed(&execution, m).map_err(unreadable)? {
+                return Err(unconfirmed(key));
+            }
         }
         let path = one(m, "obi");
         let source = doc
