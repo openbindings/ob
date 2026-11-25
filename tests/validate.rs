@@ -1821,6 +1821,54 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
 }
 
+/// A keyword the SDK gives no fact for is worded from its value in the
+/// schema, in text and in JSON alike, its code kept; a string checked is
+/// never repeated (choice 77).
+#[test]
+fn value_problems_name_the_schemas_operand() {
+    let dir = Dir::new();
+    dir.write(
+        "words.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"properties":{
+        "c":{"const":"required"},"m":{"multipleOf":3.0},"n":{"const":2},
+        "p":{"$ref":"#/schemas/P"},"q":{"$ref":"https://example.com/q.json"},
+        "u":{"uniqueItems":true}}}}},
+        "schemas":{"P":{"pattern":"^x\\d\u0007$"},
+        "Q":{"$id":"https://example.com/q.json","pattern":"^q$"}}}"##,
+    );
+    let input = r#"{"c":"s3cret","m":4,"n":3,"p":"s3cret","q":"s3cret","u":["s3cret","s3cret"]}"#;
+    let args = [
+        "validate",
+        "words.obi.json",
+        "--operation",
+        "a",
+        "--input",
+        input,
+    ];
+    let run = dir.run(&args);
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stdout,
+        r"a
+  input 1    fails
+             at /c: const: the string is not the value the schema requires
+             at /m: multipleOf: 4 is not a multiple of 3.0
+             at /n: const: 3 is not the value the schema requires
+             at /p: pattern: the string does not match the pattern ^x\d\u0007$
+             at /q: pattern: the string does not match the pattern ^q$
+             at /u: uniqueItems: the array has repeated items
+"
+    );
+    assert!(!run.stdout.contains("s3cret"));
+    let json = dir.run(&[&args[..], &["-F", "json"]].concat()).json();
+    let problems = json["documents"][0]["results"][0]["problems"]
+        .as_array()
+        .unwrap();
+    assert_eq!(problems[1]["code"], "multipleOf");
+    assert_eq!(problems[1]["message"], "4 is not a multiple of 3.0");
+    assert_eq!(problems[5]["message"], "the array has repeated items");
+}
+
 /// A reference to a schema of the document in another shape, as OpenAPI
 /// writes one or a bare name, is told the reference that identifies it, never
 /// taken for it, and only where that reference does, in the scope of an $id

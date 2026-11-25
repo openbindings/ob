@@ -90,14 +90,14 @@ impl KindSchema {
         };
         let keyword = schema.at_pointer(&p.schema.pointer);
         let message = match (p.code.as_str(), keyword) {
-            ("pattern", Some(pattern)) => pattern.as_str().map(|pattern| {
+            ("pattern", _) => crate::values::explanation(&p, node, Some(schema)).map(|message| {
                 let example = parent(&p.schema.pointer)
                     .and_then(|at| schema.at_pointer(&at))
                     .and_then(|s| s.get("examples"))
                     .and_then(|e| e.elements()?.find_map(|e| e.as_str()))
                     .map(|e| format!("; for example {e}"))
                     .unwrap_or_default();
-                format!("the string does not match the pattern {pattern}{example}")
+                format!("{message}{example}")
             }),
             ("oneOf" | "anyOf", Some(forms)) if depth > 0 => {
                 match self.aimed(&p, forms, node, depth) {

@@ -501,6 +501,18 @@ fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -
             format!("{it} has more than {}", count(bound, "member"))
         }
         ("const", _) => format!("{it} is not the value the schema requires"),
+        ("pattern", _) => {
+            let pattern = operand(problem, schemas)?.as_str()?;
+            format!(
+                "{it} does not match the pattern {}",
+                crate::text::visible(pattern)
+            )
+        }
+        ("multipleOf", _) => {
+            let of = operand(problem, schemas)?;
+            format!("{it} is not a multiple of {}", of.text())
+        }
+        ("uniqueItems", _) => format!("{it} has repeated items"),
         ("anyOf", _) => "the value satisfies none of the alternatives".to_owned(),
         ("oneOf", _) => "the value does not satisfy exactly one of the alternatives".to_owned(),
         ("not", _) => "the value satisfies a schema it must not".to_owned(),
@@ -508,6 +520,13 @@ fn described(problem: &ValueProblem, it: String, schemas: Option<JsonRef<'_>>) -
             .unwrap_or_else(|| "no value is allowed here".to_owned()),
         _ => return None,
     })
+}
+
+/// The value of the keyword a problem reports, in the schema's text, when ob
+/// holds it: the SDK gives no fact for some keywords, and says only that the
+/// assertion fails (choice 77). Schema text alone, never the value checked.
+fn operand<'a>(problem: &ValueProblem, schemas: Option<JsonRef<'a>>) -> Option<JsonRef<'a>> {
+    schemas?.at_pointer(&problem.schema.pointer)
 }
 
 /// A size bound with its unit, agreeing in number: `1 character`,
