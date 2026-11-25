@@ -128,6 +128,21 @@ pub(crate) fn speaker(provider: &Provider) -> String {
         id => format!("delegate {}", text::visible(id)),
     }
 }
+/// What the kind says its `job` of `source`, a check, pull or call, runs,
+/// named as its words and with the provider it comes from (STYLE S4): the
+/// line before the question whether to run it.
+pub(crate) fn disclosure(provider: &Provider, job: &str, source: &str, sentence: &str) -> String {
+    let from = match provider.origin() {
+        "built-in" => "built in".to_owned(),
+        id => format!("delegate {}", text::visible(id)),
+    };
+    format!(
+        "{} ({from}) says of its {job} of source {}: {}",
+        text::visible(provider.kind()),
+        text::visible(source),
+        text::visible(sentence)
+    )
+}
 /// Ask for the object a challenge's schema describes. An answer that fails
 /// the schema the challenge gives it, or that is not the JSON its type
 /// needs, is never used or stored: ob says why, without the value, and asks

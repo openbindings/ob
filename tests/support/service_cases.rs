@@ -745,7 +745,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     run(&["--yes", "--input", "1"]).exact(
         0,
         "1\n",
-        "using binding b\nRuns the executable named by this source.\n",
+        "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n",
     );
     run(&["--preflight"]).exact(
         0,
@@ -1512,16 +1512,16 @@ fn an_execution_prompt_requires_an_affirmative_answer() {
     let d = Dir::new();
     d.echo("echo", "fixture.exec", "");
     let args = ["invoke", "echo", "echo", "--input", "1"];
-    let yes = terminal(&d, &args, &[("Run this call? [y/N] ", "y")]);
-    yes.exact(
-        0,
-        "1\n",
-        "using binding b\nRuns the executable named by this source.\nRun this call? [y/N] y\n",
-    );
-    let no = terminal(&d, &args, &[("Run this call? [y/N] ", "")]);
-    assert_eq!(no.code, 3);
-    assert!(no.out.is_empty());
-    assert!(no.err.contains("ERR_REFUSED"));
+    // The sentence is the kind's, and names whose job of which source it is.
+    let says = "using binding b\nfixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n";
+    let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
+    yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
+    let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
+    let refused = "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n";
+    no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
+    d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
+    d.run(&[&args[..], &["--yes"]].concat(), "")
+        .exact(0, "1\n", says);
 }
 
 #[test]

@@ -855,21 +855,18 @@ impl Call<'_> {
             )
         })?;
         if invoke.executes() {
+            let sentence: Vec<_> = invoke.description().utf16_units().collect();
+            let sentence = String::from_utf16_lossy(&sentence);
             writeln!(
                 io::stderr(),
                 "{}",
-                text::visible(
-                    invoke
-                        .description()
-                        .as_str()
-                        .unwrap_or("this call executes under its kind")
-                )
+                prompt::disclosure(self.provider, "call", self.binding.source_key(), &sentence)
             )?;
             let answer = if self.opts.yes {
                 true
             } else {
                 let _asking = self.deadline.hold();
-                prompt::confirm("Run this call? [y/N] ", false).await?
+                prompt::confirm("Run it? [y/N] ", false).await?
             };
             if !answer {
                 return Err(Error::new(
