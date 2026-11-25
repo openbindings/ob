@@ -2647,7 +2647,7 @@ fn compat_json_issues_carry_the_pointer_and_each_documents_location() {
     );
     assert_eq!(
         r["operations"][0]["issues"][0]["detail"],
-        "the schemas differ in a way the profile does not decide, at /properties/meta"
+        "propertyNames is outside the profile, at /properties/meta"
     );
 }
 
@@ -2768,6 +2768,21 @@ fn compat_says_what_each_side_allows_where_one_states_no_type() {
         r["operations"][0]["issues"][0]["detail"],
         "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x"
     );
+    // The profile reads true as {}, so a true reads alike, as a slot or in it.
+    for (slot, at) in [
+        (
+            json!(true),
+            "a's output states no type of its own, so the profile reads it as allowing every type; b allows only objects, at /",
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"},"x":true}}),
+            "a states no type of its own there, so the profile reads it as allowing every type; b allows only strings or null, at /properties/x",
+        ),
+    ] {
+        f.json("a", doc(json!({"get":{"output":slot}})));
+        let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
+        assert_eq!(r["operations"][0]["issues"][0]["detail"], at);
+    }
 }
 /// An outside-profile issue carries keyword, the keyword the profile left
 /// undecided, where the words name it (choice 74, owner item 2): a sole
@@ -2835,6 +2850,76 @@ fn outside_profile_issues_carry_the_keyword_left_undecided() {
         "{}",
         stdout(&out)
     );
+}
+/// Every keyword the profile does not compare is named, whatever keywords it
+/// does compare, annotations or extensions stand beside it, in the text and
+/// in JSON (choice 74, J31); two such keywords, a root false, and a
+/// reference or an allOf beside one, which normalization may merge, keep the
+/// sentence that names none.
+#[test]
+fn compat_names_the_keyword_outside_the_profile() {
+    let f = Files::new();
+    let detail = |old: &Value, new: &Value| {
+        f.two(
+            doc(json!({"get":{"output":old}})),
+            doc(json!({"get":{"output":new}})),
+        );
+        let cmd = ["compat", "a", "b", "--check-as", "consumed"];
+        let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 4));
+        let issue = r["operations"][0]["issues"][0].clone();
+        assert_eq!(issue["issue"], "outside-profile", "{old} {new}");
+        let detail = issue["detail"].as_str().unwrap().to_owned();
+        let out = f.run(&cmd, 4);
+        assert!(stdout(&out).contains(&detail), "{detail}: {}", stdout(&out));
+        (issue.get("keyword").cloned(), detail)
+    };
+    let base = json!({
+        "type":["object","array","string","integer"],"title":"T","default":1,"format":"f",
+        "examples":[1],"minLength":1,"minItems":1,"items":{"type":"string"},
+        "minimum":0,"properties":{"a":{"enum":["x"]}},"additionalProperties":true,
+        "x-mine":1});
+    for (keyword, value) in [
+        ("multipleOf", json!(5)),
+        ("contains", json!({})),
+        ("dependentRequired", json!({"a":["b"]})),
+        ("unevaluatedProperties", json!(false)),
+        ("propertyNames", json!({"maxLength":3})),
+        ("minProperties", json!(1)),
+        ("if", json!({"type":"string"})),
+        ("patternProperties", json!({"^a":{}})),
+        ("nullable", json!(true)),
+        ("pattern", json!("^t_")),
+        ("uniqueItems", json!(true)),
+        ("not", json!({"const":1})),
+        ("a\nb", json!(1)),
+    ] {
+        let mut with = base.clone();
+        with[keyword] = value;
+        let shown = keyword.replace('\n', "\\u000a");
+        for (old, new) in [(&base, &with), (&with, &base)] {
+            assert_eq!(
+                detail(old, new),
+                (
+                    Some(json!(keyword)),
+                    format!("{shown} is outside the profile, at /")
+                )
+            );
+        }
+    }
+    let none = "the schemas differ in a way the profile does not decide, at /";
+    for (old, new) in [
+        (
+            json!({"type":"string"}),
+            json!({"type":"string","pattern":"a","not":{}}),
+        ),
+        (
+            json!({"pattern":"a"}),
+            json!({"pattern":"a","allOf":[{"minLength":1}]}),
+        ),
+        (json!({"type":"string"}), json!(false)),
+    ] {
+        assert_eq!(detail(&old, &new), (None, none.to_owned()));
+    }
 }
 /// A oneOf stops the profile at a position where the schemas differ (rule
 /// 0a): the row names it and the document that uses it, at the position the
