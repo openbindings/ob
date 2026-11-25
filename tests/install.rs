@@ -2953,6 +2953,54 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     );
 }
 
+/// A binding whose data its kind's check fails is registered with the
+/// warning ob validate gives of the same file, calling nothing and asking
+/// no delegate (choice 77).
+#[test]
+fn delegate_add_warns_of_data_a_built_in_kinds_check_fails() {
+    let s = Install::new();
+    s.file("good.obi.json", callable(PULL));
+    let add = |file: &str, more: &[&str]| {
+        s.call(
+            &[&["delegate", "add", file, "--job", "pull"], more].concat(),
+            0,
+        )
+    };
+    assert!(!text(&add("good.obi.json", &[]).stderr).contains("warning"));
+    let mut doc: Value = serde_json::from_str(&callable(PULL)).unwrap();
+    let pull = doc["bindings"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .find(|b| b["operation"] == "openbindings.source-puller.pullSource")
+        .unwrap();
+    pull["data"]["target"] = "#/paths/~1gone/post".into();
+    s.file("bad.obi.json", doc.to_string());
+    let checked = s.call(&["validate", "bad.obi.json"], 0);
+    let warning =
+        "the data of 1 binding fails its kind's check; ob validate bad.obi.json --kinds lists it";
+    assert!(text(&checked.stderr).contains(&format!("warning: {warning}\n")));
+    let added = add("bad.obi.json", &[]);
+    assert_eq!(text(&added.stdout), "d_0002\n");
+    assert!(
+        text(&added.stderr).ends_with(&format!(")\nwarning: {warning}\n")),
+        "{}",
+        text(&added.stderr)
+    );
+    let report: Value =
+        serde_json::from_slice(&add("bad.obi.json", &["-F", "json"]).stdout).unwrap();
+    assert_eq!(
+        report["warnings"],
+        json!([{"message": warning, "details": []}])
+    );
+    let piped = s.input(
+        &["delegate", "add", "-", "--job", "pull"],
+        doc.to_string().as_bytes(),
+        0,
+    );
+    assert!(text(&piped.stderr).ends_with("; ob validate <delegate-obi> --kinds lists it\n"));
+}
+
 /// Registrations another user could have written are refused before any is
 /// read, as the context store's records are, by every command that reads
 /// them (choice 77): the directory, its lock, a record, the sequence.
