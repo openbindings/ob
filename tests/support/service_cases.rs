@@ -1097,40 +1097,6 @@ fn context_json_reports_validate_against_their_published_schemas() {
         );
 }
 
-#[cfg(unix)]
-#[test]
-fn overexposed_and_linked_store_entries_refuse_without_releasing_values() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    let d = Dir::new();
-    d.store();
-    let dir = d.path("config/contexts");
-    let entry = fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .find(|e| e.file_name() != ".lock")
-        .unwrap()
-        .path();
-    let original = fs::read(&entry).unwrap();
-    let show = ["context", "list", "tasks.obi.json", "httpApi"];
-    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
-    let unsafe_file = d.run(&show, "");
-    assert_eq!(unsafe_file.code, 2);
-    assert!(unsafe_file.out.is_empty());
-    assert!(unsafe_file.err.contains("only its owner"));
-    fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::remove_file(&entry).unwrap();
-    fs::write(d.path("elsewhere"), &original).unwrap();
-    symlink(d.path("elsewhere"), &entry).unwrap();
-    let r = d.run(&show, "");
-    assert_eq!(r.code, 2);
-    assert!(r.out.is_empty());
-    assert!(!r.err.contains("fixture-key"));
-    fs::remove_file(&entry).unwrap();
-    d.store();
-    d.invoke(&["listTasks"])
-        .exact(0, LIST, "using binding listTasks.http\n");
-}
-
 /// A record ob cannot read is named with the command that removes it, and
 /// stops only what needs it: listing lists the rest, storing replaces it,
 /// and removing removes it (STYLE S4; R11 I2, B-P17).
@@ -1368,6 +1334,8 @@ fn a_record_open_to_others_or_that_is_no_file_stops_nothing_else() {
             let meta = fs::symlink_metadata(&record).unwrap();
             assert!(meta.is_file() && meta.permissions().mode() & 0o777 == 0o600);
             assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+            d.invoke(&["listTasks"])
+                .exact(0, LIST, "using binding listTasks.http\n");
             clear();
             spoil();
             d.run(&removal, "").exact(
@@ -2766,6 +2734,7 @@ fn a_deadline_while_reading_the_document_is_a_read_failure() {
 }
 /// A context object that cannot be read is named by the argument that gave
 /// it, in the words every value argument uses (STYLE S4), and never quoted.
+/// tests/service.rs holds every command to them.
 #[test]
 fn an_unreadable_context_object_names_its_argument() {
     let d = Dir::new();

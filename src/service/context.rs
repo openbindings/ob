@@ -1,25 +1,21 @@
 use super::store::{Key, Store, Stored, document_name};
 use super::*;
-use crate::json::Json;
-use openbindings::{Evidence, JsonLimits, JsonRef, JsonValue};
+use crate::{json::Json, values};
+use openbindings::{Evidence, JsonRef, JsonValue};
 use openbindings_context::Context;
 use std::collections::HashMap;
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
-    object(bytes, "context")
+    let label = "context";
+    object(
+        values::parse(bytes.into(), label).map_err(Error::usage)?,
+        label,
+    )
 }
-/// A context object read from `label` (`<value>`, `--context`): one JSON
-/// object. A problem is described without any of the bytes, which can hold
-/// a secret.
-fn object(bytes: &[u8], label: &str) -> Result<Context> {
-    let value = JsonValue::parse(bytes).map_err(|e| {
-        Error::usage(if e.kind() == openbindings::InputErrorKind::Limit {
-            format!("{label} exceeds the JSON admission limit ({})", e.code())
-        } else {
-            format!("{label} is not JSON: {e}")
-        })
-    })?;
+/// A context object, named `label` in messages: one JSON object. A problem
+/// is described without any of its text, which can hold a secret.
+fn object(value: JsonValue, label: &str) -> Result<Context> {
     Context::try_from(value).map_err(|e| {
         Error::usage(match e {
             openbindings_context::ContextShapeError::ExpectedObject => {
@@ -29,40 +25,24 @@ fn object(bytes: &[u8], label: &str) -> Result<Context> {
         })
     })
 }
-/// The context object `arg` gives, `-` or `@FILE`, named `label` in messages.
-pub(crate) async fn supplied(arg: &str, label: &'static str) -> Result<Context> {
+/// The context object `arg` gives, `-` or `@FILE`, as `option` (`--context`,
+/// or `<value>`). Pasted at a terminal it is not echoed, and one line says
+/// what is read (R10; choice 77, item 22).
+pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context> {
     let typed = arg == "-" && io::stdin().is_terminal();
     let _echo = prompt::hidden(typed)?;
     if typed {
         prompt::reading("the context object", ", not echoed")?;
     }
     let arg = arg.to_owned();
-    read_on_worker(move || read_context(&arg, label)).await
-}
-fn read_context(arg: &str, label: &str) -> Result<Context> {
-    let mut data = Vec::new();
-    let limit = JsonLimits::default().max_bytes as u64 + 1;
-    if arg == "-" {
-        io::stdin().lock().take(limit).read_to_end(&mut data)?;
-    } else {
-        let path = arg
-            .strip_prefix('@')
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| Error::usage(format!("{label} takes @FILE or -")))?;
-        let shown = text::visible(path);
-        std::fs::File::open(path)
-            .map_err(|e| {
-                Error::usage(if e.kind() == io::ErrorKind::NotFound {
-                    format!("{label} file {shown} does not exist")
-                } else {
-                    format!("cannot read {shown}: {}", obi::reason(&e))
-                })
-            })?
-            .take(limit)
-            .read_to_end(&mut data)
-            .map_err(|e| Error::usage(format!("cannot read {shown}: {}", obi::reason(&e))))?;
-    }
-    object(&data, label)
+    read_on_worker(move || {
+        let text = values::referenced(&arg, option)
+            .map_err(Error::usage)?
+            .ok_or_else(|| Error::usage(format!("{option} takes @FILE or -")))?;
+        let label = values::label(option, None, &arg);
+        object(values::parse(text, &label).map_err(Error::usage)?, &label)
+    })
+    .await
 }
 /// The entry stored context belongs to. A source the document does not
 /// have gets its likely correction, or else the list of the sources it has,

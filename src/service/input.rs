@@ -47,8 +47,9 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
                 },
                 label,
             ))
-        } else if let Some(path) = arg.strip_prefix('@').filter(|p| !p.is_empty()) {
-            let meta = std::fs::metadata(path).map_err(|e| unreadable(path, &e))?;
+        } else if let Some(path) = values::file(arg) {
+            let meta = std::fs::metadata(path)
+                .map_err(|e| Error::usage(values::unreadable("--input", path, &e)))?;
             if meta.is_dir() {
                 return Err(Error::usage(format!(
                     "cannot read {}: it is a directory",
@@ -70,13 +71,7 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
             }
             Input::Stream(Stream::new(Source::Open(Some(path.into())), label))
         } else {
-            let v = JsonValue::parse(arg).map_err(|e| {
-                let error = Error::usage(values::not_json(&label, &e, 0));
-                match values::hint("--input", arg, Takes::Value) {
-                    Some(hint) => error.hint(hint),
-                    None => error,
-                }
-            })?;
+            let v = values::inline(arg, "--input", position, Takes::Value)?;
             let name = if streams.is_empty() {
                 format!("input {}", count + 1)
             } else {
@@ -101,15 +96,6 @@ pub(super) async fn prepare(args: &[String], operation: &Operation) -> Result<Ve
         }
     }
     Ok(inputs)
-}
-/// Why an --input file cannot be read (STYLE S4).
-fn unreadable(path: &str, e: &io::Error) -> Error {
-    let path = text::visible(path);
-    Error::usage(if e.kind() == io::ErrorKind::NotFound {
-        format!("--input file {path} does not exist")
-    } else {
-        format!("cannot read {path}: {}", obi::reason(e))
-    })
 }
 /// Read a regular file before the call opens, handing `each` every value in
 /// order with its place in the file, counting from 1, and count them; it is
@@ -436,7 +422,7 @@ impl Splitter {
                     return (complete, Some(values::unseparated(label, self.offset)));
                 }
                 Err(Stop::Limit) => {
-                    return (complete, Some(values::over_limit(label, "byte-limit")));
+                    return (complete, Some(values::too_large(label)));
                 }
             };
             self.offset += 1;

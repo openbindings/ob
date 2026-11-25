@@ -1,24 +1,36 @@
 //! Values to check (spine, R9) and their results against an operation's
 //! schemas (choice 29), through the SDK's default evaluator.
 use crate::{
-    findings::{Place, types},
+    findings::{Limit, Place, admission_limit, types},
     json::quoted,
     obi,
 };
 use openbindings::{
-    ConformantDocument, Example, ExternalSchemas, InputError, InputErrorKind, JsonKind, JsonLimits,
+    ConformantDocument, Example, ExternalSchemas, InputError, JsonKind, JsonLimits,
     JsonPrefixError, JsonRef, JsonValue, NoVerdict, Operation, Pointer, PreparationFailure,
     PreparationFailureKind, PreparedSchema, ResolutionFailureKind, Schema, UndefinedResult,
     ValueOutcome, ValueProblem, ValueProblemDetails,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
-use std::io::{self, Read};
+use std::{
+    fs::File,
+    io::{self, Read},
+};
 
 /// A value argument ob could not read: why, in the words every value
 /// option uses (STYLE S4), and the hint that follows the error, if any.
 pub(crate) struct Unread {
     pub(crate) message: String,
     pub(crate) hint: Option<String>,
+}
+
+impl From<String> for Unread {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            hint: None,
+        }
+    }
 }
 
 /// The values one `--input` or `--output` argument gives: inline JSON, or the
@@ -31,28 +43,78 @@ pub(crate) fn read(
     position: Option<usize>,
 ) -> Result<Vec<JsonValue>, Unread> {
     let label = label(option, position, argument);
-    let unread = |message| Unread {
-        message,
-        hint: None,
-    };
     if argument == "-" {
-        return sequence(io::stdin().lock(), "standard input", &label).map_err(unread);
+        return Ok(sequence(io::stdin().lock(), "standard input", &label)?);
     }
-    if let Some(path) = argument.strip_prefix('@').filter(|p| !p.is_empty()) {
-        let file = std::fs::File::open(path).map_err(|error| {
-            unread(match error.kind() {
-                io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
-                _ => format!("cannot read {path}: {}", obi::reason(&error)),
-            })
-        })?;
-        return sequence(file, path, &label).map_err(unread);
+    if let Some(path) = file(argument) {
+        let opened = File::open(path).map_err(|error| unreadable(option, path, &error))?;
+        return Ok(sequence(opened, &crate::text::visible(path), &label)?);
     }
-    JsonValue::parse(argument)
-        .map(|value| vec![value])
-        .map_err(|error| Unread {
-            message: not_json(&label, &error, 0),
-            hint: hint(option, argument, Takes::Value),
-        })
+    Ok(vec![inline(argument, option, position, Takes::Value)?])
+}
+
+/// The one value an argument gives, for an option that takes one: inline
+/// JSON, or what `@FILE` or `-` holds.
+pub(crate) fn one(argument: &str, option: &str, takes: Takes) -> Result<JsonValue, Unread> {
+    match referenced(argument, option)? {
+        Some(text) => Ok(parse(text, &label(option, None, argument))?),
+        None => inline(argument, option, None, takes),
+    }
+}
+
+/// The text of the `@FILE` or `-` an argument gives, as far as the admission
+/// limit's size and one byte more; none for inline text.
+pub(crate) fn referenced(argument: &str, option: &str) -> Result<Option<Vec<u8>>, String> {
+    let limit = JsonLimits::default().max_bytes as u64 + 1;
+    let mut text = Vec::new();
+    if argument == "-" {
+        let read = io::stdin().lock().take(limit).read_to_end(&mut text);
+        read.map_err(|error| format!("cannot read standard input: {}", obi::reason(&error)))?;
+    } else if let Some(path) = file(argument) {
+        let read = File::open(path).and_then(|file| file.take(limit).read_to_end(&mut text));
+        read.map_err(|error| unreadable(option, path, &error))?;
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(text))
+}
+
+/// The value inline text gives, or why it gives none, with the hint that
+/// follows, if any.
+pub(crate) fn inline(
+    argument: &str,
+    option: &str,
+    position: Option<usize>,
+    takes: Takes,
+) -> Result<JsonValue, Unread> {
+    let label = label(option, position, argument);
+    parse(argument.into(), &label).map_err(|message| Unread {
+        message,
+        hint: hint(option, argument, takes),
+    })
+}
+
+/// The one JSON value `text` holds, or why it holds none (STYLE S4).
+pub(crate) fn parse(text: Vec<u8>, label: &str) -> Result<JsonValue, String> {
+    if text.iter().all(|byte| space(*byte)) {
+        return Err(empty(label));
+    }
+    JsonValue::parse_owned_with_limits(text, JsonLimits::default())
+        .map_err(|error| not_json(label, &error, 0))
+}
+
+/// The path of an argument that names a file, `@FILE`.
+pub(crate) fn file(argument: &str) -> Option<&str> {
+    argument.strip_prefix('@').filter(|path| !path.is_empty())
+}
+
+/// Why the file an option names cannot be read (STYLE S4).
+pub(crate) fn unreadable(option: &str, path: &str, error: &io::Error) -> String {
+    let path = crate::text::visible(path);
+    match error.kind() {
+        io::ErrorKind::NotFound => format!("{option} file {path} does not exist"),
+        _ => format!("cannot read {path}: {}", obi::reason(error)),
+    }
 }
 
 /// How a message names a value argument (STYLE S4): the option, with its
@@ -62,10 +124,7 @@ pub(crate) fn read(
 /// option alone: `--input 1` would read as the value 1 (newcomer F11).
 /// [`position`] gives the place when it is needed.
 pub(crate) fn label(option: &str, position: Option<usize>, argument: &str) -> String {
-    match (
-        argument.strip_prefix('@').filter(|p| !p.is_empty()),
-        position,
-    ) {
+    match (file(argument), position) {
         (Some(path), _) => format!("{option} file {}", crate::text::visible(path)),
         (None, Some(position)) => format!("{option} {position}"),
         (None, None) => option.to_owned(),
@@ -82,8 +141,8 @@ pub(crate) fn position(index: usize, count: usize) -> Option<usize> {
 /// the start of that text: `start` is where the value began in it, as in a
 /// file or stream that holds several values.
 pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> String {
-    if error.kind() == InputErrorKind::Limit {
-        return over_limit(label, error.code());
+    if let Some(limit) = admission_limit(error.code()) {
+        return over(label, &limit);
     }
     let reason = error.to_string();
     let reason = match reason.strip_suffix(&format!(" at byte {}", error.byte_offset())) {
@@ -93,9 +152,26 @@ pub(crate) fn not_json(label: &str, error: &InputError, start: usize) -> String 
     format!("{label} is not JSON: {reason}")
 }
 
-/// A value too large or deep for ob to admit, by the SDK's limit code.
-pub(crate) fn over_limit(label: &str, code: &str) -> String {
-    format!("{label} exceeds the JSON admission limit ({code})")
+/// A value past an admission limit, in the words a document past it is
+/// refused in (STYLE S4).
+fn over(label: &str, limit: &Limit) -> String {
+    format!("{label} {} {}", limit.passes, limit.limit)
+}
+
+/// A value past the size ob admits.
+pub(crate) fn too_large(label: &str) -> String {
+    let limit = admission_limit("byte-limit").expect("the byte limit's code");
+    over(label, &limit)
+}
+
+/// Text with no value in it.
+fn empty(label: &str) -> String {
+    format!("{label} holds no JSON value")
+}
+
+/// Whether the byte is JSON whitespace.
+fn space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 /// Two values in a file or stream with nothing between them; `at` is the
@@ -119,7 +195,7 @@ pub(crate) enum Takes {
 /// a value, how a JSON string is written, when the text does not begin as an
 /// object, an array or a string would. The text itself is never repeated: a
 /// value can be a secret. A positional argument is shown alone.
-pub(crate) fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
+fn hint(option: &str, argument: &str, takes: Takes) -> Option<String> {
     let flag = if option.starts_with("--") {
         format!("{option} ")
     } else {
@@ -153,7 +229,7 @@ fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<Json
     loop {
         let spaces = buffer[start..]
             .iter()
-            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .take_while(|byte| space(**byte))
             .count();
         start += spaces;
         needs_separator &= spaces == 0;
@@ -189,7 +265,7 @@ fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<Json
                 start = 0;
                 let minimum = buffer.len();
                 if minimum > limit {
-                    return Err(over_limit(label, "byte-limit"));
+                    return Err(too_large(label));
                 }
                 eof =
                     read_more(&mut reader, &mut buffer, limit + 1, minimum).map_err(read_error)?;
@@ -201,7 +277,7 @@ fn sequence(mut reader: impl Read, source: &str, label: &str) -> Result<Vec<Json
         }
     }
     if values.is_empty() {
-        return Err(format!("{label} holds no JSON value"));
+        return Err(empty(label));
     }
     Ok(values)
 }

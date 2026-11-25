@@ -3197,7 +3197,7 @@ fn a_value_admission_limit_is_distinct_from_invalid_json() {
     assert_eq!(run.code, 2);
     assert!(
         run.stderr
-            .contains("exceeds the JSON admission limit (byte-limit)")
+            .contains("exceeds the admission limit of 32 MiB (33,554,432 bytes)")
     );
     assert!(!run.stderr.contains("is not JSON"));
 }

@@ -440,3 +440,166 @@ fn invoke_keeps_err_delegate_on_its_line_and_in_its_frame() {
         "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_DELEGATE\"}}\n"
     );
 }
+
+/// One reader reads a value an option or argument takes whole, whichever
+/// command it is given to, so one failure is one sentence (STYLE S4; R14 I2,
+/// A-P8 and C-P10). The text read, which can be a secret, is never repeated.
+#[test]
+fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
+    let scratch = scratch();
+    let put = |name: &str, text: &str| std::fs::write(scratch.path().join(name), text).unwrap();
+    put(
+        "d.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"op":{"input":{}}},"sources":{"s":{"kind":"example.openapi@1","data":{"artifact":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"op.s":{"operation":"op","source":"s","data":"/paths/~1x/get"}}}"#,
+    );
+    std::fs::create_dir(scratch.path().join("dir")).unwrap();
+    let nodes = format!("{{\"a\":[{}0]}}", "0,".repeat(1_000_000));
+    let deep = format!("{}{}", "[".repeat(10_001), "]".repeat(10_001));
+    let large = format!("{{\"secret\":\"{}\"}}", "a".repeat(32 << 20));
+    for (name, text) in [
+        ("bad", "{\"secret\":"),
+        ("array", "[\"secret\"]"),
+        ("twice", "{\"secret\":1,\"secret\":2}"),
+        ("empty", ""),
+        ("blank", " \t\r\n"),
+        ("nodes", &nodes),
+        ("deep", &deep),
+        ("large", &large),
+    ] {
+        put(name, text);
+    }
+    let ob = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .current_dir(scratch.path())
+            .env("OB_CONFIG_DIR", scratch.path().join("config"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that has refused its arguments reads none.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!err.contains("secret") && out.stdout.is_empty(), "{err}");
+        let error = err.lines().find(|line| line.starts_with("error: "));
+        (
+            out.status.code(),
+            error.map(str::to_owned).unwrap_or_default(),
+        )
+    };
+    let set = ["context", "set", "d.obi.json", "s"];
+    let invoke = ["invoke", "d.obi.json", "op", "--context"];
+    let pull = ["source", "pull", "d.obi.json", "s", "--check", "--context"];
+    let data = [
+        "source",
+        "add",
+        "d.obi.json",
+        "t",
+        "--kind",
+        "example.openapi@1",
+        "--dry-run",
+        "--data",
+    ];
+    let inputs = [
+        &["invoke", "d.obi.json", "op", "--input"][..],
+        &["validate", "d.obi.json", "--operation", "op", "--input"],
+    ];
+    let contexts = [
+        (&set[..], "<value>"),
+        (&invoke, "--context"),
+        (&pull, "--context"),
+    ];
+    let objects = [(&data[..], "--data")];
+    let mut values = contexts.to_vec();
+    values.extend(objects);
+    let mut every = values.clone();
+    every.extend(inputs.map(|args| (args, "--input")));
+    let file = |name: &str| format!(" file {name}");
+    for (argument, given, said, takes) in [
+        (
+            "@bad",
+            file("bad"),
+            "is not JSON: expected a JSON value at byte 10",
+            &every,
+        ),
+        (
+            "@array",
+            file("array"),
+            "is not a JSON object",
+            &contexts.to_vec(),
+        ),
+        (
+            "@twice",
+            file("twice"),
+            "repeats a member name in one object",
+            &contexts.to_vec(),
+        ),
+        ("@empty", file("empty"), "holds no JSON value", &values),
+        ("@blank", file("blank"), "holds no JSON value", &values),
+        ("-", String::new(), "holds no JSON value", &values),
+        ("@gone", file("gone"), "does not exist", &every),
+        (
+            "@nodes",
+            file("nodes"),
+            "exceeds the admission limit of 1,000,000 JSON values",
+            &contexts.to_vec(),
+        ),
+        (
+            "@deep",
+            file("deep"),
+            "nests deeper than the admission limit of 10,000 levels",
+            &every,
+        ),
+        (
+            "@large",
+            file("large"),
+            "exceeds the admission limit of 32 MiB (33,554,432 bytes)",
+            &values,
+        ),
+    ] {
+        for (args, option) in takes {
+            let expected = format!("error: {option}{given} {said}");
+            assert_eq!(
+                ob(&[args, &[argument][..]].concat(), ""),
+                (Some(2), expected),
+                "{args:?} {argument}"
+            );
+        }
+    }
+    for (args, option) in &every {
+        let args = |argument| [args, &[argument][..]].concat();
+        // A directory is read as one, and named as the path alone is.
+        assert_eq!(
+            ob(&args("@dir"), ""),
+            (Some(2), "error: cannot read dir: it is a directory".into())
+        );
+        // Inline text, where the option takes it.
+        if !matches!(*option, "<value>" | "--context") {
+            for empty in ["", " "] {
+                assert_eq!(
+                    ob(&args(empty), ""),
+                    (Some(2), format!("error: {option} holds no JSON value"))
+                );
+            }
+        }
+    }
+    let typed = "{\"secret\":1,\"secret\":2}";
+    for (args, option) in contexts {
+        assert_eq!(
+            ob(&[args, &["-"][..]].concat(), typed),
+            (
+                Some(2),
+                format!("error: {option} repeats a member name in one object")
+            )
+        );
+    }
+    // Repeated, each is named by its place, and one with nothing in it too.
+    let second = [inputs[0], &["1", "--input", ""][..]].concat();
+    assert_eq!(
+        ob(&second, ""),
+        (Some(2), "error: --input 2 holds no JSON value".into())
+    );
+    assert!(!scratch.path().join("config/contexts").exists());
+}

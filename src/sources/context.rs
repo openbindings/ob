@@ -1,68 +1,24 @@
 //! Context belongs to the document path, source key, and exact kind/data pair.
 //! Source and service commands use the same credential store.
 use super::*;
-use openbindings::{JsonLimits, JsonObject};
+use crate::values;
 use openbindings_context::Context;
-use std::{fs, io::Read};
 
+/// The kind data `arg` gives as `option`.
 pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
-    let not_json = |e: openbindings::InputError| {
-        let label = crate::values::label(option, None, arg);
-        let error = Error::usage(crate::values::not_json(&label, &e, 0));
-        match crate::values::hint(option, arg, crate::values::Takes::Object)
-            .filter(|_| arg != "-" && !arg.starts_with('@'))
-        {
-            Some(hint) => error.hint(hint),
-            None => error,
-        }
-    };
-    let reader: Box<dyn Read> = if arg == "-" {
-        Box::new(std::io::stdin())
-    } else if let Some(path) = arg.strip_prefix('@') {
-        let unreadable = |e: std::io::Error| {
-            let file = text::visible(path);
-            Error::usage(if e.kind() == std::io::ErrorKind::NotFound {
-                format!("{option} file {file} does not exist")
-            } else {
-                format!("cannot read {option} file {file}: {}", obi::reason(&e))
-            })
-        };
-        let mut file = fs::File::open(path).map_err(unreadable)?;
-        let limits = JsonLimits::default();
-        let mut bytes = Vec::new();
-        (&mut file)
-            .take(limits.max_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(unreadable)?;
-        return JsonValue::parse_owned_with_limits(bytes, limits).map_err(not_json);
-    } else {
-        return JsonValue::parse(arg).map_err(not_json);
-    };
-    let limits = JsonLimits::default();
-    let mut bytes = Vec::new();
-    reader
-        .take(limits.max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    JsonValue::parse_owned_with_limits(bytes, limits).map_err(not_json)
+    values::one(arg, option, values::Takes::Object).map_err(|unread| {
+        let mut error = Error::usage(unread.message);
+        error.hints.extend(unread.hint);
+        error
+    })
 }
-pub(super) fn object(v: JsonValue) -> Result<Context> {
-    Context::new(
-        JsonObject::try_from(v).map_err(|_| Error::usage("context must be a JSON object"))?,
-    )
-    .map_err(|_| Error::usage("context must be a JSON object with unique member names"))
-}
-/// The --context of this run. Pasted at a terminal it is not echoed, and one
-/// line says what is read (R10; choice 77, item 22).
+/// The --context of this run, read as every command reads one.
 pub(super) fn supplied(m: &ArgMatches) -> Result<Option<Context>> {
     let Some(given) = arg(m, "context") else {
         return Ok(None);
     };
-    let typed = given == "-" && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let _echo = crate::service::prompt::hidden(typed)?;
-    if typed {
-        crate::service::prompt::reading("the context object", ", not echoed")?;
-    }
-    read_value(given, "--context").and_then(object).map(Some)
+    let read = crate::service::context::supplied(given, "--context");
+    Ok(Some(runtime()?.block_on(read)?))
 }
 /// Where context for this entry would be kept, as the store's question names
 /// it (STYLE S4).
