@@ -180,6 +180,13 @@ impl From<Problem> for Error {
         }
     }
 }
+impl From<crate::values::Unread> for Error {
+    fn from(unread: crate::values::Unread) -> Self {
+        let mut error = Self::usage(unread.message);
+        error.hints.extend(unread.hint);
+        error
+    }
+}
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::usage(obi::reason(&error))

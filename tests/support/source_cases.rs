@@ -1597,6 +1597,14 @@ fn a_context_cleanup_failure_keeps_the_document() {
     let before = s.text("doc");
     let file = context_record(&s.path("config/contexts"));
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    // The record's own words, in every command that would use it (STYLE S4).
+    let unread = format!(
+        "error: cannot read the context stored for doc p: {} is open to other users\n\
+         hint: ob context remove doc p removes it\n",
+        file.display()
+    );
+    let r = s.cmd(&["pull", "doc", "p", "--check"]).code(2);
+    assert_eq!(r.stderr, unread);
     // A replace with new data removes the old entry's context.
     s.put("ctx", r#"{"token":"test-secret"}"#);
     let r = s
@@ -1614,6 +1622,7 @@ fn a_context_cleanup_failure_keeps_the_document() {
         ])
         .code(3);
     assert!(r.stdout.is_empty());
+    assert!(r.stderr.ends_with(&unread), "{}", r.stderr);
     assert_eq!(s.text("doc"), before);
 }
 
@@ -3029,7 +3038,7 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
     for (kind, missing) in [
         (
             "typed@3",
-            "warning: bindings/c.s: the pull wrote binding data that fails typed@3's schema\n  doc:1:",
+            "warning: bindings/c.s: the pull wrote no binding data, which typed@3's schema asks for\n  doc:1:",
         ),
         ("test@1", ""),
     ] {

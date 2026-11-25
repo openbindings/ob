@@ -22,7 +22,7 @@ struct Record {
 }
 impl Record {
     fn context(&self, at: &Place) -> Read<Context> {
-        context::parse(self.context.as_bytes()).map_err(|_| at.damaged())
+        context::parse(self.context.as_bytes()).map_err(|_| at.damaged().into())
     }
     /// The entry the record was stored for.
     fn key(self) -> Key {
@@ -76,23 +76,31 @@ struct Place {
 }
 impl Place {
     /// The record there is not one ob writes.
-    fn damaged(&self) -> Unread {
-        Unread::Record(if self.native {
-            "its record in the system credential store is not a valid context record".into()
-        } else {
-            format!(
-                "{} is not a valid context record",
-                text::visible(&self.path.to_string_lossy())
-            )
-        })
+    fn damaged(&self) -> Unreadable {
+        Unreadable {
+            path: self.path.clone(),
+            cause: if self.native {
+                "its record in the system credential store is not a valid context record".into()
+            } else {
+                format!(
+                    "{} is not a valid context record",
+                    text::visible(&self.path.to_string_lossy())
+                )
+            },
+        }
     }
 }
 /// Why a record was not read.
 enum Unread {
-    /// ob cannot read this one, for this cause, whatever else is stored.
-    Record(String),
+    /// ob cannot read this one, whatever else is stored.
+    Record(Unreadable),
     /// The store refused, or failed: another read of it would too.
     Store(Error),
+}
+impl From<Unreadable> for Unread {
+    fn from(record: Unreadable) -> Self {
+        Self::Record(record)
+    }
 }
 impl From<Error> for Unread {
     fn from(error: Error) -> Self {
@@ -103,38 +111,69 @@ impl Unread {
     /// The error, for the record of `source` in `document` (STYLE S4).
     fn stored_for(self, document: &str, source: &str) -> Error {
         match self {
-            Self::Record(cause) => {
-                let (message, removes) = unreadable(document, source, &cause);
-                Error::usage(message).hint(removes)
-            }
+            Self::Record(record) => record.stored_for(document, source),
             Self::Store(error) => error,
         }
     }
 }
 type Read<T> = std::result::Result<T, Unread>;
-/// That ob cannot read the context stored for `source` in `document`, the
-/// store's key for it, and the command that removes the record.
-fn unreadable(document: &str, source: &str, cause: &str) -> (String, String) {
-    let typed = context::as_typed(document);
-    (
-        format!(
-            "cannot read the context stored for {} {}: {cause}",
+/// A record ob cannot read, and why. Nothing else in the store stops for it,
+/// and it is removed, or replaced by what is stored anew, unread.
+struct Unreadable {
+    path: PathBuf,
+    cause: String,
+}
+impl Unreadable {
+    /// The error, for the record of `source` in `document`.
+    fn stored_for(self, document: &str, source: &str) -> Error {
+        let (message, removes) = self.said(document, source);
+        Error::usage(message).hint(removes)
+    }
+    /// That ob cannot read the context stored for `source` in `document`,
+    /// the store's key for it, and the command that removes the record.
+    fn said(&self, document: &str, source: &str) -> (String, String) {
+        let typed = context::as_typed(document);
+        let message = format!(
+            "cannot read the context stored for {} {}: {}",
             obi::label(&typed),
-            text::visible(source)
-        ),
+            text::visible(source),
+            self.cause
+        );
+        let removes = if self.directory() {
+            self.removed_by_hand()
+        } else {
+            format!(
+                "ob context remove {} {} removes it",
+                text::document_argument(&typed),
+                text::shell(source)
+            )
+        };
+        (message, removes)
+    }
+    /// Whether a directory is in the record's place. ob writes none there,
+    /// so it neither replaces nor empties one.
+    fn directory(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_dir())
+    }
+    /// The command that removes what is there, whoever's it is.
+    fn removed_by_hand(&self) -> String {
+        let command = match (self.directory(), cfg!(windows)) {
+            (false, false) => "rm",
+            (true, false) => "rm -r",
+            (false, true) => "del",
+            (true, true) => "rmdir /s",
+        };
         format!(
-            "ob context remove {} {} removes it",
-            text::document_argument(&typed),
-            text::shell(source)
-        ),
-    )
+            "{command} {} removes it",
+            text::shell(&self.path.to_string_lossy())
+        )
+    }
 }
 /// A record a listing could not read.
 pub(super) struct Unlisted {
     /// The document and source it was stored for, where that can be told.
     stored_for: Option<(String, String)>,
-    path: PathBuf,
-    cause: String,
+    record: Unreadable,
 }
 impl Unlisted {
     /// Whether the record may be one of `document`'s.
@@ -145,15 +184,14 @@ impl Unlisted {
     pub(super) fn warning(&self) -> String {
         match &self.stored_for {
             Some((document, source)) => {
-                let (message, removes) = unreadable(document, source, &self.cause);
+                let (message, removes) = self.record.said(document, source);
                 format!("{message}; {removes}")
             }
             // Nothing says whose it is, so the file itself is removed.
             None => format!(
-                "cannot read a stored context record: {}; {} {} removes it",
-                self.cause,
-                if cfg!(windows) { "del" } else { "rm" },
-                text::shell(&self.path.to_string_lossy())
+                "cannot read a stored context record: {}; {}",
+                self.record.cause,
+                self.record.removed_by_hand()
             ),
         }
     }
@@ -377,51 +415,75 @@ impl Store {
             _ => "the OS keychain".to_owned(),
         })
     }
-    fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
-        let unread = |error: io::Error| {
-            let shown = text::visible(&self.dir.join(id).to_string_lossy()).into_owned();
-            Unread::Record(format!("{shown}: {}", obi::reason(&error)))
+    /// The bytes of the record's file, which must be a regular file and the
+    /// user's alone. `exposed`: of one that other users could have written
+    /// too, to tell whose it is, which its ID confirms, and nothing else.
+    fn bytes(&self, id: &str, exposed: bool) -> Read<Option<Vec<u8>>> {
+        let path = self.dir.join(id);
+        let shown = text::visible(&path.to_string_lossy()).into_owned();
+        let unread = |cause| Unreadable {
+            path: path.clone(),
+            cause,
         };
-        let damaged = || self.place(id, Backend::Files).damaged();
+        let failed = |error: io::Error| unread(format!("{shown}: {}", obi::reason(&error)));
+        let check = |meta: &fs::Metadata| match exposure(meta, false) {
+            Err(Exposure::Owner | Exposure::Open(_)) if exposed => Ok(()),
+            checked => checked.map_err(|exposure| unread(format!("{shown} {}", exposure.is()))),
+        };
+        // Before it is opened, since it may not be a file at all, and once it
+        // is, so one put in its place between is refused too.
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => check(&meta)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(e).into()),
+        }
         let mut options = OpenOptions::new();
         options.read(true);
         unfollowed(&mut options);
-        let path = self.dir.join(id);
-        let file = match options.open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            // A symbolic link, which ob never writes, is not followed.
-            #[cfg(unix)]
-            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
-                return Err(failed(&path, READ)(e).into());
-            }
-            Err(e) => return Err(unread(e)),
-        };
-        let meta = file.metadata().map_err(unread)?;
-        check_private(&meta, &path, false)?;
+        let file = options.open(&path).map_err(failed)?;
+        let meta = file.metadata().map_err(failed)?;
+        check(&meta)?;
         #[cfg(windows)]
-        windows::verify_private(&wide_path(&path))?;
+        if !exposed && !windows::owner_only(&wide_path(&path)).map_err(failed)? {
+            return Err(unread(format!("{shown} is open to other users")).into());
+        }
         // A source entry can occupy one full admitted document, and context
         // one full admitted JSON value. A JSON string escapes at most 6:1.
         let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
+        let damaged = || self.place(id, Backend::Files).damaged();
         if meta.len() > limit {
-            return Err(damaged());
+            return Err(damaged().into());
         }
         let mut bytes = vec![];
         file.take(limit + 1)
             .read_to_end(&mut bytes)
-            .map_err(unread)?;
+            .map_err(failed)?;
         if bytes.len() as u64 > limit {
-            return Err(damaged());
+            return Err(damaged().into());
         }
-        let backend = Backend::from_marker(&bytes).ok_or_else(damaged)?;
+        Ok(Some(bytes))
+    }
+    /// The store the bytes of the record's file name.
+    fn backend(&self, id: &str, bytes: &[u8]) -> Read<Backend> {
+        let place = self.place(id, Backend::Files);
+        let backend = Backend::from_marker(bytes).ok_or_else(|| place.damaged())?;
         if self.forced_files && backend != Backend::Files {
-            return Err(Error::usage(
-                "OB_CONFIG_DIR contains a system credential marker; choose a plain-file store",
-            )
+            let shown = text::visible(&place.path.to_string_lossy()).into_owned();
+            return Err(Unreadable {
+                path: place.path,
+                cause: format!(
+                    "{shown} marks a record in the system credential store, which ob does not use under OB_CONFIG_DIR"
+                ),
+            }
             .into());
         }
-        Ok(Some((backend, bytes)))
+        Ok(backend)
+    }
+    fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
+        let Some(bytes) = self.bytes(id, false)? else {
+            return Ok(None);
+        };
+        Ok(Some((self.backend(id, &bytes)?, bytes)))
     }
     /// The record and where it is kept.
     fn read(&self, id: &str) -> Read<Option<(Record, Place)>> {
@@ -525,7 +587,7 @@ impl Store {
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
         let existing = match self.record_file(&id) {
-            Err(Unread::Record(_)) => None,
+            Err(Unread::Record(record)) if !record.directory() => None,
             found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
         };
         let has_marker = existing.is_some();
@@ -626,12 +688,11 @@ impl Store {
             match found() {
                 Ok(Some((key, context))) => entries.push(project(key, &context)),
                 Ok(None) => (),
-                Err(Unread::Record(cause)) => unlisted.push(Unlisted {
+                Err(Unread::Record(record)) => unlisted.push(Unlisted {
                     stored_for: only
                         .map(|(document, source)| (document.to_owned(), source.to_owned()))
                         .or_else(|| self.stored_for(&id)),
-                    path: self.dir.join(&id),
-                    cause,
+                    record,
                 }),
                 Err(Unread::Store(error)) => return Err(error),
             }
@@ -640,7 +701,8 @@ impl Store {
     }
     /// What a record ob cannot read was stored for, where that can be told.
     fn stored_for(&self, id: &str) -> Option<(String, String)> {
-        let (backend, file) = self.record_file(id).ok()??;
+        let file = self.bytes(id, true).ok()??;
+        let backend = self.backend(id, &file).ok()?;
         identity(id, &self.contents(id, backend, file).ok()??)
     }
     /// Hold the store lock until publication so a failed document write can
@@ -722,8 +784,8 @@ impl Store {
             Ok(Some((backend, _))) => (backend, backend.read(&id)?.is_some()),
             // What ob cannot read may mark a record in the system's store,
             // which removing one that is absent leaves as it is.
-            Err(Unread::Record(_)) => (self.default_backend(), true),
-            Err(Unread::Store(error)) => return Err(error),
+            Err(Unread::Record(record)) if !record.directory() => (self.default_backend(), true),
+            Err(unread) => return Err(unread.stored_for(document, source)),
         };
         if present {
             backend.remove(&id)?;
@@ -736,7 +798,7 @@ fn decode(id: &str, bytes: &[u8], at: &Place) -> Read<Record> {
     serde_json::from_slice(bytes)
         .ok()
         .filter(|record: &Record| id == record_id(&record.document, &record.source))
-        .ok_or_else(|| at.damaged())
+        .ok_or_else(|| at.damaged().into())
 }
 fn private_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
@@ -768,8 +830,9 @@ fn no_reparse(options: &mut OpenOptions) {
     use std::os::windows::fs::OpenOptionsExt;
     options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
 }
-/// The store holds secrets: each part must be what it should be, and the
-/// user's alone. A refusal names the part and how to repair it.
+/// The store holds secrets: each part of it, beside the records, must be
+/// what it should be, and the user's alone. A refusal names the part and how
+/// to repair it.
 fn check_private(meta: &fs::Metadata, path: &Path, dir: bool) -> Result<()> {
     let shown = text::visible(&path.to_string_lossy()).into_owned();
     exposure(meta, dir).map_err(|exposure| match &exposure {
@@ -797,6 +860,14 @@ pub(crate) enum Exposure {
     Open(&'static str),
 }
 impl Exposure {
+    /// What is wrong with the part, after its name.
+    pub(crate) fn is(&self) -> String {
+        match self {
+            Self::Other(what) => format!("is not {what}"),
+            Self::Owner => "belongs to another user".to_owned(),
+            Self::Open(_) => "is open to other users".to_owned(),
+        }
+    }
     /// The command that repairs the part at `path`, when one does.
     pub(crate) fn repair(&self, path: &Path) -> Option<String> {
         match self {

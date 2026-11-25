@@ -60,7 +60,12 @@ pub(crate) fn run(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     Ok(status.code())
 }
 
-fn labels(supports: &[String]) -> String {
+/// The operations a kind is supported for, or `none` as the place it goes
+/// says that there are none (STYLE S8, S9).
+fn labels(supports: &[String], none: &str) -> String {
+    if supports.is_empty() {
+        return none.to_owned();
+    }
     let known = OPS
         .iter()
         .filter(|(_, key)| supports.iter().any(|s| s == key))
@@ -192,7 +197,7 @@ async fn list(
             .map(|(k, s, id, preview)| {
                 (
                     visible(&k).into_owned(),
-                    labels(&s),
+                    labels(&s, "-"),
                     provider_cell(id, preview),
                 )
             })
@@ -471,7 +476,7 @@ fn show_description(
         .supports()
         .filter_map(|s| s.as_str().map(str::to_owned))
         .collect::<Vec<_>>();
-    writeln!(out, "\nSupports   {}", labels(&supports))?;
+    writeln!(out, "\nSupports   {}", labels(&supports, "none"))?;
     for (label, action) in [
         ("Check", d.check().map(|s| s.value().clone())),
         ("Pull", d.pull().map(|s| s.value().clone())),

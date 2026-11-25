@@ -237,9 +237,14 @@ fn descriptor_and_job_roles_are_selected_independently() {
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
             let rows = vec![inv, pull, unreachable];
-            let (registry, warnings) = resolve::assemble(builtins.clone(), rows.clone(), &[])
-                .await
-                .unwrap_or_else(|p| panic!("{}", p.text()));
+            let (registry, warnings) = resolve::assemble(
+                builtins.clone(),
+                rows.clone(),
+                resolve::Need::Descriptor,
+                None,
+            )
+            .await
+            .unwrap_or_else(|p| panic!("{}", p.text()));
             assert_eq!(registry.iter().count(), 3);
             assert_eq!(registry.unasked(), ["d_0003"]);
             assert_eq!(warnings.len(), 1);
@@ -288,6 +293,135 @@ fn descriptor_and_job_roles_are_selected_independently() {
                 }
             }
         });
+}
+
+/// Asking no delegate whose answer cannot decide leaves the choice as the
+/// job's rule makes it (ob delegate --help), whatever the registrations'
+/// order, jobs, preferences and answers (R14 I3).
+#[test]
+fn what_is_not_asked_never_changes_the_choice() {
+    const REMOTE: &str = "example.grpc@1";
+    let supports: [(&str, Option<&[&str]>); 6] = [
+        ("silent", None),
+        ("another kind", Some(&[PULL_SOURCE, INVOKE_BINDING])),
+        ("check", Some(&[CHECK_SOURCE])),
+        ("pull", Some(&[PULL_SOURCE])),
+        ("invoke", Some(&[INVOKE_BINDING])),
+        ("both", Some(&[PULL_SOURCE, INVOKE_BINDING])),
+    ];
+    let jobs: [&[&str]; 3] = [&["pull"], &["invoke"], &["pull", "invoke"]];
+    let preferences = ["-1", "0", "-0.0", "1", "1.0"];
+    // Each delegate, by kind, what it answers and its jobs.
+    let delegate = |id: &str, kind: &str, answer: usize, jobs: &[&str]| {
+        let (name, supports) = supports[answer];
+        let listed = if name == "another kind" {
+            "test.other@1"
+        } else {
+            kind
+        };
+        let mut row = registration(id, name, "1", listed, supports.unwrap_or_default(), jobs);
+        if supports.is_none() {
+            row.document = openbindings::validate_document(include_bytes!(
+                "../../src/install/contracts/pull.json"
+            ))
+            .unwrap()
+            .conformant()
+            .unwrap();
+        }
+        row
+    };
+    // A fixed sequence, so a failure is the same failure again.
+    let mut state = 1u64;
+    let mut pick = |count: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        usize::try_from(state >> 33).unwrap() % count
+    };
+    let runtime = runtime().unwrap_or_else(|_| panic!("runtime"));
+    for case in 0..60 {
+        let kind = [install_fake::KIND, REMOTE][pick(2)];
+        let mut rows = Vec::new();
+        let mut answers = Vec::new();
+        for id in ["d_0001", "d_0002", "d_0003"] {
+            let answer = pick(supports.len());
+            let mut row = delegate(id, kind, answer, jobs[pick(jobs.len())]);
+            for job in ["pull", "invoke"] {
+                let preference = preferences[pick(preferences.len())];
+                row.settings
+                    .preferences
+                    .insert(job.into(), preference.into());
+            }
+            rows.push(row);
+            answers.push(answer);
+        }
+        // The rule, over every answer.
+        let chosen = |job: &str, operation: &str| {
+            let mut best: Option<(f64, &str)> =
+                (kind == install_fake::KIND).then_some((0.0, "built-in"));
+            for (row, answer) in rows.iter().zip(&answers) {
+                let (name, supports) = supports[*answer];
+                let eligible = name != "another kind"
+                    && row.settings.jobs.contains(job)
+                    && supports.is_some_and(|s| s.contains(&operation));
+                let rank: f64 = row.settings.preferences[job].parse().unwrap();
+                if eligible && best.is_none_or(|(highest, _)| rank > highest) {
+                    best = Some((rank, &row.id));
+                }
+            }
+            best.map(|(_, id)| id)
+        };
+        let pull = chosen("pull", PULL_SOURCE);
+        let invoke = chosen("invoke", INVOKE_BINDING);
+        // Where neither job is done, the first that lists the kind describes it.
+        let described = pull.or(invoke).or_else(|| {
+            let lists =
+                |answer: usize| ["check", "pull", "invoke", "both"].contains(&supports[answer].0);
+            (rows.iter().zip(&answers))
+                .find(|(_, answer)| lists(**answer))
+                .map(|(row, _)| row.id.as_str())
+        });
+        let shape: Vec<_> = (rows.iter().zip(&answers))
+            .map(|(row, answer)| {
+                (
+                    &row.settings.jobs,
+                    &row.settings.preferences,
+                    supports[*answer].0,
+                )
+            })
+            .collect();
+        let kinds = [kind.to_owned(), "test.absent@1".to_owned()];
+        for need in [
+            resolve::Need::Descriptor,
+            resolve::Need::Job("pull"),
+            resolve::Need::Job("invoke"),
+        ] {
+            for kinds in [&kinds[..1], &kinds[..]] {
+                // Only the registrations for a job are read for it.
+                let mut rows = rows.clone();
+                if let resolve::Need::Job(job) = need {
+                    rows.retain(|row| row.settings.jobs.contains(job));
+                }
+                let builtins = install_fake::registry(Local::default());
+                let (registry, _) = runtime
+                    .block_on(resolve::assemble(builtins, rows, need, Some(kinds)))
+                    .unwrap_or_else(|p| panic!("{}", p.text()));
+                let origin = |p: Option<&crate::kinds::Provider>| p.map(|p| p.origin().to_owned());
+                let (found, expected) = match need {
+                    resolve::Need::Job("pull") => {
+                        (registry.get(kind).filter(|p| p.puller().is_some()), pull)
+                    }
+                    resolve::Need::Job(_) => (registry.for_invoke(kind), invoke),
+                    _ => (registry.get(kind), described),
+                };
+                assert_eq!(
+                    origin(found).as_deref(),
+                    expected,
+                    "case {case}: {kind} {shape:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A delegate that answers while another could not be asked is the only one
@@ -738,9 +872,14 @@ fn a_failed_chosen_invocation_does_not_dispatch_to_the_runner_up() {
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
-            let (registry, warnings) = resolve::assemble(builtins, vec![first, second], &[])
-                .await
-                .unwrap_or_else(|p| panic!("{}", p.text()));
+            let (registry, warnings) = resolve::assemble(
+                builtins,
+                vec![first, second],
+                resolve::Need::Descriptor,
+                None,
+            )
+            .await
+            .unwrap_or_else(|p| panic!("{}", p.text()));
             assert!(warnings.is_empty());
             let selected = registry.for_invoke("test.remote@1").unwrap();
             assert_eq!(selected.origin(), "d_0001");

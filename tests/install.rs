@@ -2754,7 +2754,7 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         "{}",
         text(&pull.stderr)
     );
-    assert_eq!(*next.lock().unwrap(), ["/listKinds"]);
+    assert!(next.lock().unwrap().is_empty());
 }
 /// The same for a call, for the kinds of the operation's own bindings: with
 /// no other, the operation has no binding ob can invoke.
@@ -3041,8 +3041,249 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
         ),
     )
     .unwrap();
+    // What describes the kind is still what pulls it, built-in support.
     run(&["validate", "--kinds", "api.obi.json"]);
+    assert!(paths.lock().unwrap().is_empty());
+    run(&["invoke", "api.obi.json", "get"]);
     assert_eq!(*paths.lock().unwrap(), ["/listKinds"]);
+}
+/// A kind a delegate supports for nothing has a cell and a row that say so
+/// (STYLE S8, S9; R14 I4, B-P9), as a kind nothing supports has.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, r#"[{"kind":"mini.none@1","supports":[]}]"#),
+        _ => (
+            200,
+            r#"{"kind":"mini.none@1","description":"Nothing.","supports":[]}"#,
+        ),
+    });
+    let s = seeded_for("pull", &doc);
+    let list = s.call(&["kind"], 0);
+    assert_eq!(
+        text(&list.stdout),
+        "KIND                SUPPORTS               PROVIDER\n\
+         example.openapi@1   check, pull, invoke    built in (preview)\n\
+         mini.none@1         -                      delegate d_0001\n"
+    );
+    let kind = s.call(&["kind", "mini.none@1"], 0);
+    assert!(
+        text(&kind.stdout)
+            .starts_with("mini.none@1 (delegate d_0001)\nNothing.\n\nSupports   none\n"),
+        "{}",
+        text(&kind.stdout)
+    );
+    for out in [&list, &kind] {
+        assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
+    }
+    // JSON says it as an empty array, as ever.
+    assert_eq!(s.json(&["kind"])["kinds"][1]["supports"], json!([]));
+    assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
+}
+/// A delegate ranked below the provider chosen cannot be chosen, so it is
+/// not asked, and one that never answers costs nothing and is not reported
+/// as unasked (R14 I3, B-P7). ob kind lists every candidate, so it asks.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn a_delegate_that_cannot_be_chosen_is_not_asked() {
+    let silent: Reply = |_| (500, r#"{"message":"not asked"}"#);
+    let preferences = |s: &Install, first: &str, second: &str| {
+        for (id, value) in [("d_0001", first), ("d_0002", second)] {
+            let record = s.0.join(format!("config/delegates/{id}.obi"));
+            let text = fs::read_to_string(&record).unwrap();
+            let at = text.find(r#""preferences":{"#).unwrap() + r#""preferences":{"#.len();
+            let end = at + text[at..].find('}').unwrap();
+            let set = if value.is_empty() {
+                String::new()
+            } else {
+                format!(r#""pull":"{value}""#)
+            };
+            fs::write(&record, format!("{}{set}{}", &text[..at], &text[end..])).unwrap();
+        }
+    };
+    let commands = [
+        &["source", "pull", "doc.obi.json", "--check"][..],
+        &["source", "pull", "doc.obi.json", "--check", "-q"],
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "u",
+            "--kind",
+            "mini.text@1",
+            "--dry-run",
+        ],
+        &["validate", "--kinds", "doc.obi.json"],
+    ];
+    let document =
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#;
+    // Ranked by preference, or, at equal preference, registered later.
+    for (first, second) in [("0", "-3"), ("", ""), ("2", "2.0"), ("1e9", "1")] {
+        let (s, _, lower) = ranked("pull", mini_puller, text_puller, silent);
+        preferences(&s, first, second);
+        s.file("doc.obi.json", document);
+        for args in commands {
+            let out = s.call(args, 0);
+            assert_eq!(text(&out.stderr).matches("warning").count(), 0, "{args:?}");
+        }
+        assert!(lower.lock().unwrap().is_empty(), "{first} {second}");
+        let kind = s.call(&["kind", "mini.text@1"], 0);
+        assert!(text(&kind.stderr).starts_with("warning: delegate d_0002 could not be asked: "));
+        assert_eq!(*lower.lock().unwrap(), ["/listKinds"]);
+    }
+    // The choice is the rank's alone, whichever was registered first.
+    let (s, first, second) = ranked("pull", mini_puller, silent, text_puller);
+    preferences(&s, "-3", "0");
+    s.file("doc.obi.json", document);
+    for args in commands {
+        s.call(args, 0);
+    }
+    assert_eq!(
+        s.json(&["source", "pull", "doc.obi.json", "--check"])["sources"][0]["provider"],
+        "d_0002"
+    );
+    assert!(first.lock().unwrap().is_empty());
+    assert!(second.lock().unwrap().contains(&"/pullSource".to_owned()));
+    // The next in rank is asked where a higher one could not be asked, or
+    // does not list the kind.
+    for (higher, warned) in [
+        (silent, true),
+        (
+            (|_| {
+                (
+                    200,
+                    r#"[{"kind":"mini.other@1","supports":["openbindings.source-puller.pullSource"]}]"#,
+                )
+            }) as Reply,
+            false,
+        ),
+    ] {
+        let (s, asked, _) = ranked("pull", mini_puller, higher, text_puller);
+        s.file("doc.obi.json", document);
+        for args in commands {
+            let out = s.call(args, 0);
+            let warning = "warning: delegate d_0001 could not be asked: ";
+            let quiet = args.contains(&"-q");
+            assert_eq!(
+                text(&out.stderr).contains(warning),
+                warned && !quiet,
+                "{args:?}"
+            );
+        }
+        assert_eq!(*asked.lock().unwrap(), ["/listKinds"].repeat(4));
+        assert_eq!(
+            s.json(&["source", "pull", "doc.obi.json", "--check"])["sources"][0]["provider"],
+            "d_0002"
+        );
+    }
+    // Several kinds: each is settled, and one lower in rank is asked for the
+    // kind no higher one has.
+    let (s, _, lower) = ranked("pull", mini_puller, text_puller, |path| match path {
+        "/listKinds" => (
+            200,
+            r#"[{"kind":"mini.other@1","supports":["openbindings.source-puller.pullSource"]},{"kind":"mini.text@1","supports":["openbindings.source-puller.pullSource"]}]"#,
+        ),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.other@1","description":"Other.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (
+            200,
+            r#"{"additions":{},"report":{"exhaustive":true,"added":[]}}"#,
+        ),
+    });
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"o":{"kind":"mini.other@1"},"t":{"kind":"mini.text@1"}}}"#,
+    );
+    let report = s.json(&["source", "pull", "doc.obi.json", "--check"]);
+    assert_eq!(report["sources"][0]["provider"], "d_0002");
+    assert_eq!(report["sources"][1]["provider"], "d_0001");
+    // Asked for the kind it alone lists, and to describe no other.
+    assert_eq!(
+        *lower.lock().unwrap(),
+        ["/listKinds", "/describeKind", "/pullSource"]
+    );
+}
+/// A kind its puller has no check for is refused in the name of the delegate
+/// that describes it, so no other delegate is asked what it does.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn an_add_refused_for_want_of_a_check_names_who_has_none() {
+    let uncheckable: Reply = |path| match path {
+        "/listKinds" => (
+            200,
+            r#"[{"kind":"mini.echo@1","supports":["openbindings.source-puller.pullSource"]}]"#,
+        ),
+        _ => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+    };
+    let (puller, _) = mini_puller(uncheckable);
+    let s = Install::new();
+    s.seed("pull", &puller.to_string());
+    let (invoker, asked) = mini_invoker(|path| match path {
+        "/listKinds" => (200, MINI_ECHO),
+        _ => (
+            200,
+            r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#,
+        ),
+    });
+    s.seed("invoke", &invoker.to_string());
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{}}"#,
+    );
+    let add = [
+        "source",
+        "add",
+        "doc.obi.json",
+        "e",
+        "--kind",
+        "mini.echo@1",
+    ];
+    let out = s.call(&add, 3);
+    assert!(
+        text(&out.stderr).starts_with(
+            "error: delegate d_0001, whose descriptor ob consults for mini.echo@1, does not check it, but adding a source needs the kind's check; nothing was written\n"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(asked.lock().unwrap().is_empty());
+    // One passed over is said once.
+    let (silent, failing) = mini_puller(|path| match path {
+        "/listKinds" => (
+            200,
+            r#"[{"kind":"mini.echo@1","supports":["openbindings.source-puller.pullSource"]}]"#,
+        ),
+        _ => (500, r#"{"message":"boom"}"#),
+    });
+    let id = s.seed("pull", &silent.to_string());
+    let record = s.0.join(format!("config/delegates/{id}.obi"));
+    let held = fs::read_to_string(&record).unwrap();
+    let held = held
+        .replacen(r#""jobs":["pull"]"#, r#""jobs":["invoke","pull"]"#, 1)
+        .replacen(
+            r#""preferences":{}"#,
+            r#""preferences":{"invoke":"9","pull":"9"}"#,
+            1,
+        );
+    fs::write(&record, held).unwrap();
+    let out = s.call(&add, 3);
+    let stderr = text(&out.stderr);
+    let warning = format!("warning: could not describe mini.echo@1 through delegate {id}: ");
+    assert!(
+        stderr.starts_with(&warning) && stderr.matches("warning: ").count() == 1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("error: delegate d_0001, whose descriptor ob consults"),
+        "{stderr}"
+    );
+    assert_eq!(*failing.lock().unwrap(), ["/listKinds", "/describeKind"]);
 }
 /// A store holding one invoke registration of `doc`, written as an earlier
 /// ob wrote it, so the test needs no admission.

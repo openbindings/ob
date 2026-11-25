@@ -118,16 +118,11 @@ fn existing_file(path: &Path) -> io::Result<File> {
 /// that another user could have written: the check the context store makes
 /// of its own parts (choice 77), each in this store's words.
 fn check_private(path: &Path, meta: &fs::Metadata, dir: bool) -> Result<()> {
-    use crate::service::store::Exposure;
     exposure(meta, dir).map_err(|exposure| {
-        let why = match &exposure {
-            Exposure::Other(what) => format!("is not {what}"),
-            Exposure::Owner => "belongs to another user".to_owned(),
-            Exposure::Open(_) => "is open to other users".to_owned(),
-        };
         let problem = trouble(format!(
-            "cannot read delegate registrations: {} {why}",
-            shown(path)
+            "cannot read delegate registrations: {} {}",
+            shown(path),
+            exposure.is()
         ));
         match exposure.repair(path) {
             Some(hint) => problem.hint(hint),

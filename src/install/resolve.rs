@@ -16,6 +16,7 @@ use openbindings_kind_description::{
 };
 use std::rc::Rc;
 
+/// What a delegate answered when asked which kinds it supports.
 struct Observation {
     row: Registration,
     adapter: Rc<Delegate>,
@@ -129,64 +130,6 @@ fn lacks(id: &str, kind: &str, role: Role) -> Option<String> {
         visible(kind)
     ))
 }
-/// Settle which provider of `kind` the registry gives for `roles`, tried in
-/// order, before any check, pull or call begins (choice 77): the one ranked
-/// first is asked to describe the kind, and, where it cannot, or its
-/// description lacks the job, it is passed over and the next is asked.
-/// Built-in support is ob's own, and is not asked. When none is left, the
-/// first that could not describe the kind stays, so that failure is the
-/// command's error, except for a call, whose error is that nothing this ob
-/// has can make it.
-async fn settle(registry: &mut Registry, kind: &str, roles: &[Role]) -> Vec<PassedOver> {
-    let mut passed: Vec<PassedOver> = Vec::new();
-    let undescribed = |passed: &[PassedOver], id: &str| {
-        (passed.iter()).any(|p| p.id == id && matches!(p.why, Why::Undescribed(_)))
-    };
-    let mut settled = false;
-    'roles: for &role in roles {
-        let ranked: Vec<Provider> = registry.ranked(kind, role).into_iter().cloned().collect();
-        for provider in ranked {
-            let id = provider.origin();
-            if undescribed(&passed, id) {
-                continue;
-            }
-            let why = if id == "built-in" {
-                settled = true;
-                break 'roles;
-            } else {
-                match describe(&provider).await {
-                    Ok(description) if role.described(&description) => {
-                        settled = true;
-                        break 'roles;
-                    }
-                    Ok(_) => Why::Lacks {
-                        role,
-                        listed: provider.summary().is_some_and(|s| lists(s, role)),
-                    },
-                    Err((sentence, _)) => Why::Undescribed(sentence),
-                }
-            };
-            passed.push(PassedOver { id: id.into(), why });
-        }
-    }
-    if !settled
-        && roles != [Role::Invoke]
-        && let Some(first) = (passed.iter()).position(|p| matches!(p.why, Why::Undescribed(_)))
-    {
-        passed.remove(first);
-    }
-    for PassedOver { id, why } in &passed {
-        registry.pass_over(
-            kind,
-            id,
-            match why {
-                Why::Undescribed(_) => None,
-                Why::Lacks { role, .. } => Some(*role),
-            },
-        );
-    }
-    passed
-}
 fn preference<'a>(row: &'a Registration, job: &str) -> &'a str {
     row.settings
         .preferences
@@ -194,112 +137,248 @@ fn preference<'a>(row: &'a Registration, job: &str) -> &'a str {
         .map_or("0", String::as_str)
 }
 impl Observation {
-    /// `wanted`: the kinds whose descriptions decide what the delegate is a
-    /// candidate for ([settle]); for any other, its listing does.
-    fn register(
-        &self,
-        registry: &mut Registry,
-        wanted: &[String],
-        budget: &mut super::SnapshotBudget,
-    ) -> Result<()> {
-        let Ok(advertised) = &self.kinds else {
-            return Ok(());
-        };
-        let rank = |j: &str| {
-            self.row
-                .settings
-                .jobs
-                .contains(j)
-                .then(|| Rc::new(Decimal::parse(preference(&self.row, j))))
-        };
-        let (pull_rank, invoke_rank) = (rank("pull"), rank("invoke"));
-        for kind in advertised {
-            let described = wanted.iter().any(|w| kind.kind().as_str() == Some(w));
-            let ranked = |rank: &Option<Rc<Decimal>>, role| {
-                rank.clone().filter(|_| described || lists(kind, role))
-            };
-            let pull = ranked(&pull_rank, Role::Pull);
-            let invoke = ranked(&invoke_rank, Role::Invoke);
-            if let Some(name) = kind.kind().as_str() {
-                // The inventory retains the summary, a provider row, and up to
-                // one selected entry and its index key. Charge before retaining.
-                budget.charge(kind.value().value().bytes().len() + 3 * name.len() + 512)?;
-                let adapter = self.adapter.clone();
-                let mut provider = Provider::new(name, &self.row.id, self.adapter.clone())
-                    .with_checker(self.adapter.clone())
-                    .with_route(Rc::new(move |op| {
-                        let adapter = adapter.clone();
-                        Box::pin(async move { Some(adapter.unreachable(op).await?.cause()) })
-                    }));
-                if let Some(rank) = pull {
-                    provider = provider.with_pull_rank(self.adapter.clone(), (*rank).clone());
-                }
-                if let Some(rank) = invoke {
-                    let adapter = self.adapter.clone();
-                    provider = provider
-                        .with_invoke_rank(self.adapter.clone(), (*rank).clone())
-                        .with_carrier(Rc::new(move |error| adapter.carried(error)));
-                }
-                registry.register(provider.advertised(kind.clone()));
-            }
+    /// What its answer retains, charged before it is kept.
+    fn charge(&self, budget: &mut super::SnapshotBudget) -> Result<()> {
+        for kind in self.kinds.iter().flatten() {
+            // The inventory retains the summary, a provider row, and up to
+            // one selected entry and its index key.
+            let name = kind.kind().as_str().map_or(0, str::len);
+            budget.charge(kind.value().value().bytes().len() + 3 * name + 512)?;
         }
         Ok(())
     }
-}
-impl Observation {
     /// The delegate's listing of `kind`, when it has one.
     fn lists(&self, kind: &str) -> Option<&KindSummary> {
         let listed = self.kinds.as_ref().ok()?;
         listed.iter().find(|k| k.kind().as_str() == Some(kind))
     }
+    /// The delegate as a provider of the kind `summary` lists, for the jobs
+    /// it is registered for: those the listing names, or, `described` being
+    /// true, every one, since its description decides ([Consulted::settle]).
+    fn provider(&self, summary: &KindSummary, described: bool) -> Option<Provider> {
+        let rank = |role: Role| {
+            let (job, _) = role.job()?;
+            let candidate = self.row.settings.jobs.contains(job);
+            (candidate && (described || lists(summary, role)))
+                .then(|| Decimal::parse(preference(&self.row, job)))
+        };
+        let adapter = || self.adapter.clone();
+        let route = adapter();
+        let mut provider = Provider::new(summary.kind().as_str()?, &self.row.id, adapter())
+            .with_checker(adapter())
+            .with_route(Rc::new(move |op| {
+                let adapter = route.clone();
+                Box::pin(async move { Some(adapter.unreachable(op).await?.cause()) })
+            }));
+        if let Some(rank) = rank(Role::Pull) {
+            provider = provider.with_pull_rank(adapter(), rank);
+        }
+        if let Some(rank) = rank(Role::Invoke) {
+            let carrier = adapter();
+            provider = provider
+                .with_invoke_rank(adapter(), rank)
+                .with_carrier(Rc::new(move |error| carrier.carried(error)));
+        }
+        Some(provider.advertised(summary.clone()))
+    }
 }
-/// Whether built-in support covers `job` for `kind`.
-fn built_in(builtins: &Registry, job: &str, kind: &str) -> bool {
+/// Whether built-in support covers `kind` for `role`.
+fn built_in(builtins: &Registry, role: Role, kind: &str) -> bool {
     builtins.iter().any(|p| {
         p.kind() == kind
-            && if job == "pull" {
-                p.puller().is_some()
-            } else {
-                p.invoker().is_some()
+            && match role {
+                Role::Pull => p.puller().is_some(),
+                Role::Invoke => p.invoker().is_some(),
+                Role::Describe => true,
             }
     })
 }
-/// Whether the delegate's answer could decide which provider serves one of
-/// `kinds`, by the job's rule (ob delegate --help): for some job it is
-/// registered for, built-in support does not cover one of the kinds, or
-/// the delegate's preference ranks it above built-in support's fixed 0.
-/// Otherwise built-in support outranks it for every one of them, winning
-/// at an equal preference, whatever the delegate would answer.
-fn could_decide(builtins: &Registry, row: &Registration, kinds: &[String]) -> bool {
-    let zero = Decimal::parse("0");
-    row.settings.jobs.iter().any(|job| {
-        let above =
-            Decimal::parse(preference(row, job)).compare(&zero) == std::cmp::Ordering::Greater;
-        (kinds.iter()).any(|kind| above || !built_in(builtins, job, kind))
-    })
+/// What a command needs of the kinds it consults.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Need {
+    /// A job done under them: `pull` or `invoke`.
+    Job(&'static str),
+    /// Their descriptor, which the data of their sources and bindings is
+    /// checked by.
+    Descriptor,
 }
-/// Built-in support and the delegates registered for `job`, or for any job.
-/// Only those delegates are asked which kinds they support; given `kinds`,
-/// only those whose answer could decide which provider serves one of them.
-/// The registry then answers for those kinds alone, with each settled by
-/// description ([settle]).
+impl Need {
+    fn job(self) -> Option<&'static str> {
+        match self {
+            Self::Job(job) => Some(job),
+            Self::Descriptor => None,
+        }
+    }
+    /// What the provider is chosen for, in order.
+    fn roles(self) -> Vec<Role> {
+        self.job()
+            .map_or_else(|| Role::ALL.to_vec(), |job| vec![role(job)])
+    }
+}
+/// Built-in support and the registrations a command may consult, each
+/// delegate asked which kinds it supports once, when its answer is first
+/// needed: one whose answer could change nothing is not asked, so one that
+/// cannot be reached costs nothing there (ob delegate --help).
+struct Consulted {
+    builtins: Rc<Registry>,
+    rows: Vec<Registration>,
+    /// What each row's delegate answered, where it was asked.
+    asked: Vec<Option<Observation>>,
+    budget: super::SnapshotBudget,
+}
+impl Consulted {
+    fn new(builtins: Registry, rows: Vec<Registration>) -> Self {
+        Self {
+            builtins: Rc::new(builtins),
+            asked: rows.iter().map(|_| None).collect(),
+            rows,
+            budget: super::SnapshotBudget::default(),
+        }
+    }
+    async fn ask(&mut self, index: usize) -> Result<&Observation> {
+        if self.asked[index].is_none() {
+            let answer = observe(self.builtins.clone(), self.rows[index].clone()).await;
+            answer.charge(&mut self.budget)?;
+            self.asked[index] = Some(answer);
+        }
+        Ok(self.asked[index].as_ref().expect("asked just now"))
+    }
+    async fn ask_all(&mut self) -> Result<()> {
+        for index in 0..self.rows.len() {
+            self.ask(index).await?;
+        }
+        Ok(())
+    }
+    /// Who could be chosen for `kind` in `role`, in the order the job's rule
+    /// ranks them (ob delegate --help): built-in support, where it covers the
+    /// kind, as none, and a row as its index. No preference ranks those that
+    /// only describe a kind.
+    fn ranked(&self, kind: &str, role: Role) -> Vec<Option<usize>> {
+        let zero = || Decimal::parse("0");
+        let mut ranked = Vec::new();
+        if built_in(&self.builtins, role, kind) {
+            ranked.push((zero(), None));
+        }
+        for (index, row) in self.rows.iter().enumerate() {
+            let rank = match role.job() {
+                Some((job, _)) if !row.settings.jobs.contains(job) => continue,
+                Some((job, _)) => Decimal::parse(preference(row, job)),
+                None => zero(),
+            };
+            ranked.push((rank, Some(index)));
+        }
+        // Stable, so at a tie built-in support is first, then the earlier
+        // registration.
+        ranked.sort_by(|(a, _), (b, _)| b.compare(a));
+        ranked.into_iter().map(|(_, candidate)| candidate).collect()
+    }
+    /// Settle which provider of `kind` is used for `roles`, tried in order,
+    /// before any check, pull or call begins (choice 77): the one ranked
+    /// first is asked whether it lists the kind, and, where it does, to
+    /// describe it, and, where it cannot, or its description lacks the job,
+    /// it is passed over and the next is asked. Built-in support is ob's own,
+    /// and is not asked. When none is left, the first that could not describe
+    /// the kind stays, so that failure is the command's error, except for a
+    /// call, whose error is that nothing this ob has can make it.
+    async fn settle(&mut self, kind: &str, roles: &[Role]) -> Result<Settled> {
+        let mut passed: Vec<PassedOver> = Vec::new();
+        for &role in roles {
+            for candidate in self.ranked(kind, role) {
+                let Some(index) = candidate else {
+                    return Ok(Settled { passed });
+                };
+                let id = &self.rows[index].id;
+                if (passed.iter()).any(|p| p.id == *id && matches!(p.why, Why::Undescribed(_))) {
+                    continue;
+                }
+                let answer = self.ask(index).await?;
+                let Some(summary) = answer.lists(kind) else {
+                    continue;
+                };
+                let Some(provider) = answer.provider(summary, true) else {
+                    continue;
+                };
+                let why = match describe(&provider).await {
+                    Ok(description) if role.described(&description) => {
+                        return Ok(Settled { passed });
+                    }
+                    Ok(_) => Why::Lacks {
+                        role,
+                        listed: lists(summary, role),
+                    },
+                    Err((sentence, _)) => Why::Undescribed(sentence),
+                };
+                passed.push(PassedOver {
+                    id: provider.origin().to_owned(),
+                    why,
+                });
+            }
+        }
+        if roles != [Role::Invoke]
+            && let Some(first) = (passed.iter()).position(|p| matches!(p.why, Why::Undescribed(_)))
+        {
+            passed.remove(first);
+        }
+        Ok(Settled { passed })
+    }
+    /// The registry of built-in support and the delegates asked, in the order
+    /// they were registered. `wanted`: the kinds whose descriptions decide
+    /// what a delegate is a candidate for; for any other, its listing does.
+    fn registry(&self, wanted: &[String]) -> Registry {
+        let mut registry = (*self.builtins).clone();
+        for answer in self.asked.iter().flatten() {
+            match &answer.kinds {
+                Ok(listed) => {
+                    for summary in listed {
+                        let described =
+                            (wanted.iter()).any(|w| summary.kind().as_str() == Some(w.as_str()));
+                        if let Some(provider) = answer.provider(summary, described) {
+                            registry.register(provider);
+                        }
+                    }
+                }
+                Err(why) => registry.unavailable(answer.row.id.clone(), why.cause()),
+            }
+        }
+        registry
+    }
+    /// A warning for each delegate that could not be asked.
+    fn warnings(&self) -> Vec<String> {
+        (self.asked.iter().flatten())
+            .filter_map(|o| Some(warning(&o.row.id, &o.kinds.as_ref().err()?.cause())))
+            .collect()
+    }
+}
+/// Who was passed over for a kind before its provider was found.
+struct Settled {
+    passed: Vec<PassedOver>,
+}
+impl Settled {
+    /// Leave those passed over out of what the registry gives for `kind`.
+    fn pass_over(&self, kind: &str, registry: &mut Registry) {
+        for PassedOver { id, why } in &self.passed {
+            registry.pass_over(
+                kind,
+                id,
+                match why {
+                    Why::Undescribed(_) => None,
+                    Why::Lacks { role, .. } => Some(*role),
+                },
+            );
+        }
+    }
+}
+/// Built-in support and the delegates registered for the job `need` is for,
+/// or for any job. Given `kinds`, only a delegate whose answer could decide
+/// which provider serves one of them is asked which kinds it supports, and
+/// the registry answers for those kinds alone; otherwise every one is.
 pub(crate) async fn installed(
     builtins: Registry,
-    job: Option<&str>,
+    need: Need,
     kinds: Option<&[String]>,
 ) -> Result<(Registry, Vec<String>)> {
-    let mut found = registrations(job)?;
-    if let Some(kinds) = kinds {
-        found.rows.retain(|row| could_decide(&builtins, row, kinds));
-    }
-    let wanted = kinds.unwrap_or_default();
-    let (mut registry, mut warnings) = assemble(builtins, found.rows, wanted).await?;
-    let job = job.map(|job| [role(job)]);
-    let roles = job.as_ref().map_or(&Role::ALL[..], |role| &role[..]);
-    for kind in wanted {
-        let passed = settle(&mut registry, kind, roles).await;
-        warnings.extend(passed.iter().filter_map(|p| p.warning(kind)));
-    }
+    let found = registrations(need.job())?;
+    let (mut registry, warnings) = assemble(builtins, found.rows, need, kinds).await?;
     // A record ob cannot read might have supported a kind: like a delegate
     // that cannot be asked, it leaves no verdict where it might have.
     for (id, why) in found.unreadable {
@@ -310,22 +389,29 @@ pub(crate) async fn installed(
         found.warnings.into_iter().chain(warnings).collect(),
     ))
 }
+/// [installed] over `rows`.
 pub(super) async fn assemble(
-    mut registry: Registry,
+    builtins: Registry,
     rows: Vec<Registration>,
-    wanted: &[String],
+    need: Need,
+    kinds: Option<&[String]>,
 ) -> Result<(Registry, Vec<String>)> {
-    let builtins = Rc::new(registry.clone());
-    let mut budget = super::SnapshotBudget::default();
-    let mut warnings = Vec::new();
-    for row in rows {
-        let o = observe(builtins.clone(), row).await;
-        if let Err(cause) = &o.kinds {
-            let cause = cause.cause();
-            warnings.push(warning(&o.row.id, &cause));
-            registry.unavailable(o.row.id.clone(), cause);
+    let mut consulted = Consulted::new(builtins, rows);
+    let mut settled = Vec::new();
+    match kinds {
+        None => consulted.ask_all().await?,
+        Some(kinds) => {
+            for kind in kinds {
+                let choice = consulted.settle(kind, &need.roles()).await?;
+                settled.push((kind, choice));
+            }
         }
-        o.register(&mut registry, wanted, &mut budget)?;
+    }
+    let mut registry = consulted.registry(kinds.unwrap_or_default());
+    let mut warnings = consulted.warnings();
+    for (kind, choice) in settled {
+        choice.pass_over(kind, &mut registry);
+        warnings.extend(choice.passed.iter().filter_map(|p| p.warning(kind)));
     }
     Ok((registry, warnings))
 }
@@ -349,7 +435,7 @@ impl Candidate {
             name: None,
             preference: "0".into(),
             rank: Decimal::parse("0"),
-            supported: Ok(built_in(registry, job, kind)),
+            supported: Ok(built_in(registry, role(job), kind)),
             lacks: false,
         }
     }
@@ -573,27 +659,20 @@ pub(super) async fn survey_rows(
     unread: bool,
     kind: &str,
 ) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
-    let shared = Rc::new(builtins.clone());
-    let wanted = [kind.to_owned()];
-    let mut registry = builtins.clone();
-    let mut budget = super::SnapshotBudget::default();
-    let mut observations = Vec::new();
-    for row in rows {
-        let o = observe(shared.clone(), row).await;
-        if let Err(cause) = &o.kinds {
-            registry.unavailable(o.row.id.clone(), cause.cause());
-        }
-        o.register(&mut registry, &wanted, &mut budget)?;
-        let provider = (registry.iter())
-            .find(|p| p.kind() == kind && p.origin() == o.row.id)
-            .cloned();
-        let described = match provider {
+    let mut consulted = Consulted::new(builtins.clone(), rows);
+    consulted.ask_all().await?;
+    let mut described = Vec::new();
+    for answer in consulted.asked.iter().flatten() {
+        let provider = (answer.lists(kind)).and_then(|summary| answer.provider(summary, true));
+        described.push(match provider {
             Some(provider) => Some(describe(&provider).await),
             None => None,
-        };
-        observations.push((o, described));
+        });
     }
-    settle(&mut registry, kind, &Role::ALL).await;
+    let settled = consulted.settle(kind, &Role::ALL).await?;
+    let mut registry = consulted.registry(&[kind.to_owned()]);
+    settled.pass_over(kind, &mut registry);
+    let observations: Vec<_> = (consulted.asked.iter().flatten()).zip(described).collect();
     // What ob kind <kind> describes the kind with: one it cannot use is the
     // command's error, and not a warning too.
     let consulted = registry.get(kind).map(|p| p.origin().to_owned());
