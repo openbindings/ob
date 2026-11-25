@@ -189,13 +189,30 @@ fn outside(e: &Edits, reach: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<S
         .cloned()
         .collect()
 }
-/// The `--operation` options naming those of `ops` that <from> has too,
-/// which would bring them into the merge.
+/// The `--operation` options that would bring all of `ops`, operations of
+/// <obi>, into the merge; none where <from> lacks one, or its operation's
+/// names identify another operation of <obi> too, since then naming them
+/// settles nothing.
 fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
+    // By the operation of <obi> each alone identifies, as the merge matches.
+    let mut incoming = BTreeMap::new();
+    for op in merge.from.doc.operations() {
+        let names = std::iter::once(op.key()).chain(op.aliases().into_iter().flatten());
+        let matched: BTreeSet<String> = names
+            .filter_map(|name| merge.ours.doc.resolve_operation(name))
+            .map(|matched| matched.key().to_owned())
+            .collect();
+        if matched.len() == 1 {
+            incoming.extend(matched.into_iter().map(|key| (key, op.key().to_owned())));
+        }
+    }
     ops.iter()
-        .filter_map(|op| merge.from.doc.resolve_operation(op))
-        .map(|op| format!("--operation {}", text::shell(op.key())))
-        .collect()
+        .map(|op| {
+            let op = incoming.get(op)?;
+            Some(format!("--operation {}", text::shell(op)))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 /// Conflicts with no side chosen, each hinting the ways on that work:
 /// --theirs only where it would not change an operation outside the merge

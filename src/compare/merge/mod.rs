@@ -390,10 +390,12 @@ impl Merge<'_> {
         for group in rows.chunk_by(|a, b| a.required == b.required) {
             let row = &group[0];
             if group.len() > 1 {
-                let keys = group
+                let keys: Vec<_> = group.iter().filter_map(|r| r.provided.clone()).collect();
+                // Each is in the merge, which the conflict stops.
+                e.selected.extend(keys.iter().cloned());
+                let keys = keys
                     .iter()
-                    .filter_map(|r| r.provided.as_deref())
-                    .map(text::visible)
+                    .map(|key| text::visible(key))
                     .collect::<Vec<_>>()
                     .join(", ");
                 e.conflict(Conflict::new(format!(

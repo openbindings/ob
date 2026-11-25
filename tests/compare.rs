@@ -1621,6 +1621,80 @@ fn merge_conflict_offers_theirs_only_where_it_would_succeed() {
         0,
     );
 }
+/// The operations an incoming operation's names identify are in the merge,
+/// whatever stops it, so --theirs never calls them outside it, and no
+/// `--operation` is hinted that would leave the refusal as it is: one whose
+/// names identify two operations, or one of several outside operations that
+/// <from> lacks another of (e2e9-steward 14).
+#[test]
+fn merge_hints_operation_only_where_it_brings_every_outside_operation_in() {
+    let f = Files::new();
+    let with = |ops: Value, t: &str| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"S":{"type":t}});
+        d
+    };
+    let s = json!({"$ref":"#/schemas/S"});
+    f.two(
+        with(
+            json!({"n.create":{"input":s},"begin":{"aliases":["n.start"],"input":s},"n.get":{"input":s}}),
+            "string",
+        ),
+        with(
+            json!({"n.create":{"aliases":["n.start"],"input":s},"n.get":{"input":s}}),
+            "integer",
+        ),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert_eq!(
+        stderr(&out),
+        "error: n.create in b identifies more than one operation of a: begin, n.create; nothing was written\n"
+    );
+    let rename = "rename one side's schema first in your editor, with the references to it";
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "n.get"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: replacing schema S of a would change operations outside the merge: begin, n.create; nothing was written\nhint: {rename}\n"
+        )
+    );
+    // <from> has x, but not y: naming x would leave y outside.
+    f.two(
+        with(
+            json!({"x":{"input":s},"y":{"input":s},"z":{"input":s}}),
+            "string",
+        ),
+        with(json!({"x":{"input":s},"z":{"input":s}}), "integer"),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "z"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: replacing schema S of a would change operations outside the merge: x, y; nothing was written\nhint: {rename}\n"
+        )
+    );
+    // It has both, one under the name a carries as an alias: naming them
+    // brings them in.
+    f.two(
+        with(
+            json!({"x":{"input":s},"mine":{"aliases":["y"],"input":s},"z":{"input":s}}),
+            "string",
+        ),
+        with(
+            json!({"x":{"input":s},"y":{"input":s},"z":{"input":s}}),
+            "integer",
+        ),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "z"], 3);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: replacing schema S of a would change operations outside the merge: mine, x; nothing was written\nhint: {rename}, or also name --operation y --operation x\n"
+        )
+    );
+    let all = ["--operation", "z", "--operation", "y", "--operation", "x"];
+    f.run(&[&["merge", "a", "b", "--theirs"][..], &all].concat(), 0);
+}
 /// A binding <obi> keeps was written for its operation as it was: where
 /// --theirs changes what that operation takes or returns, by replacing it
 /// or a schema it reaches, merge warns after the summary, once per source,
