@@ -284,14 +284,16 @@ impl Staged<'_> {
     /// which takes its place in turn, and only what it was saved over goes.
     fn settle(self, old: &[u8]) -> Result<()> {
         let mut out = match held(self.temp.path()) {
-            Ok((_, text)) if text == old => return Ok(()),
+            // Looked at once more, as an editor that writes in place may have
+            // opened it before the exchange.
+            Ok((file, text)) if text == old && file.is_still(self.temp.path()) => return Ok(()),
             // macOS on a FAT volume renames instead, and reports success.
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             out => out,
         };
         let own = self.temp.as_file().try_clone();
         let mut put = own
-            .and_then(Handle::from_file)
+            .and_then(|file| Snapshot::of(Handle::from_file(file)?))
             .map(|file| (file, self.text.to_vec()));
         loop {
             let came = exchange(&self.temp, &self.dest).and_then(|()| held(self.temp.path()));
@@ -382,12 +384,13 @@ fn swap(_: &NamedTempFile, _: &Path) -> io::Result<()> {
 
 /// The file a name holds, open so that no other can take its identity, and
 /// its bytes. Only a regular file is opened, as a save is one.
-fn held(name: &Path) -> io::Result<(Handle, Vec<u8>)> {
+fn held(name: &Path) -> io::Result<(Snapshot, Vec<u8>)> {
     regular(&fs::symlink_metadata(name)?)?;
-    let file = Handle::from_path(name)?;
-    let mut bytes = Vec::new();
-    file.as_file().read_to_end(&mut bytes)?;
-    Ok((file, bytes))
+    let held = Snapshot::of(Handle::from_path(name)?)?;
+    let bytes = held.read(u64::MAX)?;
+    #[cfg(test)]
+    seam::reached(seam::Step::Read);
+    Ok((held, bytes))
 }
 
 /// Publish a planned edit only if the bytes that were used to plan it are still current.
@@ -395,13 +398,27 @@ pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
     stage(path, new, Over::Document)?.replace(old)
 }
 
-/// A document locked while it held the bytes a change was planned from.
+/// A file and how it was before its bytes were read; a document's is locked,
+/// and held the bytes a change was planned from.
 pub(crate) struct Snapshot {
     file: Handle,
-    /// The file as it was before its bytes were read.
     seen: fs::Metadata,
 }
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.file == other.file
+    }
+}
 impl Snapshot {
+    fn of(file: Handle) -> io::Result<Self> {
+        let seen = file.as_file().metadata()?;
+        Ok(Self { file, seen })
+    }
+    fn read(&self, most: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.file.as_file().take(most).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
     /// Whether `name` is this file, with no write since its bytes were read:
     /// one look, where reading them again would leave time for a save.
     fn is_still(&self, name: &Path) -> bool {
@@ -421,17 +438,12 @@ impl Snapshot {
 /// (choice 76).
 pub(crate) fn lock_snapshot(path: &str, old: &[u8]) -> Result<Snapshot> {
     let unreadable = |e: io::Error| unreadable(path, &e);
-    let file = lock_current(path).map_err(unreadable)?;
-    let seen = file.as_file().metadata().map_err(unreadable)?;
-    let mut current = Vec::new();
-    file.as_file()
-        .take(old.len() as u64 + 1)
-        .read_to_end(&mut current)
-        .map_err(unreadable)?;
+    let snapshot = Snapshot::of(lock_current(path).map_err(unreadable)?).map_err(unreadable)?;
+    let current = snapshot.read(old.len() as u64 + 1).map_err(unreadable)?;
     if current != old {
         return Err(changed(path));
     }
-    Ok(Snapshot { file, seen })
+    Ok(snapshot)
 }
 
 fn changed(path: &str) -> Error {
@@ -514,6 +526,8 @@ pub(crate) mod seam {
         Looked,
         /// The new text and the document changed places.
         Exchanged,
+        /// The file that came out was read.
+        Read,
     }
     type Save = Box<dyn FnOnce()>;
     thread_local! {
@@ -718,6 +732,20 @@ mod tests {
             assert_eq!(fs::read(&link).unwrap(), b"saved");
             assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
             assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+        }
+
+        /// An editor that writes in place can have opened the document before
+        /// the exchange, and write what came out after ob read it.
+        #[test]
+        fn a_save_into_the_file_that_came_out_is_kept_and_the_edit_refused() {
+            let (_temp, file) = document();
+            let mut open = fs::OpenOptions::new().write(true).open(&file).unwrap();
+            seam::at(Step::Read, move || {
+                open.set_len(0).unwrap();
+                open.write_all(b"saved").unwrap();
+            });
+            refused(edit(&file));
+            alone(&file, "saved");
         }
 
         /// Newer saves can land while ob puts one back, over the new text or
