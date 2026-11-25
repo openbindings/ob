@@ -13,6 +13,7 @@ mod data;
 mod describe;
 mod proposal;
 mod report;
+mod unreferenced;
 use additions::Additions;
 use proposal::{Dropped, ProposalEdit, Reach, Reliance, Risk};
 
@@ -296,6 +297,7 @@ pub(super) fn run(
         }
         warnings.print(&mut io.warnings())?;
     } else {
+        unreferenced::warn(doc, &plan.doc, &rows, m, &mut notes);
         data::warn(&rows, &plan.doc, loaded, m, &mut notes);
         result.fields.push(("sources", fields));
         result.summary = summary;

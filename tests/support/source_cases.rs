@@ -4362,3 +4362,74 @@ fn context_an_add_asks_for_is_asked_as_invoke_asks() {
         json!({"kind":"alts@1","data":null})
     );
 }
+
+// Round fifteen: the rename fixes (choice 78; FIXQUEUE-R15.md).
+
+#[test]
+fn an_apply_warns_of_each_schema_it_leaves_with_no_references() {
+    let s = Session::new();
+    let to = |name: &str| json!({"$ref":format!("#/schemas/{name}")});
+    let stale = |binding: &str, output: Value| json!({"binding":binding,"status":"stale","change":"non-breaking","proposal":{"output":output}});
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        stale("b", json!({"anyOf":[to("New"),{"type":"null"}]})),
+        {"schema":"Holder","status":"stale","change":"non-breaking","proposal":{"schema":{"properties":{"a":to("New"),"c":{"type":"string"}}}}},
+        stale("p1", to("New")), stale("p2", to("New")), stale("p3", to("Other")), stale("p4", to("New")),
+    ]});
+    let mut doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"output":{"anyOf":[to("Renamed"),{"type":"null"}]}},"q1":{"output":to("Several")},"q2":{"output":to("Several")},"q3":{"output":to("Several/properties/x")},"q4":{"output":to("Several")}},
+        "schemas":{"Holder":{"properties":{"a":to("Renamed"),"c":to("Inlined")}},"Inlined":{"type":"string"},"Renamed":{},"Several":{"properties":{"x":{}}},"Unused":{}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"report":report,"additions":{"schemas":{"New":{},"Other":{}}}}}}},
+        "bindings":{"b":{"source":"s","operation":"op"}}});
+    for n in 1..5 {
+        doc["bindings"][format!("p{n}")] = json!({"source":"s","operation":format!("q{n}")});
+    }
+    let put = || s.put("doc", &doc.to_string());
+    put();
+    let warnings = |has: &str, applied: &str| {
+        format!(
+            "\nwarning: schemas/Inlined {has} no references left: schemas/Holder, {applied}, no longer names it\nwarning: schemas/Renamed {has} no references left: bindings/b and schemas/Holder, {applied}, name schemas/New\nwarning: schemas/Several {has} no references left: bindings/p1, bindings/p2, bindings/p3 and 1 more, {applied}, name schemas/New and schemas/Other\n"
+        )
+    };
+    // Its rows say what moves, so a check says no more.
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(!r.stderr.contains("no references left"), "{}", r.stderr);
+    assert!(
+        r.stdout.contains("  stale       bindings/b: op's output: changes anyOf: $ref #/schemas/Renamed becomes #/schemas/New  (proposal, non-breaking)\n"),
+        "{}",
+        r.stdout
+    );
+    // After the closing line, once a schema, in document order.
+    let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+    let closing = "would add 2 schemas; would apply 6 proposals";
+    assert!(
+        r.stderr.ends_with(&format!(
+            "{closing}{}",
+            warnings("would have", "as proposed")
+        )),
+        "{}",
+        r.stderr
+    );
+    // One that keeps a reference, or that had none, is not warned of.
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/b", "--dry-run"])
+        .code(0);
+    assert!(!r.stderr.contains("references left"), "{}", r.stderr);
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(
+        r.stderr.ends_with(&warnings("has", "as applied")),
+        "{}",
+        r.stderr
+    );
+    put();
+    let j = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0)
+        .json();
+    let messages: String = j["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| format!("\nwarning: {}", w["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(messages + "\n", warnings("has", "as applied"));
+}

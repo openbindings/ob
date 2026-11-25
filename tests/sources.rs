@@ -910,3 +910,62 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         r.stderr
     );
 }
+
+/// Choice 78: a pull follows its source, so it undoes a schema's rename, and
+/// says so: its rows name the references that move and a warning the schema
+/// left with none, where they said "changes anyOf" and no more.
+#[test]
+fn a_pull_that_undoes_a_rename_says_so() {
+    let s = Session::new();
+    let api = |item: Value| {
+        let get = |id: &str, schema: Value| {
+            json!({"get":{"operationId":id,"responses":{
+            "200":{"description":"ok","content":{"application/json":{"schema":schema}}},
+            "404":{"description":"no","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}})
+        };
+        let reference = json!({"$ref":"#/components/schemas/Item"});
+        json!({"openapi":"3.1.0","info":{"title":"Stock","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],
+            "paths":{"/item":get("getItem", reference.clone()),"/items":get("listItems", json!({"type":"array","items":reference}))},
+            "components":{"schemas":{"Item":{"type":"object","properties":item},"Error":{"type":"object"}}}})
+        .to_string()
+    };
+    embedded(&s, "c.json", &api(json!({"id":{"type":"string"}})));
+    let mut doc = s.json("c.json");
+    let renamed = |value: &Value| {
+        let text = value.to_string();
+        let text = text.replace("\"#/schemas/Item\"", "\"#/schemas/StockItem\"");
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    doc["operations"] = renamed(&doc["operations"]);
+    let schemas = doc["schemas"].as_object_mut().unwrap();
+    let item = schemas.remove("Item").unwrap();
+    schemas.insert("StockItem".into(), item);
+    s.put_json("c.json", &doc);
+    replace_embedded(
+        &s,
+        "c.json",
+        &api(json!({"id":{"type":"string"},"bay":{"type":"string"}})),
+    );
+    let row = |verb: &str, binding: &str, operation: &str| {
+        format!(
+            "  {verb:<14}bindings/{binding}: {operation}'s output: changes anyOf: $ref #/schemas/StockItem becomes #/schemas/Item  (non-breaking)\n"
+        )
+    };
+    let apply = ["source", "pull", "c.json", "httpApi", "--apply"];
+    let dry = s.ob(&[&apply[..], &["--dry-run"]].concat()).code(0).stderr;
+    assert!(
+        dry.contains(&row("would apply", "getItem.httpApi", "getItem"))
+            && dry.contains(&row("would apply", "listItems.httpApi", "listItems"))
+            && dry.ends_with("\nwould add 1 schema; would apply 2 proposals\nwarning: schemas/StockItem would have no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as proposed, name schemas/Item\n"),
+        "{dry}"
+    );
+    let applied = s.ob(&apply).code(0).stderr;
+    assert!(
+        applied.ends_with("\nadded 1 schema; applied 2 proposals\nwarning: schemas/StockItem has no references left: bindings/getItem.httpApi and bindings/listItems.httpApi, as applied, name schemas/Item\n"),
+        "{applied}"
+    );
+    let shown = s.ob(&["show", "c.json"]).code(0).stdout;
+    assert!(shown.contains("  StockItem   0 references\n"), "{shown}");
+    let again = s.ob(&apply).code(0).stderr;
+    assert!(!again.contains("references left"), "{again}");
+}
