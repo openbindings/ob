@@ -453,7 +453,7 @@ pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<St
 /// asked, so its registration is not what to look at (STYLE S6). ob reaches
 /// a delegate only through a kind it invokes built in, whose codes say so.
 pub(crate) fn answered_with_error(error: &std::io::Error) -> bool {
-    crate::kinds::invocation_error(error).is_some_and(|e| crate::kinds::answered(e.code()))
+    crate::kinds::invocation_error(error).is_some_and(|e| crate::kinds::responded(e.code()))
 }
 
 #[derive(Clone)]

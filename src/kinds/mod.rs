@@ -129,8 +129,8 @@ pub fn unreachable(kind: &str, code: &str) -> bool {
 /// that kind's for a complete response the operation does not declare: the
 /// service was reached and answered, in its own words
 /// (docs/kinds/example.openapi@1.md).
-pub fn answered(code: &str) -> bool {
-    openapi::answered(code)
+pub fn responded(code: &str) -> bool {
+    openapi::responded(code)
 }
 
 impl Registry {

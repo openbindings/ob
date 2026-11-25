@@ -2414,13 +2414,14 @@ fn text_puller(path: &str) -> (u16, &'static str) {
         ),
     }
 }
+type Reply = fn(&str) -> (u16, &'static str);
 /// A store of two registrations for `job`, the first with a preference for
 /// it and answering as `first`, the second as `second`.
 fn ranked(
     job: &str,
-    serve: fn(fn(&str) -> (u16, &'static str)) -> (Value, Asked),
-    first: fn(&str) -> (u16, &'static str),
-    second: fn(&str) -> (u16, &'static str),
+    serve: fn(Reply) -> (Value, Asked),
+    first: Reply,
+    second: Reply,
 ) -> (Install, Asked, Asked) {
     let (preferred, first) = serve(first);
     let (next, second) = serve(second);
@@ -2440,12 +2441,12 @@ fn ranked(
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
-    let failing: fn(&str) -> (u16, &'static str) = |path| match path {
+    let failing: Reply = |path| match path {
         "/listKinds" => (200, MINI_TEXT),
         "/describeKind" => (500, r#"{"message":"boom"}"#),
         _ => (500, r#"{"message":"not asked"}"#),
     };
-    let lacking: fn(&str) -> (u16, &'static str) = |path| match path {
+    let lacking: Reply = |path| match path {
         "/listKinds" => (200, MINI_TEXT),
         "/describeKind" => (
             200,
@@ -2621,7 +2622,7 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
 #[ignore = "requires permission to bind a loopback socket"]
 fn an_invoke_delegate_that_cannot_describe_the_kind_is_passed_over() {
     const DESCRIBED: &str = r#"{"kind":"mini.echo@1","description":"Echo.","supports":["openbindings.binding-invoker.invokeBinding"],"invoke":{"description":"Echoes.","executes":false}}"#;
-    let failing: fn(&str) -> (u16, &'static str) = |path| match path {
+    let failing: Reply = |path| match path {
         "/listKinds" => (200, MINI_ECHO),
         _ => (500, r#"{"message":"boom"}"#),
     };

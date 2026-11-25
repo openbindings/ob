@@ -182,7 +182,7 @@ pub(super) fn unreachable(kind: &str, code: &str) -> bool {
 
 /// Whether `code` is this kind's for a complete response the operation does
 /// not declare.
-pub(super) fn answered(code: &str) -> bool {
+pub(super) fn responded(code: &str) -> bool {
     code == invoke::STATUS.0
 }
 

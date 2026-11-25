@@ -474,7 +474,7 @@ async fn execute(
                     if error.code() == "ERR_REFUSED"
                         && opts.inputs.is_empty()
                         && carrier.is_none()
-                        && needs_members(&op)
+                        && needs_input(&op)
                     {
                         err.hints.extend(input_hint(opts, &op));
                     }
@@ -485,10 +485,10 @@ async fn execute(
     }
 }
 
-/// Whether the operation's input schema establishes that a call must say
-/// more than the empty object does, which is what ob itself can tell of a
-/// call that gave nothing (choice 77).
-fn needs_members(op: &Operation) -> bool {
+/// Whether the operation's input schema establishes that a call must give
+/// more than the empty object, which is what ob itself can tell of one that
+/// gave nothing (choice 77).
+fn needs_input(op: &Operation) -> bool {
     JsonValue::parse("{}").is_ok_and(|empty| crate::values::Side::input(op).fails(&empty))
 }
 /// The command that shows what the operation takes, when it states an input

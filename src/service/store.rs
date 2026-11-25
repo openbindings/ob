@@ -361,7 +361,7 @@ impl Store {
     /// Where storing context for the entry keeps it, as a question names it:
     /// the OS keychain, or the directory of plain files. A record already
     /// there stays where it is, as [Store::set_locked] keeps it.
-    pub(super) fn destination(&self, key: &Key) -> Result<String> {
+    pub(crate) fn destination(&self, key: &Key) -> Result<String> {
         let id = record_id(&key.document, &key.source);
         let found = match self.lock(false)? {
             Some(_lock) => match self.record_file(&id) {
