@@ -743,8 +743,8 @@ has no per-kind choice of provider; choosing by kind, or by other logic
 of your own, is for an application built on the SDK. ob kind <kind>
 shows the choice for one kind.
 
-Stored context and ob invoke --context never go to a delegate: they are
-for ob's own calls only, because the interfaces forbid choosing a
+Stored context and --context never go to a delegate: they are for ob's
+own calls only, because the interfaces forbid choosing a
 secret's recipient by delegate preference or registration. A delegate
 acquires its own context. If it asks, ob names the delegate and the
 source it asks about and, at a terminal, sends what you enter for that

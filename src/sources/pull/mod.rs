@@ -168,6 +168,8 @@ pub(super) fn run(
     let keys = source_keys(doc, m)?;
     let all = !m.contains_id("key");
     let explicit = context::supplied(m)?;
+    // The delegates a warning has said --context is not sent to.
+    let mut unsent = HashSet::new();
     let mut remaining = PullLimits::default().max_relationship_allocation_bytes;
     let mut rows = Vec::new();
     let mut plan = Plan::new(doc);
@@ -200,6 +202,12 @@ pub(super) fn run(
             pulled: None,
             skipped: None,
         };
+        if explicit.is_some()
+            && let Some(id) = row.provider.as_deref().filter(|id| *id != "built-in")
+            && unsent.insert(id.to_owned())
+        {
+            warnings.warn(crate::install::bridge::context_unsent(id));
+        }
         match command.observe(kind, key, &proof, Run::First(explicit.as_ref())) {
             Ok(observed) => {
                 let mut pulled = stage(key, observed, m, plan.changed(), &mut remaining)?;

@@ -821,6 +821,49 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
     .code(0);
     s.cmd(&["pull", "doc", "d", "--context", "@ctx"]).code(0);
 }
+/// B-P2 of e2e10 (e2e10-delegate 1): --context given for what a delegate
+/// checks or pulls is not sent to it, and source add and source pull say so
+/// in invoke's words, once for each delegate, in JSON too. What built-in
+/// support pulls in the same run gets it.
+#[test]
+fn context_given_for_a_delegate_is_warned_of_once() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    s.put("ctx", r#"{"token":"test-secret"}"#);
+    let warning = |id: &str| {
+        format!("warning: --context is not sent to delegate {id}, which acquires its own context\n")
+    };
+    let add = |key: &str, context: &[&str], more: &[&str]| {
+        let add = ["add", "doc", key, "--kind", "delegate@1", "--data", "null"];
+        s.cmd(&[&add[..], context, more].concat()).code(0)
+    };
+    let given = ["--context", "@ctx"];
+    for more in [&["--dry-run"][..], &["--dry-run", "-F", "json"], &[]] {
+        let r = add("d", &given, more);
+        assert_eq!(r.stderr.matches(&warning("d_test")).count(), 1);
+        assert!(r.stderr.starts_with(&warning("d_test")), "{}", r.stderr);
+    }
+    let r = add("e", &[], &[]);
+    assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+    let mut doc = s.doc();
+    doc["sources"]["p"] = json!({"kind":"private@1","data":null});
+    doc["sources"]["q"] = json!({"kind":"pull@1","data":null});
+    s.put("doc", &doc.to_string());
+    for mode in [&["--check"][..], &["--dry-run"], &["-F", "json"], &[]] {
+        let r = s
+            .cmd(&[&["pull", "doc"][..], &given, mode].concat())
+            .code(0);
+        assert!(
+            r.stderr
+                .starts_with(&format!("{}{}", warning("d_test"), warning("d_pull"))),
+            "{mode:?}: {}",
+            r.stderr
+        );
+        assert_eq!(r.stderr.matches("--context is not sent").count(), 2);
+    }
+    let r = s.cmd(&["pull", "doc", "d", "e", "q"]).code(0);
+    assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+}
 /// e2e4-newcomer F3: the context hint of add is the attempt again, data
 /// and all, so copying it (with a file for @FILE) works without a terminal.
 #[test]

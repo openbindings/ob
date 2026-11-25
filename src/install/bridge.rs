@@ -426,6 +426,15 @@ pub(crate) fn registration_hint(id: &str) -> String {
     )
 }
 
+/// The warning of a command given `--context` for what delegate `id` does:
+/// context is for ob's own calls, and a delegate's is its own (choice 16).
+pub(crate) fn context_unsent(id: &str) -> String {
+    format!(
+        "--context is not sent to delegate {}, which acquires its own context",
+        crate::text::visible(id)
+    )
+}
+
 /// That delegate `id` could not be asked, and why, when the kind carrying
 /// ob's call to it asked for context: the sentence and its code; None when
 /// `error` arose another way.

@@ -62,7 +62,7 @@ pub(super) fn run(
             return Err(taken(key));
         }
     }
-    let ctx = check_context(m, provider, old, data.as_ref())?;
+    let ctx = check_context(m, provider, old, data.as_ref(), warnings)?;
     if check.executes() {
         let execution = prompt::Execution {
             provider,
@@ -307,9 +307,13 @@ fn check_context(
     provider: &Provider,
     old: Option<JsonRef<'_>>,
     data: Option<&JsonValue>,
+    warnings: &Warnings,
 ) -> Result<Option<Context>> {
     let explicit = context::supplied(m)?;
     Ok(if provider.origin() != "built-in" {
+        if explicit.is_some() {
+            warnings.warn(crate::install::bridge::context_unsent(provider.origin()));
+        }
         None
     } else if explicit.is_some() {
         explicit
