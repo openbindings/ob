@@ -525,11 +525,16 @@ fn rejected_data(
         return None;
     }
     let dry = flag(m, "dry-run");
+    let kind = text::visible(kind);
+    let what = if held.get("data").is_some() {
+        format!("{part} data that fails {kind}'s schema")
+    } else {
+        format!("no {part} data, which {kind}'s schema asks for")
+    };
     let mut warning = Warning::new(format!(
-        "{}: the {command} {} {part} data that fails {}'s schema",
+        "{}: the {command} {} {what}",
         text::visible(entry),
         if dry { "would write" } else { "wrote" },
-        text::visible(kind)
     ));
     for (value, message) in rejected {
         let place = findings::Place::new(written.as_bytes(), &value.location());

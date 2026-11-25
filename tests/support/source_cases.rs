@@ -1182,7 +1182,7 @@ fn shared_breaking_proposal_and_source_data_removal() {
     // e2e10), as it gives none of a binding's.
     assert_eq!(
         j["warnings"],
-        json!([{"message":"sources/s: the pull would write source data that fails test@1's schema","details":["source data is missing (at /sources/s)"]}])
+        json!([{"message":"sources/s: the pull would write no source data, which test@1's schema asks for","details":["source data is missing (at /sources/s)"]}])
     );
     assert_eq!(
         j["sources"][0]["affected"][0]["dependencies"],
@@ -3001,7 +3001,7 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
                 format!("warning: bindings/a.s: the pull {verb} binding data that fails {kind}'s schema\n"),
                 at("\"data\": ",
                     "{}", "required property \"col\" is missing", "/bindings/a.s/data"),
-                format!("warning: bindings/c.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                format!("warning: bindings/c.s: the pull {verb} no binding data, which {kind}'s schema asks for\n"),
                 at("\"c.s\": ", "{", "binding data is missing", "/bindings/c.s"),
             ]
             .concat()
@@ -3117,7 +3117,7 @@ fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
         };
         let warning = |verb: &str, at: &str| {
             format!(
-                "warning: sources/two: the source add {verb} source data that fails {kind}'s schema\n  {at}source data is missing (at /sources/two)\n"
+                "warning: sources/two: the source add {verb} no source data, which {kind}'s schema asks for\n  {at}source data is missing (at /sources/two)\n"
             )
         };
         let dropped = r#"{"path":"p","drops":true}"#;
