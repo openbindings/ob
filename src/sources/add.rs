@@ -410,7 +410,11 @@ fn write_checked(
     if acquired.is_some()
         && path != "-"
         && !flag(m, "dry-run")
-        && prompt::yes("Store this context for the checked source?")?
+        && prompt::yes(&format!(
+            "Store this for {} in {}?",
+            text::visible(key),
+            context::destination(path, key, source.value().view())?
+        ))?
     {
         result.stored.extend(acquired.map(|c| (key.into(), c)));
     }

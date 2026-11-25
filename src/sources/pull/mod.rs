@@ -1028,7 +1028,16 @@ fn apply(
             && one(m, "obi") != "-"
             && !flag(m, "dry-run")
             && !flag(m, "check")
-            && prompt::yes(&format!("Store context for {}?", row.key))?
+            && let Some(source) = plan
+                .doc
+                .value()
+                .get("sources")
+                .and_then(|s| s.get(&row.key))
+            && prompt::yes(&format!(
+                "Store this for {} in {}?",
+                text::visible(&row.key),
+                context::destination(one(m, "obi"), &row.key, source)?
+            ))?
         {
             result.stored.push((row.key.clone(), ctx));
         }

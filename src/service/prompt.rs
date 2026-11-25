@@ -12,7 +12,7 @@ pub(crate) fn interactive() -> bool {
 }
 
 #[cfg(unix)]
-pub(super) struct Echo(Option<crate::terminal::Hidden>);
+pub(crate) struct Echo(Option<crate::terminal::Hidden>);
 #[cfg(unix)]
 impl Drop for Echo {
     fn drop(&mut self) {
@@ -22,16 +22,16 @@ impl Drop for Echo {
     }
 }
 #[cfg(unix)]
-pub(super) fn hidden(hide: bool) -> Result<Echo> {
+pub(crate) fn hidden(hide: bool) -> Result<Echo> {
     let hidden = hide.then(crate::terminal::Hidden::new).transpose();
     hidden
         .map(Echo)
         .map_err(|_| Error::usage("cannot disable terminal echo"))
 }
 #[cfg(windows)]
-pub(super) use super::windows::hidden;
+pub(crate) use super::windows::hidden;
 #[cfg(not(any(unix, windows)))]
-pub(super) fn hidden(hide: bool) -> Result<()> {
+pub(crate) fn hidden(hide: bool) -> Result<()> {
     if hide {
         Err(Error::new(
             3,
@@ -110,7 +110,7 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
 }
 /// Said before ob reads `what` from a terminal until its end, so a wait is
 /// not silence (STYLE S4); `how` says how, after the place.
-pub(super) fn reading(what: &str, how: &str) -> Result<()> {
+pub(crate) fn reading(what: &str, how: &str) -> Result<()> {
     writeln!(
         io::stderr(),
         "reading {what} from the terminal{how}; end with Ctrl-D"

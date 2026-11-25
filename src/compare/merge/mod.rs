@@ -683,7 +683,9 @@ impl Merge<'_> {
         if kept_out.is_some() && self.choice == Choice::Theirs {
             return Ok(false);
         }
-        if !same {
+        // Two operations of <from> can match one of <obi>'s, which is skipped
+        // once.
+        if !same && !e.skipped.iter().any(|skipped| skipped == key) {
             e.skipped.push(key.into());
         }
         if self.choice == Choice::Theirs {

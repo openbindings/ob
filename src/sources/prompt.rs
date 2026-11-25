@@ -53,18 +53,14 @@ pub(super) struct Execution<'a> {
 pub(super) fn confirmed(execution: &Execution<'_>, m: &ArgMatches) -> Result<bool> {
     let confirmed = flag(m, "yes");
     if !flag(m, "quiet") || !confirmed && terminal() {
-        let id = execution.provider.origin();
-        let provider = if id == "built-in" {
-            "built in".to_owned()
-        } else {
-            format!("delegate {}", text::visible(id))
-        };
         eprintln!(
-            "{} ({provider}) says of its {} of source {}: {}",
-            text::visible(execution.provider.kind()),
-            execution.job,
-            text::visible(execution.source),
-            text::visible(execution.sentence)
+            "{}",
+            answers::disclosure(
+                execution.provider,
+                execution.job,
+                execution.source,
+                execution.sentence
+            )
         );
     }
     Ok(confirmed || yes("Run it?")?)

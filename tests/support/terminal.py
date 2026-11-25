@@ -52,17 +52,23 @@ elif mode == "whole":
         (ask, "test-secret"),
         ("; enter it again\r\n  " + ask, '{"x":"test-secret"}'),
         ("; enter it again\r\n  " + ask, '{"token":"test-secret"}'),
-        ("Store this context for the checked source? [y/N]", ""),
+        ("Store this for p in ", ""),
     ]
 elif mode == "quiet":
     args = ["pull", "doc", "--check", "-q"]
     answers = [("Run it? [y/N]", "y"), ("token (not echoed):", "test-secret")]
+elif mode == "paste":
+    # Pasted context, ended with Ctrl-D: nothing of it is echoed.
+    args = ["add", "doc", "p", "--kind", "private@1", "--data", "null", "--context", "-"]
+    answers = [
+        ("reading the context object from the terminal, not echoed; end with Ctrl-D", '{"token":"test-secret"}\n\x04'),
+    ]
 elif mode == "race":
     args = ["add", "doc", "api", "--kind", "test@1", "--data", "null"]
     answers = [("Replace source api? [y/N]", "y")]
 else:
     args = ["add", "doc", "p", "--kind", "private@1", "--data", "null"]
-    answers = [("token (not echoed):", "test-secret"), ("Store this context for the checked source? [y/N]", "y")]
+    answers = [("token (not echoed):", "test-secret"), ("Store this for p in ", "y")]
 
 master, slave = pty.openpty()
 env = dict(os.environ, OB_SOURCE_FIXTURE_ARGS=json.dumps(["ob", "source"] + args))

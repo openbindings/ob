@@ -1378,6 +1378,16 @@ fn a_quiet_check_still_asks_what_it_must() {
     );
     terminal(&s, "quiet");
 }
+/// Context pasted for --context - at a terminal is not echoed, and one line
+/// says what is read (R10; choice 77, item 22).
+#[cfg(unix)]
+#[test]
+fn context_pasted_for_a_source_add_is_not_echoed() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "paste");
+    assert!(s.text("doc").contains("private@1"));
+}
 #[test]
 fn fixtures_expose_only_the_registered_sdk_roles() {
     let r = kinds::registry();

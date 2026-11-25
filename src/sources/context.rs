@@ -51,10 +51,23 @@ pub(super) fn object(v: JsonValue) -> Result<Context> {
     )
     .map_err(|_| Error::usage("context must be a JSON object with unique member names"))
 }
+/// The --context of this run. Pasted at a terminal it is not echoed, and one
+/// line says what is read (R10; choice 77, item 22).
 pub(super) fn supplied(m: &ArgMatches) -> Result<Option<Context>> {
-    arg(m, "context")
-        .map(|s| read_value(s, "--context").and_then(object))
-        .transpose()
+    let Some(given) = arg(m, "context") else {
+        return Ok(None);
+    };
+    let typed = given == "-" && std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let _echo = crate::service::prompt::hidden(typed)?;
+    if typed {
+        crate::service::prompt::reading("the context object", ", not echoed")?;
+    }
+    read_value(given, "--context").and_then(object).map(Some)
+}
+/// Where context for this entry would be kept, as the store's question names
+/// it (STYLE S4).
+pub(super) fn destination(path: &str, id: &str, source: JsonRef<'_>) -> Result<String> {
+    Ok(crate::service::store::Store::configured()?.destination(&key(path, id, source)?)?)
 }
 pub(super) fn same(a: Option<JsonRef<'_>>, b: Option<JsonRef<'_>>) -> bool {
     match (a, b) {

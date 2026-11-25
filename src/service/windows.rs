@@ -208,8 +208,8 @@ pub(super) fn verify_private(path: &[u16]) -> Result<()> {
     Ok(())
 }
 
-pub(super) struct Echo(Option<(HANDLE, CONSOLE_MODE)>);
-pub(super) fn hidden(hide: bool) -> Result<Echo> {
+pub(crate) struct Echo(Option<(HANDLE, CONSOLE_MODE)>);
+pub(crate) fn hidden(hide: bool) -> Result<Echo> {
     if !hide {
         return Ok(Echo(None));
     }

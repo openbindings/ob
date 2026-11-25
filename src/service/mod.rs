@@ -139,7 +139,9 @@ impl Error {
             && let Some(value) = &self.data
             && value.view().as_str().is_none()
         {
-            writeln!(err, "  {}", carrier(value.text()))?;
+            // Relayed text, escaped as JSON escapes (STYLE S4), not only where
+            // the output is a terminal: standard error is a person's.
+            writeln!(err, "  {}", text::displayed(&carrier(value.text())).0)?;
         }
         for hint in self.hints {
             writeln!(err, "hint: {hint}")?;
