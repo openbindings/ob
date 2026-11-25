@@ -229,11 +229,23 @@ pub(super) fn with_field(obj: JsonRef<'_>, field: &str, new: String) -> Result<J
 /// document's layout, a new map where ob's field order puts it, every other
 /// byte kept.
 pub(super) fn document(original: &Document, source: &Document, edits: &Edits) -> Result<Document> {
-    if edits.maps.is_empty() {
+    if edits.maps.is_empty() && edits.identifiers.is_empty() {
         return Ok(original.clone());
     }
     let doc = original;
     let mut changes = Vec::new();
+    // The operation's other bytes stay: only its aliases are written.
+    for (path, gained) in &edits.identifiers {
+        let path = format!("{path}/aliases");
+        let held = doc.value().at(&path).and_then(|a| a.elements());
+        let aliases: Vec<String> = held
+            .into_iter()
+            .flatten()
+            .map(|alias| alias.text().to_owned())
+            .chain(gained.iter().map(|alias| crate::json::quoted(alias)))
+            .collect();
+        changes.push((path, Some(value(&format!("[{}]", aliases.join(", ")))?)));
+    }
     for (map, entries) in &edits.maps {
         let order: BTreeMap<_, _> = source
             .value()

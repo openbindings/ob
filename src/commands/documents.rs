@@ -760,10 +760,13 @@ aliases and gains every identifier <from> gives it, its key and its
 aliases, except the kept key, so each name that identified it in either
 document still identifies it. There is no option to replace the aliases
 instead: like git's -X theirs, --theirs settles only what conflicts, and
-dropping a name stays an edit of your own. The summary lists the fields of
-each replaced operation, binding or source that the entry taken from
-<from> does not have, and a warning names each binding <obi> keeps for
-an operation whose schemas --theirs changed, with ob source pull --check.
+dropping a name stays an edit of your own. An operation left as
+identical or skipped as already compatible gains those identifiers too
+under --theirs, and nothing else of <from>'s. The summary lists the
+fields of each replaced operation, binding or source that the entry
+taken from <from> does not have, and a warning names each binding <obi>
+keeps for an operation whose schemas --theirs changed, with ob source
+pull --check, and each dependency that consumes one.
 
 An operation <obi> already has, left as identical or skipped as already
 compatible, still brings the bindings <from> has for it, and the sources
@@ -790,19 +793,24 @@ output (only one of <obi> and <from> may be -); --dry-run prints the
 change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
-already compatible, which bindings were not brought, which entries were
-replaced, and which aliases were added, and with --dry-run what would be
-(would add operation acme.tasks.deleteTask). With -F json, the report
-adds them as five arrays: added (the locations of the entries added, the
-bindings and sources brought for operations <obi> already had included),
-skipped (the keys of the operations skipped as already compatible, none
-of whose schemas the merge changes), bindingsSkipped (the locations in
-<from> of the bindings not brought, because their operation is
-compatible one way only, a slot only one document states was not
-compared, or --ours kept <obi>'s operation in a conflict), replaced (the
-locations of the entries replaced) and aliasesAdded (the locations of
-the aliases added to operations <obi> already had, by --theirs). When
-there is nothing to bring in, the result is "no change".
+already compatible, which bindings were not brought, what --ours kept in
+a conflict, which entries were replaced, and which aliases were added,
+and with --dry-run what would be (would add operation
+acme.tasks.deleteTask). With -F json, the report adds them as six
+arrays: added (the locations of the entries added, the bindings and
+sources brought for operations <obi> already had included), skipped (the
+keys of the operations skipped as already compatible, none of whose
+schemas the merge changes), bindingsSkipped (the locations in <from> of
+the bindings not brought, because their operation is compatible one way
+only, a slot only one document states was not compared, or --ours kept
+<obi>'s operation in a conflict), replaced (the locations of the entries
+replaced), kept (the locations in <obi> of the entries --ours kept in a
+conflict) and aliasesAdded (the locations of the aliases added to
+operations <obi> already had, by --theirs). When there is nothing to
+bring in, the result is "no change". A merge refused for its conflicts
+prints, with -F json, a report of its own: applied false and conflicts,
+each with part, key, reason, message and locations, and for an operation
+the issues and notCompared ob compat gives.
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input

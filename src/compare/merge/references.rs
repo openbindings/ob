@@ -124,14 +124,20 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                 }
                 Choice::Ours => {
                     e.conflict(
-                        Conflict::new(format!(
-                            "cannot keep an identical target for {} in {}: its schema {} differs from {}'s{cause}",
-                            text::visible(&spelling),
-                            text::visible(&merge.ours.name),
-                            text::visible(&key),
-                            text::visible(&merge.from.name)
-                        ))
-                        .hint(RENAME.into()),
+                        merge
+                            .both(Conflict::new(
+                                "schemas",
+                                &key,
+                                Reason::Rebinds,
+                                format!(
+                                    "cannot keep an identical target for {} in {}: its schema {} differs from {}'s{cause}",
+                                    text::visible(&spelling),
+                                    text::visible(&merge.ours.name),
+                                    text::visible(&key),
+                                    text::visible(&merge.from.name)
+                                ),
+                            ))
+                            .hint(RENAME.into()),
                     );
                     continue;
                 }
@@ -234,7 +240,8 @@ fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String
                 ),
             },
         };
-        e.conflict(Conflict::new(sentence).hint(hint));
+        let conflict = Conflict::new("schemas", &key, Reason::Differs, sentence);
+        e.conflict(merge.both(conflict).hint(hint));
     }
 }
 fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
@@ -249,20 +256,32 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
         } else {
             format!(", or also name {}", add.join(" "))
         };
-        e.conflict(
-            Conflict::new(format!(
-                "replacing schema {} of {} would change operations outside the merge: {}",
-                text::visible(key),
-                text::visible(&merge.ours.name),
-                text::visible(&ops.join(", "))
+        let mut conflict = merge
+            .both(Conflict::new(
+                "schemas",
+                key,
+                Reason::UsedOutside,
+                format!(
+                    "replacing schema {} of {} would change operations outside the merge: {}",
+                    text::visible(key),
+                    text::visible(&merge.ours.name),
+                    text::visible(&ops.join(", "))
+                ),
             ))
             .hint(format!(
                 "rename one side's schema first in your editor, with the references to it{also}"
-            )),
-        );
+            ));
+        // The operations the sentence names, too.
+        let outside = ops
+            .iter()
+            .filter_map(|op| Location::new(merge.ours, &entry("operations", op)));
+        conflict.places.extend(outside);
+        e.conflict(conflict);
     }
 }
-pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()> {
+/// The first reference of a copied entry that the result would read against
+/// another schema than <from> does, as the conflict the merge is refused for.
+pub(super) fn rebound(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<Option<Conflict>> {
     let from = Inventory::new(merge.from.doc.document(), &merge.from.name)?;
     let result = Inventory::new(doc, "the merged document")?;
     let before = merge.from.context.document();
@@ -286,7 +305,6 @@ pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()>
         for (site, reference) in from.below(&src) {
             let new_site = format!("{dst}{}", &site[src.len()..]);
             let found = result.0.get(&new_site);
-            let failure = || differing(e, reference);
             match (&reference.resolution, found.map(|r| &r.resolution)) {
                 (
                     ReferenceResolution::Located {
@@ -298,8 +316,12 @@ pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()>
                         dynamic_lookup: db,
                     }),
                 ) if da == db => {
-                    let left = before.at_pointer(&a.pointer).ok_or_else(failure)?;
-                    let right = doc.value().at_pointer(&b.pointer).ok_or_else(failure)?;
+                    let (Some(left), Some(right)) = (
+                        before.at_pointer(&a.pointer),
+                        doc.value().at_pointer(&b.pointer),
+                    ) else {
+                        return Ok(Some(differing(merge, e, reference, &src)));
+                    };
                     if left.to_owned().semantic_eq(&right.to_owned()) == Some(true) {
                         // Following exact subtrees also handles cycles, for
                         // which normalized schema identity gives no verdict.
@@ -308,7 +330,7 @@ pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()>
                         let l = merge.from.context.schema(left.to_owned());
                         let r = after.schema(right.to_owned());
                         if identical(Some(&l), Some(&r), &ComparisonLimits::default()) != Ok(true) {
-                            return Err(failure());
+                            return Ok(Some(differing(merge, e, reference, &src)));
                         }
                     }
                 }
@@ -319,13 +341,16 @@ pub(super) fn verify(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<()>
                     && a.reason == b.reason
                     && a.resource_uri.is_some()
                     && a.resource_uri == b.resource_uri => {}
-                _ => return Err(failure()),
+                _ => return Ok(Some(differing(merge, e, reference, &src))),
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
-fn differing(e: &Edits, r: &Reference) -> Error {
+/// The conflict over `r`, a reference in `holder`, an entry of <from> the
+/// merge copies or a schema it reaches: over the entry the reference's target
+/// lies in, or where <from> holds no target, over the entry that holds it.
+fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference, holder: &str) -> Conflict {
     let spelling = r.spelling.as_deref().unwrap_or("(reference)");
     let target = match &r.resolution {
         ReferenceResolution::Located { target, .. } => target.pointer.as_str(),
@@ -338,9 +363,23 @@ fn differing(e: &Edits, r: &Reference) -> Error {
         Some(("schemas", _)) => RENAME.into(),
         _ => "keep an identical schema at the reference's target in the merged document".into(),
     };
-    refused(format!(
-        "cannot keep an identical target for reference {} at {}; nothing was written\nhint: {hint}",
+    let sentence = format!(
+        "cannot keep an identical target for reference {} at {}",
         text::visible(spelling),
         text::at(&r.location.pointer)
-    ))
+    );
+    let (map, key) = target
+        .and_then(part)
+        .or_else(|| part(holder))
+        .unwrap_or_default();
+    let map = if map == "operations" {
+        "operations"
+    } else {
+        "schemas"
+    };
+    let mut conflict = Conflict::new(map, &key, Reason::Rebinds, sentence).hint(hint);
+    conflict
+        .places
+        .extend(Location::new(merge.from, &r.location.pointer.to_string()));
+    merge.both(conflict)
 }

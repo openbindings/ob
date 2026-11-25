@@ -133,6 +133,7 @@ pub(super) fn status(verdict: Verdict) -> Status {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Issue {
     pub kind: &'static str,
     /// On an outside-profile issue, the keyword the profile left undecided,
@@ -173,6 +174,7 @@ impl Issue {
     }
 }
 /// A place in one of the two documents.
+#[derive(Clone)]
 pub(super) struct Location {
     pub document: String,
     pub pointer: String,
@@ -181,7 +183,7 @@ pub(super) struct Location {
     pub offset: usize,
 }
 impl Location {
-    fn new(side: &Side, pointer: &str) -> Option<Self> {
+    pub fn new(side: &Side, pointer: &str) -> Option<Self> {
         let document = side.doc.document();
         let at = document.value().locate(&pointer.parse().ok()?)?;
         Some(Self {
@@ -195,6 +197,7 @@ impl Location {
 }
 /// A slot only one of the two operations states a schema for, once for the
 /// pair, however many sides it is checked as.
+#[derive(Clone)]
 pub(super) struct NotCompared {
     pub slot: &'static str,
     /// The document whose operation states none.

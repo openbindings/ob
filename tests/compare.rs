@@ -1250,7 +1250,7 @@ hint: keep what a has with --ours, or take what b has with --theirs
         stderr(&out)
     );
     let out = f.run(&[&cmd[..], &["--ours"]].concat(), 0);
-    assert_eq!(stderr(&out), "no change\n");
+    assert_eq!(stderr(&out), "no change; kept operation op in a conflict\n");
     assert_eq!(f.read("a"), written);
     let out = f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
     assert_eq!(stderr(&out), "replaced op with op from b\n");
@@ -1472,15 +1472,20 @@ fn merge_theirs_names_the_operations_a_replaced_schema_changes() {
             r#""properties":{"id":{"type":"string"},"n":{"type":"string"}},"required":["id","n"]"#,
         ),
     );
+    const CONSUMER: &str = "warning: dependency d consumes list, whose output --theirs changed; ob compat <candidate> a --dependency d checks a candidate\n";
     let dry = f.run(&["merge", "a", "b", "--theirs", "--dry-run"], 0);
     assert_eq!(
         stderr(&dry),
-        "would add operation new; would replace schema P, which put, list and get reach; would skip 2 operations as already compatible: put, other\n"
+        format!(
+            "would add operation new; would replace schema P, which put, list and get reach; would skip 2 operations as already compatible: put, other\n{CONSUMER}"
+        )
     );
     let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
     assert_eq!(
         stderr(&out),
-        "added operation new; replaced schema P, which put, list and get reach; skipped 2 operations as already compatible: put, other\n"
+        format!(
+            "added operation new; replaced schema P, which put, list and get reach; skipped 2 operations as already compatible: put, other\n{CONSUMER}"
+        )
     );
     let r = report(&out);
     assert_eq!(r["skipped"], json!(["put", "other"]));
@@ -1524,14 +1529,14 @@ fn merge_ours_names_the_bindings_of_an_operation_kept_in_a_conflict() {
     );
     let dry = f.run(&["merge", "a", "b", "--ours", "--dry-run"], 0);
     assert!(
-        stderr(&dry).starts_with("would add binding list.s; would skip 2 bindings (kept in a conflict): z.s, a.s; would skip operation list as already compatible\n"),
+        stderr(&dry).starts_with("would add binding list.s; would skip 2 bindings (kept in a conflict): z.s, a.s; would keep operation mine in a conflict; would skip operation list as already compatible\n"),
         "{}",
         stderr(&dry)
     );
     let out = f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0);
     assert_eq!(
         stderr(&out),
-        "added binding list.s; skipped 2 bindings (kept in a conflict): z.s, a.s; skipped operation list as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
+        "added binding list.s; skipped 2 bindings (kept in a conflict): z.s, a.s; kept operation mine in a conflict; skipped operation list as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
     );
     let left: Vec<_> = report(&out)["bindingsSkipped"]
         .as_array()
@@ -1551,8 +1556,366 @@ fn merge_ours_names_the_bindings_of_an_operation_kept_in_a_conflict() {
     let none = f.run(&["merge", "a", "b", "--ours", "--no-bindings"], 0);
     assert_eq!(
         stderr(&none),
-        "no change; skipped operation list as already compatible\n"
+        "no change; kept operation mine in a conflict; skipped operation list as already compatible\n"
     );
+}
+fn pointers(list: &Value) -> Vec<&str> {
+    let pointers = list.as_array().unwrap().iter();
+    pointers.map(|l| l["pointer"].as_str().unwrap()).collect()
+}
+/// --ours says each entry it kept in a conflict, in <obi>'s order, and none
+/// it would have kept without one (choice 77).
+#[test]
+fn merge_ours_reports_every_entry_it_kept_in_a_conflict() {
+    let f = Files::new();
+    f.write(
+        "a",
+        r#"{"openbindings":"0.2.0","operations":{
+        "z":{"aliases":["pub"],"output":{"type":"string"}},"get":{"input":{"type":"string"}},
+        "list":{"description":"Ours."},"same":{}},
+        "sources":{"s":{"kind":"k","description":"Ours."}},
+        "bindings":{"list.s":{"operation":"list","source":"s"},
+        "same.s":{"operation":"same","source":"s"}}}"#,
+    );
+    f.write(
+        "b",
+        r#"{"openbindings":"0.2.0","operations":{
+        "get":{"input":{"type":"number"}},"pub":{"output":{"type":"number"}},
+        "list":{},"same":{},"new":{}},
+        "sources":{"s":{"kind":"k"}},
+        "bindings":{"list.s":{"operation":"list","source":"s","preference":1},
+        "same.s":{"operation":"same","source":"s"}}}"#,
+    );
+    let args = ["merge", "a", "b", "--ours"];
+    let dry = f.run(&[&args[..], &["--dry-run"]].concat(), 0);
+    assert_eq!(
+        stderr(&dry),
+        "would add operation new; would keep 2 operations in a conflict: z, get; would keep source s in a conflict; would keep binding list.s in a conflict; would skip operation list as already compatible\n"
+    );
+    let out = f.run(&[&args[..], &["-F", "json"]].concat(), 0);
+    let r = report(&out);
+    assert_eq!(
+        pointers(&r["kept"]),
+        [
+            "/operations/z",
+            "/operations/get",
+            "/sources/s",
+            "/bindings/list.s"
+        ]
+    );
+    assert_eq!(r["skipped"], json!(["list"]));
+    assert!(
+        stderr(&out).contains("; kept 2 operations in a conflict: z, get; kept source s in a"),
+        "{}",
+        stderr(&out)
+    );
+    // Nothing conflicts, so nothing was kept.
+    f.two(doc(json!({"op":{}})), doc(json!({"op":{}, "new":{}})));
+    let out = f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0);
+    assert_eq!(report(&out)["kept"], json!([]));
+    assert_eq!(stderr(&out), "added operation new\n");
+}
+/// A dependency relies on the operation it consumes as it was: --theirs
+/// warns of each whose operation's schemas it changed, directly or through a
+/// schema it replaced, and of no other (choice 77).
+#[test]
+fn merge_theirs_warns_of_each_dependency_whose_operation_it_changed() {
+    let f = Files::new();
+    let with = |input: &str, p: &str| {
+        let mut d = doc(json!({
+            "send":{"input":{"type":input},"output":{"$ref":"#/schemas/P"}},
+            "list":{"output":{"$ref":"#/schemas/P"}},
+            "other":{"output":{"type":"string"}}}));
+        d["schemas"] = json!({"P":{"type":p}});
+        d
+    };
+    let mut ours = with("string", "string");
+    ours["dependencies"] = json!({
+        "a.one":{"operation":"send"},"b":{"operation":"list"},"c":{"operation":"other"}});
+    f.two(ours.clone(), with("number", "number"));
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    let expected = [
+        "dependency a.one consumes send, whose input and output --theirs changed; ob compat <candidate> a --dependency a.one checks a candidate",
+        "dependency b consumes list, whose output --theirs changed; ob compat <candidate> a --dependency b checks a candidate",
+    ];
+    let messages: Vec<_> = report(&out)["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(messages, expected);
+    // The file that now holds the result has nothing left to take.
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert!(!stderr(&out).contains("warning:"), "{}", stderr(&out));
+    f.json("a", ours);
+    let out = f.run(&["merge", "a", "b", "--ours"], 0);
+    assert!(!stderr(&out).contains("warning:"), "{}", stderr(&out));
+}
+/// --theirs adds <from>'s identifiers to an operation it leaves as identical
+/// or skips as already compatible, and nothing else of it; plain merge and
+/// --ours do not (choice 77).
+#[test]
+fn merge_theirs_adds_identifiers_to_an_operation_it_leaves() {
+    let f = Files::new();
+    let ours = "{
+  \"openbindings\": \"0.2.0\",
+  \"operations\": {
+    \"getQuote\": {
+      \"input\": { \"type\": \"string\" },
+      \"description\": \"Ours.\"
+    },
+    \"same\": { \"aliases\": [\"\\u0078.same\"] }
+  }
+}
+";
+    f.write("a", ours);
+    f.write(
+        "b",
+        r#"{"openbindings":"0.2.0","operations":{
+        "x.same":{"aliases":["same2"]},
+        "nw.getQuote":{"description":"Theirs.","deprecated":true,
+        "aliases":["getQuote","nw.startQuote"],"input":{"type":"string"}}}}"#,
+    );
+    for side in [&["merge", "a", "b"][..], &["merge", "a", "b", "--ours"]] {
+        let out = f.run(side, 0);
+        assert_eq!(
+            stderr(&out),
+            "no change; skipped 2 operations as already compatible: getQuote, same\n"
+        );
+        assert_eq!(f.read("a"), ours);
+    }
+    let args = ["merge", "a", "b", "--theirs"];
+    let dry = f.run(&[&args[..], &["--dry-run"]].concat(), 0);
+    assert_eq!(
+        stderr(&dry),
+        "would skip 2 operations as already compatible: getQuote, same; would add aliases nw.getQuote, nw.startQuote to getQuote; would add alias same2 to same\n"
+    );
+    let out = f.run(&[&args[..], &["-F", "json"]].concat(), 0);
+    let r = report(&out);
+    assert_eq!(
+        pointers(&r["aliasesAdded"]),
+        [
+            "/operations/getQuote/aliases/0",
+            "/operations/getQuote/aliases/1",
+            "/operations/same/aliases/1"
+        ]
+    );
+    assert_eq!(r["skipped"], json!(["getQuote", "same"]));
+    assert_eq!(r["replaced"], json!([]));
+    assert_eq!(
+        f.read("a"),
+        ours.replace(
+            "\"Ours.\"\n",
+            "\"Ours.\",\n      \"aliases\": [\"nw.getQuote\", \"nw.startQuote\"]\n"
+        )
+        .replace("same\"]", "same\", \"same2\"]")
+    );
+    // Now it carries every name, so nothing is left to take.
+    let out = f.run(&["compat", "a", "b", "-F", "json"], 0);
+    for operation in report(&out)["operations"].as_array().unwrap() {
+        assert_eq!(operation["namesNotCarried"], json!([]));
+    }
+    let out = f.run(&args, 0);
+    assert_eq!(
+        stderr(&out),
+        "no change; skipped 2 operations as already compatible: getQuote, same\n"
+    );
+    // Two incoming operations may give one operation names; a name that
+    // identifies another operation of <obi> is refused as before.
+    f.two(
+        doc(json!({"op":{"aliases":["p","q"]}})),
+        doc(json!({"p":{"aliases":["p2"]},"q":{"aliases":["q2"]}})),
+    );
+    let out = f.run(&args, 0);
+    assert!(
+        stderr(&out).ends_with("; added aliases p2, q2 to op\n"),
+        "{}",
+        stderr(&out)
+    );
+    let result: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(
+        result["operations"]["op"]["aliases"],
+        json!(["p", "q", "p2", "q2"])
+    );
+    f.two(
+        doc(json!({"op":{},"other":{"aliases":["name"]}})),
+        doc(json!({"op":{"aliases":["name"]}})),
+    );
+    let out = f.run(&args, 3);
+    assert_eq!(
+        stderr(&out),
+        "error: op in b identifies more than one operation of a: op, other; nothing was written\n"
+    );
+}
+/// With -F json, a merge refused for its conflicts prints each as the text
+/// says it, with what a program needs to choose between a side and a rename
+/// (section 5, choice 77); no other failure prints anything.
+#[test]
+fn merge_refused_for_its_conflicts_prints_them() {
+    let f = Files::new();
+    let schema: Value =
+        serde_json::from_str(include_str!("../schemas/reports/1/merge.json")).unwrap();
+    f.json("schema", report_schema(schema));
+    // Each conflict as `part key reason`, with its locations.
+    let conflicts = |args: &[&str]| {
+        let text = f.run(args, 3);
+        let out = f.run(&[args, &["-F", "json"]].concat(), 3);
+        assert_eq!(stderr(&out), stderr(&text), "the text stays");
+        f.write("result", stdout(&out));
+        let check = [
+            "validate",
+            "schema",
+            "--operation",
+            "check",
+            "--input",
+            "@result",
+        ];
+        f.run(&check, 0);
+        let r = report(&out);
+        let first: Vec<_> = r.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            first.iter().collect::<std::collections::BTreeSet<_>>(),
+            [
+                "applied",
+                "conflicts",
+                "document",
+                "formatVersion",
+                "from",
+                "warnings"
+            ]
+            .map(str::to_owned)
+            .iter()
+            .collect()
+        );
+        assert_eq!(
+            (&r["document"], &r["from"], &r["applied"]),
+            (&json!("a"), &json!("b"), &json!(false))
+        );
+        let conflicts = r["conflicts"].as_array().unwrap().clone();
+        for conflict in &conflicts {
+            let message = conflict["message"].as_str().unwrap();
+            assert!(stderr(&text).contains(message), "{message}");
+        }
+        conflicts
+    };
+    let named = |conflict: &Value| {
+        let word = |name: &str| conflict[name].as_str().unwrap().to_owned();
+        let locations = conflict["locations"].as_array().unwrap();
+        let locations: Vec<_> = locations
+            .iter()
+            .map(|l| {
+                format!(
+                    "{}{}",
+                    l["document"].as_str().unwrap(),
+                    l["pointer"].as_str().unwrap()
+                )
+            })
+            .collect();
+        format!(
+            "{} {} {}: {}",
+            word("part"),
+            word("key"),
+            word("reason"),
+            locations.join(" ")
+        )
+    };
+    // An operation both hold differently, a binding and two sources.
+    f.two(
+        json!({"openbindings":"0.2.0",
+            "operations":{"mine":{"aliases":["pub"],"input":{"type":"string"}},"list":{},"put":{}},
+            "sources":{"s":{"kind":"k","data":1},"t":{"kind":"k","description":"Ours."}},
+            "bindings":{"list.s":{"operation":"list","source":"s"},"put.t":{"operation":"put","source":"t"}}}),
+        json!({"openbindings":"0.2.0",
+            "operations":{"pub":{"input":{"type":"number"},"output":{"type":"string"}},"list":{},"put":{}},
+            "sources":{"s":{"kind":"k","data":2},"t":{"kind":"k"}},
+            "bindings":{"list.s":{"operation":"list","source":"s"},
+                "put.t":{"operation":"put","source":"t","preference":1}}}),
+    );
+    let found = conflicts(&["merge", "a", "b"]);
+    assert_eq!(
+        found.iter().map(named).collect::<Vec<_>>(),
+        [
+            "source s rebinds: b/sources/s a/sources/s",
+            "operation pub differs: b/operations/pub a/operations/mine",
+            "binding put.t differs: b/bindings/put.t a/bindings/put.t",
+            "source t differs: b/sources/t a/sources/t",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect::<Vec<_>>()
+        .as_slice(),
+    );
+    assert_eq!(found[1]["issues"][0]["issue"], "input-incompatible");
+    assert_eq!(
+        found[1]["notCompared"],
+        json!([{"slot":"output","document":"a"}])
+    );
+    assert!(found[0].get("issues").is_none() && found[0].get("notCompared").is_none());
+    // --ours settles a side, not the source's data.
+    let found = conflicts(&["merge", "a", "b", "--ours"]);
+    assert_eq!(
+        found.iter().map(named).collect::<Vec<_>>(),
+        ["source s rebinds: b/sources/s a/sources/s"]
+    );
+    // A named schema a copied operation reaches.
+    let reach = json!({"$ref":"#/schemas/T"});
+    let mut a = doc(json!({"login":{"input":reach}}));
+    a["schemas"] = json!({"T":{"type":"string"}});
+    let mut b = doc(json!({"get":{"input":reach}}));
+    b["schemas"] = json!({"T":{"type":"number"}});
+    f.two(a, b);
+    for (side, expected) in [
+        (None, "schema T differs: b/schemas/T a/schemas/T"),
+        (Some("--ours"), "schema T rebinds: b/schemas/T a/schemas/T"),
+        (
+            Some("--theirs"),
+            "schema T used-outside: b/schemas/T a/schemas/T a/operations/login",
+        ),
+    ] {
+        let args: Vec<_> = ["merge", "a", "b"].into_iter().chain(side).collect();
+        assert_eq!(
+            conflicts(&args).iter().map(named).collect::<Vec<_>>(),
+            [expected]
+        );
+    }
+    // A reference the result would read against another schema.
+    f.two(
+        doc(json!({"list":{"output":{"type":"string"}}})),
+        doc(json!({"list":{"output":{"type":"number"}},
+            "get":{"output":{"$ref":"#/operations/list/output"}}})),
+    );
+    let found = conflicts(&["merge", "a", "b", "--operation", "get"]);
+    assert_eq!(
+        found.iter().map(named).collect::<Vec<_>>(),
+        [
+            "operation list rebinds: b/operations/get/output/$ref b/operations/list a/operations/list"
+        ]
+    );
+    assert_eq!(found[0]["issues"], json!([]));
+    // One operation that identifies several, either way.
+    f.two(
+        doc(json!({"x":{"input":{"type":"string"}},"y":{}})),
+        doc(json!({"x":{"aliases":["y"],"input":{"type":"string"}}})),
+    );
+    let found = conflicts(&["merge", "a", "b"]);
+    assert_eq!(
+        found.iter().map(named).collect::<Vec<_>>(),
+        ["operation x several: b/operations/x a/operations/x a/operations/y"]
+    );
+    f.two(
+        doc(json!({"op":{"aliases":["p","q"],"input":{"type":"string"}}})),
+        doc(json!({"p":{"input":{"type":"number"}},"q":{"input":{"type":"string"}}})),
+    );
+    let found = conflicts(&["merge", "a", "b", "--theirs"]);
+    assert_eq!(
+        found.iter().map(named).collect::<Vec<_>>(),
+        ["operation op several: b/operations/p b/operations/q a/operations/op"]
+    );
+    assert_eq!(found[0]["issues"][0]["issue"], "input-incompatible");
+    // Another failure prints nothing: a result that breaks a rule, a name.
+    let out = f.run(&["merge", "a", "b", "--operation", "none", "-F", "json"], 2);
+    assert!(out.stdout.is_empty());
 }
 /// A named-schema conflict with no side chosen hints --theirs only where
 /// --theirs would not refuse: when an operation outside the merge reaches
@@ -1939,13 +2302,13 @@ fn report_schemas_accept_real_reports() {
         1,
     );
 }
-/// Each issue value compat can emit is in the report schema (section 5).
+/// Each issue value a comparison can emit is in the report schemas, compat's
+/// and a refused merge's (section 5).
 #[test]
 fn compat_schema_enumerates_issue_values() {
     let schema: Value =
-        serde_json::from_str(include_str!("../schemas/reports/1/compat.json")).unwrap();
-    let values = &schema["properties"]["operations"]["items"]["properties"]["issues"]["items"]["properties"]
-        ["issue"]["enum"];
+        serde_json::from_str(include_str!("../schemas/reports/1/common.json")).unwrap();
+    let values = &schema["$defs"]["issues"]["items"]["properties"]["issue"]["enum"];
     assert_eq!(
         values,
         &json!([

@@ -227,25 +227,12 @@ impl Entry {
                     "namesNotCarried",
                     report::strings(r.not_carried.iter().map(String::as_str)),
                 ),
-                (
-                    "notCompared",
-                    Json::Array(
-                        r.not_compared
-                            .iter()
-                            .map(|unstated| {
-                                Json::Object(vec![
-                                    ("slot", Json::string(unstated.slot)),
-                                    ("document", Json::string(&unstated.document)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
+                ("notCompared", report::not_compared(&r.not_compared)),
             ]);
         }
         object.extend([
             ("verdict", Json::string(r.label())),
-            ("issues", Json::Array(r.issues.iter().map(issue).collect())),
+            ("issues", report::issues(&r.issues)),
         ]);
         if let Some(remedies) = &self.remedies {
             object.push(("remedies", remedies.json()));
@@ -259,42 +246,6 @@ impl Entry {
         }
         Json::Object(object)
     }
-}
-
-/// An issue in JSON: what the text line says, with its parts as members.
-fn issue(i: &Issue) -> Json {
-    let mut fields = vec![("issue", Json::string(i.kind))];
-    if let Some(keyword) = &i.keyword {
-        fields.push(("keyword", Json::string(keyword)));
-    }
-    if let Some(role) = i.role {
-        fields.push(("checkedAs", Json::string(role_name(role))));
-    }
-    if let Some(slot) = i.slot {
-        fields.push(("slot", Json::string(slot)));
-    }
-    if let Some(pointer) = &i.pointer {
-        fields.push(("pointer", Json::string(pointer)));
-    }
-    fields.push(("detail", Json::string(&i.detail)));
-    fields.push((
-        "locations",
-        Json::Array(
-            i.locations
-                .iter()
-                .map(|l| {
-                    Json::Line(vec![
-                        ("document", Json::string(&l.document)),
-                        ("pointer", Json::string(&l.pointer)),
-                        ("line", Json::Number(l.line)),
-                        ("column", Json::Number(l.column)),
-                        ("offset", Json::Number(l.offset)),
-                    ])
-                })
-                .collect(),
-        ),
-    ));
-    Json::Object(fields)
 }
 
 fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
