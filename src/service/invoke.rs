@@ -1051,31 +1051,31 @@ impl Call<'_> {
             return Err(self.missing(ch, context));
         }
         let _asking = self.deadline.hold();
-        let reason = text::visible(
-            ch.message()
-                .as_str()
-                .unwrap_or("the binding requires context"),
-        )
-        .into_owned();
-        match self.provider.origin() {
-            "built-in" => writeln!(
+        let from = prompt::speaker(self.provider);
+        let b = text::visible(self.binding.key());
+        match ch.message().as_str() {
+            Some(reason) => writeln!(
                 io::stderr(),
-                "{} needs context: {reason}",
-                text::visible(self.binding.key())
+                "{b} needs context; {from} says: {}",
+                text::visible(reason)
             )?,
-            id => writeln!(
-                io::stderr(),
-                "delegate {} needs context for {} for this attempt: {reason}",
-                text::visible(id),
-                text::visible(self.binding.source_key())
-            )?,
+            None => writeln!(io::stderr(), "{b} needs context")?,
         }
-        let value = prompt::acquire(ch, self.binding.document()).await?;
+        // A delegate gets the answer itself, and once (ob delegate --help).
+        if self.provider.origin() != "built-in" {
+            writeln!(
+                io::stderr(),
+                "  what you enter for source {} goes to {from}, for this attempt only",
+                text::visible(self.binding.source_key())
+            )?;
+        }
+        let value = prompt::acquire(ch, &from, self.binding.document()).await?;
         if let Some(key) = self.key()? {
             let store = store::Store::configured()?;
             let question = format!(
-                "Store this for {} in the context store? [Y/n] ",
-                text::visible(&key.source)
+                "Store this for {} in {}? [Y/n] ",
+                text::visible(&key.source),
+                store.destination(&key)?
             );
             if prompt::confirm(&question, true).await? {
                 context::stored_message(&store.merge(&key, &value)?, self.opts.doc, &key.source)?;

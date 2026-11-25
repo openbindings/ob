@@ -1,4 +1,5 @@
 use super::*;
+use crate::kinds::Provider;
 use openbindings::{ConformantDocument, ExternalSchema, ExternalSchemas, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_json_schema_evaluator::DefaultEvaluator;
@@ -119,12 +120,21 @@ pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
     })
 }
 
+/// Whose words a prompt relays (choice 77): the kind's, built in, or those
+/// of the delegate that provides it.
+pub(crate) fn speaker(provider: &Provider) -> String {
+    match provider.origin() {
+        "built-in" => text::visible(provider.kind()).into_owned(),
+        id => format!("delegate {}", text::visible(id)),
+    }
+}
 /// Ask for the object a challenge's schema describes. An answer that fails
 /// the schema the challenge gives it, or that is not the JSON its type
 /// needs, is never used or stored: ob says why, without the value, and asks
-/// for it again.
+/// for it again. What the schema says of a value is `from`'s ([speaker]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
+    from: &str,
     document: &ConformantDocument,
 ) -> Result<Context> {
     let schema = challenge.schema();
@@ -164,7 +174,7 @@ pub(crate) async fn acquire(
         let place = format!("{at}/properties/{}", token(name));
         let check = |value: &str| answers.problems(&place, value, document);
         let title = prop.value.get("title").and_then(JsonRef::as_str).or(sole);
-        if let Some(answer) = property(name, title, prop.value, required, check).await? {
+        if let Some(answer) = property(name, title, prop.value, required, from, check).await? {
             if json.len() > 1 {
                 json.push(',');
             }
@@ -278,15 +288,17 @@ fn fragment(pointer: &str) -> String {
     }
     out
 }
-/// Ask for one member's value. The prompt names it as its schema does, by
-/// its title, with the member's name and its description, which is where a
-/// producer says how to obtain the value and what form it takes (context
-/// document); with no title, by the member's name.
+/// Ask for one member's value. Its description, which is where a producer
+/// says how to obtain the value and what form it takes (context document),
+/// is relayed on a line of its own, as `from`'s words, so none of it reads as
+/// ob's. The prompt names the value as its schema does, by its title, with
+/// the member's name; with no title, by the member's name.
 async fn property(
     name: &str,
     title: Option<&str>,
     spec: JsonRef<'_>,
     required: bool,
+    from: &str,
     check: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>> {
     let shown = text::visible(title.unwrap_or(name));
@@ -306,17 +318,25 @@ async fn property(
         }
         // The browser did not finish: the token can still be typed.
     }
-    let desc = spec
+    let description = spec
         .get("description")
         .and_then(JsonRef::as_str)
         .unwrap_or("")
         .trim_end_matches('.');
+    if !description.is_empty() {
+        writeln!(
+            io::stderr(),
+            "  {} says of {}: {}",
+            text::visible(from),
+            text::visible(name),
+            text::visible(description)
+        )?;
+    }
     // A writeOnly value is a secret (context, Security): it is typed without
     // echo. Any other value is shown as it is typed, so a typo can be seen.
     let secret = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
     let notes: Vec<_> = [
         title.map(|_| text::visible(name)),
-        Some(text::visible(desc)).filter(|d| !d.is_empty()),
         secret.then_some("not echoed".into()),
     ]
     .into_iter()

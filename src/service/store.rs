@@ -361,6 +361,25 @@ impl Store {
             Backend::default_for_user()
         }
     }
+    /// Where storing context for the entry keeps it, as a question names it:
+    /// the OS keychain, or the directory of plain files. A record already
+    /// there stays where it is, as [Store::set_locked] keeps it.
+    pub(super) fn destination(&self, key: &Key) -> Result<String> {
+        let id = record_id(&key.document, &key.source);
+        let found = match self.lock(false)? {
+            Some(_lock) => match self.record_file(&id) {
+                Ok(found) => found.map(|(backend, _)| backend),
+                Err(Unread::Record(_)) => None,
+                Err(Unread::Store(error)) => return Err(error),
+            },
+            None => None,
+        };
+        Ok(match found.unwrap_or_else(|| self.default_backend()) {
+            Backend::Files => text::visible(&self.dir.to_string_lossy()).into_owned(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            _ => "the OS keychain".to_owned(),
+        })
+    }
     fn record_file(&self, id: &str) -> Read<Option<(Backend, Vec<u8>)>> {
         let unread = |error: io::Error| {
             let shown = text::visible(&self.dir.join(id).to_string_lossy()).into_owned();
@@ -799,4 +818,38 @@ fn check_private(meta: &fs::Metadata, path: &Path, dir: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Where a question says storing keeps a record: the directory of plain
+    /// files, or the OS keychain for one already there (choice 77).
+    #[test]
+    fn a_question_names_where_a_record_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store {
+            dir: root.path().join("contexts"),
+            forced_files: true,
+        };
+        let key = Key::new("/a.obi.json", "s", "k", None).ok().unwrap();
+        let destination = || store.destination(&key).ok().unwrap();
+        assert_eq!(destination(), store.dir.to_string_lossy());
+        assert!(!store.dir.exists());
+        drop(store.lock(true).ok().unwrap());
+        let native = Store {
+            dir: store.dir.clone(),
+            forced_files: false,
+        };
+        let id = record_id(&key.document, &key.source);
+        let marker = Backend::Keychain.marker().unwrap();
+        native.persist(&id, marker).ok().unwrap();
+        assert_eq!(native.destination(&key).ok().unwrap(), "the OS keychain");
+        fs::write(native.dir.join(&id), "{}").unwrap();
+        assert_eq!(
+            native.destination(&key).ok().unwrap(),
+            store.dir.to_string_lossy()
+        );
+    }
 }
