@@ -2690,6 +2690,80 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
     }
 }
 
+/// Choice 77 (item 6; e2e9-delegate F4): data a check returns that fails the
+/// kind's own schema gets the warning a pull gives what it writes, never a
+/// refusal, and the summary names the delegate that checked the entry and the
+/// JSON the provider. Data that is not what was given is the check's to
+/// return, so nothing is said of it.
+#[test]
+fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
+    let s = Session::new();
+    let add = |kind: &str, data: &str, more: &[&str], code: i32| {
+        let args = ["add", "doc", "two", "--kind", kind, "--data", data];
+        s.cmd(&[&args[..], more].concat()).code(code)
+    };
+    let given = r#"{"path":"p","returns":{"path":42}}"#;
+    for (kind, provider, by) in [
+        ("typed@1", "built-in", ""),
+        ("typed@2", "d_typed", ", checked by delegate d_typed"),
+    ] {
+        let summary = format!("source two ({kind}, 11 bytes{by})\n");
+        let hint = "hint: ob source pull doc two pulls in what it offers\n";
+        let warning = |verb: &str, at: &str| {
+            format!(
+                "warning: sources/two: the source add {verb} source data that fails {kind}'s schema\n  {at}42 is not a string (at /sources/two/data/path)\n"
+            )
+        };
+        for format in [&[][..], &["-F", "json"]] {
+            s.put("doc", EMPTY);
+            let r = add(kind, given, &[&["--dry-run"], format].concat(), 0);
+            assert_eq!(
+                r.stderr,
+                format!("would add {summary}{}", warning("would write", ""))
+            );
+            assert_eq!(s.text("doc"), EMPTY);
+            let r = add(kind, given, format, 0);
+            assert_eq!(
+                r.stderr,
+                format!("added {summary}{}{hint}", warning("wrote", "doc:5:51: "))
+            );
+            assert_eq!(s.doc()["sources"]["two"]["data"], json!({"path":42}));
+            if !format.is_empty() {
+                assert_eq!(r.json()["provider"], provider);
+                let message = format!(
+                    "sources/two: the source add wrote source data that fails {kind}'s schema"
+                );
+                assert_eq!(
+                    r.json()["warnings"],
+                    json!([{"message":message,"details":["doc:5:51: 42 is not a string (at /sources/two/data/path)"]}])
+                );
+            }
+        }
+        // An entry the document already holds writes nothing to warn of.
+        let r = add(kind, given, &["-F", "json"], 0);
+        assert_eq!(r.stderr, "no change\n");
+        assert_eq!(r.json()["provider"], provider);
+        let r = add(kind, r#"{"path":"p"}"#, &["--replace", "-F", "json"], 0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "replaced source two ({kind}, 12 bytes{by})\nhint: ob source pull doc two brings in what changed\n"
+            )
+        );
+        assert_eq!(r.json()["provider"], provider);
+        let r = add(kind, r#"{"path":"p"}"#, &["-F", "json"], 0);
+        assert_eq!(r.stderr, "no change\n");
+        assert_eq!(r.json()["provider"], provider);
+    }
+    // A schema that gives no verdict on the data says nothing of it.
+    s.put("doc", EMPTY);
+    let r = add("test@1", r#"{"returns":7}"#, &[], 0);
+    assert_eq!(
+        r.stderr,
+        "added source two (test@1, 1 bytes)\nhint: ob source pull doc two pulls in what it offers\n"
+    );
+}
+
 #[test]
 fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     let s = Session::new();

@@ -40,11 +40,6 @@ pub(super) fn warn(
     m: &ArgMatches,
     notes: &mut report::Notes,
 ) {
-    let verb = if flag(m, "dry-run") {
-        "would write"
-    } else {
-        "wrote"
-    };
     let prepare = |schema: &Option<JsonValue>| {
         let schema = schema.clone()?;
         crate::kind_data::prepare(schema).ok()
@@ -54,40 +49,16 @@ pub(super) fn warn(
         let binding = LazyCell::new(|| prepare(&p.schemas.binding));
         let source = LazyCell::new(|| prepare(&p.schemas.source));
         for label in entries(p) {
-            let (noun, schema) = if label.starts_with("bindings/") {
-                ("binding", binding.as_ref())
+            let schema = if label.starts_with("bindings/") {
+                binding.as_ref()
             } else {
-                ("source", source.as_ref())
+                source.as_ref()
             };
-            let data = written.value().at(&format!("/{label}/data"));
-            let (Some(schema), Some(data)) = (schema, data) else {
-                continue;
-            };
-            let rejected = crate::validate::rejected(schema, data);
-            if rejected.is_empty() {
-                continue;
+            let Some(schema) = schema else { continue };
+            let warning = rejected_data(written, loaded, m, label, &row.kind, schema, "pull");
+            if let Some(warning) = warning {
+                notes.warn(warning);
             }
-            let mut warning = Warning::new(format!(
-                "{}: the pull {verb} {noun} data that fails {}'s schema",
-                text::visible(label),
-                text::visible(&row.kind)
-            ));
-            for (value, message) in rejected {
-                let place = findings::Place::new(written.as_bytes(), &value.location());
-                let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
-                // No document holds the lines of a dry run's result.
-                let within = if flag(m, "dry-run") {
-                    String::new()
-                } else {
-                    let name = text::name(&loaded.name);
-                    format!("{name}:{}:{}: ", place.line, place.column)
-                };
-                warning.detail(format!(
-                    "{within}{} (at {pointer})",
-                    text::visible(&message)
-                ));
-            }
-            notes.warn(warning);
         }
     }
 }

@@ -43,6 +43,7 @@ pub(super) fn run(
                 vec![
                     ("replaced", strings([] as [&str; 0])),
                     ("locations", Json::Array(vec![])),
+                    ("provider", Json::string(provider.origin())),
                 ],
                 "no change".into(),
             );
@@ -87,6 +88,8 @@ pub(super) fn run(
         Checked {
             source: checked,
             description: kept,
+            provider,
+            schema: desc.source_data(),
         },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
@@ -108,11 +111,14 @@ fn grammar(loaded: &Loaded, key: &str) -> Result<()> {
     ))
     .hint("a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens"))
 }
-/// A checked entry, and the description an author wrote for the entry it
-/// replaces, kept in place of the kind's.
-struct Checked {
+/// A checked entry, the description an author wrote for the entry it
+/// replaces, kept in place of the kind's, and the provider that checked it,
+/// with the schema of source data it describes the kind with.
+struct Checked<'a> {
     source: CheckedSource,
     description: Option<String>,
+    provider: &'a Provider,
+    schema: Option<JsonValue>,
 }
 /// The description of the replaced entry, when the author wrote it: one the
 /// kind did not derive from that entry's data. A replace keeps it; a
@@ -318,7 +324,7 @@ fn write_checked(
     loaded: &Loaded,
     doc: &Document,
     m: &ArgMatches,
-    checked: Checked,
+    checked: Checked<'_>,
     acquired: Option<Context>,
     io: &mut Output,
     warnings: &Warnings,
@@ -361,14 +367,37 @@ fn write_checked(
         vec![
             (verb.1, strings(keys)),
             ("locations", edit::locations(&plan.doc, &written)?),
+            ("provider", Json::string(checked.provider.origin())),
         ],
         if identical {
             "no change".into()
         } else {
             let tense = crate::output::Tense::of(flag(m, "dry-run"));
-            summary(&tense.verb(verb), key, source.value().view())
+            summary(
+                &tense.verb(verb),
+                key,
+                source.value().view(),
+                checked.provider,
+            )
         },
     );
+    // Kind data is outside conformance, and the Kind Descriptor does not
+    // promise that what a check returns satisfies the schema the same
+    // provider gives, so what it rejects gets a warning, never a refusal.
+    if !identical
+        && let Some(schema) = checked.schema
+        && let Ok(schema) = crate::kind_data::prepare(schema)
+    {
+        result.warnings.extend(rejected_data(
+            &plan.doc,
+            loaded,
+            m,
+            &format!("sources/{key}"),
+            checked.provider.kind(),
+            &schema,
+            "source add",
+        ));
+    }
     if old.is_some_and(|o| {
         !context::same(o.get("data"), source.value().get("data"))
             || !context::same(o.get("kind"), source.value().get("kind"))
@@ -399,7 +428,9 @@ fn write_checked(
     edit::finish("source add", loaded, m, plan, result, io, warnings)?;
     Ok(Status::Done)
 }
-fn summary(verb: &str, key: &str, source: JsonRef<'_>) -> String {
+/// What the add wrote, in one line: the entry's kind, description and size,
+/// and the delegate that checked it, if one did.
+fn summary(verb: &str, key: &str, source: JsonRef<'_>, provider: &Provider) -> String {
     let mut parts = vec![
         text::visible(
             source
@@ -419,6 +450,10 @@ fn summary(verb: &str, key: &str, source: JsonRef<'_>) -> String {
         } else {
             format!("{size} bytes")
         });
+    }
+    let id = provider.origin();
+    if id != "built-in" {
+        parts.push(format!("checked by delegate {}", text::visible(id)));
     }
     format!(
         "{verb} source {} ({})",

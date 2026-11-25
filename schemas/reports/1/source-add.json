@@ -25,11 +25,15 @@
           "items": {
             "$ref": "common.json#/$defs/location"
           }
+        },
+        "provider": {
+          "type": "string"
         }
       },
       "required": [
         "patch",
-        "locations"
+        "locations",
+        "provider"
       ]
     }
   ],
