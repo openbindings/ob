@@ -1897,12 +1897,10 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     );
     assert_eq!(
         text(&refused.stderr),
-        format!(
-            "error: cannot register for invoke: more than one binding of invoke \
-             (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
-             and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n\
-             hint: keep one binding of invoke in the delegate's OBI\n"
-        )
+        "error: cannot register for invoke: more than one binding of invoke \
+         (openbindings.binding-invoker.invokeBinding) uses a kind this ob invokes built in, \
+         and nothing chooses between them; nothing was registered (ERR_DELEGATE)\n\
+         hint: keep one binding of invoke in the delegate's OBI\n"
     );
     // Pull takes and returns one value per operation: the same route serves it.
     let combined_doc = {
