@@ -1220,6 +1220,168 @@ fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
     }
 }
 
+/// A record that other users could have written, or that is no file, is one
+/// ob cannot read like any other (STYLE S4; R14 I1, C-P9): it is named and
+/// removed, or replaced, unread, and the other sources' stay in use.
+#[cfg(unix)]
+#[test]
+fn a_record_open_to_others_or_that_is_no_file_stops_nothing_else() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new();
+    fs::write(d.path("other.obi.json"), TASKS).unwrap();
+    let set = |doc: &str, value: &str| {
+        let r = d.run(&["context", "set", doc, "httpApi", "-"], value);
+        r.exact(0, "", &format!("stored context for {doc} httpApi\n"));
+    };
+    set("other.obi.json", "{\"b\":1}");
+    set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
+    let record = fs::read_dir(d.path("config/contexts"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| fs::read_to_string(p).is_ok_and(|s| s.contains("tasks.obi.json")))
+        .unwrap();
+    let whole = fs::read_to_string(&record).unwrap();
+    let shown = record.to_str().unwrap();
+    let elsewhere = d.path("elsewhere");
+    fs::write(&elsewhere, &whole).unwrap();
+    let remove = "ob context remove tasks.obi.json httpApi removes it";
+    let clear = || match fs::symlink_metadata(&record) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&record).unwrap(),
+        Ok(_) => fs::remove_file(&record).unwrap(),
+        Err(_) => (),
+    };
+    let open = |mode| {
+        fs::write(&record, &whole).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let spoils: [(&str, &str, &dyn Fn()); 6] = [
+        // Its members say whose it is, as its name confirms.
+        ("is open to other users", "open", &|| open(0o644)),
+        ("is open to other users", "open", &|| open(0o660)),
+        // A link is not followed, not even to say whose it is.
+        ("is not a regular file", "", &|| {
+            std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+        }),
+        // A pipe is not waited for.
+        ("is not a regular file", "", &|| {
+            let made = Command::new("mkfifo").arg(&record).status().unwrap();
+            assert!(made.success());
+        }),
+        ("is not a regular file", "directory", &|| {
+            fs::create_dir(&record).unwrap();
+            fs::write(record.join("kept"), "").unwrap();
+        }),
+        // A store of plain files never uses the system's.
+        (
+            "marks a record in the system credential store, which ob does not use under OB_CONFIG_DIR",
+            "",
+            &|| {
+                let marker = if cfg!(target_os = "macos") {
+                    "ob:macos-keychain:1\n"
+                } else {
+                    "ob:secret-service:1\n"
+                };
+                fs::write(&record, marker).unwrap();
+                fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+            },
+        ),
+    ];
+    for (what, how, spoil) in spoils {
+        let directory = how == "directory";
+        clear();
+        spoil();
+        let cause = format!("{shown} {what}");
+        let remedy = if directory {
+            format!("rm -r {shown} removes it")
+        } else {
+            remove.to_owned()
+        };
+        let named = format!("cannot read the context stored for tasks.obi.json httpApi: {cause}");
+        // Every listing lists the rest, and one of another document says
+        // nothing of a record that says whose it is.
+        for json in [false, true] {
+            let format = if json { &["-F", "json"][..] } else { &[] };
+            let only = [&["context", "list", "tasks.obi.json", "httpApi"], format].concat();
+            let only = d.run(&only, "");
+            assert_eq!(only.code, 0, "{}", only.err);
+            assert_eq!(only.err, format!("warning: {named}; {remedy}\n"));
+            let all = d.run(&[&["context", "list"], format].concat(), "");
+            assert_eq!(all.code, 0, "{}", all.err);
+            assert!(all.out.contains("other.obi.json"), "{}", all.out);
+            if how == "open" {
+                assert_eq!(all.err, only.err);
+            } else {
+                let rm = if directory { "rm -r" } else { "rm" };
+                assert_eq!(
+                    all.err,
+                    format!(
+                        "warning: cannot read a stored context record: {cause}; {rm} {shown} removes it\n"
+                    )
+                );
+            }
+            let other = [&["context", "list", "other.obi.json"], format].concat();
+            let other = d.run(&other, "");
+            assert_eq!(other.code, 0, "{}", other.err);
+            assert_eq!(other.err.is_empty(), how == "open", "{}", other.err);
+            for r in [&only, &all, &other] {
+                assert!(!r.err.contains("fixture-key") && !r.out.contains("apiKey"));
+            }
+        }
+        let call = d.invoke(&["listTasks"]);
+        call.exact(
+            2,
+            "",
+            &format!("using binding listTasks.http\nerror: {named}\nhint: {remedy}\n"),
+        );
+        // The other source's record is used, changed and removed as ever.
+        let other = ["context", "set", "other.obi.json", "httpApi", "-"];
+        d.run(&other, "{\"b\":2}").exact(
+            0,
+            "",
+            "stored context for other.obi.json httpApi; replaced 1 member: b\n",
+        );
+        assert!(d.stored("other.obi.json", "httpApi").is_some());
+        d.run(&["context", "remove", "other.obi.json", "httpApi"], "")
+            .exact(
+                0,
+                "",
+                "removed the context stored for other.obi.json httpApi\n",
+            );
+        let store = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+        let removal = ["context", "remove", "tasks.obi.json", "httpApi"];
+        if directory {
+            // ob writes none there, and empties none.
+            for args in [&store[..], &removal[..]] {
+                d.run(args, "{\"apiKey\":\"fixture-key\"}").exact(
+                    2,
+                    "",
+                    &format!("error: {named}\nhint: {remedy}\n"),
+                );
+            }
+            assert!(record.join("kept").exists());
+        } else {
+            d.run(&store, "{\"apiKey\":\"fixture-key\"}").exact(
+                0,
+                "",
+                "stored context for tasks.obi.json httpApi\n",
+            );
+            let meta = fs::symlink_metadata(&record).unwrap();
+            assert!(meta.is_file() && meta.permissions().mode() & 0o777 == 0o600);
+            assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+            clear();
+            spoil();
+            d.run(&removal, "").exact(
+                0,
+                "",
+                "removed the context stored for tasks.obi.json httpApi\n",
+            );
+            assert!(fs::symlink_metadata(&record).is_err());
+        }
+        set("other.obi.json", "{\"b\":1}");
+    }
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), whole);
+}
+
 #[test]
 fn concurrent_context_replacements_stay_whole() {
     let d = Dir::new();

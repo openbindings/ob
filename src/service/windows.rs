@@ -161,6 +161,15 @@ pub(super) fn private(path: &[u16]) -> Result<()> {
 
 /// Check the owner and all access grants before opening an existing store.
 pub(super) fn verify_private(path: &[u16]) -> Result<()> {
+    if owner_only(path)? {
+        return Ok(());
+    }
+    Err(Error::usage(
+        "context store permissions must allow only its owner",
+    ))
+}
+/// Whether the calling user owns what is at `path` and is alone granted it.
+pub(super) fn owner_only(path: &[u16]) -> io::Result<bool> {
     let mut owner = ptr::null_mut();
     let mut acl: *mut ACL = ptr::null_mut();
     let mut descriptor = ptr::null_mut();
@@ -178,7 +187,7 @@ pub(super) fn verify_private(path: &[u16]) -> Result<()> {
             &mut descriptor,
         );
         if status != 0 {
-            return Err(io::Error::from_raw_os_error(status as i32).into());
+            return Err(io::Error::from_raw_os_error(status as i32));
         }
         let check = with_user_sid(|sid| {
             if owner.is_null() || acl.is_null() || EqualSid(owner, sid) == 0 {
@@ -199,13 +208,8 @@ pub(super) fn verify_private(path: &[u16]) -> Result<()> {
             Ok(true)
         });
         LocalFree(descriptor);
-        if !check? {
-            return Err(Error::usage(
-                "context store permissions must allow only its owner",
-            ));
-        }
+        check
     }
-    Ok(())
 }
 
 pub(crate) struct Echo(Option<(HANDLE, CONSOLE_MODE)>);
