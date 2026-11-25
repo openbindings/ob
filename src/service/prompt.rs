@@ -108,6 +108,15 @@ pub(crate) async fn line(question: &str, hide: bool) -> Result<String> {
     let text = String::from_utf8(line).map_err(|_| Error::usage("terminal input is not UTF-8"))?;
     Ok(text.trim_end_matches(['\r', '\n']).into())
 }
+/// Said before ob reads `what` from a terminal until its end, so a wait is
+/// not silence (STYLE S4); `how` says how, after the place.
+pub(super) fn reading(what: &str, how: &str) -> Result<()> {
+    writeln!(
+        io::stderr(),
+        "reading {what} from the terminal{how}; end with Ctrl-D"
+    )?;
+    Ok(())
+}
 pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
     if !interactive() {
         return Ok(false);

@@ -1578,9 +1578,10 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
         &["context", "set", "tasks.obi.json", "httpApi", "-"],
         &[("<paste until EOF>", secret)],
     );
-    assert_eq!(stored.code, 0, "{}", stored.err);
-    assert!(stored.out.is_empty());
-    assert!(!stored.err.contains("never-echo-this-fixture"));
+    // A wait for what a person types says what it reads (choice 77).
+    let reading = "reading the context object from the terminal, not echoed; end with Ctrl-D\n";
+    let stored_line = "stored context for tasks.obi.json httpApi\n";
+    stored.exact(0, "", &format!("{reading}\n{stored_line}"));
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
     let one = terminal(
@@ -1588,9 +1589,27 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
         &["invoke", "tasks.obi.json", "listTasks", "--context", "-"],
         &[("<paste until EOF>", secret)],
     );
-    assert_eq!(one.code, 0, "{}", one.err);
-    assert_eq!(one.out, LIST);
-    assert!(!one.err.contains("never-echo-this-fixture"));
+    one.exact(
+        0,
+        LIST,
+        &format!("using binding listTasks.http\n{reading}\n"),
+    );
+    // Input values are echoed as they are typed; piped ones print no line.
+    d.echo("echo", "fixture.echo", "");
+    let args = ["invoke", "echo", "echo", "--input", "-"];
+    let said = "reading input values from the terminal; end with Ctrl-D\n";
+    let typed = terminal(&d, &args, &[("Ctrl-D", "1"), ("using binding b", "\u{4}")]);
+    assert_eq!(
+        (typed.code, typed.out.as_str()),
+        (0, "1\n"),
+        "{}",
+        typed.err
+    );
+    assert!(typed.err.starts_with(said), "{}", typed.err);
+    assert_eq!(typed.err.matches("reading ").count(), 1, "{}", typed.err);
+    d.run(&args, "1").exact(0, "1\n", "using binding b\n");
+    d.run(&["context", "set", "echo", "s", "-"], "{}")
+        .exact(0, "", "stored context for echo s\n");
 }
 
 // The same document and the same source entry find their stored context
@@ -2199,9 +2218,16 @@ fn the_first_streamed_value_is_checked_before_the_call_opens() {
     terminal(
         &d,
         &["invoke", "echo", "echo", "--input", "-"],
-        &[("", "\"x\"")],
+        &[("Ctrl-D\r\n", "\"x\"")],
     )
-    .exact(3, "", &format!("\"x\"\n{}", fails(1)));
+    .exact(
+        3,
+        "",
+        &format!(
+            "reading input values from the terminal; end with Ctrl-D\n\"x\"\n{}",
+            fails(1)
+        ),
+    );
 }
 /// A pipe or a device given as @FILE is read as - is, its first value before
 /// the call opens; a stream that ends with no value leaves the first value to
