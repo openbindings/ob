@@ -73,7 +73,7 @@ pub(super) fn finish(
     };
     if !dry_run {
         if path == "-" {
-            out.write_all(change.doc.as_bytes())?;
+            output::display(&mut out, change.doc.as_bytes(), warnings)?;
         } else if changed {
             crate::storage::replace(path, &loaded.text, change.doc.as_bytes())?;
         }
@@ -99,7 +99,7 @@ pub(super) fn finish(
         let new = std::str::from_utf8(change.doc.as_bytes())
             .map_err(|_| Error::trouble("cannot read edited document text"))?;
         let shown = text::visible(&loaded.name);
-        crate::storage::diff_to(&mut out, &shown, old, new)?;
+        crate::storage::diff_to(&mut out, &shown, old, new, warnings)?;
     }
     out.flush()?;
     output::summary(&mut err, summary)?;

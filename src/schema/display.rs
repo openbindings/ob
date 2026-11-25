@@ -1,5 +1,9 @@
 use super::{Result, schema_member};
-use crate::{obi::Loaded, output::Warnings, text};
+use crate::{
+    obi::Loaded,
+    output::{Warnings, display},
+    text,
+};
 use openbindings::{Document, JsonKind, JsonRef};
 use std::io::{self, Write};
 
@@ -119,6 +123,6 @@ pub(super) fn show(
         writeln!(out, "{}", crate::documents::show_value(schema, 0, 0))?;
         return Ok(());
     }
-    writeln!(out, "{}", stored(doc, schema))?;
-    Ok(())
+    let value = stored(doc, schema) + "\n";
+    Ok(display(&mut out, value, warnings)?)
 }

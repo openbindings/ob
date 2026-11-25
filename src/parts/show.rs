@@ -40,7 +40,7 @@ pub(super) fn run(parts: &Parts<'_>, part: &str, json: bool, warnings: &Warnings
     }
     let v = parts.entry(map, &key, noun, form)?;
     if json {
-        return stored(parts, v);
+        return stored(parts, v, warnings);
     }
     if parts.unreadable(map, &key, v) {
         writeln!(
@@ -126,7 +126,7 @@ fn unreadable_text(parts: &Parts<'_>, value: JsonRef<'_>) -> String {
     )
 }
 
-fn stored(parts: &Parts<'_>, v: JsonRef<'_>) -> Result<()> {
+fn stored(parts: &Parts<'_>, v: JsonRef<'_>, warnings: &Warnings) -> Result<()> {
     let at = v.location();
     let start = at.byte_offset.saturating_sub(at.byte_column - 1);
     let indent: Vec<_> = parts.loaded.text[start..at.byte_offset]
@@ -134,17 +134,21 @@ fn stored(parts: &Parts<'_>, v: JsonRef<'_>) -> Result<()> {
         .take_while(|b| matches!(b, b' ' | b'\t'))
         .copied()
         .collect();
-    let mut out = io::stdout().lock();
+    let mut value = Vec::new();
     for (i, line) in v.text().split_inclusive('\n').enumerate() {
         let bytes = line.as_bytes();
-        out.write_all(if i == 0 {
+        value.extend_from_slice(if i == 0 {
             bytes
         } else {
             bytes.strip_prefix(&indent[..]).unwrap_or(bytes)
-        })?;
+        });
     }
-    out.write_all(b"\n")?;
-    Ok(())
+    value.push(b'\n');
+    Ok(crate::output::display(
+        &mut io::stdout().lock(),
+        value,
+        warnings,
+    )?)
 }
 /// One readable entry; a field whose shape is wrong is shown as unreadable,
 /// with its location, and the rest as usual (spine, R3).

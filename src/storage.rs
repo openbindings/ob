@@ -1,5 +1,10 @@
 use crate::error::{Error, Result};
-use crate::{exit::Status, obi, text};
+use crate::{
+    exit::Status,
+    obi,
+    output::{Warnings, display},
+    text,
+};
 use same_file::Handle;
 use std::{
     fs,
@@ -53,9 +58,6 @@ fn unreadable(path: &str, e: &io::Error) -> Error {
 }
 
 pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
-    if path == "-" {
-        return write(path, bytes);
-    }
     if !force {
         if fs::symlink_metadata(path).is_ok() {
             return Err(exists(path));
@@ -89,13 +91,9 @@ fn exists(path: &str) -> Error {
     ))
 }
 
-/// Write a new document, or to standard output for `-`. An edit of an
-/// existing one publishes through [replace].
-pub(crate) fn write(path: &str, bytes: &[u8]) -> Result<()> {
-    if path == "-" {
-        io::stdout().lock().write_all(bytes)?;
-        return Ok(());
-    }
+/// Write a new document. An edit of an existing one publishes through
+/// [replace].
+fn write(path: &str, bytes: &[u8]) -> Result<()> {
     stage(path, bytes, Over::Nothing)?.publish()
 }
 
@@ -459,11 +457,17 @@ fn changed(path: &str) -> Error {
     .into()
 }
 
-pub(crate) fn diff(name: &str, before: &str, after: &str) -> Result<()> {
-    diff_to(&mut io::stdout().lock(), name, before, after)
+pub(crate) fn diff(name: &str, before: &str, after: &str, warnings: &Warnings) -> Result<()> {
+    diff_to(&mut io::stdout().lock(), name, before, after, warnings)
 }
 
-pub(crate) fn diff_to(out: &mut impl Write, name: &str, before: &str, after: &str) -> Result<()> {
+pub(crate) fn diff_to(
+    out: &mut impl Write,
+    name: &str,
+    before: &str,
+    after: &str,
+    warnings: &Warnings,
+) -> Result<()> {
     // A header names the document as every line does, controls escaped,
     // so a file name holding a newline stays on its header line.
     // A tool such as patch reads the name, so a backslash stays as it is.
@@ -484,7 +488,7 @@ pub(crate) fn diff_to(out: &mut impl Write, name: &str, before: &str, after: &st
         )?;
         for (sign, body) in [('-', before), ('+', after)] {
             for line in body.split_inclusive('\n') {
-                write!(out, "{sign}{line}")?;
+                display(&mut out, format!("{sign}{line}"), warnings)?;
             }
             if !body.is_empty() && !body.ends_with('\n') {
                 writeln!(out, "\n\\ No newline at end of file")?;
@@ -494,8 +498,8 @@ pub(crate) fn diff_to(out: &mut impl Write, name: &str, before: &str, after: &st
         return Ok(());
     }
     let diff = similar::TextDiff::from_lines(before, after);
-    write!(out, "{}", diff.unified_diff().header(name, name))?;
-    Ok(())
+    let diff = diff.unified_diff().header(name, name).to_string();
+    Ok(display(out, diff, warnings)?)
 }
 
 fn diff_range(n: usize) -> String {

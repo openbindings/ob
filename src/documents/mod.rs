@@ -63,7 +63,7 @@ fn finish(result: Result<Status>) -> io::Result<Status> {
 }
 pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     finish(match id {
-        CommandId::Init => init(m),
+        CommandId::Init => init(m, warnings),
         CommandId::Fmt => fmt::run(m, warnings),
         CommandId::Show => show::run(m, warnings),
         _ => unreachable!("document command dispatch"),
@@ -255,7 +255,7 @@ fn unreadable_document(input: &Loaded, path: &str) -> Error {
 /// A new document: the version declaration, the name if given, and an
 /// empty operations map. Every other field is written in the editor
 /// (choice 69).
-fn init(m: &ArgMatches) -> Result<Status> {
+fn init(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(m, "obi");
     local(CommandId::Init, path)?;
     let mut edits = Vec::new();
@@ -275,8 +275,10 @@ fn init(m: &ArgMatches) -> Result<Status> {
         ));
     }
     let bytes = layout::format(&doc, &Style::default())?;
-    storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
-    if path != "-" {
+    if path == "-" {
+        crate::output::display(&mut io::stdout().lock(), bytes, warnings)?;
+    } else {
+        storage::create(path, bytes.as_bytes(), m.get_flag("force"))?;
         crate::output::summary(
             &mut io::stderr().lock(),
             format_args!("wrote {}", text::name(path)),
