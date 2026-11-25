@@ -62,14 +62,13 @@ pub(super) fn warn(
         }
     }
 }
-/// The entries the run wrote data to, as labels: each applied proposal that
-/// carries data, then each added binding.
+/// The entries the run wrote the data of, as labels: each applied proposal
+/// that carries data or removes it, then each added binding, which may have
+/// none.
 fn entries(p: &Pulled) -> impl Iterator<Item = &str> {
     let proposed = p.proposals.iter().filter(|q| {
-        p.applied.contains(&q.label)
-            && q.writes
-                .iter()
-                .any(|(path, value)| value.is_some() && *path == format!("/{}/data", q.label))
+        let data = format!("/{}/data", q.label);
+        p.applied.contains(&q.label) && q.writes.iter().any(|(path, _)| *path == data)
     });
     let added = std::iter::once(&p.additions).chain(p.after.iter().map(|a| &a.additions));
     proposed

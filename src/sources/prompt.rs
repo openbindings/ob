@@ -298,10 +298,13 @@ fn unchecked(provider: &Provider, why: &str) -> Error {
 }
 /// Source data, given or answered, against the kind's source-data schema,
 /// with each problem as ob validate --kinds reports one for binding data.
+/// `way` is the next step for data the schema rejects; without one, it is the
+/// schema.
 pub(super) fn validate(
     provider: &Provider,
     prepared: &KindSchema,
     value: &JsonValue,
+    way: Option<String>,
 ) -> Result<()> {
     let kind = provider.kind();
     match prepared.explain(value) {
@@ -319,10 +322,10 @@ pub(super) fn validate(
                     text::visible(&detail)
                 ));
             }
-            Err(Error::usage(message).hint(format!(
-                "ob kind {} shows the source-data schema",
-                text::shell(kind)
-            )))
+            Err(Error::usage(message).hint(way.unwrap_or_else(|| {
+                let kind = text::shell(kind);
+                format!("ob kind {kind} shows the source-data schema")
+            })))
         }
         _ => Err(unchecked(provider, "the schema gives no verdict")),
     }

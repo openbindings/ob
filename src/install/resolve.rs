@@ -224,8 +224,13 @@ impl Observation {
                 // The inventory retains the summary, a provider row, and up to
                 // one selected entry and its index key. Charge before retaining.
                 budget.charge(kind.value().value().bytes().len() + 3 * name.len() + 512)?;
+                let adapter = self.adapter.clone();
                 let mut provider = Provider::new(name, &self.row.id, self.adapter.clone())
-                    .with_checker(self.adapter.clone());
+                    .with_checker(self.adapter.clone())
+                    .with_route(Rc::new(move |op| {
+                        let adapter = adapter.clone();
+                        Box::pin(async move { Some(adapter.unreachable(op).await?.cause()) })
+                    }));
                 if let Some(rank) = pull {
                     provider = provider.with_pull_rank(self.adapter.clone(), (*rank).clone());
                 }

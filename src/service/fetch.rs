@@ -97,26 +97,42 @@ pub(super) fn unsupported(name: &str, version: &str) -> Error {
 /// input is embedded as ob source add's help embeds one, so ob show and
 /// ob validate give the same route for what they read (e2e4-newcomer F4).
 pub(crate) fn openapi_route(v: &openbindings::DocumentValidation, name: &str) -> Option<String> {
-    let root = v.document()?;
-    root.value().get("openapi")?.as_str()?;
-    let add = "ob source add <obi> <key> --kind example.openapi@1 --data";
-    let command = if obi::is_url(name) {
+    let root = v.document()?.value().view();
+    let kind = crate::kinds::OPENAPI;
+    let add = format!("ob source add <obi> <key> --kind {kind} --data");
+    if !obi::is_url(name) {
+        let file = (name != "-").then_some(name);
+        return openapi_embedding(root, file, &format!("{add} -"));
+    }
+    is_openapi(root).then(|| {
         // A URL whose query was left out of messages is a placeholder here.
         let url = if text::public_url(name) == name {
             quoted(name)
         } else {
             "\"<url>\"".into()
         };
-        format!("{add} {}", text::shell(&format!("{{\"fetch\":{url}}}")))
-    } else {
-        // Standard input cannot be read again: the file's placeholder.
-        let file = match name {
-            "-" => "<file>".into(),
-            path => text::document_argument(path),
-        };
-        format!("jq '{{artifact: .}}' {file} | {add} -")
-    };
-    Some(format!(
-        "it is an OpenAPI description, which a source of an OBI can stand for:\n    {command}"
-    ))
+        stands_for(&format!(
+            "{add} {}",
+            text::shell(&format!("{{\"fetch\":{url}}}"))
+        ))
+    })
+}
+/// For `value`, the content of `file`, that is an OpenAPI description, the
+/// route that embeds it: `add`, the ob source add command that takes the data
+/// from standard input. A description with no file to read again is read from
+/// the placeholder.
+pub(crate) fn openapi_embedding(
+    value: openbindings::JsonRef<'_>,
+    file: Option<&str>,
+    add: &str,
+) -> Option<String> {
+    let file = file.map_or("<file>".into(), text::document_argument);
+    is_openapi(value).then(|| stands_for(&format!("jq '{{artifact: .}}' {file} | {add}")))
+}
+fn is_openapi(value: openbindings::JsonRef<'_>) -> bool {
+    let version = value.get("openapi");
+    version.is_some_and(|version| version.as_str().is_some())
+}
+fn stands_for(command: &str) -> String {
+    format!("it is an OpenAPI description, which a source of an OBI can stand for:\n    {command}")
 }

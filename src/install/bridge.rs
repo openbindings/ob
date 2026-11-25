@@ -55,6 +55,8 @@ bindings of a kind it invokes built in, which ob kind lists";
 /// Why ob could not ask a delegate, said in a warning after "could not be
 /// asked" or "ob cannot ask this delegate ...".
 pub(crate) enum Unasked {
+    /// No operation of the OBI is this one, by its key or an alias.
+    NoOperation(&'static str),
     /// No binding of the operation uses a kind this ob invokes built in.
     NoBinding(&'static str),
     /// More than one does, and the OBI does not choose between them.
@@ -299,6 +301,7 @@ impl Unasked {
     pub(crate) fn why(&self, subject: &str) -> String {
         use crate::text::visible;
         match self {
+            Self::NoOperation(op) => format!("no operation of its OBI is {op}"),
             Self::NoBinding(_) => {
                 format!("no binding of {subject} uses a kind this ob invokes built in")
             }
@@ -560,6 +563,9 @@ impl Delegate {
             Ok(binding) => binding,
             Err(e) if e.code() == "ERR_BINDING_SELECTION_REQUIRED" => {
                 return Err(Unasked::Ambiguous(op));
+            }
+            Err(e) if e.code() == "ERR_OPERATION_NOT_FOUND" => {
+                return Err(Unasked::NoOperation(op));
             }
             Err(_) => return Err(Unasked::NoBinding(op)),
         };

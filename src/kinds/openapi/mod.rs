@@ -11,7 +11,7 @@ use dynamic_openapi_client::Limits;
 use openbindings::JsonValue;
 use std::{future::Future, io, pin::Pin, rc::Rc};
 
-const KIND: &str = "example.openapi@1";
+pub(super) const KIND: &str = "example.openapi@1";
 
 type Job<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 

@@ -385,7 +385,8 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     assert_eq!(s.text(file), before);
 }
 /// A kind this ob supports only for invoke, through a delegate an earlier
-/// ob registered, cannot be added: adding a source needs the kind's check.
+/// ob registered, cannot be added: adding a source needs the kind's check,
+/// and the refusal names the delegate that has none (B-P3 of e2e10).
 /// The refusal says so in plain words and its hint gives the route that
 /// needs no check (e2e3-ci F10, e2e3-newcomer F2): the entry written in the
 /// editor, unchecked, and ob validate --kinds, which checks its data.
@@ -398,7 +399,7 @@ fn a_kind_supported_only_for_invoke_is_refused_with_the_editor_route() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: this ob supports invoke@1 only for invoke, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: delegate d_invoke, whose descriptor ob consults for invoke@1, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
     );
     assert_eq!(s.text("doc"), EMPTY);
 }
@@ -1154,6 +1155,12 @@ fn shared_breaking_proposal_and_source_data_removal() {
         .code(0)
         .json();
     assert_eq!(j["sources"][0]["appliedProposals"], json!(["sources/s"]));
+    // The kind gives a schema of the data the proposal removes (B-P5 of
+    // e2e10), as it gives none of a binding's.
+    assert_eq!(
+        j["warnings"],
+        json!([{"message":"sources/s: the pull would write source data that fails test@1's schema","details":["source data is missing (at /sources/s)"]}])
+    );
     assert_eq!(
         j["sources"][0]["affected"][0]["dependencies"],
         json!(["consumer"])
@@ -2171,6 +2178,88 @@ fn source_data_that_fails_the_schema_names_each_problem() {
             .ends_with("hint: ob kind example.openapi@1 shows the source-data schema\n")
     );
 }
+/// A-P3 and C-P8 of e2e10: an OpenAPI description given as the data, which the
+/// built-in kind takes embedded, gets the route ob gives for such a document
+/// wherever it reads one, as the attempt again with every option it was given.
+#[test]
+fn an_openapi_description_given_as_source_data_gets_the_route_that_embeds_it() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let api = r#"{"openapi":"3.1.0","info":{}}"#;
+    s.put("the api.json", api);
+    let hint = |r: Reply| {
+        let stderr = r.code(2).stderr;
+        let (head, hint) = stderr.split_once("hint: ").unwrap();
+        assert!(
+            head.starts_with(
+                "error: example.openapi@1: source data does not satisfy the kind's schema\n  at /"
+            ),
+            "{stderr}"
+        );
+        hint.strip_prefix(
+            "it is an OpenAPI description, which a source of an OBI can stand for:\n    ",
+        )
+        .unwrap_or_else(|| panic!("{stderr}"))
+        .to_owned()
+    };
+    let add = |obi: &str, data: &str, more: &[&str], input: &str| {
+        let args = [
+            "add",
+            obi,
+            "x y",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            data,
+        ];
+        s.stdin(&[&args[..], more].concat(), input)
+    };
+    // The key breaks the name grammar only in a document that meets it.
+    s.put("doc", &EMPTY.replace("{}", r#"{"x y":{}}"#));
+    assert_eq!(
+        hint(add("doc", "@the api.json", &[], "")),
+        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
+    );
+    assert_eq!(
+        hint(add(
+            "doc",
+            "@the api.json",
+            &[
+                "--replace",
+                "--yes",
+                "--dry-run",
+                "-F",
+                "json",
+                "--context",
+                "@ctx"
+            ],
+            ""
+        )),
+        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --replace --yes --dry-run -F json --context @ctx\n"
+    );
+    for (data, input) in [("-", api), (api, "")] {
+        assert_eq!(
+            hint(add("doc", data, &[], input)),
+            "jq '{artifact: .}' <file> | ob source add doc 'x y' --kind example.openapi@1 --data -\n"
+        );
+    }
+    // Both read again: the document, and context pasted on standard input.
+    assert_eq!(
+        hint(add("-", "@the api.json", &[], &s.text("doc"))),
+        "jq '{artifact: .}' 'the api.json' | ob source add <obi> 'x y' --kind example.openapi@1 --data -\n"
+    );
+    assert_eq!(
+        hint(add("doc", "@the api.json", &["--context", "-"], "{}")),
+        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --context @FILE\n"
+    );
+    // Any other data is shown the schema, under any kind.
+    for (kind, data) in [("example.openapi@1", r#"{"openapi":3}"#), ("forms@1", api)] {
+        let r = s.cmd(&["add", "doc", "x", "--kind", kind, "--data", data]);
+        assert!(r.code(2).stderr.ends_with(&format!(
+            "hint: ob kind {kind} shows the source-data schema\n"
+        )));
+    }
+}
 
 #[test]
 fn output_reaches_a_terminal_in_the_order_written() {
@@ -2789,8 +2878,10 @@ fn an_apply_of_an_entry_the_report_finds_current_is_no_change() {
 /// Choice 76: data a pull writes that its kind's own schema rejects, an
 /// added binding's, an applied proposal's or the source entry's, gets a
 /// warning with each problem where the written document holds it, for a
-/// built-in kind and a delegate's alike, and the exit status stays. A kind
-/// that gives no schema, or one that gives no verdict, says nothing.
+/// built-in kind and a delegate's alike, and the exit status stays. Data
+/// left out of a binding is missing where the kind gives a schema of it, as
+/// ob validate --kinds judges it. A kind that gives no schema, or one that
+/// gives no verdict on what the data is, says nothing of it.
 #[test]
 fn a_pull_warns_of_data_its_kinds_schema_rejects() {
     let s = Session::new();
@@ -2832,15 +2923,17 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
                 format!("warning: bindings/a.s: the pull {verb} binding data that fails {kind}'s schema\n"),
                 at("\"data\": ",
                     "{}", "required property \"col\" is missing", "/bindings/a.s/data"),
+                format!("warning: bindings/c.s: the pull {verb} binding data that fails {kind}'s schema\n"),
+                at("\"c.s\": ", "{", "binding data is missing", "/bindings/c.s"),
             ]
             .concat()
         };
         put();
         let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
         assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
-        // Only what the run writes: without --apply, the added binding's.
+        // Only what the run writes: without --apply, the added bindings'.
         let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
-        assert_eq!(r.stderr.matches("warning: ").count(), 1, "{}", r.stderr);
+        assert_eq!(r.stderr.matches("warning: ").count(), 2, "{}", r.stderr);
         let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
         assert!(
             r.stderr.ends_with(&warnings("would write", false)),
@@ -2855,10 +2948,18 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
             assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
         }
     }
-    for kind in ["typed@3", "test@1"] {
+    for (kind, missing) in [
+        (
+            "typed@3",
+            "warning: bindings/c.s: the pull wrote binding data that fails typed@3's schema\n  doc:1:",
+        ),
+        ("test@1", ""),
+    ] {
         s.put("doc", &doc(kind).to_string());
         let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
-        assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+        let warnings = r.stderr.matches("warning: ").count();
+        assert_eq!(warnings, usize::from(!missing.is_empty()), "{}", r.stderr);
+        assert!(r.stderr.contains(missing), "{}", r.stderr);
     }
 }
 
@@ -2919,13 +3020,45 @@ fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
         assert_eq!(
             r.stderr,
             format!(
-                "replaced source two ({kind}, 12 bytes{by})\nhint: ob source pull doc two brings in what changed\n"
+                "replaced source two ({kind}, 12 bytes{by})\nhint: ob source pull doc two pulls in what it offers\n"
             )
         );
         assert_eq!(r.json()["provider"], provider);
         let r = add(kind, r#"{"path":"p"}"#, &["-F", "json"], 0);
         assert_eq!(r.stderr, "no change\n");
         assert_eq!(r.json()["provider"], provider);
+    }
+    // Data the check dropped, where the kind gives a schema of it, is
+    // missing, as ob validate --kinds judges the same entry (B-P5 of e2e10).
+    for kind in ["typed@1", "typed@2"] {
+        s.put("doc", EMPTY);
+        let by = if kind == "typed@2" {
+            ", checked by delegate d_typed"
+        } else {
+            ""
+        };
+        let warning = |verb: &str, at: &str| {
+            format!(
+                "warning: sources/two: the source add {verb} source data that fails {kind}'s schema\n  {at}source data is missing (at /sources/two)\n"
+            )
+        };
+        let dropped = r#"{"path":"p","drops":true}"#;
+        let r = add(kind, dropped, &["--dry-run"], 0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "would add source two ({kind}{by})\n{}",
+                warning("would write", "")
+            )
+        );
+        let r = add(kind, dropped, &["-F", "json"], 0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "added source two ({kind}{by})\n{}hint: ob source pull doc two pulls in what it offers\n",
+                warning("wrote", "doc:5:12: ")
+            )
+        );
     }
     // A schema that gives no verdict on the data says nothing of it.
     s.put("doc", EMPTY);
@@ -3712,7 +3845,7 @@ fn a_passing_check_offers_no_re_add_that_source_add_refuses() {
         .code(3);
     assert!(
         r.stderr.starts_with(
-            "error: this ob supports pull@1 only for pull, but adding a source needs the kind's check; nothing was written\n"
+            "error: delegate d_pull, whose descriptor ob consults for pull@1, does not check it, but adding a source needs the kind's check; nothing was written\n"
         ),
         "{}",
         r.stderr
@@ -4025,7 +4158,7 @@ fn an_add_says_what_the_kinds_description_supports() {
         s.cmd(&["add", "doc", "s", "--kind", "odd@3", "--data", "{}"])
             .code(3)
             .stderr,
-        "error: this ob supports odd@3 only for pull, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: delegate d_odd, whose descriptor ob consults for odd@3, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
     );
 }
 

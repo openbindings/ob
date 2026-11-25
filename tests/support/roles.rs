@@ -217,12 +217,16 @@ impl SourceChecker for Roles {
                 }),
             );
         }
-        // Other data, when the data given says what the check returns.
-        let data = r.data().map(|given| {
-            given
-                .get("returns")
-                .map_or(given.clone(), JsonRef::to_owned)
-        });
+        // Other data, or none, when the data given says what the check
+        // returns.
+        let data = r
+            .data()
+            .filter(|given| given.get("drops").is_none())
+            .map(|given| {
+                given
+                    .get("returns")
+                    .map_or(given.clone(), JsonRef::to_owned)
+            });
         // The fixture, not the CLI, chooses the description and completes data.
         let new = if self.0 == "example.openapi@1" {
             let admin = data.as_ref().is_some_and(|d| d.get("fetch").is_some());
