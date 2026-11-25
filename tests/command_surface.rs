@@ -746,9 +746,9 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
          larger one is still validated and shown, and what needs its references says so and \
          stops.",
         "into a document on one line they insert on that line",
-        "They refuse a file that changed after ob read it (exit 3, ERR_DOCUMENT_CHANGED), so an \
-         edit made while they run is kept; the same command run again starts from the file as \
-         it is now.",
+        "They refuse a file that changed after ob read it (exit 3, ERR_DOCUMENT_CHANGED), which \
+         is the last thing they check before they replace it; the same command run again starts \
+         from the file as it is now.",
     ] {
         assert!(prose.contains(said), "{said}");
     }

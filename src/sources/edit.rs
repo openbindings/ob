@@ -193,9 +193,16 @@ pub(super) fn finish(
     Ok(())
 }
 /// Write the plan and its context changes together; whether stored context
-/// was removed.
+/// was removed. The document's new text is written before anything is stored,
+/// so that only its rename follows the comparison with the file. The file is
+/// compared first as well: a change known already leaves the store untouched.
 fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bool> {
-    let _lock = crate::storage::lock_snapshot(path, old.as_bytes())?;
+    use crate::storage;
+    let staged = plan
+        .changed()
+        .then(|| storage::edit(path, plan.doc.as_bytes()))
+        .transpose()?;
+    drop(storage::lock_snapshot(path, old.as_bytes())?);
     context::commit(
         path,
         old,
@@ -204,11 +211,9 @@ fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bo
             forgotten: &result.forgotten,
             stored: &result.stored,
         },
-        || {
-            if plan.changed() {
-                crate::storage::write(path, plan.doc.as_bytes(), true)?;
-            }
-            Ok(())
+        || match staged {
+            Some(staged) => staged.replace(old.as_bytes()),
+            None => storage::lock_snapshot(path, old.as_bytes()).map(drop),
         },
     )
 }
@@ -238,4 +243,37 @@ pub(super) fn locations(doc: &Document, pointers: &[String]) -> Result<Json> {
         })
         .collect::<Result<Vec<_>>>()
         .map(Json::Array)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::seam;
+    use std::fs;
+
+    /// A source edit publishes as every edit does: a save made while its new
+    /// text is written is kept, and the edit refused (R5, STYLE S4).
+    #[test]
+    fn a_save_made_while_a_source_edit_is_written_is_kept_and_the_edit_refused() {
+        const READ: &str = "{\"openbindings\":\"0.2.0\",\"operations\":{}}\n";
+        for step in [seam::Step::Written, seam::Step::Compared] {
+            for rename in [false, true] {
+                let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+                let file = temp.path().join("doc.obi.json");
+                let path = file.to_str().unwrap();
+                fs::write(&file, READ).unwrap();
+                let doc = Document::parse(READ).unwrap();
+                let mut plan = Plan::new(&doc);
+                let name = JsonValue::string("Edited").unwrap();
+                plan.batch(vec![("/name".into(), Some(name))]).unwrap();
+                let result = Finish::new(vec![], String::new());
+                seam::at(step, seam::save(&file, b"saved", rename));
+                let failure = commit(path, &doc, &plan, &result).unwrap_err();
+                assert_eq!(failure.code, "ERR_DOCUMENT_CHANGED");
+                assert_eq!(failure.status, Status::Refused);
+                assert_eq!(fs::read(&file).unwrap(), b"saved");
+                assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+            }
+        }
+    }
 }
