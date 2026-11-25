@@ -931,12 +931,9 @@ fn a_pull_that_undoes_a_rename_says_so() {
     };
     embedded(&s, "c.json", &api(json!({"id":{"type":"string"}})));
     let mut doc = s.json("c.json");
-    let renamed = |value: &Value| {
-        let text = value.to_string();
-        let text = text.replace("\"#/schemas/Item\"", "\"#/schemas/StockItem\"");
-        serde_json::from_str::<Value>(&text).unwrap()
-    };
-    doc["operations"] = renamed(&doc["operations"]);
+    let operations = doc["operations"].to_string();
+    let operations = operations.replace("\"#/schemas/Item\"", "\"#/schemas/StockItem\"");
+    doc["operations"] = serde_json::from_str(&operations).unwrap();
     let schemas = doc["schemas"].as_object_mut().unwrap();
     let item = schemas.remove("Item").unwrap();
     schemas.insert("StockItem".into(), item);
