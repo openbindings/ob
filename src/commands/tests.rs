@@ -108,6 +108,58 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
     assert_eq!(count, 17);
 }
 
+/// What a completion script says of an argument is its row in its page: each
+/// row describes an argument, each argument has one, and the rows hold every
+/// word of the page's arguments and options, as the page gives them.
+#[test]
+fn every_argument_is_described_by_its_pages_row() {
+    fn walk(command: &Command, count: &mut usize) {
+        let page = command.clone().render_long_help().to_string();
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut section: String = ["Arguments:", "Options:"]
+            .iter()
+            .filter_map(|heading| page.split_once(&format!("\n{heading}\n")))
+            .filter_map(|(_, rest)| rest.split("\n\n").next())
+            .map(|rows| words(rows) + " ")
+            .collect();
+        let rows = help::rows(&page);
+        let path = command.get_bin_name().unwrap();
+        for arg in command.get_arguments() {
+            let name = match arg.get_long() {
+                Some(long) => format!("--{long}"),
+                None => format!("<{}>", arg.get_id()),
+            };
+            let mut named = rows.iter().filter(|(row, _)| *row == name);
+            let (_, text) = named
+                .next()
+                .unwrap_or_else(|| panic!("{path} {name}: no row"));
+            assert!(named.next().is_none(), "{path} {name}: two rows");
+            assert!(!text.is_empty(), "{path} {name}: no text");
+            assert_eq!(arg.get_help().unwrap().to_string(), *text, "{path} {name}");
+            assert!(section.contains(text), "{path} {name}: {text}");
+            section = section.replacen(&format!(" {text} "), " ", 1);
+            *count += 1;
+        }
+        assert_eq!(rows.len(), command.get_arguments().count(), "{path}");
+        // What is left is the rows' other column: the names alone.
+        let left = section.replace("-F, ", "").replace("-h, ", "");
+        for word in left.replace("-V, ", "").replace("-q, ", "").split(' ') {
+            assert!(
+                word.is_empty() || word.starts_with(['-', '<']) || word == "JOB=NUMBER",
+                "{path}: {word} of {section}"
+            );
+        }
+        for sub in command.get_subcommands().filter(|c| c.get_name() != "help") {
+            walk(sub, count);
+        }
+    }
+    let mut command = root();
+    command.build();
+    let mut count = 0;
+    walk(&help::described(command), &mut count);
+    assert!(count > 80, "{count}");
+}
+
 /// A page's description as the frozen surface records it: its paragraphs
 /// after the usage, up to its first heading (STYLE S14).
 fn described(page: &str) -> String {

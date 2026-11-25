@@ -25,7 +25,7 @@ fn line(label: &str, hidden: bool) -> Result<String> {
 }
 /// Say why an answer is not one ob can use; the prompt asks for it again.
 fn again(why: impl std::fmt::Display) {
-    eprintln!("  {why}; enter it again");
+    let _ = writeln!(crate::output::stderr(), "  {why}; enter it again");
 }
 pub(super) fn yes(label: &str) -> Result<bool> {
     Ok(terminal()
@@ -53,7 +53,8 @@ pub(super) struct Execution<'a> {
 pub(super) fn confirmed(execution: &Execution<'_>, m: &ArgMatches) -> Result<bool> {
     let confirmed = flag(m, "yes");
     if !flag(m, "quiet") || !confirmed && terminal() {
-        eprintln!(
+        let _ = writeln!(
+            crate::output::stderr(),
             "{}",
             answers::disclosure(
                 execution.provider,
@@ -84,9 +85,19 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
     }
     let width = options.len().to_string().len();
     for (i, (word, description)) in options.iter().enumerate() {
-        eprintln!("  {:>width$}  {}", i + 1, text::visible(word));
+        let _ = writeln!(
+            crate::output::stderr(),
+            "  {:>width$}  {}",
+            i + 1,
+            text::visible(word)
+        );
         if let Some(description) = description {
-            eprintln!("  {:width$}  {}", "", text::visible(description));
+            let _ = writeln!(
+                crate::output::stderr(),
+                "  {:width$}  {}",
+                "",
+                text::visible(description)
+            );
         }
     }
     // With one choice, Enter takes it, and the prompt says so.
@@ -110,7 +121,9 @@ fn choose_described(options: &[(&str, Option<&str>)], label: &str) -> Result<usi
             .or_else(|| options.iter().position(|(o, _)| *o == answer));
         match chosen {
             Some(i) => return Ok(i),
-            None => eprintln!("  choose 1 to {}", options.len()),
+            None => {
+                let _ = writeln!(crate::output::stderr(), "  choose 1 to {}", options.len());
+            }
         }
     }
 }
@@ -353,7 +366,7 @@ pub(super) fn challenge(
         }
         return Err(error);
     }
-    eprintln!("{label}");
+    let _ = writeln!(crate::output::stderr(), "{label}");
     // The challenge's schema is a resource of its own: no document takes
     // part in checking an answer against it.
     let document = openbindings::validate_document(r#"{"openbindings":"0.2.0","operations":{}}"#)

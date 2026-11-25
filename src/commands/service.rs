@@ -6,16 +6,25 @@ pub(super) fn commands() -> Vec<Command> {
 }
 
 pub(super) fn cmd_invoke() -> Command {
-    leaf("invoke", "Call an operation", PAGE_INVOKE, "ob invoke [options] <obi> <operation>")
-        .arg(positional("obi", "The document: a path, - for standard input, or a URL (ob help documents)", true, false))
-        .arg(positional("operation", "The operation's key or one of its aliases; without it, ob lists the operations", false, false))
-        .arg(repeated("input", "A value to send: JSON, @FILE, or - to stream from standard input (repeatable, in order)").value_name("value").allow_hyphen_values(true))
-        .arg(repeated("binding", "Use this binding; repeat for an ordered list, read before the call (not failover)").value_name("key"))
-        .arg(text("context", "Context for this call, a JSON object, in place of the stored context").value_name("@FILE|-"))
-        .arg(boolean("yes", "Run a call that executes something without asking"))
-        .arg(boolean("frames", "Print every frame of the call"))
-        .arg(boolean("preflight", "Print the binding's challenge, acquire what is missing at a terminal, call nothing"))
-        .arg(duration("timeout", "A deadline for the call, such as 30s; none unless given").allow_hyphen_values(true))
+    leaf(
+        "invoke",
+        "Call an operation",
+        PAGE_INVOKE,
+        "ob invoke [options] <obi> <operation>",
+    )
+    .arg(positional("obi", true, false))
+    .arg(positional("operation", false, false))
+    .arg(
+        repeated("input")
+            .value_name("value")
+            .allow_hyphen_values(true),
+    )
+    .arg(repeated("binding").value_name("key"))
+    .arg(text("context").value_name("@FILE|-"))
+    .arg(boolean("yes"))
+    .arg(boolean("frames"))
+    .arg(boolean("preflight"))
+    .arg(duration("timeout").allow_hyphen_values(true))
 }
 const PAGE_INVOKE: &str = r####"Call an operation
 
@@ -285,24 +294,9 @@ pub(super) fn cmd_context_set() -> Command {
         PAGE_CONTEXT_SET,
         "ob context set <obi> <source> <value>",
     )
-    .arg(positional(
-        "obi",
-        "The document: a path or a URL",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "source",
-        "The source's key in the document",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "value",
-        "The context object: - for standard input, or @FILE",
-        true,
-        false,
-    ))
+    .arg(positional("obi", true, false))
+    .arg(positional("source", true, false))
+    .arg(positional("value", true, false))
 }
 const PAGE_CONTEXT_SET: &str = r####"Store the context for a source
 
@@ -373,13 +367,8 @@ pub(super) fn cmd_context_list() -> Command {
         PAGE_CONTEXT_LIST,
         "ob context list [options] [<obi> [<source>]]",
     )
-    .arg(positional(
-        "obi",
-        "Only this document: a path or a URL",
-        false,
-        false,
-    ))
-    .arg(positional("source", "Only this source's record", false, false).requires("obi"))
+    .arg(positional("obi", false, false))
+    .arg(positional("source", false, false).requires("obi"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_CONTEXT_LIST: &str = r####"List the sources that have stored context
@@ -445,18 +434,8 @@ pub(super) fn cmd_context_remove() -> Command {
         PAGE_CONTEXT_REMOVE,
         "ob context remove <obi> <source>",
     )
-    .arg(positional(
-        "obi",
-        "The document: a path or a URL, as ob context list shows it",
-        true,
-        false,
-    ))
-    .arg(positional(
-        "source",
-        "The source's key in the document",
-        true,
-        false,
-    ))
+    .arg(positional("obi", true, false))
+    .arg(positional("source", true, false))
 }
 const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
@@ -501,12 +480,7 @@ pub(super) fn cmd_kind() -> Command {
         PAGE_KIND,
         "ob kind [options] [<kind>]",
     )
-    .arg(positional(
-        "kind",
-        "An exact kind, such as example.openapi@1; without one, ob lists the kinds it supports",
-        false,
-        false,
-    ))
+    .arg(positional("kind", false, false))
     .arg(format(&["text", "json"]))
 }
 const PAGE_KIND: &str = r####"See which kinds this ob supports, or describe one
@@ -769,22 +743,13 @@ pub(super) fn cmd_delegate_add() -> Command {
         PAGE_DELEGATE_ADD,
         "ob delegate add [options] --job <job>... <delegate-obi>",
     )
-    .arg(positional(
-        "delegate-obi",
-        "The delegate's OBI: a path, - for standard input, or a URL (ob help documents)",
-        true,
-        false,
-    ))
+    .arg(positional("delegate-obi", true, false))
     .arg(
-        choice(
-            "job",
-            "A job to register it for: pull or invoke (required, repeatable)",
-            &["pull", "invoke"],
-        )
-        .required(true)
-        .action(ArgAction::Append),
+        choice("job", &["pull", "invoke"])
+            .required(true)
+            .action(ArgAction::Append),
     )
-    .arg(repeated("preference", "Its preference for a job (repeatable)").value_name("JOB=NUMBER"))
+    .arg(repeated("preference").value_name("JOB=NUMBER"))
     .arg(format(&["text", "json"]))
 }
 const PAGE_DELEGATE_ADD: &str = r####"Register a delegate
@@ -873,12 +838,7 @@ pub(super) fn cmd_delegate_remove() -> Command {
         PAGE_DELEGATE_REMOVE,
         "ob delegate remove <id>",
     )
-    .arg(positional(
-        "id",
-        "The registration's ID, as ob delegate list shows it",
-        true,
-        false,
-    ))
+    .arg(positional("id", true, false))
 }
 const PAGE_DELEGATE_REMOVE: &str = r####"Remove a registration
 

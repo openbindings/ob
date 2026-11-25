@@ -859,6 +859,15 @@ fn swapped_document_and_name_get_the_corrected_command() {
 /// warnings (src/output.rs), so no other code of ob's writes the line.
 #[test]
 fn only_the_runs_warnings_write_a_warning_line() {
+    for (path, code) in code() {
+        let lines = code.matches("\"warning:").count() + code.matches("\"warning\"").count();
+        let own = usize::from(path == *"output.rs");
+        assert_eq!(lines, own, "{}", path.display());
+    }
+}
+
+/// ob's code but for its tests: each file's path under src, and its text.
+fn code() -> Vec<(std::path::PathBuf, String)> {
     fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -872,11 +881,86 @@ fn only_the_runs_warnings_write_a_warning_line() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
     sources(&src, &mut found);
-    for path in found {
+    let read = |path: std::path::PathBuf| {
         let text = std::fs::read_to_string(&path).unwrap();
         let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-        let lines = code.matches("\"warning:").count() + code.matches("\"warning\"").count();
-        let own = usize::from(path == src.join("output.rs"));
-        assert_eq!(lines, own, "{}", path.display());
+        (path.strip_prefix(&src).unwrap().to_owned(), code.to_owned())
+    };
+    found.into_iter().map(read).collect()
+}
+
+/// A failed write to standard output is told apart, and a message on
+/// standard error is one write (R8, STYLE S2 and S4), where they are written
+/// as src/output.rs writes them, so no other code writes to either itself.
+#[test]
+fn only_one_writer_writes_to_each_standard_stream() {
+    for (path, code) in code() {
+        if path == *"output.rs" {
+            continue;
+        }
+        for stream in ["stdout()", "stderr()"] {
+            let direct = code.matches(&format!("io::{stream}")).count();
+            let asked = code.matches(&format!("io::{stream}.is_terminal()")).count();
+            assert_eq!(direct, asked, "{}: {stream}", path.display());
+        }
+        for call in ["print!(", "println!(", "print_help(", "print_long_help("] {
+            assert!(!code.contains(call), "{}: {call}", path.display());
+        }
     }
+}
+
+/// A completion script describes an option as its page does, whatever the
+/// command that shares its name says of it.
+#[test]
+fn a_completion_script_describes_an_option_as_its_page_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let completion = |shell: &str| {
+        let (code, script, _) = run_in(dir.path(), &["completion", shell]);
+        assert_eq!(code, Some(0), "{shell}");
+        script
+    };
+    let (zsh, fish) = (completion("zsh"), completion("fish"));
+    for (command, option, zsh_text, fish_text) in [
+        (
+            "source; and __fish_seen_subcommand_from pull",
+            "yes",
+            "--yes[Run a pull that executes something without asking]",
+            "Run a pull that executes something without asking",
+        ),
+        (
+            "source; and __fish_seen_subcommand_from pull",
+            "context",
+            "--context=[Context for this run, a JSON object, in place of the stored context]",
+            "Context for this run, a JSON object, in place of the stored context",
+        ),
+        (
+            "source; and __fish_seen_subcommand_from add",
+            "context",
+            r"--context=[Context for the kind'\''s check, a JSON object, in place of the stored context]",
+            r"Context for the kind\'s check, a JSON object, in place of the stored context",
+        ),
+        (
+            "source; and __fish_seen_subcommand_from pull",
+            "prune",
+            "--prune[Remove unmatched bindings; needs a complete pull]",
+            "Remove unmatched bindings; needs a complete pull",
+        ),
+        (
+            "compat",
+            "format",
+            r"--format=[Output format\: text or json \[default\: text\]]",
+            "Output format: text or json [default: text]",
+        ),
+    ] {
+        assert!(zsh.contains(zsh_text), "zsh: {zsh_text}");
+        let line = fish.lines().find(|line| {
+            line.contains(&format!("__fish_ob_using_subcommand {command}\""))
+                && line.contains(&format!("-l {option} "))
+        });
+        assert!(
+            line.is_some_and(|line| line.contains(&format!("-d '{fish_text}'"))),
+            "fish: {line:?}"
+        );
+    }
+    assert!(zsh.contains("'::part -- An operation'\\''s key or alias, or <map>/<key>:'"));
 }

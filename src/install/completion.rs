@@ -34,7 +34,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
     let shell = shell
         .parse::<Shell>()
         .map_err(|_| io::Error::other("unknown completion shell"))?;
-    let mut model = attached(command.clone());
+    let mut model = attached(crate::commands::described(command.clone()));
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut model, "ob", &mut script);
     let script = String::from_utf8(script).map_err(io::Error::other)?;
