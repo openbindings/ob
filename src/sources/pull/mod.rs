@@ -580,6 +580,13 @@ fn observe(
             puller.pull_source(request, CancellationToken::new()),
         )) {
             Ok((result, full)) => {
+                if let Some((i, entry)) = proposal::unchanged(&result.report(), &full) {
+                    let why = format!(
+                        "proposes for {} what the document already holds (at /report/existing/{i})",
+                        text::visible(&entry)
+                    );
+                    return Err(unusable(kind, key, provider, &why));
+                }
                 return Ok(Observed {
                     result,
                     full,
@@ -655,6 +662,11 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
         }
         _ => "is not a pull result ob can use".into(),
     };
+    unusable(kind, key, provider, &why)
+}
+/// The source could not be read: the kind answered with a pull result ob
+/// cannot use, `why` said after "its <op> answer ".
+fn unusable(kind: &str, key: &str, provider: &Provider, why: &str) -> Skip {
     let message = format!(
         "{} could not read source {}",
         text::visible(kind),

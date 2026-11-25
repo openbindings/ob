@@ -1576,14 +1576,14 @@ fn applying_a_proposal_keeps_or_names_the_authors_annotations() {
         d["schemas"]["S"],
         json!({"type":"object","properties":{},"title":"S title"})
     );
-    // Applied once, the annotations are part of the document; pulling again
-    // finds nothing more to keep.
-    let j = s
-        .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
-        .code(0)
-        .json();
-    assert_eq!(j["sources"][0]["droppedAnnotations"], json!([]));
-    assert_eq!(j["change"], "no-change");
+    // Applied once, the annotations are part of the document: the same
+    // proposals would now change nothing, which is no stale entry's.
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(2);
+    assert_eq!(
+        r.stderr,
+        "error: test@1 could not read source s: its pull result proposes for bindings/b what the document already holds (at /report/existing/0)\n"
+    );
+    assert_eq!(s.doc(), d);
 }
 
 /// e2e4-provider F3: a property the source renamed carries what the source
@@ -1657,6 +1657,11 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
     let r = s.cmd(&["pull", "doc", "a", "--apply"]).code(0);
     assert!(r.stderr.ends_with("\nhint: ob source pull doc a --apply=schemas/Item applies this dangerous change to op\n"), "{}", r.stderr);
     assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"integer"}));
+    // ba's proposal was applied, so a puller now finds ba current.
+    let mut d = s.doc();
+    d["sources"]["a"]["data"]["result"]["report"]["existing"][1] =
+        json!({"binding":"ba","status":"current"});
+    s.put("doc", &d.to_string());
     let r = s.cmd(&["pull", "doc", "a", "--apply=schemas/Item"]).code(0);
     assert!(r.stderr.contains("warning: the proposal for schemas/Item changed op's input, which bx, bz also realize and d consumes; check that it still does\n"), "{}", r.stderr);
     assert_eq!(s.doc()["schemas"]["Item"], json!({"type":"string"}));
@@ -2761,6 +2766,7 @@ fn plain_apply_also_leaves_a_dangerous_proposal_others_rely_on() {
         "s   test@1   read in full\n  applied     bindings/c: new binding data  (non-breaking)\n  stale       bindings/b: op's input: replaces the schema  (proposal, dangerous; op is also realized by x; op is consumed by calls)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this dangerous change to op\n"
     );
     assert_eq!(s.doc()["operations"]["op"]["input"], true);
+    s.put("doc", &doc.to_string());
     let r = s.cmd(&["pull", "doc", "s", "--apply", "-F", "json", "--dry-run"]);
     let report = r.code(0).json();
     assert_eq!(
@@ -3277,4 +3283,71 @@ fn one_command_is_hinted_once_whatever_asks_for_it() {
          hint: ob source pull doc s --check -F json shows the schemas the source offers, as offered\n\
          hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
+}
+
+#[test]
+fn a_proposal_of_what_the_document_holds_contradicts_the_source_puller() {
+    // e2e9-delegate F5: a stale entry whose proposal equals the document was
+    // "applied 1 proposal (1 breaking)" on every run, the document unchanged.
+    // Each member of a proposal appears where the puller would write it
+    // differently, so the answer is refused, naming the entry.
+    let s = Session::new();
+    let held = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"type":"string","description":"mine"}}},
+        "schemas":{"S":{"type":"integer"}},
+        "sources":{"s":{"kind":"test@1"},"ok":{"kind":"test@1","data":{}}},
+        "bindings":{"c":{"source":"s","operation":"op","data":{"n":1.0}},"b":{"source":"s","operation":"op"}}});
+    let same = [
+        // As JSON values, whatever their spelling; and what it removes.
+        json!({"binding":"c","status":"stale","change":"breaking","proposal":{"data":{"n":1}}}),
+        json!({"binding":"b","status":"stale","change":"breaking","proposal":{"remove":["output"]}}),
+        json!({"schema":"S","status":"stale","change":"breaking","proposal":{"schema":{"type":"integer"}}}),
+        // The author's annotations stay the author's.
+        json!({"binding":"b","status":"stale","change":"breaking","proposal":{"input":{"type":"string","description":"the kind's"}}}),
+    ];
+    for stale in same {
+        let entry = match stale.get("schema") {
+            Some(key) => format!("schemas/{}", key.as_str().unwrap()),
+            None => format!("bindings/{}", stale["binding"].as_str().unwrap()),
+        };
+        let mut existing = vec![
+            json!({"binding":"c","status":"current"}),
+            json!({"binding":"b","status":"current"}),
+        ];
+        existing.retain(|row| row["binding"] != stale["binding"]);
+        existing.push(stale);
+        let at = existing.len() - 1;
+        let mut doc = held.clone();
+        doc["sources"]["s"]["data"] = json!({"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":existing}}});
+        s.put("doc", &doc.to_string());
+        let before = s.text("doc");
+        let why = format!(
+            "test@1 could not read source s: its pull result proposes for {entry} what the document already holds (at /report/existing/{at})"
+        );
+        for option in [vec!["--check"], vec!["--apply"], vec![]] {
+            let mut args = vec!["pull", "doc", "s"];
+            args.extend(option);
+            let r = s.cmd(&args).code(2);
+            assert_eq!(
+                (r.stdout.as_str(), r.stderr),
+                ("", format!("error: {why}\n"))
+            );
+        }
+        // A pull of every source skips it, as any it cannot read.
+        let r = s.cmd(&["pull", "doc", "--apply"]).code(4);
+        assert!(
+            r.stderr
+                .contains(&format!("s    test@1   skipped: {why}\n")),
+            "{}",
+            r.stderr
+        );
+        assert_eq!(s.text("doc"), before);
+    }
+    // A proposal that changes one thing is one, whatever else it repeats.
+    let mut doc = held.clone();
+    doc["sources"]["s"]["data"] = json!({"result":{"additions":{},"report":{"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current"},
+        {"binding":"c","status":"stale","change":"breaking","proposal":{"data":{"n":1},"input":{"type":"number"}}}]}}});
+    s.put("doc", &doc.to_string());
+    s.cmd(&["pull", "doc", "s", "--check"]).code(1);
 }
