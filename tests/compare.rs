@@ -1748,6 +1748,65 @@ fn merge_theirs_adds_identifiers_to_an_operation_it_leaves() {
         "error: op in b identifies more than one operation of a: op, other; nothing was written\n"
     );
 }
+/// The --check-as realized hint names a run, so it prints only where that
+/// whole run would be compatible; otherwise each undecided row is judged by
+/// hand (STYLE S6, choice 77).
+#[test]
+fn check_as_realized_is_hinted_only_where_the_whole_run_would_be_compatible() {
+    let f = Files::new();
+    const HINT: &str =
+        "hint: ob compat a b --check-as realized checks only whether a serves the callers of b\n";
+    let narrow = json!({"output":{"enum":["x"]}});
+    let wide = json!({"output":{"enum":["x","y"]}});
+    let same = json!({"output":{"type":"string"}});
+    let other = json!({"output":{"type":"number"}});
+    let cmd = ["compat", "a", "b"];
+    // op returns less than b's allows: it fails only as consumed.
+    let hints = |a: Value, b: Value| {
+        f.two(doc(a), doc(b));
+        let out = f.run(&cmd, 1);
+        // The run it names is compatible exactly where it is hinted.
+        let hinted = stderr(&out).contains(HINT);
+        let status = if hinted { 0 } else { 1 };
+        f.run(
+            &[&cmd[..], &["--check-as", "realized", "-q"]].concat(),
+            status,
+        );
+        hinted
+    };
+    assert!(hints(
+        json!({"op":narrow,"same":same}),
+        json!({"op":wide,"same":same})
+    ));
+    // Another operation fails as realized too, or is missing.
+    assert!(!hints(
+        json!({"op":narrow,"same":same}),
+        json!({"op":wide,"same":other})
+    ));
+    assert!(!hints(
+        json!({"op":narrow}),
+        json!({"op":wide,"missing":same})
+    ));
+    // One that a dependency consumes is checked as consumed whatever
+    // --check-as says.
+    let mut consumer = doc(json!({"op":narrow,"used":narrow}));
+    consumer["dependencies"] = json!({"d":{"operation":"used"}});
+    f.two(consumer, doc(json!({"op":wide,"used":wide})));
+    let out = f.run(&cmd, 1);
+    assert!(!stderr(&out).contains("--check-as"), "{}", stderr(&out));
+    f.run(&[&cmd[..], &["--check-as", "realized", "-q"]].concat(), 1);
+    // An undecided row is still judged by hand beside one that fails.
+    f.two(
+        doc(json!({"op":{"output":{"type":"string"}},"same":same})),
+        doc(json!({"op":{"output":{"type":"string","pattern":"^x$"}},"same":other})),
+    );
+    let out = f.run(&cmd, 1);
+    assert!(
+        stderr(&out).contains("hint: to judge by hand, compare the two operations:"),
+        "{}",
+        stderr(&out)
+    );
+}
 /// A comparison that reaches ob's fixed work limit gives no verdict, never a
 /// no, and leaves what was found before it: the operation's verdict is error
 /// in STYLE's words, and a merge refuses for it (choice 77). The doubled
