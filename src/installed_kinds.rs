@@ -1,7 +1,12 @@
 //! Acquire per-user delegate advertisements only for commands that need a provider.
-use crate::{install, kinds, obi::Problem, output::Warnings};
+use crate::{
+    install::{self, resolve::Need},
+    kinds,
+    obi::Problem,
+    output::Warnings,
+};
 pub(crate) fn registry(warnings: &Warnings) -> Result<kinds::Registry, Problem> {
-    installed(None, None, warnings)
+    installed(Need::Descriptor, None, warnings)
 }
 /// Ask only the delegates registered for one job: a command that only
 /// pulls, or only invokes, has no use for the others' answers.
@@ -9,7 +14,7 @@ pub(crate) fn registry_for(
     job: &'static str,
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    installed(Some(job), None, warnings)
+    installed(Need::Job(job), None, warnings)
 }
 /// The registry for a command that consults only the `wanted` kinds: a delegate whose
 /// answer cannot change which provider serves any of them is not asked, so
@@ -20,7 +25,16 @@ pub(crate) fn registry_for_kinds(
     wanted: &[String],
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    installed(job, Some(wanted), warnings)
+    let need = job.map_or(Need::Descriptor, Need::Job);
+    installed(need, Some(wanted), warnings)
+}
+/// The registry for ob source add, which needs the check of the `wanted`
+/// kinds.
+pub(crate) fn registry_for_check(
+    wanted: &[String],
+    warnings: &Warnings,
+) -> Result<kinds::Registry, Problem> {
+    installed(Need::Check, Some(wanted), warnings)
 }
 /// The registry for one job and the kinds a command consults, for a
 /// command already running asynchronously: ob invoke asks its delegates
@@ -30,7 +44,7 @@ pub(crate) async fn registry_within(
     wanted: &[String],
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    asked(Some(job), Some(wanted), warnings).await
+    asked(Need::Job(job), Some(wanted), warnings).await
 }
 /// What ob kind <kind> consults: the registry, with every registered
 /// delegate asked, and what ob would use for pull and invoke on the kind.
@@ -69,20 +83,20 @@ pub(crate) fn kinds_of(document: openbindings::JsonRef<'_>, keys: &[&str]) -> Ve
     kinds
 }
 fn installed(
-    job: Option<&str>,
+    need: Need,
     wanted: Option<&[String]>,
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    install::runtime()?.block_on(asked(job, wanted, warnings))
+    install::runtime()?.block_on(asked(need, wanted, warnings))
 }
 /// A delegate that cannot be asked is skipped with a warning naming it and
 /// why, whichever command asked (ob delegate --help states the rule).
 async fn asked(
-    job: Option<&str>,
+    need: Need,
     wanted: Option<&[String]>,
     warnings: &Warnings,
 ) -> Result<kinds::Registry, Problem> {
-    let (registry, found) = install::resolve::installed(kinds::registry(), job, wanted).await?;
+    let (registry, found) = install::resolve::installed(kinds::registry(), need, wanted).await?;
     for warning in found {
         warnings.warn(warning);
     }

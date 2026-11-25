@@ -209,6 +209,9 @@ pub(crate) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> io::Res
     let installed = |kinds: Option<&[String]>| {
         let job = (id == CommandId::SourcePull).then_some("pull");
         match kinds {
+            Some(kinds) if id == CommandId::SourceAdd => {
+                crate::installed_kinds::registry_for_check(kinds, warnings)
+            }
             Some(kinds) => crate::installed_kinds::registry_for_kinds(job, kinds, warnings),
             None if id == CommandId::SourcePull => {
                 crate::installed_kinds::registry_for("pull", warnings)
