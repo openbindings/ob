@@ -193,16 +193,12 @@ pub(super) fn finish(
     Ok(())
 }
 /// Write the plan and its context changes together; whether stored context
-/// was removed. The document's new text is written before anything is stored,
-/// so that only its rename follows the comparison with the file. The file is
-/// compared first as well: a change known already leaves the store untouched.
+/// was removed. A document changed already is refused before the store is
+/// touched; one changed since, when the plan publishes, as every edit is.
 fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bool> {
     use crate::storage;
-    let staged = plan
-        .changed()
-        .then(|| storage::edit(path, plan.doc.as_bytes()))
-        .transpose()?;
-    drop(storage::lock_snapshot(path, old.as_bytes())?);
+    let old_bytes = old.as_bytes();
+    drop(storage::lock_snapshot(path, old_bytes)?);
     context::commit(
         path,
         old,
@@ -211,9 +207,12 @@ fn commit(path: &str, old: &Document, plan: &Plan, result: &Finish) -> Result<bo
             forgotten: &result.forgotten,
             stored: &result.stored,
         },
-        || match staged {
-            Some(staged) => staged.replace(old.as_bytes()),
-            None => storage::lock_snapshot(path, old.as_bytes()).map(drop),
+        || {
+            if plan.changed() {
+                storage::replace(path, old_bytes, plan.doc.as_bytes())
+            } else {
+                storage::lock_snapshot(path, old_bytes).map(drop)
+            }
         },
     )
 }

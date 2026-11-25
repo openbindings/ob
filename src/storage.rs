@@ -115,17 +115,11 @@ enum Over {
 /// A new text, complete and synced in a file beside its destination, under a
 /// temporary name that goes when this does. Publishing it is one rename, so
 /// what decides whether to publish can come last.
-pub(crate) struct Staged<'a> {
+struct Staged<'a> {
     path: &'a str,
     dest: PathBuf,
     temp: NamedTempFile,
     over: Over,
-}
-
-/// The new text of an edit in place, ready to replace the document it was
-/// planned from ([Staged::replace]).
-pub(crate) fn edit<'a>(path: &'a str, bytes: &[u8]) -> Result<Staged<'a>> {
-    stage(path, bytes, Over::Document)
 }
 
 fn stage<'a>(path: &'a str, bytes: &[u8], over: Over) -> Result<Staged<'a>> {
@@ -260,7 +254,7 @@ impl Staged<'_> {
     /// Publish over the document, if it still holds `old`, the bytes the edit
     /// was planned from. An editor takes no lock, so the comparison comes
     /// last and only the rename follows it: the text is already written.
-    pub(crate) fn replace(self, old: &[u8]) -> Result<()> {
+    fn replace(self, old: &[u8]) -> Result<()> {
         let snapshot = lock_snapshot(self.path, old)?;
         #[cfg(test)]
         seam::reached(seam::Step::Compared);
@@ -293,7 +287,7 @@ impl Staged<'_> {
 
 /// Publish a planned edit only if the bytes that were used to plan it are still current.
 pub(crate) fn replace(path: &str, old: &[u8], new: &[u8]) -> Result<()> {
-    edit(path, new)?.replace(old)
+    stage(path, new, Over::Document)?.replace(old)
 }
 
 /// A document locked while it held the bytes a change was planned from.
