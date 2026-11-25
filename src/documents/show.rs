@@ -308,6 +308,15 @@ fn row<'a>(map: &str, key: &str, v: JsonRef<'a>, links: &Links<'_>) -> Field<'a,
                 cells[0].push_str(&format!(" ({aliases})"));
             }
             cells.push(links.use_of(key));
+            if let Some(deprecated) = v.get("deprecated") {
+                if deprecated.kind() != JsonKind::Boolean {
+                    return Err(deprecated);
+                }
+                // Said as a binding's is, where it is (choice 77).
+                if deprecated.as_bool() == Some(true) {
+                    cells.push("deprecated true".to_owned());
+                }
+            }
         }
         "sources" => {
             cells.push(string(v, "kind")?);

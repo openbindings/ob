@@ -75,6 +75,41 @@ impl Check for Output {
     }
 }
 
+/// An operation that is deprecated says so in the overview, as a binding
+/// does; one that says it is not, or nothing, has no such cell (choice 77).
+#[test]
+fn the_overview_marks_a_deprecated_operation() {
+    let d = Dir::new();
+    d.put(
+        "d.json",
+        r#"{"openbindings":"0.2.0","operations":{
+        "old":{"deprecated":true,"aliases":["older"]},
+        "called":{"deprecated":true},
+        "kept":{"deprecated":false},"plain":{}},
+        "sources":{"s":{"kind":"k"}},
+        "bindings":{"called.s":{"operation":"called","source":"s","deprecated":true}}}"#,
+    );
+    let r = d.run(&["show", "d.json"], "");
+    r.code(0);
+    assert!(
+        r.out().contains(
+            "
+Operations
+  old (older)   neither realized nor consumed   deprecated true
+  called        realized through called.s       deprecated true
+  kept          neither realized nor consumed
+  plain         neither realized nor consumed
+"
+        ),
+        "{}",
+        r.out()
+    );
+    assert!(
+        r.out().contains("called   s   deprecated true"),
+        "{}",
+        r.out()
+    );
+}
 #[test]
 fn j1_j2_show_the_published_copy_and_both_sample_overviews() {
     let d = Dir::new();
