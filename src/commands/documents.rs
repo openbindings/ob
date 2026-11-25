@@ -893,8 +893,10 @@ turn.
 
 This is the one command that fetches external schemas, and it embeds
 what it fetches. Checks never fetch one, so bundling is what lets them
-decide, and lets ob invoke call an operation whose input or output
-schema references one. ob validate names each external schema a
+read one, and lets ob invoke call an operation whose input or output
+schema references one; ob compat still gives no verdict where two schemas
+differ and one carries the $id that bundling writes, which its profile
+does not decide. ob validate names each external schema a
 conformant document references.
 
 A document read from a URL is bundled through standard input, which

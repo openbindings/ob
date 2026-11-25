@@ -2110,6 +2110,108 @@ fn merge_conflict_offers_theirs_only_where_it_would_succeed() {
         0,
     );
 }
+/// Whatever conflicts, a refused merge offers a side only where the same
+/// merge with it would not be refused, one command once, and what refuses
+/// either side first (STYLE S6; e2e10-integrator 8, e2e10-steward 11).
+#[test]
+fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
+    let f = Files::new();
+    let s = json!({"output":{"$ref":"#/schemas/S"}});
+    let with = |ops: Value, t: &str| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"S":{"type":t}});
+        d
+    };
+    let source = |ops: Value, data: u8| {
+        let mut d = doc(ops);
+        d["sources"] = json!({"s":{"kind":"k","data":data}});
+        d["bindings"] = json!({"new.s":{"operation":"new","source":"s"}});
+        d
+    };
+    let (string, integer) = (
+        json!({"output":{"type":"string"}}),
+        json!({"output":{"type":"integer"}}),
+    );
+    let ours = "keep what a has with --ours";
+    let theirs = "take what b has with --theirs";
+    let schema =
+        "rename one of the two schemas in your editor, with the references to it, to make room";
+    let named = "rename one of the two sources in your editor, with the bindings that name it, to make room";
+    let mut held = source(json!({"op": string, "new":{}}), 1);
+    held["bindings"] =
+        json!({"new.s":{"operation":"new","source":"s"},"o":{"operation":"op","source":"s"}});
+    for (a, b, hints, works) in [
+        // --theirs would replace S, which y uses.
+        (
+            with(json!({"op": s, "y": s}), "string"),
+            with(json!({"op": s}), "integer"),
+            vec![ours],
+            [true, false],
+        ),
+        // --ours would leave new with another S than b's.
+        (
+            with(json!({"op": string}), "string"),
+            with(json!({"op": integer, "new": s}), "integer"),
+            vec![theirs, schema],
+            [false, true],
+        ),
+        // Both, so neither.
+        (
+            with(json!({"op": s, "y": s}), "string"),
+            with(json!({"op": s, "new": s}), "integer"),
+            vec![schema],
+            [false, false],
+        ),
+        // A source clash refuses either.
+        (
+            held,
+            source(json!({"op": integer, "new":{}}), 2),
+            vec![named],
+            [false, false],
+        ),
+    ] {
+        f.two(a, b);
+        let out = f.run(&["merge", "a", "b"], 3);
+        let printed: Vec<&str> = stderr(&out)
+            .lines()
+            .filter_map(|line| line.strip_prefix("hint: "))
+            .collect();
+        assert_eq!(printed, hints, "{}", stderr(&out));
+        for (side, works) in ["--ours", "--theirs"].into_iter().zip(works) {
+            let code = if works { 0 } else { 3 };
+            f.run(&["merge", "a", "b", "--dry-run", side], code);
+        }
+    }
+    // --theirs brings the bindings of an operation left as compatible, but
+    // not where it would replace a schema another operation uses.
+    let bound = |ops: Value, t: &str, binding: &str| {
+        let mut d = with(ops, t);
+        d["sources"] = json!({binding:{"kind":"k"}});
+        d["bindings"] = json!({binding:{"operation":"op","source":binding}});
+        d
+    };
+    let editor = "write the binding in your editor";
+    for (ops, hint, code) in [
+        (
+            json!({"op": s}),
+            format!("take the incoming schemas with --theirs, or {editor}"),
+            0,
+        ),
+        (json!({"op": s, "y": s}), editor.to_owned(), 3),
+    ] {
+        f.two(
+            bound(ops, "integer", "m"),
+            bound(json!({"op": s}), "number", "n"),
+        );
+        let out = f.run(&["merge", "a", "b", "--dry-run"], 0);
+        assert!(
+            stderr(&out).ends_with(&format!("\nhint: {hint}\n")),
+            "{}",
+            stderr(&out)
+        );
+        f.run(&["merge", "a", "b", "--theirs", "--dry-run"], code);
+    }
+}
 /// The operations an incoming operation's names identify are in the merge,
 /// whatever stops it, so --theirs never calls them outside it, and no
 /// `--operation` is hinted that would leave the refusal as it is: one whose
@@ -2180,6 +2282,29 @@ fn merge_hints_operation_only_where_it_brings_every_outside_operation_in() {
         format!(
             "error: replacing schema S of a would change operations outside the merge: mine, x; nothing was written\nhint: {rename}, or also name --operation y --operation x\n"
         )
+    );
+    let all = ["--operation", "z", "--operation", "y", "--operation", "x"];
+    f.run(&[&["merge", "a", "b", "--theirs"][..], &all].concat(), 0);
+    // Two schemas, each used by another operation outside: the names that
+    // bring in both are one hint, and the one that brings in too little none.
+    let two = |ops: Value, t: &str| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"S":{"type":t},"T":{"type":t}});
+        d
+    };
+    let t = json!({"$ref":"#/schemas/T"});
+    let ops = json!({"x":{"input":s},"y":{"input":t},"z":{"input":s,"output":t}});
+    f.two(two(ops.clone(), "string"), two(ops, "integer"));
+    let out = f.run(&["merge", "a", "b", "--theirs", "--operation", "z"], 3);
+    let hints: Vec<&str> = stderr(&out)
+        .lines()
+        .filter(|line| line.starts_with("hint: "))
+        .collect();
+    assert_eq!(
+        hints,
+        [format!(
+            "hint: {rename}, or also name --operation x --operation y"
+        )]
     );
     let all = ["--operation", "z", "--operation", "y", "--operation", "x"];
     f.run(&[&["merge", "a", "b", "--theirs"][..], &all].concat(), 0);
@@ -3626,7 +3751,7 @@ fn merge_theirs_summary_says_only_what_happened() {
         (
             json!({"x":{}}),
             json!({"x":{"input":{},"aliases":["n","m"]}}),
-            "replaced x with x from b; added aliases n, m\n",
+            "replaced x with x from b; added aliases n, m to x\n",
         ),
         (
             json!({"x":{"aliases":["pub"]}}),
@@ -3636,7 +3761,7 @@ fn merge_theirs_summary_says_only_what_happened() {
         (
             json!({"x":{"aliases":["n"]}}),
             json!({"n":{"input":{},"aliases":["o"]}}),
-            "replaced x with n from b, keeping its key and its aliases; added alias o\n",
+            "replaced x with n from b, keeping its key and its aliases; added alias o to x\n",
         ),
     ];
     for (ours, theirs, summary) in cases {
@@ -3645,6 +3770,20 @@ fn merge_theirs_summary_says_only_what_happened() {
         f.two(ours, doc(theirs));
         assert_eq!(stderr(&f.run(&["merge", "a", "b", "--theirs"], 0)), summary);
     }
+    // Replaced or left as compatible, an operation is named with the aliases
+    // it gains (e2e10-steward 12).
+    f.two(
+        doc(json!({"mine":{"aliases":["n"],"input":{}},"two":{"input":{}},"same":{}})),
+        doc(json!({
+            "n":{"aliases":["o"],"input":{"type":"string"}},
+            "two":{"aliases":["p","q"],"input":{"type":"string"}},
+            "same":{"aliases":["r"]}})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(
+        stderr(&out),
+        "replaced mine with n from b, keeping its key and its aliases; added alias o to mine; replaced two with two from b; added aliases p, q to two; skipped operation same as already compatible; added alias r to same\n"
+    );
 }
 /// --theirs takes <from>'s operation whole; the summary lists the fields of
 /// the replaced one that the replacement does not have (the newcomer user

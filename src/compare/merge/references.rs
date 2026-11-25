@@ -80,8 +80,11 @@ impl Inventory {
 }
 /// The way past a named schema the two documents hold differently: a rename
 /// in the editor (choice 62), as the draft's merge page gives it.
-const RENAME: &str =
+pub(super) const RENAME: &str =
     "rename one of the two schemas in your editor, with the references to it, to make room";
+/// The same, where --theirs would replace it behind other operations.
+pub(super) const RENAME_FIRST: &str =
+    "rename one side's schema first in your editor, with the references to it";
 
 fn part(pointer: &str) -> Option<(&str, String)> {
     let mut segments = pointer.strip_prefix('/')?.split('/');
@@ -94,10 +97,6 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
     let source = Inventory::new(merge.from.doc.document(), &merge.from.name)?;
     let needed = source.reached(e.copied.keys().map(|k| entry("operations", k)), true);
     let mut replacements = BTreeSet::new();
-    // Each schema the two documents hold differently, with no side chosen,
-    // as its conflict's sentence; its hint waits for what --theirs would
-    // find (choice 32).
-    let mut conflicting = BTreeMap::new();
     for (path, spelling) in needed {
         let Some(("schemas", key)) = part(&path) else {
             continue;
@@ -137,7 +136,7 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                                     text::visible(&merge.from.name)
                                 ),
                             ))
-                            .hint(RENAME.into()),
+                            .hint(Hint::Fixed(RENAME.into())),
                     );
                     continue;
                 }
@@ -149,15 +148,13 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
                         text::visible(&merge.from.name),
                         text::visible(&spelling)
                     );
-                    conflicting.insert(key, sentence);
+                    let conflict = Conflict::new("schemas", &key, Reason::Differs, sentence);
+                    e.conflict(merge.both(conflict).hint(Hint::Schema));
                     continue;
                 }
             }
         }
         e.set("schemas", &key, incoming, old.as_ref().map(JsonValue::view));
-    }
-    if !conflicting.is_empty() {
-        settle(merge, e, conflicting);
     }
     e.reach = reaching(merge, e.replaced.iter().cloned().collect())?;
     protect(merge, e, &replacements);
@@ -195,11 +192,11 @@ fn outside(e: &Edits, reach: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<S
         .cloned()
         .collect()
 }
-/// The `--operation` options that would bring all of `ops`, operations of
-/// <obi>, into the merge; none where <from> lacks one, or its operation's
-/// names identify another operation of <obi> too, since then naming them
-/// settles nothing.
-fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
+/// The operations of <from> to name with `--operation` to bring all of `ops`,
+/// operations of <obi>, into the merge; none where <from> lacks one, or its
+/// operation's names identify another operation of <obi> too, since then
+/// naming them settles nothing.
+pub(super) fn also_named(merge: &Merge<'_>, ops: &[&String]) -> Vec<String> {
     // By the operation of <obi> each alone identifies, as the merge matches.
     let mut incoming = BTreeMap::new();
     for op in merge.from.doc.operations() {
@@ -212,37 +209,15 @@ fn also_named(merge: &Merge<'_>, ops: &[String]) -> Vec<String> {
             incoming.extend(matched.into_iter().map(|key| (key, op.key().to_owned())));
         }
     }
-    ops.iter()
-        .map(|op| {
-            let op = incoming.get(op)?;
-            Some(format!("--operation {}", text::shell(op)))
-        })
-        .collect::<Option<_>>()
-        .unwrap_or_default()
-}
-/// Conflicts with no side chosen, each hinting the ways on that work:
-/// --theirs only where it would not change an operation outside the merge
-/// (choice 32), and with those operations named too where <from> has them.
-fn settle(merge: &Merge<'_>, e: &mut Edits, conflicting: BTreeMap<String, String>) {
-    // Where <obi>'s references cannot be established, --theirs refuses for
-    // that reason, so only the rename is a way on.
-    let paths = conflicting.keys().map(|key| entry("schemas", key));
-    let reach = reaching(merge, paths.collect()).ok();
-    for (key, sentence) in conflicting {
-        let hint = match reach.as_ref().map(|reach| outside(e, reach, &key)) {
-            None => RENAME.to_owned(),
-            Some(ops) if ops.is_empty() => format!("{RENAME}, or choose --theirs"),
-            Some(ops) => match also_named(merge, &ops).as_slice() {
-                [] => RENAME.to_owned(),
-                add => format!(
-                    "{RENAME}, or choose --theirs and also name {}",
-                    add.join(" ")
-                ),
-            },
-        };
-        let conflict = Conflict::new("schemas", &key, Reason::Differs, sentence);
-        e.conflict(merge.both(conflict).hint(hint));
+    let mut named = Vec::new();
+    for op in ops {
+        match incoming.get(*op) {
+            None => return Vec::new(),
+            Some(key) if named.contains(key) => {}
+            Some(key) => named.push(key.clone()),
+        }
     }
+    named
 }
 fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
     for key in replaced {
@@ -250,12 +225,6 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
         if ops.is_empty() {
             continue;
         }
-        let add = also_named(merge, &ops);
-        let also = if add.is_empty() {
-            String::new()
-        } else {
-            format!(", or also name {}", add.join(" "))
-        };
         let mut conflict = merge
             .both(Conflict::new(
                 "schemas",
@@ -268,14 +237,13 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
                     text::visible(&ops.join(", "))
                 ),
             ))
-            .hint(format!(
-                "rename one side's schema first in your editor, with the references to it{also}"
-            ));
+            .hint(Hint::Outside);
         // The operations the sentence names, too.
         let outside = ops
             .iter()
             .filter_map(|op| Location::new(merge.ours, &entry("operations", op)));
         conflict.places.extend(outside);
+        conflict.outside = ops;
         e.conflict(conflict);
     }
 }
@@ -377,7 +345,7 @@ fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference, holder: &str) -> Confl
     } else {
         "schemas"
     };
-    let mut conflict = Conflict::new(map, &key, Reason::Rebinds, sentence).hint(hint);
+    let mut conflict = Conflict::new(map, &key, Reason::Rebinds, sentence).hint(Hint::Fixed(hint));
     conflict
         .places
         .extend(Location::new(merge.from, &r.location.pointer.to_string()));

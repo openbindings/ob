@@ -1710,6 +1710,30 @@ fn a_name_with_nothing_in_common_is_not_suggested() {
     );
 }
 
+/// Two close names are no answer, the nearer one included: PaymentId was
+/// PaymentIdent, three edits away, not Payment, two (e2e10-steward 14). For a
+/// name typed, the nearest is named.
+#[test]
+fn a_finding_whose_name_is_close_to_two_asks_nothing() {
+    let dir = Dir::new();
+    dir.write(
+        "two.obi.json",
+        r##"{"openbindings":"0.2.0","operations":{"a":{"input":{"$ref":"#/schemas/PaymentId"}},"getA1":{},"getA2":{}},"sources":{"s":{"kind":"k"}},"bindings":{"b":{"operation":"getA3","source":"s"}},"schemas":{"Payment":{},"PaymentIdent":{}}}"##,
+    );
+    let (text, code) = dir.console(&["validate", "two.obi.json"]);
+    assert_eq!(code, 1);
+    assert!(!text.contains("hint:"), "{text}");
+    let run = dir.run(&["validate", "two.obi.json", "-F", "json"]);
+    satisfies_report_schema(&run);
+    assert!(!run.stdout.contains("suggestion"), "{}", run.stdout);
+    let run = dir.run(&["show", "two.obi.json", "getA3"]);
+    assert!(
+        run.stderr.ends_with("\nhint: did you mean getA1?\n"),
+        "{}",
+        run.stderr
+    );
+}
+
 #[test]
 fn a_finding_whose_name_is_close_asks_did_you_mean() {
     let dir = Dir::new();

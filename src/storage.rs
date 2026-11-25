@@ -13,6 +13,8 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
+#[cfg(unix)]
+mod access;
 mod cleanup;
 
 /// Serialize ob writers of one document. A waiter may have opened the old
@@ -20,11 +22,11 @@ mod cleanup;
 fn lock_current(path: &str) -> io::Result<Handle> {
     loop {
         regular(&fs::metadata(path)?)?;
-        let file = fs::File::open(path)?;
+        let file = open(Path::new(path))?;
         regular(&file.metadata()?)?;
         file.lock()?;
         let locked = Handle::from_file(file)?;
-        if locked == Handle::from_path(path)? {
+        if locked == Handle::from_file(open(Path::new(path))?)? {
             return Ok(locked);
         }
     }
@@ -40,6 +42,22 @@ fn regular(meta: &fs::Metadata) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Open a file that was found to be regular. A FIFO that has taken its place
+/// since is opened too, with no wait for its other end.
+fn open(path: &Path) -> io::Result<fs::File> {
+    opening().read(true).open(path)
+}
+fn opening() -> fs::OpenOptions {
+    #[allow(unused_mut)]
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options
 }
 
 /// A document argument that is a path or `-`, read and judged, with no
@@ -62,7 +80,7 @@ fn unreadable(path: &str, e: &io::Error) -> Error {
 pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
     if !force {
         if fs::symlink_metadata(path).is_ok() {
-            return Err(exists(path));
+            return Err(taken(path));
         }
         return write(path, bytes);
     }
@@ -86,7 +104,12 @@ pub(crate) fn create(path: &str, bytes: &[u8], force: bool) -> Result<()> {
     }
 }
 
-fn exists(path: &str) -> Error {
+/// Why a new document cannot have a name that is there: --force replaces a
+/// file, and a link to nothing, and what it cannot replace is not offered it.
+fn taken(path: &str) -> Error {
+    if let Ok(Err(e)) = fs::metadata(path).map(|meta| regular(&meta)) {
+        return unwritable(path, &e);
+    }
     Error::refused(format!(
         "{} already exists; give --force to replace it",
         text::name(path)
@@ -149,9 +172,14 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
         .unwrap_or(Path::new("."));
     let failure = |e: io::Error| unwritable(path, &e);
     if over == Over::Document {
+        // What is not a file, such as a FIFO, whose opening would wait for a
+        // reader, is refused as a document ob cannot read.
+        fs::metadata(&dest)
+            .and_then(|meta| regular(&meta))
+            .map_err(|e| unreadable(path, &e))?;
         // Opening for writing changes nothing; it asks the system whether
         // this user may write the file, as an editor saving it in place would.
-        match fs::OpenOptions::new().write(true).open(&dest) {
+        match opening().write(true).open(&dest) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 let readonly = fs::metadata(&dest).is_ok_and(|m| m.permissions().readonly());
                 return Err(if readonly {
@@ -167,22 +195,21 @@ fn stage<'a>(path: &'a str, bytes: &'a [u8], over: Over) -> Result<Staged<'a>> {
             _ => {}
         }
     }
-    // The file whose permissions the new text takes. Where there is none, a
-    // new document is subject to the caller's umask, as File::create leaves
-    // it, a dangling link's included; the copy of another stays private
-    // until it has the other's permissions.
-    let model = if replace {
-        fs::metadata(&dest).ok()
-    } else {
-        None
+    // The file whose access rules the new text takes, before any of it is
+    // written. Where there is none, a new document is subject to the caller's
+    // umask, as File::create leaves it, a dangling link's included; the copy
+    // of another is its owner's alone until it has the other's rules.
+    let model = match replace.then(|| open(&dest)) {
+        None => None,
+        Some(Ok(file)) => Some(file),
+        Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => None,
+        Some(Err(e)) => return Err(failure(e)),
     };
     let temp = temporary(parent, model.is_some()).map_err(|e| no_sibling(path, &e, replace))?;
-    temp.as_file().write_all(bytes).map_err(failure)?;
-    if let Some(meta) = model {
-        temp.as_file()
-            .set_permissions(meta.permissions())
-            .map_err(failure)?;
+    if let Some(model) = model {
+        temp.take_access(&model).map_err(failure)?;
     }
+    temp.as_file().write_all(bytes).map_err(failure)?;
     temp.as_file().sync_all().map_err(failure)?;
     #[cfg(test)]
     seam::reached(seam::Step::Written);
@@ -216,6 +243,19 @@ impl Temporary {
     }
     pub(crate) fn as_file(&self) -> &fs::File {
         self.file().as_file()
+    }
+    /// Take the access rules of `model`. A signal waits meanwhile, as they can
+    /// deny the removal of what has them.
+    fn take_access(&self, model: &fs::File) -> io::Result<()> {
+        self.hold();
+        #[cfg(unix)]
+        let taken = access::carry(model, self.as_file(), self.path());
+        #[cfg(not(unix))]
+        let taken = model
+            .metadata()
+            .and_then(|meta| self.as_file().set_permissions(meta.permissions()));
+        self.mark.own();
+        taken
     }
     /// The name is about to hold another file: from here on a signal waits
     /// until what this run does with it is done.
@@ -413,7 +453,7 @@ impl Staged<'_> {
             Err(e)
                 if self.over == Over::Nothing && e.error.kind() == io::ErrorKind::AlreadyExists =>
             {
-                Err(exists(self.path))
+                Err(taken(self.path))
             }
             Err(e) => Err(unwritable(self.path, &e.error)),
         }
@@ -462,7 +502,7 @@ fn swap(_: &Temporary, _: &Path) -> io::Result<()> {
 /// its bytes. Only a regular file is opened, as a save is one.
 fn held(name: &Path) -> io::Result<(Snapshot, Vec<u8>)> {
     regular(&fs::symlink_metadata(name)?)?;
-    let held = Snapshot::of(Handle::from_path(name)?)?;
+    let held = Snapshot::of(Handle::from_file(open(name)?)?)?;
     let bytes = held.read(u64::MAX)?;
     #[cfg(test)]
     seam::reached(seam::Step::Read);
@@ -498,7 +538,7 @@ impl Snapshot {
     /// Whether `name` is this file, with no write since its bytes were read:
     /// one look, where reading them again would leave time for a save.
     fn is_still(&self, name: &Path) -> bool {
-        Handle::from_path(name).is_ok_and(|now| {
+        open(name).and_then(Handle::from_file).is_ok_and(|now| {
             now == self.file
                 && now.as_file().metadata().is_ok_and(|now| {
                     now.len() == self.seen.len() && now.modified().ok() == self.seen.modified().ok()
@@ -760,6 +800,130 @@ mod tests {
         refused(edit(&file));
         assert_eq!(mode(&file), 0o604);
         alone(&file, "saved");
+    }
+
+    /// The new text takes the document's access rules whole, whether an edit
+    /// or `ob init --force` writes it: its group, its access control list, or
+    /// that it has none where its directory gives a new file one, and the
+    /// extended attributes a person set (choice 77).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_replaces_a_document_lets_nobody_read_more() {
+        use std::os::unix::fs::{MetadataExt, chown};
+        use std::process::Command;
+        let tool = |program: &str, args: &[&str], file: &Path| {
+            let out = Command::new(program).args(args).arg(file).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let list = |file: &Path| {
+            let shown = tool("/bin/ls", &["-le"], file);
+            let entries = shown.lines().skip(1).map(str::to_owned);
+            entries.collect::<Vec<_>>()
+        };
+        let replaced = |file: &Path, force: bool| {
+            let name = file.to_str().unwrap();
+            if force {
+                create(name, b"edited", true).unwrap();
+            } else {
+                edit(file).unwrap();
+            }
+            alone(file, "edited");
+        };
+        for force in [false, true] {
+            let (_temp, file) = document();
+            let given = fs::metadata(&file).unwrap().gid();
+            let group = rustix::process::getgroups()
+                .unwrap()
+                .into_iter()
+                .map(|group| group.as_raw())
+                .find(|group| *group != given)
+                .unwrap();
+            chown(&file, None, Some(group)).unwrap();
+            tool("/bin/chmod", &["640"], &file);
+            tool("/bin/chmod", &["+a", "user:nobody deny read"], &file);
+            tool("/usr/bin/xattr", &["-w", "com.example.note", "kept"], &file);
+            let entries = list(&file);
+            assert_eq!(entries, [" 0: user:nobody deny read"]);
+            replaced(&file, force);
+            let meta = fs::metadata(&file).unwrap();
+            assert_eq!((meta.gid(), meta.mode() & 0o777), (group, 0o640));
+            assert_eq!(list(&file), entries);
+            let note = tool("/usr/bin/xattr", &["-p", "com.example.note"], &file);
+            assert_eq!(note, "kept\n");
+
+            // An entry the directory gives new files now is none of the
+            // document's, and one it inherited before stays.
+            let (temp, file) = document();
+            tool(
+                "/bin/chmod",
+                &["+a", "everyone allow read,file_inherit"],
+                temp.path(),
+            );
+            replaced(&file, force);
+            assert_eq!(list(&file), Vec::<String>::new());
+            fs::remove_file(&file).unwrap();
+            fs::write(&file, b"as read").unwrap();
+            tool("/bin/chmod", &["-N"], temp.path());
+            tool(
+                "/bin/chmod",
+                &["+a", "user:nobody deny read,file_inherit"],
+                temp.path(),
+            );
+            let entries = list(&file);
+            assert_eq!(entries, [" 0: group:everyone inherited allow read"]);
+            replaced(&file, force);
+            assert_eq!(list(&file), entries);
+        }
+        // A list that denies the document's replacement refuses the edit, and
+        // keeps no new file of ob's there.
+        let (_temp, file) = document();
+        tool("/bin/chmod", &["+a", "everyone deny delete"], &file);
+        let Err(Error::Command(Status::Trouble, message)) = edit(&file) else {
+            panic!();
+        };
+        assert_eq!(
+            message,
+            format!("cannot write {}: permission denied", file.display())
+        );
+        alone(&file, "as read");
+        tool("/bin/chmod", &["-N"], &file);
+    }
+
+    /// A change to what is no regular file is refused and never waits: a FIFO
+    /// waits for its other end when it is opened. One that takes the
+    /// document's place meanwhile is a save.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_and_never_waited_for() {
+        fn fifo(file: &Path) {
+            let made = std::process::Command::new("mkfifo").arg(file).status();
+            assert!(made.unwrap().success());
+        }
+        let (_temp, file) = document();
+        fs::remove_file(&file).unwrap();
+        fifo(&file);
+        let Err(Error::Problem(problem)) = edit(&file) else {
+            panic!();
+        };
+        assert_eq!(
+            (problem.status, problem.message),
+            (
+                Status::Trouble,
+                format!("cannot read {}: it is not a regular file", file.display())
+            )
+        );
+        for step in [seam::Step::Compared, seam::Step::Looked] {
+            let (_temp, file) = document();
+            let name = file.clone();
+            seam::at(step, move || {
+                fs::remove_file(&name).unwrap();
+                fifo(&name);
+            });
+            refused(edit(&file));
+            assert!(!fs::symlink_metadata(&file).unwrap().is_file());
+            assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        }
     }
 
     /// A save that puts a file where a symlink was leaves the link's target

@@ -536,6 +536,52 @@ fn every_document_read_failure_reads_one_way() {
     }
 }
 
+/// A change to what is no regular file is refused as a read failure, whatever
+/// the command: the change of a FIFO waited for a reader that never came
+/// (e2e10-security F3).
+#[cfg(unix)]
+#[test]
+fn a_change_to_a_fifo_is_refused() {
+    let d = Dir::new();
+    let pipe = d.0.path().join("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let refused = "error: cannot read pipe: it is not a regular file (ERR_DOCUMENT_UNREADABLE)\n";
+    for (args, text) in [
+        (
+            &["fmt", "pipe"][..],
+            "{\"operations\":{},\"openbindings\":\"0.2.0\"}",
+        ),
+        (&["merge", "pipe", "tasks.obi.json"], MIN),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .args(args)
+            .current_dir(d.0.path())
+            .env("OB_CONFIG_DIR", d.0.path().join("config"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (writer, text) = (pipe.clone(), text.to_owned());
+        let writer = std::thread::spawn(move || fs::write(writer, text).unwrap());
+        for _ in 0..200 {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Nothing else happens to one that waits still.
+        let _ = child.kill();
+        child.wait_with_output().unwrap().expect(2, "", refused);
+        writer.join().unwrap();
+    }
+}
+
 /// e2e3-provider C5: over several files every summary names its document
 /// last, as an edit's summary names its part: formatted <document>, no
 /// change to <document>.
@@ -928,6 +974,25 @@ fn missing_files_and_directories_are_named_alike() {
             "error: nope.json does not exist (ERR_DOCUMENT_UNREADABLE)\n",
         );
     }
+    // What --force cannot replace is not offered it (e2e10-evaluator).
+    fs::create_dir(d.0.path().join("dir")).unwrap();
+    let mut named = vec![("dir", "it is a directory")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("dir", d.0.path().join("link")).unwrap();
+        let made = Command::new("mkfifo").arg(d.0.path().join("pipe")).status();
+        assert!(made.unwrap().success());
+        named.extend([
+            ("link", "it is a directory"),
+            ("pipe", "it is not a regular file"),
+        ]);
+    }
+    for (name, cause) in named {
+        for args in [&["init", name][..], &["init", "--force", name]] {
+            d.run(args, "")
+                .expect(2, "", &format!("error: cannot write {name}: {cause}\n"));
+        }
+    }
     d.run(&["init", "nodir/a.json"], "").expect(
         2,
         "",
@@ -963,11 +1028,7 @@ fn invalid_options_and_unreadable_inputs_write_nothing() {
         vec!["show", "https://private:credential@example.test/x"],
     ] {
         let r = d.run(&args, "");
-        if args == ["init", "."] {
-            r.code(3);
-        } else {
-            r.code(2);
-        }
+        r.code(2);
         assert!(r.stdout.is_empty());
         assert!(!r.err().contains("credential@example"));
     }

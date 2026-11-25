@@ -144,8 +144,8 @@ pub(crate) struct AliasHint {
     pub(crate) message: String,
 }
 
-/// The did-you-mean of a finding whose name is close, by R4's test
-/// (crate::names::closest), to a name that would meet its rule (choice 74).
+/// The did-you-mean of a finding whose name is close, by R4's test, to one
+/// name alone (crate::names::only_close) that would meet its rule (choice 74).
 pub(crate) struct Suggestion {
     /// The name suggested, as JSON `suggestion` carries it: a field, an
     /// operation or source key, or a reference to a schema the document
@@ -427,7 +427,7 @@ fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
     let root = document.value().view();
     let named = |map: &'static str| {
         let name = root.at_pointer(pointer)?.as_str()?;
-        let close = crate::names::closest(name, valid_keys(root, map))?;
+        let close = crate::names::only_close(name, valid_keys(root, map))?;
         Some(Suggestion::new(close, Some((map, name))))
     };
     match (finding.rule, finding.code, finding.keyword) {
@@ -437,7 +437,10 @@ fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
             let fields = fields(defined(parent)?);
             let object = parent.iter().try_fold(root, |value, key| value.get(key))?;
             let absent = fields.iter().copied().filter(|f| object.get(f).is_none());
-            Some(Suggestion::new(crate::names::closest(field, absent)?, None))
+            Some(Suggestion::new(
+                crate::names::only_close(field, absent)?,
+                None,
+            ))
         }
         ("OBI-06" | "OBI-08", "unknown-operation", _) => named("operations"),
         ("OBI-07", "unknown-source", _) => named("sources"),
@@ -484,7 +487,7 @@ fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Opti
             .is_some_and(|v| matches!(v.kind(), JsonKind::Object | JsonKind::Boolean))
     };
     let keys = valid_keys(root, "schemas").filter(|key| reaches(key));
-    let key = crate::names::closest(&name, keys)?;
+    let key = crate::names::only_close(&name, keys)?;
     Some(Suggestion::new(
         &schema_reference(key, rest),
         Some(("schemas", &name)),

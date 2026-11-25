@@ -20,9 +20,38 @@ pub(crate) fn closest<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'a str> {
+    let close = close(name, candidates);
+    let best = close.edits.into_iter().min_by_key(|(d, _)| *d);
+    best.map(|(_, c)| c).or(close.suffixed)
+}
+
+/// The one name among `candidates` that is close to `name`, by [closest]'s
+/// test: none where two are, however much closer one of them is. A finding is
+/// about a document nobody is typing, and the name it was to hold may be the
+/// farther one (choice 74, item 6).
+pub(crate) fn only_close<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let close = close(name, candidates);
+    let mut names = close.edits.into_iter().map(|(_, c)| c);
+    match names.next() {
+        Some(first) => names.all(|other| other == first).then_some(first),
+        None => close.suffixed,
+    }
+}
+
+/// What is close to a name, each with its edits, and the only candidate that
+/// ends with the name after a dot.
+struct Close<'a> {
+    edits: Vec<(usize, &'a str)>,
+    suffixed: Option<&'a str>,
+}
+
+fn close<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Close<'a> {
     let length = name.chars().count();
     let threshold = (length / 3).max(1);
-    let mut best: Option<(usize, &str)> = None;
+    let mut edits = Vec::new();
     // None while no candidate ends with the name; Some(None) once two do.
     let mut suffixed: Option<Option<&str>> = None;
     for candidate in candidates {
@@ -30,9 +59,8 @@ pub(crate) fn closest<'a>(
         let other = candidate.chars().count();
         if other.abs_diff(length) <= threshold {
             let d = distance(name, candidate);
-            let close = d <= threshold && d < other.max(length);
-            if close && best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, candidate));
+            if d <= threshold && d < other.max(length) {
+                edits.push((d, candidate));
             }
         }
         if !name.is_empty()
@@ -46,7 +74,10 @@ pub(crate) fn closest<'a>(
             });
         }
     }
-    best.map(|(_, c)| c).or(suffixed.flatten())
+    Close {
+        edits,
+        suffixed: suffixed.flatten(),
+    }
 }
 
 /// The kind among `kinds` to suggest for `typed`, which none of them is: the
@@ -374,6 +405,23 @@ mod tests {
         assert_eq!(closest("ab", ["cd", "ac"]), Some("ac"));
         assert_eq!(closest("ab", ["ba"]), Some("ba"));
         assert_eq!(closest("xyz", ["abc"]), None);
+    }
+
+    /// A name typed gets the nearest (R4); a finding's, only a name that is
+    /// close alone (choice 74, item 6).
+    #[test]
+    fn a_finding_is_answered_only_by_a_name_that_is_close_alone() {
+        let keys = ["Payment", "PaymentIdent"];
+        assert_eq!(closest("PaymentId", keys), Some("Payment"));
+        assert_eq!(only_close("PaymentId", keys), None);
+        assert_eq!(closest("getA3", ["getA1", "getA2"]), Some("getA1"));
+        assert_eq!(only_close("getA3", ["getA1", "getA2"]), None);
+        // A key the document repeats is one name.
+        assert_eq!(only_close("getA3", ["getA1", "getA1"]), Some("getA1"));
+        assert_eq!(only_close("getA", ["getA1", "x.getA"]), Some("getA1"));
+        assert_eq!(only_close("get", ["put", "x.get"]), Some("x.get"));
+        assert_eq!(only_close("get", ["y.get", "x.get"]), None);
+        assert_eq!(only_close("xyz", ["abc"]), None);
     }
 
     #[test]

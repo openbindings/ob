@@ -39,7 +39,11 @@ struct Edits {
     messages: Vec<(String, Replaced)>,
     /// The guard's, for the examples the merge makes fail, then the others.
     warnings: Vec<Warning>,
-    hints: BTreeSet<String>,
+    /// Whether a binding was left out that --theirs, which takes the incoming
+    /// schemas, could bring, and one that it would not.
+    left_by_schemas: bool,
+    left_to_editor: bool,
+    hints: Vec<&'static str>,
     conflicts: Vec<Conflict>,
     /// The fields of a replaced entry that its replacement does not have,
     /// by entry path, for the summary (the newcomer user test).
@@ -163,19 +167,19 @@ struct Conflicts(Vec<Conflict>);
 impl Conflicts {
     /// Every conflict, reported once (STYLE S2: one error line per run): one
     /// conflict as its own error, several under one summary line, each with
-    /// its detail lines, then each distinct hint once.
-    fn refusal(&self, ours: &Side, from: &Side) -> Error {
+    /// its detail lines, then each distinct hint once, those of a conflict
+    /// that either side refuses first (STYLE S6).
+    fn refusal(&self, merge: &Merge<'_>, ways: &Ways) -> Error {
         let mut message = match self.0.as_slice() {
             [one] => format!("{}; nothing was written", one.message),
             many => format!(
                 "{} conflicts between {} and {}, so nothing was written",
                 many.len(),
-                text::visible(&ours.name),
-                text::visible(&from.name)
+                text::visible(&merge.ours.name),
+                text::visible(&merge.from.name)
             ),
         };
         let indent = if self.0.len() == 1 { "" } else { "  " };
-        let mut hints: Vec<&String> = Vec::new();
         for conflict in &self.0 {
             if self.0.len() > 1 {
                 message.push_str(&format!("\n  {}", conflict.message));
@@ -183,10 +187,14 @@ impl Conflicts {
             for detail in &conflict.details {
                 message.push_str(&format!("\n{indent}  {detail}"));
             }
-            for hint in &conflict.hints {
-                if !hints.contains(&hint) {
-                    hints.push(hint);
-                }
+        }
+        let (first, then): (Vec<_>, Vec<_>) = self.0.iter().partition(|c| c.reason.either_side());
+        let found = || first.iter().chain(&then).flat_map(|c| &c.hints);
+        let sides = found().any(|hint| matches!(hint, Hint::Sides));
+        let mut hints: Vec<String> = Vec::new();
+        for hint in found().filter_map(|hint| hint.line(merge, ways, sides)) {
+            if !hints.contains(&hint) {
+                hints.push(hint);
             }
         }
         for hint in hints {
@@ -230,6 +238,61 @@ impl Reason {
             Self::Several => "several",
         }
     }
+    /// Whether a merge with either side chosen is refused for it too.
+    fn either_side(self) -> bool {
+        matches!(self, Self::Rebinds | Self::Several)
+    }
+}
+/// A hint of a conflict: a way past it, or one that depends on which side
+/// the whole merge could take ([Ways]).
+enum Hint {
+    Fixed(String),
+    /// Choose a side.
+    Sides,
+    /// Make room for a schema the two documents hold differently, or
+    /// --theirs.
+    Schema,
+    /// Make room for a schema that operations outside the merge use, or bring
+    /// them in.
+    Outside,
+}
+impl Hint {
+    /// `sides` is whether another hint offers the sides: a command is hinted
+    /// once, whatever asks for it.
+    fn line(&self, merge: &Merge<'_>, ways: &Ways, sides: bool) -> Option<String> {
+        let also = ways
+            .also
+            .iter()
+            .map(|key| format!("--operation {}", text::shell(key)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(match self {
+            Self::Fixed(hint) => hint.clone(),
+            Self::Sides => return merge.sides_hint(ways),
+            Self::Schema if ways.theirs && !sides => {
+                format!("{}, or choose --theirs", references::RENAME)
+            }
+            Self::Schema if !also.is_empty() => format!(
+                "{}, or choose --theirs and also name {also}",
+                references::RENAME
+            ),
+            Self::Schema => references::RENAME.to_owned(),
+            Self::Outside if !also.is_empty() => {
+                format!("{}, or also name {also}", references::RENAME_FIRST)
+            }
+            Self::Outside => references::RENAME_FIRST.to_owned(),
+        })
+    }
+}
+/// The sides with which a refused merge would not be refused: a hint offers
+/// no other (STYLE S6).
+#[derive(Default)]
+struct Ways {
+    ours: bool,
+    theirs: bool,
+    /// The operations of <from> that would have to be named too for --theirs
+    /// not to be refused; none where it is not, or would be all the same.
+    also: Vec<String>,
 }
 /// One reason a merge cannot be written: the entry that conflicts, and why,
 /// the lines that explain it, and the hints that resolve it.
@@ -240,7 +303,9 @@ struct Conflict {
     reason: Reason,
     message: String,
     details: Vec<String>,
-    hints: Vec<String>,
+    hints: Vec<Hint>,
+    /// The operations of <obi> outside the merge that use the entry.
+    outside: Vec<String>,
     /// Where each document holds what conflicts, <from>'s first.
     places: Vec<Location>,
     /// For an operation, the comparison's issues and the slots it skipped,
@@ -257,12 +322,13 @@ impl Conflict {
             message,
             details: Vec::new(),
             hints: Vec::new(),
+            outside: Vec::new(),
             places: Vec::new(),
             issues: Vec::new(),
             not_compared: Vec::new(),
         }
     }
-    fn hint(mut self, hint: String) -> Self {
+    fn hint(mut self, hint: Hint) -> Self {
         self.hints.push(hint);
         self
     }
@@ -305,16 +371,18 @@ fn noun(map: &str) -> &'static str {
         _ => "schema",
     }
 }
+type Candidate = (Edits, Document, ConformantDocument);
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
     Ours,
     Theirs,
     Neither,
 }
+#[derive(Clone, Copy)]
 struct Merge<'a> {
     from: &'a Side,
     ours: &'a Side,
-    roles: Roles,
+    roles: &'a Roles,
     choice: Choice,
     bindings: bool,
 }
@@ -345,12 +413,13 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             consequence: "its operations cannot be merged",
         },
     )?;
+    let keys = selected(args, &from)?;
     let merge = Merge {
         from: &from,
         ours: &ours,
         // An operation <obi> neither realizes nor consumes is checked both
         // ways, compat's default (choice 5).
-        roles: Roles::new(&ours.doc, "both"),
+        roles: &Roles::new(&ours.doc, "both"),
         choice: if args.get_flag("ours") {
             Choice::Ours
         } else if args.get_flag("theirs") {
@@ -360,7 +429,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         },
         bindings: !args.get_flag("no-bindings"),
     };
-    let (mut edits, result, checked) = match merge.candidate(args)? {
+    let (mut edits, result, checked) = match merge.candidate(&keys)? {
         Ok(candidate) => candidate,
         // Refused for its conflicts, a merge still prints them with -F json
         // (section 5, choice 77).
@@ -368,7 +437,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             if arg(args, "format") == "json" {
                 report::write(conflicts.report(&ours, &from), warnings)?;
             }
-            return Err(conflicts.refusal(&ours, &from));
+            return Err(conflicts.refusal(&merge, &merge.ways(&keys, &conflicts)));
         }
     };
     merge.unskip_changed(&mut edits, &checked);
@@ -382,6 +451,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
     }
+    edits.hints = merge.binding_hints(&keys, &edits);
     finish(args, &merge, &edits, &result, warnings)
 }
 
@@ -389,9 +459,8 @@ impl Merge<'_> {
     /// The merge's edits and its result, or the conflicts it is refused for.
     fn candidate(
         &self,
-        args: &ArgMatches,
-    ) -> Result<std::result::Result<(Edits, Document, ConformantDocument), Conflicts>> {
-        let keys = selected(args, self.from)?;
+        keys: &BTreeSet<String>,
+    ) -> Result<std::result::Result<Candidate, Conflicts>> {
         let original = self.ours.doc.document();
         let same = original
             .value()
@@ -401,7 +470,7 @@ impl Merge<'_> {
         loop {
             let mut edits = Edits::default();
             if !same {
-                self.plan(&mut edits, &keys, &affected)?;
+                self.plan(&mut edits, keys, &affected)?;
             }
             if !edits.conflicts.is_empty() {
                 return Ok(Err(Conflicts(edits.conflicts)));
@@ -422,6 +491,64 @@ impl Merge<'_> {
                 return Ok(Ok((edits, result, checked)));
             }
         }
+    }
+    /// The same merge with `choice` made, of the operations `keys` of <from>.
+    fn under(
+        &self,
+        choice: Choice,
+        keys: &BTreeSet<String>,
+    ) -> Result<std::result::Result<Candidate, Conflicts>> {
+        Merge { choice, ..*self }.candidate(keys)
+    }
+    /// What to choose, or also to name, for this merge, refused for
+    /// `conflicts`, not to be refused, where one of their hints asks.
+    fn ways(&self, keys: &BTreeSet<String>, conflicts: &Conflicts) -> Ways {
+        let mut ways = Ways::default();
+        let mut hints = conflicts.0.iter().flat_map(|c| &c.hints);
+        if hints.all(|hint| matches!(hint, Hint::Fixed(_))) {
+            return ways;
+        }
+        let mut theirs = Vec::new();
+        if self.choice == Choice::Neither {
+            ways.ours = matches!(self.under(Choice::Ours, keys), Ok(Ok(_)));
+            match self.under(Choice::Theirs, keys) {
+                Ok(Ok(_)) => ways.theirs = true,
+                Ok(Err(conflicts)) => theirs = conflicts.0,
+                Err(_) => {}
+            }
+        }
+        // Which operations a schema would change behind the merge, --theirs
+        // alone says. With none named, every operation is in the merge.
+        let refused = match self.choice {
+            Choice::Neither => &theirs,
+            _ => &conflicts.0,
+        };
+        let outside: Vec<&String> = refused.iter().flat_map(|c| &c.outside).collect();
+        let also = references::also_named(self, &outside);
+        if !keys.is_empty() && !also.is_empty() {
+            let named = keys.iter().chain(&also).cloned().collect();
+            if matches!(self.under(Choice::Theirs, &named), Ok(Ok(_))) {
+                ways.also = also;
+            }
+        }
+        ways
+    }
+    /// The ways on for the bindings a merge left out: --theirs takes what
+    /// <from> states, so it is one only where the two state a slot
+    /// differently, and where the same merge with it is not refused. Where
+    /// <obi> alone states a slot, --theirs would drop the schema (choice 76).
+    fn binding_hints(&self, keys: &BTreeSet<String>, e: &Edits) -> Vec<&'static str> {
+        let theirs = e.left_by_schemas && matches!(self.under(Choice::Theirs, keys), Ok(Ok(_)));
+        let mut hints = Vec::new();
+        if theirs {
+            hints.push(
+                "take the incoming schemas with --theirs, or write the binding in your editor",
+            );
+        }
+        if e.left_to_editor || e.left_by_schemas && !theirs {
+            hints.push("write the binding in your editor");
+        }
+        hints
     }
     /// The merge's result as a comparison side, named as <obi> is.
     fn result_side(&self, checked: &ConformantDocument) -> Side {
@@ -558,7 +685,7 @@ impl Merge<'_> {
         affected: &BTreeSet<String>,
     ) -> Result<()> {
         let rows =
-            profile::interface(self.from, self.ours, keys, &self.roles, false).map_err(|err| {
+            profile::interface(self.from, self.ours, keys, self.roles, false).map_err(|err| {
                 match err {
                     Error::Diagnostic(_, message) => Error::Diagnostic(Status::Refused, message),
                     other => other,
@@ -620,7 +747,7 @@ impl Merge<'_> {
                         text::visible(&sources.join(", "))
                     ),
                 )
-                .hint("select one with --operation".into())
+                .hint(Hint::Fixed("select one with --operation".into()))
                 .at(self.from, sources)
                 .at(self.ours, [key]);
                 e.conflict(matched.into_iter().fold(conflict, Conflict::compared));
@@ -728,17 +855,11 @@ impl Merge<'_> {
         if e.bindings_skipped.len() == before {
             return Ok(());
         }
-        // --theirs takes what <from> states, so it is a way on only where
-        // the two state a slot differently: where <obi> alone states it,
-        // --theirs would drop the schema (choice 76).
-        e.hints.insert(
-            if why == NOT_COMPARED {
-                "write the binding in your editor"
-            } else {
-                "take the incoming schemas with --theirs, or write the binding in your editor"
-            }
-            .into(),
-        );
+        if why == NOT_COMPARED {
+            e.left_to_editor = true;
+        } else {
+            e.left_by_schemas = true;
+        }
         Ok(())
     }
     /// Why `incoming`'s bindings cannot come with `local`, an operation the
@@ -861,9 +982,9 @@ impl Merge<'_> {
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .cloned()
+                    .map(Hint::Fixed)
                     .collect();
-                conflict.hints.push(self.sides_hint());
-                e.conflict(conflict);
+                e.conflict(conflict.hint(Hint::Sides));
             }
         }
         Ok(())
@@ -951,13 +1072,23 @@ impl Merge<'_> {
             ),
         ))
     }
-    /// The two ways through a conflict, in the help's words for the options.
-    fn sides_hint(&self) -> String {
-        format!(
-            "keep what {} has with --ours, or take what {} has with --theirs",
-            text::visible(&self.ours.name),
+    /// The sides that are ways through a conflict, in the help's words for the
+    /// options.
+    fn sides_hint(&self, ways: &Ways) -> Option<String> {
+        let ours = format!(
+            "keep what {} has with --ours",
+            text::visible(&self.ours.name)
+        );
+        let theirs = format!(
+            "take what {} has with --theirs",
             text::visible(&self.from.name)
-        )
+        );
+        match (ways.ours, ways.theirs) {
+            (true, true) => Some(format!("{ours}, or {theirs}")),
+            (true, false) => Some(ours),
+            (false, true) => Some(theirs),
+            (false, false) => None,
+        }
     }
     fn bind(&self, e: &mut Edits, incoming: &Operation, key: &str) -> Result<()> {
         if !self.bindings {
@@ -975,10 +1106,7 @@ impl Merge<'_> {
                         continue;
                     }
                     Choice::Neither => {
-                        e.conflict(
-                            self.differing("bindings", binding.key())
-                                .hint(self.sides_hint()),
-                        );
+                        e.conflict(self.differing("bindings", binding.key()).hint(Hint::Sides));
                     }
                     Choice::Theirs => {}
                 }
@@ -1025,10 +1153,10 @@ impl Merge<'_> {
                             text::visible(&self.ours.name)
                         ),
                     ))
-                    .hint(
+                    .hint(Hint::Fixed(
                         "rename one of the two sources in your editor, with the bindings that name it, to make room"
                             .into(),
-                    ),
+                    )),
                 );
                 return;
             }
@@ -1038,7 +1166,7 @@ impl Merge<'_> {
                     return;
                 }
                 Choice::Neither => {
-                    e.conflict(self.differing("sources", key).hint(self.sides_hint()));
+                    e.conflict(self.differing("sources", key).hint(Hint::Sides));
                     return;
                 }
                 Choice::Theirs => {}
@@ -1178,7 +1306,7 @@ impl Replaced {
     fn sentence(&self, e: &Edits, tense: Tense) -> String {
         let added = match self.aliases.as_slice() {
             [] => String::new(),
-            aliases => format!("; {}", aliases_added(aliases, tense)),
+            aliases => format!("; {}", aliases_added(aliases, &self.key, tense)),
         };
         let dropped = dropped(e, "operations", &self.key, tense);
         format!(
@@ -1191,17 +1319,18 @@ impl Replaced {
         )
     }
 }
-/// `added alias a`, `would add aliases a, b`.
-fn aliases_added(aliases: &[String], tense: Tense) -> String {
+/// `added alias a to x`, `would add aliases a, b to x`.
+fn aliases_added(aliases: &[String], key: &str, tense: Tense) -> String {
     format!(
-        "{} {} {}",
+        "{} {} {} to {}",
         tense.verb(output::ADD),
         if aliases.len() == 1 {
             "alias"
         } else {
             "aliases"
         },
-        text::visible(&aliases.join(", "))
+        text::visible(&aliases.join(", ")),
+        text::visible(key)
     )
 }
 /// The summary clause for the fields --theirs dropped from an entry it
@@ -1295,11 +1424,7 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
     parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
     parts.extend(e.identifiers.iter().map(|(path, aliases)| {
         let key = path.rsplit('/').next().expect("entry path");
-        format!(
-            "{} to {}",
-            aliases_added(aliases, tense),
-            text::visible(&key.replace("~1", "/").replace("~0", "~"))
-        )
+        aliases_added(aliases, &key.replace("~1", "/").replace("~0", "~"), tense)
     }));
     parts.join("; ")
 }
