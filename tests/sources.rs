@@ -463,6 +463,18 @@ fn pulling_two_sources_that_share_a_schema_converges() {
         admin["affected"],
         json!([{"entry":"schemas/NewTask","operation":"createTask","bindings":["createTask.httpApi"],"dependencies":[],"bound":false}])
     );
+    // Choosing one source's shape leaves the other stale, as the warning says.
+    let choose = "--apply=schemas/NewTask";
+    s.ob(&["source", "pull", "two.json", "adminApi", choose])
+        .code(0);
+    let r = s
+        .ob(&["source", "pull", "two.json", "httpApi", "--check"])
+        .code(1);
+    assert!(
+        r.stdout.contains("\n  stale       schemas/NewTask: "),
+        "{}",
+        r.stdout
+    );
 }
 
 /// A conflict names one entry it meets, so its hint promises the proposal
@@ -606,7 +618,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
         r.stderr
             .contains("  applied     schemas/Task: adds property dueDate  (dangerous)\n")
             && r.stderr.contains(
-                "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal (1 dangerous)\n"
+                "  added       operations/searchTasks, bindings/searchTasks.httpApi\nadded 1 operation and 1 binding; applied 1 proposal (1 dangerous); 1 omitted\n"
             ),
         "{}",
         r.stderr
@@ -625,7 +637,7 @@ fn a_conflict_names_what_it_conflicts_with_and_one_apply_brings_the_item_in() {
     let before = s.text("c.json");
     let r = s.ob(&["source", "pull", "c.json", "httpApi"]).code(0);
     assert!(
-        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
+        r.stderr.ends_with("  current     bindings/searchTasks.httpApi\nno change; 1 omitted\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
         "{}",
         r.stderr
     );
@@ -713,7 +725,7 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     let r = s.ob(&["source", "pull", "e.json", "--check"]).code(0);
     assert!(
         r.stdout
-            .ends_with("\nfound nothing stale, unmatched or in conflict\n")
+            .ends_with("\nfound nothing stale, unmatched or in conflict; 1 omitted\n")
             && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data <data> < e.json > <copy> && ob source pull <copy> httpApi --check\n"),
         "{}\n{}",
         r.stdout,

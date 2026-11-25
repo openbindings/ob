@@ -180,7 +180,11 @@ fn formatted(text: &str) -> String {
 // The kind's class, and beside it what ob compat says of the operation after
 // the proposal against before it: an open input that gains a typed property
 // refuses a value the old one accepted (e2e2-provider: show both scales).
-const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp)\n";
+// Others rely on createTask, so a plain --apply leaves the proposal, and the
+// row gives each reason (choice 77).
+const STALE_CREATE: &str = "  stale       bindings/createTask.http: the operation's input gained the optional property dueDate  (proposal, non-breaking; compat: incompatible with the current createTask; createTask is also realized by createTask.mcp; createTask carries the alias acme.tasks.createTask)\n";
+const APPLY_CREATE: &str = "hint: ob source pull tasks.obi.json httpApi --apply=bindings/createTask.http applies this incompatible change to createTask\n";
+const APPLY_OTHERS: &str = "hint: ob source pull tasks.obi.json httpApi --apply applies the other proposals, --apply=<entry> the named ones\n";
 const STALE_COMPLETE: &str = "  stale       bindings/completeTask.http: target moved to POST /tasks/{id}/done  (proposal, non-breaking)\n";
 #[test]
 fn j11_check_drift() {
@@ -198,20 +202,17 @@ fn j11_check_drift() {
             "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\n"
         )
     );
-    assert_eq!(
-        r.stderr,
-        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
+    let hints = format!(
+        "hint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
     );
+    assert_eq!(r.stderr, hints);
     // With -F json, the JSON report is the result, in the text report's
     // place, and standard error keeps only the hints (STYLE S1: -F json
     // changes standard output only).
     let r = s
         .cmd(&["pull", "tasks.obi.json", "httpApi", "--check", "-F", "json"])
         .code(1);
-    assert_eq!(
-        r.stderr,
-        "hint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
-    );
+    assert_eq!(r.stderr, hints);
     let j = r.json();
     assert!(j.get("patch").is_none());
     assert_eq!(j["applied"], false);
@@ -312,12 +313,15 @@ fn j13_check_embed_pull_exclusions_and_second_source() {
     let r = s.cmd(&["pull", file, "httpApi"]).code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"
+        "httpApi   example.openapi@1   read in full\n  added       operations/createTask, bindings/createTask.httpApi\n  added       operations/listTasks, bindings/listTasks.httpApi\n  added       operations/completeTask, bindings/completeTask.httpApi\n  added       operations/deleteTask, bindings/deleteTask.httpApi\n  added       schemas/Problem, schemas/Task\nadded 4 operations, 2 schemas and 4 bindings; 1 omitted\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"
     );
-    let j = s
-        .cmd(&["pull", file, "httpApi", "-F", "json"])
-        .code(0)
-        .json();
+    let r = s.cmd(&["pull", file, "httpApi", "-F", "json"]).code(0);
+    assert!(
+        r.stderr.ends_with("\nno change; 1 omitted\nwarning: httpApi: excluded under example.openapi@1 section 3: Webhooks are not callable targets.\n"),
+        "{}",
+        r.stderr
+    );
+    let j = r.json();
     assert_eq!(j["change"], "no-change");
     let r = &j["sources"][0]["report"];
     assert_eq!(
@@ -410,11 +414,10 @@ fn j16_partial_apply_all_and_repull() {
     // closing line counts what was added apart from what was applied, and
     // each hint carries its whole command.
     let header = "httpApi   example.openapi@1   read in full\n";
-    let apply = "hint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n";
     assert_eq!(
         s.cmd(&["pull", file, "httpApi"]).code(0).stderr,
         format!(
-            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\nadded 1 operation and 1 binding; 2 proposals left as they are\n{apply}"
+            "{header}{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  added       operations/deleteTask, bindings/deleteTask.httpApi\nadded 1 operation and 1 binding; 2 proposals left as they are\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     // An applied row says what it changed, as its proposal row did.
@@ -428,7 +431,7 @@ fn j16_partial_apply_all_and_repull() {
         .code(0)
         .stderr,
         format!(
-            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done  (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{apply}"
+            "{header}  applied     bindings/completeTask.http: target moved to POST /tasks/{{id}}/done  (non-breaking)\n{STALE_CREATE}  current     bindings/listTasks.http\n  current     bindings/deleteTask.httpApi\napplied 1 proposal; 1 proposal left as it is\n{APPLY_CREATE}"
         )
     );
     let doc: Value = serde_json::from_str(&s.text(file)).unwrap();
@@ -437,11 +440,22 @@ fn j16_partial_apply_all_and_repull() {
         json!({"operation":"completeTask","source":"httpApi","data":{"target":"#/paths/~1tasks~1{id}~1done/post"},"idempotent":true})
     );
     let current = "  current     bindings/createTask.http\n  current     bindings/listTasks.http\n  current     bindings/completeTask.http\n  current     bindings/deleteTask.httpApi\n";
+    // Other bindings realize createTask, and ob's own comparison finds the
+    // proposal incompatible with it, so --apply leaves it, whatever the kind
+    // judges, and --apply=<entry> applies it (choice 77, item 2).
+    let others = current.replacen("  current     bindings/createTask.http\n", "", 1);
     assert_eq!(
         s.cmd(&["pull", file, "httpApi", "--apply"]).code(0).stderr,
         format!(
-            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible with the current createTask)\n{}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes; check that it still does\n",
-            current.replacen("  current     bindings/createTask.http\n", "", 1)
+            "{header}{STALE_CREATE}{others}no change; 1 proposal left for --apply=<entry>\n{APPLY_CREATE}"
+        )
+    );
+    assert_eq!(
+        s.cmd(&["pull", file, "httpApi", "--apply=bindings/createTask.http"])
+            .code(0)
+            .stderr,
+        format!(
+            "{header}  applied     bindings/createTask.http: the operation's input gained the optional property dueDate  (non-breaking; compat: incompatible with the current createTask)\n{others}applied 1 proposal\nwarning: the proposal for bindings/createTask.http changed createTask's input, which createTask.mcp also realizes and the alias acme.tasks.createTask names; check that the change is right for createTask\n"
         )
     );
     let current = format!("{header}{current}no change\n");
@@ -674,6 +688,66 @@ fn add_checked_data_confirmation_and_precision() {
     .code(0);
     s.cmd(&["pull", "doc", "x"]).code(3);
     s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
+}
+/// Choice 77 (item 7; e2e9-security M3, e2e9-delegate F15): what executes is
+/// told as the kind's words, with the kind, the provider, the job and the
+/// source, and a refusal says what it left undone: nothing written, or, for
+/// a source a pull of every source skips, that source not run.
+#[test]
+fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
+    let s = Session::new();
+    for (kind, provider) in [("exec@1", "built in"), ("exec@2", "delegate d_exec")] {
+        s.put("doc", EMPTY);
+        let says = |job: &str| {
+            format!(
+                "{kind} ({provider}) says of its {job} of source x: Read the test description.\n"
+            )
+        };
+        let refusal = "error: execution was not confirmed; nothing was written\nhint: give --yes to confirm the disclosed execution\n";
+        let add = ["add", "doc", "x", "--kind", kind, "--data", "null"];
+        let r = s.cmd(&add).code(3);
+        assert_eq!(r.stderr, format!("{}{refusal}", says("check")));
+        assert_eq!(s.text("doc"), EMPTY);
+        let r = s.cmd(&[&add[..], &["--yes"]].concat()).code(0);
+        assert!(
+            r.stderr
+                .starts_with(&format!("{}added source x (", says("check"))),
+            "{}",
+            r.stderr
+        );
+        for format in [&[][..], &["-F", "json"]] {
+            let pull = ["pull", "doc", "x"];
+            let r = s.cmd(&[&pull[..], format].concat()).code(3);
+            assert_eq!(
+                (r.stdout.as_str(), r.stderr),
+                ("", format!("{}{refusal}", says("pull")))
+            );
+        }
+        let r = s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
+        assert!(
+            r.stderr
+                .starts_with(&format!("{}x   {kind}   read in full", says("pull"))),
+            "{}",
+            r.stderr
+        );
+        // A pull of every source writes what the others give.
+        let mut d = s.doc();
+        d["sources"]["t"] = json!({"kind":"test@1","data":{"result":{"additions":{"operations":{"new":{}},"bindings":{"new.t":{"operation":"new","source":"t"}}},"report":{"added":[{"binding":"new.t","operation":"new"}],"existing":[],"exhaustive":true}}}});
+        s.put("doc", &d.to_string());
+        let r = s.cmd(&["pull", "doc", "-F", "json"]).code(4);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "{}t   test@1   read in full\n  added       operations/new, bindings/new.t\nx   {kind}   skipped: execution was not confirmed; source x was not run\nadded 1 operation and 1 binding; 1 source skipped\n",
+                says("pull")
+            )
+        );
+        assert_eq!(
+            r.json()["sources"][1]["message"],
+            "execution was not confirmed; source x was not run"
+        );
+        assert!(s.doc()["operations"].get("new").is_some());
+    }
 }
 #[test]
 fn context_is_separate_and_never_sent_to_a_delegate() {
@@ -1273,7 +1347,11 @@ fn a_quiet_check_answers_through_the_exit_status() {
     check(4, &[], "");
     check(4, &["--yes"], "");
     check(0, &["x", "--yes"], "");
-    check(3, &["x"], "error: execution was not confirmed\n");
+    check(
+        3,
+        &["x"],
+        "error: execution was not confirmed; nothing was written\n",
+    );
     let before = s.text("doc");
     for args in [&[][..], &["--dry-run"], &["--apply"], &["--check=false"]] {
         let r = s.cmd(&[&["pull", "doc", "-q"], args].concat()).code(2);
@@ -1712,7 +1790,9 @@ fn a_proposal_against_what_another_source_stands_behind_is_contested() {
         json!({"entry":"schemas/Item","operation":"op","bindings":["bx","bz"],"dependencies":["d"]})
     );
     assert!(r.stderr.contains(
-        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item\n"
+        "warning: schemas/Item is contested by a, z; pull one source with --apply=schemas/Item, which leaves the other stale\n"
+    ) && r.stderr.contains(
+        "warning: bindings/ba is contested by a, z; pull one source with --apply=bindings/ba, which leaves the other stale\n"
     ));
     assert_eq!(s.text("doc"), before);
     // Pulled alone, a's dangerous schema proposal on an operation others
@@ -2047,7 +2127,7 @@ fn output_reaches_a_terminal_in_the_order_written() {
     assert_eq!(
         merged,
         format!(
-            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\nhint: ob source pull tasks.obi.json httpApi --apply applies every proposal, --apply=<entry> the named ones\n"
+            "httpApi     example.openapi@1   read in full\n{STALE_CREATE}{STALE_COMPLETE}  current     bindings/listTasks.http\n  would add   operations/deleteTask, bindings/deleteTask.httpApi\nmcpServer   example.mcp@1   skipped: this ob does not support example.mcp@1 for pull\nfound 2 stale entries; a pull would add 1 operation and 1 binding; 1 source skipped\nhint: ob source pull tasks.obi.json httpApi applies the additions\n{APPLY_CREATE}{APPLY_OTHERS}"
         )
     );
     // A dry run's diff comes first on a terminal, then the report that
@@ -2141,6 +2221,56 @@ fn a_check_fails_on_a_conflict_and_every_summary_counts_it() {
             r.stderr
         );
     }
+}
+
+/// Choice 77 (item 15; e2e9-agent step 5): which of an operation's schemas a
+/// conflict over it offers differently is in the report, as in the row, for
+/// each such conflict, by the operation it meets.
+#[test]
+fn a_report_says_which_schemas_a_conflict_over_an_operation_differs_in() {
+    let s = Session::new();
+    let conflict = |item: &str, existing: &str, offered: Value| json!({"status":"conflict","item":item,"existing":existing,"offered":offered,"reasonCode":"c","message":"another shape"});
+    let report = json!({"added":[],"exhaustive":true,
+        "existing":[{"binding":"b","status":"current"}],
+        "omitted":[
+            conflict("operations/x","operations/op",json!({"input":{"type":"string"},"output":{"type":"string"}})),
+            {"status":"excluded","item":"operations/hook","rule":"r","reasonCode":"e","message":"not callable"},
+            conflict("schemas/S","schemas/S",json!({"type":"string"})),
+            conflict("operations/two","operations/two",json!({"input":{"type":"string"},"aliases":["op"]})),
+            conflict("operations/y","operations/two/input",json!({"type":"integer"})),
+            conflict("operations/z","operations/op",json!({"output":false}))]});
+    s.put_result(report, json!({}));
+    let mut d = s.doc();
+    d["operations"]["two"] = json!({"input":{"type":"string","title":"mine"}});
+    d["schemas"] = json!({"S":{"type":"integer"}});
+    s.put("doc", &d.to_string());
+    for (args, code) in [(&["--check"][..], 1), (&[], 0), (&["--dry-run"], 0)] {
+        let r = s
+            .cmd(&[&["pull", "doc", "s", "-F", "json"], args].concat())
+            .code(code);
+        assert_eq!(
+            r.json()["sources"][0]["differs"],
+            json!([
+                {"entry":"operations/op","slots":["input","output"]},
+                {"entry":"operations/two","slots":[]},
+                {"entry":"operations/op","slots":["output"]}])
+        );
+    }
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(
+        r.stderr
+            .contains("operations/x with operations/op (input and output schemas differ): ")
+            && r.stderr
+                .contains("operations/z with operations/op (output schema differs): "),
+        "{}",
+        r.stderr
+    );
+    s.put_result(
+        json!({"added":[],"exhaustive":true,"existing":[{"binding":"b","status":"current"}]}),
+        json!({}),
+    );
+    let r = s.cmd(&["pull", "doc", "s", "-F", "json"]).code(0);
+    assert_eq!(r.json()["sources"][0]["differs"], json!([]));
 }
 
 // Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
@@ -2679,6 +2809,80 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
     }
 }
 
+/// Choice 77 (item 6; e2e9-delegate F4): data a check returns that fails the
+/// kind's own schema gets the warning a pull gives what it writes, never a
+/// refusal, and the summary names the delegate that checked the entry and the
+/// JSON the provider. Data that is not what was given is the check's to
+/// return, so nothing is said of it.
+#[test]
+fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
+    let s = Session::new();
+    let add = |kind: &str, data: &str, more: &[&str], code: i32| {
+        let args = ["add", "doc", "two", "--kind", kind, "--data", data];
+        s.cmd(&[&args[..], more].concat()).code(code)
+    };
+    let given = r#"{"path":"p","returns":{"path":42}}"#;
+    for (kind, provider, by) in [
+        ("typed@1", "built-in", ""),
+        ("typed@2", "d_typed", ", checked by delegate d_typed"),
+    ] {
+        let summary = format!("source two ({kind}, 11 bytes{by})\n");
+        let hint = "hint: ob source pull doc two pulls in what it offers\n";
+        let warning = |verb: &str, at: &str| {
+            format!(
+                "warning: sources/two: the source add {verb} source data that fails {kind}'s schema\n  {at}42 is not a string (at /sources/two/data/path)\n"
+            )
+        };
+        for format in [&[][..], &["-F", "json"]] {
+            s.put("doc", EMPTY);
+            let r = add(kind, given, &[&["--dry-run"], format].concat(), 0);
+            assert_eq!(
+                r.stderr,
+                format!("would add {summary}{}", warning("would write", ""))
+            );
+            assert_eq!(s.text("doc"), EMPTY);
+            let r = add(kind, given, format, 0);
+            assert_eq!(
+                r.stderr,
+                format!("added {summary}{}{hint}", warning("wrote", "doc:5:51: "))
+            );
+            assert_eq!(s.doc()["sources"]["two"]["data"], json!({"path":42}));
+            if !format.is_empty() {
+                assert_eq!(r.json()["provider"], provider);
+                let message = format!(
+                    "sources/two: the source add wrote source data that fails {kind}'s schema"
+                );
+                assert_eq!(
+                    r.json()["warnings"],
+                    json!([{"message":message,"details":["doc:5:51: 42 is not a string (at /sources/two/data/path)"]}])
+                );
+            }
+        }
+        // An entry the document already holds writes nothing to warn of.
+        let r = add(kind, given, &["-F", "json"], 0);
+        assert_eq!(r.stderr, "no change\n");
+        assert_eq!(r.json()["provider"], provider);
+        let r = add(kind, r#"{"path":"p"}"#, &["--replace", "-F", "json"], 0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "replaced source two ({kind}, 12 bytes{by})\nhint: ob source pull doc two brings in what changed\n"
+            )
+        );
+        assert_eq!(r.json()["provider"], provider);
+        let r = add(kind, r#"{"path":"p"}"#, &["-F", "json"], 0);
+        assert_eq!(r.stderr, "no change\n");
+        assert_eq!(r.json()["provider"], provider);
+    }
+    // A schema that gives no verdict on the data says nothing of it.
+    s.put("doc", EMPTY);
+    let r = add("test@1", r#"{"returns":7}"#, &[], 0);
+    assert_eq!(
+        r.stderr,
+        "added source two (test@1, 1 bytes)\nhint: ob source pull doc two pulls in what it offers\n"
+    );
+}
+
 #[test]
 fn a_dry_run_heads_its_report_as_a_check_does_and_hints_whole_commands() {
     let s = Session::new();
@@ -2866,8 +3070,134 @@ fn an_omitted_items_warning_gives_the_rule_before_the_message() {
     let r = s.cmd(&["pull", "doc", "s"]).code(0);
     assert_eq!(
         r.stderr,
-        "s   test@1   read in full\n  current     bindings/b\nno change\nwarning: s: excluded operations/hook under test@1 section 3: Hooks are not callable.\nwarning: s: excluded under test@1 section 4: Links are not callable.\nwarning: s: invalid schemas/S: S is malformed.\nwarning: s: implementation-unsupported: A protocol is not supported.\n"
+        "s   test@1   read in full\n  current     bindings/b\nno change; 4 omitted\nwarning: s: excluded operations/hook under test@1 section 3: Hooks are not callable.\nwarning: s: excluded under test@1 section 4: Links are not callable.\nwarning: s: invalid schemas/S: S is malformed.\nwarning: s: implementation-unsupported: A protocol is not supported.\n"
     );
+}
+
+/// Choice 77 (item 25; e2e9-delegate F20): an addition no added binding and
+/// no proposal needs is not written, and the pull says so; one a selection
+/// left, or only a proposal not applied needs, is not such a one.
+#[test]
+fn an_addition_nothing_needs_is_not_written_and_is_warned_of() {
+    let s = Session::new();
+    let report = |existing: Value| {
+        json!({"exhaustive":true,"existing":existing,"added":[
+        {"binding":"a.s","operation":"a","uses":["schemas/Used"]},{"binding":"c.s","operation":"c"}]})
+    };
+    let additions = json!({
+        "operations":{"a":{"input":{"$ref":"#/schemas/In"}},"c":{"input":{"$ref":"#/schemas/Other"}},"lost":{"output":{"$ref":"#/schemas/Out"}}},
+        "schemas":{"In":{"$ref":"#/schemas/Deep"},"Deep":{},"Used":{},"Other":{},"Out":{},"Data":{},"Slot":{"$ref":"#/schemas/Within"},"Within":{},"Second":{},"Entry":{}},
+        "bindings":{"a.s":{"operation":"a","source":"s"},"c.s":{"operation":"c","source":"s"}}});
+    let stale = |target: &str, key: &str, proposal: Value| json!({target:key,"status":"stale","change":"non-breaking","proposal":proposal});
+    s.put_result(
+        report(json!([
+            stale(
+                "binding",
+                "b",
+                json!({"data":1,"uses":["schemas/Data"],"input":{"$ref":"#/schemas/Slot"}})
+            ),
+            stale(
+                "binding",
+                "b2",
+                json!({"input":{"$ref":"#/schemas/Second"}})
+            ),
+            stale(
+                "schema",
+                "Held",
+                json!({"schema":{"items":{"$ref":"#/schemas/Entry"}}})
+            )
+        ])),
+        additions.clone(),
+    );
+    let mut d = s.doc();
+    d["bindings"]["b2"] = json!({"source":"s","operation":"op"});
+    d["schemas"] = json!({"Held":{"type":"array"}});
+    let doc = d.to_string();
+    let needless = |done: &str| {
+        ["operations/lost", "schemas/Out"].map(|label| {
+            format!(
+                "s returned {label}, which no added binding or proposal needs; it {done} written"
+            )
+        })
+    };
+    for (args, code, done) in [
+        (&["--check"][..], 1, "would not be"),
+        (&["--dry-run"], 0, "would not be"),
+        (&[], 0, "was not"),
+        (&["--add", "a.s"], 0, "was not"),
+        (&["--apply=schemas/Held"], 0, "was not"),
+    ] {
+        s.put("doc", &doc);
+        let r = s.cmd(&[&["pull", "doc", "s", "-F", "json"], args].concat());
+        let r = r.code(code);
+        let warned: Vec<_> = r
+            .stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "))
+            .filter(|line| line.contains(" needs; "))
+            .collect();
+        assert_eq!(warned, needless(done), "{args:?}");
+        let warnings = r.json()["warnings"].clone();
+        let messages: Vec<_> = warnings
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|w| w["message"].as_str().filter(|m| m.contains(" needs; ")))
+            .collect();
+        assert_eq!(messages, needless(done));
+        let written = s.doc();
+        assert!(written["operations"].get("lost").is_none());
+        assert!(written["schemas"].get("Out").is_none());
+    }
+    assert!(s.doc()["schemas"].get("Entry").is_some());
+    // A pull that leaves nothing needless says nothing.
+    let mut whole = additions;
+    whole["operations"].as_object_mut().unwrap().remove("lost");
+    for schema in ["Out", "Data", "Slot", "Within", "Second", "Entry"] {
+        whole["schemas"].as_object_mut().unwrap().remove(schema);
+    }
+    s.put_result(report(json!([{"binding":"b","status":"current"}])), whole);
+    let r = s.cmd(&["pull", "doc", "s"]).code(0);
+    assert!(!r.stderr.contains("warning: "), "{}", r.stderr);
+}
+
+/// Choice 77 (item 16; e2e9-migrator F1): the closing line counts what the
+/// pulls could not represent, conflicts apart, in every mode; a check does
+/// not fail on it.
+#[test]
+fn the_closing_line_counts_what_the_pulls_omitted() {
+    let s = Session::new();
+    s.put_result(
+        json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[{"binding":"b","status":"current"}],"omitted":[
+            {"status":"excluded","item":"operations/hook","rule":"r","reasonCode":"e","message":"not callable"},
+            {"status":"implementation-unsupported","item":"operations/up","reasonCode":"u","message":"not supported"}]}),
+        json!({"operations":{"new":{}},"bindings":{"new.s":{"operation":"new","source":"s"}}}),
+    );
+    let closing = |args: &[&str], code: i32| {
+        let r = s.cmd(&[&["pull", "doc"], args].concat()).code(code);
+        let lines = format!("{}{}", r.stdout, r.stderr);
+        lines
+            .lines()
+            .find(|line| line.contains(" omitted"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        closing(&["--check"], 0),
+        "found nothing stale, unmatched or in conflict; a pull would add 1 operation and 1 binding; 2 omitted"
+    );
+    let mut d = s.doc();
+    d["sources"]["z"] = json!({"kind":"other@1"});
+    let omitted = &mut d["sources"]["s"]["data"]["result"]["report"]["omitted"];
+    omitted.as_array_mut().unwrap().push(json!({"status":"conflict","item":"operations/op","existing":"operations/op","offered":{"input":false},"reasonCode":"c","message":"another shape"}));
+    s.put("doc", &d.to_string());
+    assert_eq!(
+        closing(&["--check"], 1),
+        "found 1 conflict; a pull would add 1 operation and 1 binding; 2 omitted; 1 source skipped"
+    );
+    let line = "add 1 operation and 1 binding; 1 conflict left out; 2 omitted; 1 source skipped";
+    assert_eq!(closing(&["--dry-run"], 4), format!("would {line}"));
+    assert_eq!(closing(&[], 4), line.replace("add ", "added "));
 }
 
 /// Choice 76: a pull's report, and an add's, carries each kind of warning the
@@ -3102,17 +3432,141 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
         r.stderr
     );
     assert_eq!(s.doc()["schemas"]["Token"], json!({"type":"object"}));
-    // A non-breaking proposal is applied, as it is on any operation, though
-    // the JSON still says the source does not bind exchange.
-    s.put("doc", &doc("non-breaking").to_string());
+    // A non-breaking proposal ob's own comparison does not decide is applied,
+    // as it is on any operation, though the JSON still says the source does
+    // not bind exchange.
+    let mut undecided = doc("non-breaking");
+    undecided["sources"]["httpApi"]["data"]["result"]["report"]["existing"][0]["proposal"]["schema"] =
+        json!({"type":"string","pattern":"^t"});
+    s.put("doc", &undecided.to_string());
     let r = s
         .cmd(&["pull", "doc", "httpApi", "--apply", "-F", "json"])
         .code(0);
     assert_eq!(
         r.stderr,
-        "httpApi   test@1   read in full\n  applied     schemas/Token: type string becomes object  (non-breaking; compat: incompatible with the current exchange and signIn)\n  current     bindings/b\napplied 1 proposal\n"
+        "httpApi   test@1   read in full\n  applied     schemas/Token: adds pattern  (non-breaking)\n  current     bindings/b\napplied 1 proposal\n"
     );
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
+}
+
+/// Choice 77 (item 2; e2e9-delegate F1): what ob's own comparison finds
+/// incompatible with an operation others rely on waits for --apply=<entry>,
+/// whatever the kind calls it, and so does the removal of its input or
+/// output, which the comparison gives no verdict on. The row and the closing
+/// line say so, the kind's class stays, and an operation others do not rely
+/// on takes the kind's word.
+#[test]
+fn plain_apply_leaves_what_obs_comparison_finds_incompatible_whatever_the_kind_says() {
+    let s = Session::new();
+    let doc = |existing: Value, additions: Value| {
+        json!({"openbindings":"0.2.0",
+        "operations":{"report":{"input":{"type":"object","properties":{"day":{"type":"string"}}},"output":{"type":"string"},"aliases":["acme.report"]},"own":{"input":{"type":["string","integer"]}}},
+        "schemas":{"Day":{"type":["string","integer"]}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":{"added":[],"exhaustive":true,"existing":existing}}}}},
+        "bindings":{"b":{"source":"s","operation":"report"},"o":{"source":"s","operation":"own"}},
+        "dependencies":{"cons":{"operation":"report"}}})
+    };
+    let tightened =
+        json!({"type":"object","properties":{"day":{"type":"string"}},"required":["day"]});
+    let stale = |binding: &str, proposal: Value| json!({"binding":binding,"status":"stale","message":"a small change","change":"non-breaking","proposal":proposal});
+    let before = doc(
+        json!([
+            stale("b", json!({"input":tightened})),
+            stale("o", json!({"input":{"type":"string"}})),
+        ]),
+        json!({}),
+    );
+    s.put("doc", &before.to_string());
+    let row = "bindings/b: a small change  (proposal, non-breaking; compat: incompatible with the current report; report is consumed by cons; report carries the alias acme.report)\n";
+    let hint = "hint: ob source pull doc s --apply=bindings/b applies this incompatible change to report\n";
+    let r = s.cmd(&["pull", "doc", "s", "--check"]).code(1);
+    assert!(r.stdout.contains(row), "{}", r.stdout);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "{hint}hint: ob source pull doc s --apply applies the other proposals, --apply=<entry> the named ones\n"
+        )
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply", "-F", "json"])
+        .code(0);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "s   test@1   read in full\n  applied     bindings/o: a small change  (non-breaking; compat: incompatible with the current own)\n  stale       {row}applied 1 proposal; 1 proposal left for --apply=<entry>\n{hint}"
+        )
+    );
+    let source = &r.json()["sources"][0];
+    assert_eq!(source["appliedProposals"], json!(["bindings/o"]));
+    assert_eq!(source["report"]["existing"][0]["change"], "non-breaking");
+    assert_eq!(
+        source["compatibility"][0],
+        json!({"entry":"bindings/b","operation":"report","checkedAs":["realized","consumed"],"verdict":"incompatible"})
+    );
+    assert_eq!(
+        s.doc()["operations"]["report"],
+        before["operations"]["report"]
+    );
+    s.put("doc", &before.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert!(
+        r.stderr.contains("\napplied 1 proposal; 1 proposal left as it is\nwarning: the proposal for bindings/b changed report's input, which cons consumes and the alias acme.report names; check that the change is right for report\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["operations"]["report"]["input"], tightened);
+    // The proposal is judged with what the pull adds, which it refers to.
+    let referring = doc(
+        json!([stale("b", json!({"input":{"$ref":"#/schemas/Tight"}})), {"binding":"o","status":"current"}]),
+        json!({"schemas":{"Tight":{"type":"object","properties":{"day":{"$ref":"#/schemas/Tighter"}},"required":["day"]},"Tighter":{"type":"string"}}}),
+    );
+    for schemas in [true, false] {
+        let mut referring = referring.clone();
+        if !schemas {
+            referring.as_object_mut().unwrap().remove("schemas");
+        }
+        s.put("doc", &referring.to_string());
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert!(r.stderr.contains(row), "{}", r.stderr);
+        assert_eq!(s.doc(), referring);
+    }
+    // A removal, in the row where the kind's message stands for ob's words.
+    let removed = doc(
+        json!([
+            stale("b", json!({"remove":["input","output"]})),
+            stale("o", json!({"remove":["input"]})),
+        ]),
+        json!({}),
+    );
+    s.put("doc", &removed.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  applied     bindings/o: a small change  (non-breaking)\n  stale       bindings/b: a small change  (proposal, non-breaking; removes report's input and output; report is consumed by cons; report carries the alias acme.report)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/b applies this removal of report's input and output\n"
+    );
+    assert!(s.doc()["operations"]["own"].get("input").is_none());
+    let mut unsaid = removed.clone();
+    unsaid["sources"]["s"]["data"]["result"]["report"]["existing"] = json!([{"binding":"b","status":"stale","change":"non-breaking","proposal":{"remove":["output"]}}, {"binding":"o","status":"current"}]);
+    s.put("doc", &unsaid.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(
+        r.stderr.contains("bindings/b: removes report's output  (proposal, non-breaking; report is consumed by cons; report carries the alias acme.report)\n  current     bindings/o\nno change; 1 proposal left for --apply=<entry>\n"),
+        "{}",
+        r.stderr
+    );
+    s.cmd(&["pull", "doc", "s", "--apply=bindings/b"]).code(0);
+    assert!(s.doc()["operations"]["report"].get("output").is_none());
+    // Removing what the operation does not state removes nothing from it.
+    let mut absent = unsaid.clone();
+    absent["operations"]["report"]
+        .as_object_mut()
+        .unwrap()
+        .remove("output");
+    absent["sources"]["s"]["data"]["result"]["report"]["existing"][0]["proposal"] =
+        json!({"data":{"t":1},"remove":["output"]});
+    s.put("doc", &absent.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(r.stderr.contains("\napplied 1 proposal\n"), "{}", r.stderr);
 }
 
 /// A binding this pull adds through the source realizes the operation, so it
@@ -3281,7 +3735,7 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(1);
     assert_eq!(
         r.stderr,
-        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
+        "warning: schemas/Item is contested by a, b; pull one source with --apply=schemas/Item, which leaves the other stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\nhint: ob source pull doc a b --apply applies the other proposals, --apply=<entry> the named ones\n"
     );
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -3294,6 +3748,36 @@ fn a_contested_entry_is_warned_of_once_and_the_apply_hint_leaves_it() {
             json!([{"entry":"schemas/Item","sources":["a","b"]}])
         );
     }
+    // Choice 77 (item 23; e2e9-operator F4): choosing one source's shape
+    // moves the drift to each that differs, and separate names settle it.
+    let mut three = doc.clone();
+    three["sources"]["c"] = source("null", "bc");
+    three["sources"]["c"]["data"]["result"]["report"]["existing"][1] =
+        json!({"binding":"bc","status":"current"});
+    three["bindings"]["bc"] = json!({"source":"c","operation":"op"});
+    s.put("doc", &three.to_string());
+    let r = s.cmd(&["pull", "doc"]).code(0);
+    assert!(
+        r.stderr.contains("\nwarning: schemas/Item is contested by a, b, c; pull one source with --apply=schemas/Item, which leaves each that differs stale\nhint: to settle schemas/Item, give each source's schema a name of its own in your editor\n"),
+        "{}",
+        r.stderr
+    );
+    // Two proposals of one source leave no source to choose.
+    let mut own = doc.clone();
+    own["sources"].as_object_mut().unwrap().remove("b");
+    own["bindings"]["bb"]["source"] = json!("a");
+    own["sources"]["a"]["data"]["result"]["report"]["existing"] = json!([
+        {"binding":"ba","status":"stale","change":"non-breaking","proposal":{"input":{"type":"string"}}},
+        {"binding":"bb","status":"stale","change":"non-breaking","proposal":{"input":{"type":"integer"}}}]);
+    s.put("doc", &own.to_string());
+    let r = s.cmd(&["pull", "doc", "--apply=bindings/ba"]).code(0);
+    assert_eq!(s.doc(), own);
+    assert!(
+        r.stderr.ends_with("\nno change; 2 proposals left as they are\nwarning: bindings/ba is contested by another proposal of a; make the change you choose in your editor\nwarning: bindings/bb is contested by another proposal of a; make the change you choose in your editor\n"),
+        "{}",
+        r.stderr
+    );
+    s.put("doc", &doc.to_string());
     // The command does what its hint says.
     let r = s.cmd(&["pull", "doc", "a", "b", "--apply"]).code(0);
     assert!(
@@ -3536,11 +4020,26 @@ fn an_answer_an_add_cannot_use_is_asked_for_again() {
     // menu of "JSON value", and an answer ob could not use ended the command.
     let s = Session::new();
     s.put("doc", EMPTY);
+    // Choice 77 (item 18): a document a person has is given as @FILE, longer
+    // than a terminal's line, and read as --data @FILE is.
+    let filler = "x".repeat(9000);
+    s.put(
+        "api.json",
+        &format!(r#"{{"paths":{{"/a":1.50}},"filler":"{filler}"}}"#),
+    );
+    s.put("other.json", r#"{"x":1}"#);
+    s.put("text", "openapi: 3.1.0\n");
+    let limit = openbindings::JsonLimits::default().max_bytes;
+    fs::File::create(s.path("big"))
+        .unwrap()
+        .set_len(limit as u64 + 1)
+        .unwrap();
     terminal(&s, "again");
     assert_eq!(
         s.doc()["sources"]["api"],
-        json!({"kind":"forms@1","data":{"artifact":{"paths":{}},"note":"abc","secret":7}})
+        json!({"kind":"forms@1","data":{"artifact":{"paths":{"/a":1.5},"filler":filler},"note":"@x","secret":7}})
     );
+    assert!(s.text("doc").contains("1.50"), "{}", s.text("doc"));
 }
 
 #[cfg(unix)]

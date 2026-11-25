@@ -49,6 +49,8 @@ pub(super) struct Affected {
     /// The pulled source, when no binding through it realizes the operation.
     pub unbound: Option<String>,
     pub slots: Vec<String>,
+    /// Those of `slots` the document holds and the proposal removes.
+    pub removed: Vec<String>,
 }
 impl Affected {
     fn new(operation: impl Into<String>, slots: Vec<String>) -> Self {
@@ -59,6 +61,7 @@ impl Affected {
             aliases: vec![],
             unbound: None,
             slots,
+            removed: vec![],
         }
     }
     /// Each reason the operation counts as shared.
@@ -93,8 +96,8 @@ pub(super) enum Reliance<'a> {
 impl Reliance<'_> {
     /// Whether the reason names other parts of the document that use the
     /// operation, which the report names beside a proposal of any class
-    /// (choice 59; J11). The other reasons are why --apply leaves a breaking
-    /// or dangerous proposal, and are given for one.
+    /// (choice 59; J11). The other reasons are why --apply leaves a proposal
+    /// ([Risk]), and are given for one it leaves.
     fn uses(&self) -> bool {
         matches!(self, Self::Realized(_) | Self::Consumed(_))
     }
@@ -155,6 +158,33 @@ impl Reliance<'_> {
         format!("which {}; check that {check}", edit::series(&clauses))
     }
 }
+/// Why a plain --apply leaves a proposal on an operation others rely on
+/// (choice 59, revised in choices 74, 75 and 77).
+pub(super) enum Risk {
+    /// The kind judges it breaking, or dangerous, the Source Puller's class
+    /// for a change a caller may fail on, and for one the kind cannot
+    /// classify.
+    Class(&'static str),
+    /// The comparison profile finds the operation as proposed incompatible
+    /// with the operation as it is, whatever the kind judges.
+    Incompatible,
+    /// It removes the operation's input or output, which the profile, with
+    /// nothing to compare, gives no verdict on.
+    Removes(Vec<String>),
+}
+impl Risk {
+    /// The change it makes to `operations`, as a hint's command applies it.
+    pub fn change(&self, operations: &[String]) -> String {
+        let operations = operations.join(", ");
+        match self {
+            Self::Class(class) => format!("this {class} change to {operations}"),
+            Self::Incompatible => format!("this incompatible change to {operations}"),
+            Self::Removes(slots) => {
+                format!("this removal of {operations}'s {}", slots.join(" and "))
+            }
+        }
+    }
+}
 /// An author's annotation that applying a proposal could not keep: the
 /// proposed schema has no schema object where it was written.
 pub(super) struct Dropped {
@@ -202,6 +232,7 @@ impl ProposalEdit {
                 let operation = doc.value().at(&format!("/{label}/operation"))?.as_str()?;
                 let removes: Vec<_> = b.remove().into_iter().flatten().map(word).collect();
                 let mut slots = Vec::new();
+                let mut removed = Vec::new();
                 let mut carries = Vec::new();
                 for (field, value) in [
                     ("data", b.data()),
@@ -222,6 +253,9 @@ impl ProposalEdit {
                         slots.push(field.to_string());
                         let path = format!("/operations/{}/{field}", segment(operation));
                         let old = doc.value().at(&path);
+                        if value.is_none() && old.is_some() {
+                            removed.push(field.to_string());
+                        }
                         let changes = describe::schema(old, value.as_ref().map(JsonValue::view));
                         carries.push(match (&value, old.is_some(), changes.is_empty()) {
                             (None, _, _) => format!("removes {operation}'s {field}"),
@@ -238,7 +272,10 @@ impl ProposalEdit {
                 p.carries = carries.join("; ");
                 p.uses = b.uses().into_iter().flatten().map(word).collect();
                 if !slots.is_empty() {
-                    p.affected.push(Affected::new(operation, slots));
+                    p.affected.push(Affected {
+                        removed,
+                        ..Affected::new(operation, slots)
+                    });
                 }
             }
         }
@@ -308,10 +345,18 @@ impl ProposalEdit {
         }
         Ok(())
     }
-    /// Whether the kind judges that a caller may fail, the classes a plain
-    /// --apply leaves on a shared operation.
-    fn may_fail(&self) -> bool {
-        matches!(self.change, Some(Change::Breaking | Change::Dangerous))
+    /// Why a plain --apply leaves the proposal if others rely on the
+    /// operation, once the proposal is judged: the kind's class, then what
+    /// ob's own comparison found, whatever the class.
+    fn risk(&self, a: &Affected) -> Option<Risk> {
+        match self.change {
+            Some(class @ (Change::Breaking | Change::Dangerous)) => {
+                Some(Risk::Class(class.as_str()))
+            }
+            _ if self.incompatible().contains(&a.operation.as_str()) => Some(Risk::Incompatible),
+            _ if !a.removed.is_empty() => Some(Risk::Removes(a.removed.clone())),
+            _ => None,
+        }
     }
     /// Each operation the proposal changes that others rely on, with the
     /// reasons its row and its warning give.
@@ -320,7 +365,8 @@ impl ProposalEdit {
             .iter()
             .map(|a| {
                 let mut reasons = a.reliance();
-                reasons.retain(|r| self.may_fail() || r.uses());
+                let risk = self.risk(a).is_some();
+                reasons.retain(|r| risk || r.uses());
                 (a, reasons)
             })
             .filter(|(_, reasons)| !reasons.is_empty())
@@ -330,7 +376,9 @@ impl ProposalEdit {
     /// uses the operation: realized when bindings name it, consumed when a
     /// dependency does. The kind's class is its own judgment; this is ob
     /// compat's, shown beside it so the two scales cannot be confused.
-    pub fn judge(&mut self, doc: &Document) {
+    /// `pulled` is `doc` with what the pull adds, as the document with the
+    /// proposal applied holds what the proposal refers to.
+    pub fn judge(&mut self, doc: &Document, pulled: &Document) {
         if self.affected.iter().all(|a| a.slots.is_empty()) {
             return;
         }
@@ -342,7 +390,7 @@ impl ProposalEdit {
                 None => Edit::remove_at(path.as_str()),
             })
             .collect();
-        let Ok(after) = Document::from_json(doc.value().clone()).edit(&edits) else {
+        let Ok(after) = Document::from_json(pulled.value().clone()).edit(&edits) else {
             return;
         };
         let contexts = (
@@ -407,16 +455,17 @@ impl ProposalEdit {
             .map(|j| j.operation.as_str())
             .collect()
     }
-    /// The class a plain --apply leaves the proposal for, when it changes an
-    /// operation others rely on: breaking, or dangerous, the Source Puller's
-    /// class for a change a caller may fail on, and for one the kind cannot
-    /// classify (choice 59, revised in choices 74 and 75). Only
-    /// --apply=<entry> applies such a proposal.
-    pub fn held(&self) -> Option<&'static str> {
-        let shared = self.shared().next().is_some();
-        self.change
-            .filter(|_| shared && self.may_fail())
-            .map(|class| class.as_str())
+    /// Why a plain --apply leaves the proposal, with the operations others
+    /// rely on that it leaves it for. Only --apply=<entry> applies such a
+    /// proposal.
+    pub fn held(&self) -> Option<(Risk, Vec<String>)> {
+        let mut held = self
+            .shared()
+            .filter_map(|(a, _)| Some((self.risk(a)?, a.operation.clone())));
+        let (risk, first) = held.next()?;
+        let mut operations = vec![first];
+        operations.extend(held.map(|(_, operation)| operation));
+        Some((risk, operations))
     }
     pub fn selected(&self, flags: &[&str]) -> bool {
         self.contested.is_empty()
@@ -474,6 +523,17 @@ impl ProposalEdit {
         }
         Ok((writes, dropped))
     }
+}
+
+/// The proposals `report` gives of entries in `doc`, the document with the
+/// pull's additions, in the report's order.
+pub(super) fn offered(report: &PullReport, doc: &Document) -> Vec<ProposalEdit> {
+    report
+        .existing()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| ProposalEdit::new(&entry, doc))
+        .collect()
 }
 
 /// The first entry `report` lists with a proposal of what the document

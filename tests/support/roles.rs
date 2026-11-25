@@ -19,6 +19,7 @@ pub(super) fn providers() -> Vec<Provider> {
         ("private@1", "built-in", true),
         ("delegate@1", "d_test", true),
         ("exec@1", "built-in", true),
+        ("exec@2", "d_exec", true),
         ("empty@1", "built-in", false),
         // Checked and pulled built in, invoked through a delegate.
         ("split@1", "built-in", true),
@@ -120,7 +121,7 @@ impl KindDescriptor for Roles {
         _: DescribeKindRequest,
         _: CancellationToken,
     ) -> Self::Describe<'_> {
-        let d = json!({"description":"Read the test description.","executes":self.0=="exec@1"});
+        let d = json!({"description":"Read the test description.","executes":self.0.starts_with("exec@")});
         let mut doc = json!({"kind":self.0,"description":"Test fixture","supports":[]});
         let supports = self.supports();
         for (op, field) in [
@@ -216,7 +217,12 @@ impl SourceChecker for Roles {
                 }),
             );
         }
-        let data = r.data();
+        // Other data, when the data given says what the check returns.
+        let data = r.data().map(|given| {
+            given
+                .get("returns")
+                .map_or(given.clone(), JsonRef::to_owned)
+        });
         // The fixture, not the CLI, chooses the description and completes data.
         let new = if self.0 == "example.openapi@1" {
             let admin = data.as_ref().is_some_and(|d| d.get("fetch").is_some());

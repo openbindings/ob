@@ -98,34 +98,36 @@ kind's source-data schema from --data, or at a terminal from your
 answers, has the kind check the entry, and writes the entry the kind
 returns. ob source pull then brings in what the source offers.
 
-ob asks the kind for its source-data schema (what ob kind <kind>
-shows) and fills it: from --data, or at a terminal from what you enter
-for the schema's titled branches and members. It then has the kind check
-the entry and return the one the kind stands behind, completed as the
-kind defines (a description fetched and embedded, a server's name read,
-a default filled), and writes that. What the data means is the kind's;
-ob records what the kind returns.
+ob asks the kind for its source-data schema (what ob kind <kind> shows)
+and fills it: from --data, or at a terminal from what you enter for the
+schema's titled branches and members. It then has the kind check the
+entry and return the one the kind stands behind, completed as the kind
+defines (a description fetched and embedded, a server's name read, a
+default filled), and writes that. What the data means is the kind's; ob
+records what the kind returns, and warns when its data fails the kind's
+own schema.
 
 --kind names the kind, and a name close to a supported kind, such as
 openapi, gets a did-you-mean; without it, at a terminal, ob lists the
-kinds it supports for check and asks, and Enter takes the only one. --data
-gives the data as the schema describes it: JSON, @FILE, or - for standard
-input; --data null is the JSON value null. Without --data, at a terminal,
-ob prompts from the schema; without a terminal, --data is required. A kind
-whose sources carry no data has no source-data schema: the entry is the
-kind alone, and --data is a usage error for it. ob records the
-description the kind's check derives, if any; one of your own is written
-in your editor. A kind's check may need context, such as a token to
-read a description behind sign-in. Stored context belongs to one exact
-source entry, its key, kind and data (ob context --help), so the check
-gets what is stored only for the entry it checks: with --replace, only
-when the kind and data are unchanged, and never the old entry's context
-for a changed one. Otherwise --context gives it for this attempt, or
-ob asks at a terminal and offers to store the answer against the exact
-entry it writes; without a terminal it stops (exit 3) with a hint to give
-it with --context @FILE. Before a check that runs something, such as
-starting a server to read it, ob says what the kind's check does and asks;
---yes answers for a script.
+kinds it supports for check and asks, and Enter takes the only one.
+--data gives the data as the schema describes it: JSON, @FILE, or - for
+standard input; --data null is the JSON value null. Without --data, at a
+terminal, ob prompts from the schema, where a JSON value may be given as
+@FILE; without a terminal, --data is required. A kind whose sources
+carry no data has no source-data schema: the entry is the kind alone,
+and --data is a usage error for it. ob records the description the
+kind's check derives, if any; one of your own is written in your editor.
+A kind's check may need context, such as a token to read a description
+behind sign-in. Stored context belongs to one exact source entry, its
+key, kind and data (ob context --help), so the check gets what is stored
+only for the entry it checks: with --replace, only when the kind and
+data are unchanged, and never the old entry's context for a changed one.
+Otherwise --context gives it for this attempt, or ob asks at a terminal
+and offers to store the answer against the exact entry it writes;
+without a terminal it stops (exit 3) with a hint to give it with
+--context @FILE. Before a check that runs something, such as starting a
+server to read it, ob says what the kind's check does and asks; --yes
+answers for a script.
 
 A source already under <key> is replaced only when you confirm at a
 terminal or give --replace; one identical to what the kind writes is no
@@ -278,9 +280,9 @@ the source no longer offers for --prune.
 
 Pull reads a source as the document holds it: an embedded description from
 the document, a referenced one from where its kind says, and nothing else
-(ob kind <kind> shows what a kind consults). With no <key>, a source
-this ob cannot pull is skipped and named, with why, and the run exits 4
-unless something failed; a source named by <key> is pulled or refused.
+(ob kind <kind> shows what a kind consults). With no <key>, a source this ob
+cannot pull is skipped and named, with why, and the run exits 4 unless
+something failed; a source named by <key> is pulled or refused.
 
 What pull writes, and what it leaves to you:
 
@@ -291,13 +293,14 @@ What pull writes, and what it leaves to you:
     are equal (reused); otherwise it is left out as a conflict: its row
     names the entry it meets and which schemas differ, and a hint the
     remedy: the proposal that writes that entry, after which the run pulls
-    again and adds it, or names the next entry it meets; or, in your
-    editor, schemas made equal, or another key for an operation that is
-    not the source's. --add applies only the addition it names, by its
-    added binding's key, with or without bindings/ (createTask.http), with
-    the operation and schemas it needs, and lists the rest as what a pull
-    would add; it takes one <key>. A schema the source offers only for a
-    proposal comes with that proposal.
+    again and adds it, or names the next entry it meets; or, in your editor,
+    schemas made equal, or another key for an operation that is not the
+    source's. --add applies only the addition it names, by its added
+    binding's key, with or without bindings/ (createTask.http), with the
+    operation and schemas it needs, and lists the rest as what a pull would
+    add; it takes one <key>. A schema the source offers only for a proposal
+    comes with it, and an addition that no added binding or proposal needs
+    is not written, with a warning.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the
@@ -306,46 +309,48 @@ What pull writes, and what it leaves to you:
     data), never your description, preference or idempotent claim, and the
     kind's judgment: breaking (a caller that satisfied the old input or
     relied on the old output may fail), dangerous (a caller may fail
-    depending on how it was written, or the kind cannot classify the
-    change) or non-breaking (no caller is affected). --apply=<entry>
-    applies the named one. --apply applies every proposal but a breaking
-    or dangerous one on an operation others rely on, through its input or
-    output or a schema they reach: other bindings realize it, dependencies
-    consume it, an alias names it, or no binding through this source
-    realizes it, as its row says (affected, in JSON). Only --apply=<entry>
-    applies that one, and warns of it. An applied schema keeps your
-    annotations (title, description, examples and the rest ob compat
-    ignores) wherever it has a place for them, and warns of each it has no
-    place for unless it carries the same itself, as a renamed property
-    does. A proposal another source of the same run disputes is contested
-    and not applied; a pull of one source with --apply=<entry> chooses. An
-    <entry> the source already offers as it is (current) is no change.
-  - Removals: a binding that nothing the source offers corresponds to
-    any more (unmatched) is listed and left; --prune removes it. ob
-    never removes an operation; when one has no bindings left, the hint
-    says so, for you to remove in your editor if it is gone. An entry
-    the kind could not judge (unassessed) is listed with its reason and
-    left as it is, with no proposal and no second binding beside it.
+    depending on how it was written, or the kind cannot classify the change)
+    or non-breaking (no caller is affected). --apply=<entry> applies the
+    named one. --apply applies every proposal but those on an operation
+    others rely on that are breaking or dangerous, remove its input or
+    output, or that ob compat's profile finds incompatible with the
+    operation as it is. Others rely on it, as its row says (affected, in
+    JSON), when other bindings realize it, dependencies consume it, an alias
+    names it, or no binding through this source realizes it. Only
+    --apply=<entry> applies that one, and warns of it. An applied schema
+    keeps your annotations (title, description, examples and the rest ob
+    compat ignores) wherever it has a place for them, and warns of each it
+    has no place for unless it carries the same itself, as a renamed
+    property does. A proposal another source of the same run disputes is
+    contested and not applied; a pull of one source with --apply=<entry>
+    chooses, leaving the other stale, and schemas under names of their own
+    settle it. An <entry> the source offers as it is (current) is no change.
+  - Removals: a binding that nothing the source offers corresponds to any
+    more (unmatched) is listed and left; --prune removes it. ob never
+    removes an operation; when one has no bindings left, the hint says so,
+    for you to remove in your editor if it is gone. An entry the kind could
+    not judge (unassessed) is listed with its reason and left as it is, with
+    no proposal and no second binding beside it.
 
---prune needs a complete pull: the kind read the whole source
-(exhaustive), left nothing out as unsupported and judged every existing
-entry; otherwise the pull is refused (exit 3), naming what was missing.
+--prune needs a complete pull: the kind read the whole source (exhaustive),
+left nothing out as unsupported and judged every existing entry; otherwise
+the pull is refused (exit 3), naming what was missing.
 
 The report goes to standard error, or with --check, whose result it is, to
-standard output (with -F json, the JSON report takes its place): a line per
-source (its kind, whether it was read in full, exhaustive, and if not, why,
-and the delegate that pulled it, if one did), a row per entry, and one
-closing line, such as no change; 1 conflict left out, or added 1 operation;
-applied 2 proposals (1 breaking, 1 dangerous). A proposal's row says in one
-line what changed, then the kind's judgment and, when ob compat's profile
-finds the operation as proposed incompatible with the operation as it is,
-that verdict too: (proposal, breaking; compat: incompatible with the current
-getPet); its applied row keeps both. The report lists what the source offers
-that pull left out (omitted), with the reason: a conflict, in its row, or,
-in a warning after the closing line, a rule of the kind, invalid in the
-source, or not supported by this ob's implementation of the kind. Pulling
-again changes nothing. Data a pull writes that its kind's own
-schema rejects gets a warning, not a refusal.
+standard output: a line per source (its kind, whether it was read in full,
+exhaustive, and if not, why, and the delegate that pulled it, if one did), a
+row per entry, and one closing line, such as no change; 1 conflict left out,
+or added 1 operation; applied 2 proposals (1 breaking, 1 dangerous); 3
+omitted. A proposal's row says in one line what changed, then the kind's
+judgment and, when ob compat's profile finds the operation as proposed
+incompatible with the operation as it is, that verdict too: (proposal,
+breaking; compat: incompatible with the current getPet); its applied row
+keeps both. The report lists what the source offers that pull left out
+(omitted), with the reason: a conflict, in its row, or, in a warning after
+the closing line, a rule of the kind, invalid in the source, or not
+supported by this ob's implementation of the kind. Pulling again changes
+nothing. Data a pull writes that its kind's own schema rejects gets a
+warning, not a refusal.
 
 --check writes nothing: it runs the pull and exits 1 when anything is stale
 or unmatched, or an item is left out as a conflict, and its closing line
@@ -354,19 +359,19 @@ fail it, so a document that binds part of a source passes. An unassessed
 entry gives no verdict (exit 4), and so, in a pull that is not complete,
 does an unmatched one; a stale entry still fails, and a definite failure
 anywhere in the run outranks no verdict. --check compares the bindings with
-the source data the document holds: for an embedded source, that copy. To
-catch the API drifting, re-add the source first, as the last example does
-(ob source add --help compares a kind's forms). --dry-run writes nothing and
+the source data the document holds: for an embedded source, that copy. It
+compares operations, schemas and binding data, not the rest of a source's
+data, such as a server or a security scheme; re-adding the source, as the
+last example does to catch the API drifting, says no change or replaced (ob
+source add --help compares a kind's forms). --dry-run writes nothing and
 prints the unified diff, its rows and closing line saying would.
 
 A kind may need context to read a source, such as a token: ob uses what is
 stored for the source's exact entry, or --context in its place, never merged
 (ob context --help); at a terminal it asks, and otherwise it stops (exit 3)
-and gives the ob context set command. When --apply changes the source entry,
-its stored context is not kept, and an answer acquired at a terminal is
-offered for storing only against the entry ob writes. A pull that runs
-something the source's data names, such as a server, is confirmed first,
-with what ob kind <kind> says the pull does; --yes answers for a script.
+and gives the ob context set command. A pull that runs something the
+source's data names, such as a server, is confirmed first, with what ob kind
+<kind> says the pull does; --yes answers for a script.
 
 Pull refuses a document that is non-conformant or undetermined (exit 3), and
 never writes a result that violates a rule. Like every command that changes
@@ -409,9 +414,6 @@ Options:
   -h, --help                   Print help (see a summary with '-h')
 
 Examples:
-  # Pull every source this ob can pull
-  ob source pull tasks.obi.json
-
   # Apply two of the proposals the last pull listed
   ob source pull tasks.obi.json httpApi --apply=bindings/completeTask.http \
       --apply=schemas/Task

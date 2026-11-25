@@ -491,6 +491,54 @@ fn unusable(
     ))
     .hint(crate::install::bridge::registration_hint(id))
 }
+/// The warning that the data `written` holds at `entry`, a label, which
+/// `command` writes, fails `schema`, its kind's schema of it, with each
+/// problem where the written document holds it (choice 76); none when the
+/// data satisfies the schema, or the schema gives no verdict on it.
+fn rejected_data(
+    written: &Document,
+    loaded: &Loaded,
+    m: &ArgMatches,
+    entry: &str,
+    kind: &str,
+    schema: &crate::kind_data::KindSchema,
+    command: &str,
+) -> Option<Warning> {
+    let (map, key) = entry.split_once('/')?;
+    let data = written.value().at(&format!("{}/data", label(map, key)))?;
+    let rejected = crate::validate::rejected(schema, data);
+    if rejected.is_empty() {
+        return None;
+    }
+    let dry = flag(m, "dry-run");
+    let mut warning = Warning::new(format!(
+        "{}: the {command} {} {} data that fails {}'s schema",
+        text::visible(entry),
+        if dry { "would write" } else { "wrote" },
+        if map == "bindings" {
+            "binding"
+        } else {
+            "source"
+        },
+        text::visible(kind)
+    ));
+    for (value, message) in rejected {
+        let place = findings::Place::new(written.as_bytes(), &value.location());
+        let pointer = place.pointer.as_ref().map_or_else(|| "/".into(), text::at);
+        // No document holds the lines of a dry run's result.
+        let within = if dry {
+            String::new()
+        } else {
+            let name = text::name(&loaded.name);
+            format!("{name}:{}:{}: ", place.line, place.column)
+        };
+        warning.detail(format!(
+            "{within}{} (at {pointer})",
+            text::visible(&message)
+        ));
+    }
+    Some(warning)
+}
 /// That nothing ob could ask supports `kind` for `what`, when a delegate
 /// could not be asked, which may support it; none when every one was.
 fn unestablished(registry: &Registry, kind: &str, what: &str) -> Option<String> {

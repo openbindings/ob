@@ -211,6 +211,12 @@ fn details(p: &Pulled) -> edit::Fields {
             ])
         })
         .collect();
+    let differs = p.differs.iter().flatten().map(|d| {
+        Json::Object(vec![
+            ("entry", Json::string(&d.entry)),
+            ("slots", strings(&d.slots)),
+        ])
+    });
     // The role's report, every token as returned, laid out as the report
     // lays out its own members (STYLE S12).
     let mut fields = vec![
@@ -221,6 +227,7 @@ fn details(p: &Pulled) -> edit::Fields {
         ("contested", Json::Array(contested)),
         ("compatibility", Json::Array(compatibility)),
         ("droppedAnnotations", Json::Array(dropped)),
+        ("differs", Json::Array(differs.collect())),
     ];
     if let Some(after) = &p.after {
         fields.push((
@@ -317,7 +324,8 @@ fn entries(p: &Pulled, mode: Mode) -> Vec<Entry> {
             let omitted = latest(p).omitted().into_iter().flatten();
             for (loss, differs) in omitted.zip(&p.differs) {
                 if loss.status() == OmittedStatus::Conflict {
-                    rows.push(("conflict", omission(&loss, differs)));
+                    let slots = differs.as_ref().map_or(&[][..], |d| &d.slots);
+                    rows.push(("conflict", omission(&loss, slots)));
                 }
             }
         }
@@ -410,7 +418,8 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
 /// scales never seem to disagree unsaid. The verdict compares the
 /// operation as proposed with the operation as the document holds it, not
 /// with any shared contract, and says so: `breaking; compat: incompatible
-/// with the current getTask`.
+/// with the current getTask`. A removal --apply leaves the proposal for is
+/// named where the kind's message stands in place of ob's words for it.
 fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String> {
     let mut judged = e.change()?.as_str().to_owned();
     let incompatible: Vec<String> = proposal
@@ -423,6 +432,15 @@ fn judgment(e: &ExistingEntry, proposal: Option<&ProposalEdit>) -> Option<String
         judged.push_str(&format!(
             "; compat: incompatible with the current {}",
             series(&incompatible)
+        ));
+    }
+    if e.message().is_some()
+        && let Some((Risk::Removes(slots), operations)) = proposal.and_then(ProposalEdit::held)
+    {
+        judged.push_str(&format!(
+            "; removes {}'s {}",
+            series(&operations),
+            slots.join(" and ")
         ));
     }
     Some(judged)
@@ -446,6 +464,8 @@ struct Totals {
     unmatched_other: bool,
     unassessed: usize,
     conflicts: usize,
+    /// What the pulls could not represent, conflicts apart.
+    omitted: usize,
     /// Sources read, and sources skipped.
     read: usize,
     skipped: usize,
@@ -480,16 +500,17 @@ impl Totals {
                 _ => {}
             }
         }
-        self.conflicts += latest(p)
-            .omitted()
-            .into_iter()
-            .flatten()
-            .filter(|o| o.status() == OmittedStatus::Conflict)
-            .count();
+        for loss in latest(p).omitted().into_iter().flatten() {
+            if loss.status() == OmittedStatus::Conflict {
+                self.conflicts += 1;
+            } else {
+                self.omitted += 1;
+            }
+        }
     }
     /// The line that closes the report (STYLE S7): what was written, or
-    /// would be, then what is left, so nothing left is hidden behind a
-    /// "no change". What a bare --apply leaves it held back, shared or
+    /// would be, then what is left and what the pulls could not represent,
+    /// so nothing left is hidden behind a "no change". What a bare --apply leaves it held back, shared or
     /// contested, for --apply=<entry>. A check says what it found and what a
     /// pull would add.
     fn line(&self, mode: Mode, bare_apply: bool) -> String {
@@ -582,6 +603,9 @@ impl Totals {
                 parts.extend(left);
             }
         }
+        if self.omitted > 0 {
+            parts.push(format!("{} omitted", self.omitted));
+        }
         if self.skipped > 0 {
             parts.push(format!("{} skipped", count(self.skipped, "source")));
         }
@@ -592,8 +616,9 @@ impl Totals {
 /// The next steps a run leaves, each one hint with its whole command
 /// (STYLE S6), for every source it applies to: each proposal that a conflict
 /// waits on or that a plain --apply leaves, what else settles a conflict, the
-/// additions a pull would apply, the other proposals left, the unmatched
-/// bindings left, and, after a --check that found nothing, what it compared.
+/// additions a pull would apply, what settles a contested schema, the other
+/// proposals left, the unmatched bindings left, and, after a --check that
+/// found nothing, what it compared.
 #[derive(Default)]
 struct Steps {
     /// Each source read, with every source that contests a proposal of its.
@@ -606,6 +631,8 @@ struct Steps {
     /// what it offers is in them.
     offered: Vec<(String, bool)>,
     additions: Vec<String>,
+    /// Each contested schema, as a label.
+    contested: Vec<String>,
     proposals: Vec<String>,
     prune: Vec<String>,
     compared: Vec<String>,
@@ -615,9 +642,9 @@ struct Steps {
 struct Named {
     source: String,
     entry: String,
-    /// The kind's class and the operations others rely on, for one a plain
-    /// --apply leaves.
-    held: Option<(&'static str, Vec<String>)>,
+    /// Why a plain --apply leaves it, and the operations others rely on, for
+    /// one it leaves.
+    held: Option<(Risk, Vec<String>)>,
     /// The items left out until it is applied.
     waiting: Vec<String>,
 }
@@ -632,8 +659,8 @@ impl Named {
         };
         match &self.held {
             None => format!("applies the proposal {waiting} {need}, then pulls again"),
-            Some((class, operations)) => {
-                let change = format!("applies this {class} change to {}", operations.join(", "));
+            Some((risk, operations)) => {
+                let change = format!("applies {}", risk.change(operations));
                 if self.waiting.is_empty() {
                     change
                 } else {
@@ -690,18 +717,23 @@ impl Steps {
                 self.conflict(row, p, &loss);
             }
         }
-        // A plain --apply leaves a breaking or dangerous proposal on an
-        // operation others rely on (choices 59, 74 and 75); each gets its
-        // own --apply=<entry>, and the hint for --apply then speaks of the
-        // other proposals.
+        // A plain --apply leaves a proposal it holds back (choices 59, 74,
+        // 75 and 77); each gets its own --apply=<entry>, and the hint for
+        // --apply then speaks of the other proposals.
         let mut left = false;
         for item in &p.proposals {
-            if p.applied.contains(&item.label) || !item.contested.is_empty() {
+            if !item.contested.is_empty() {
+                let label = &item.label;
+                if label.starts_with("schemas/") && !self.contested.contains(label) {
+                    self.contested.push(label.clone());
+                }
                 continue;
             }
-            if let Some(class) = item.held() {
-                let operations = item.shared().map(|(a, _)| a.operation.clone()).collect();
-                self.named(&key, &item.label).held = Some((class, operations));
+            if p.applied.contains(&item.label) {
+                continue;
+            }
+            if let Some(held) = item.held() {
+                self.named(&key, &item.label).held = Some(held);
             } else {
                 left = true;
             }
@@ -842,6 +874,15 @@ impl Steps {
         for step in held {
             notes.hint(apply(step));
         }
+        // A pull of one source takes its shape of a contested schema and
+        // leaves the others stale; under names of their own, every source's
+        // shape stays (choice 77, item 23).
+        if !self.contested.is_empty() {
+            notes.hint(format!(
+                "to settle {}, give each source's schema a name of its own in your editor",
+                few(&self.contested)
+            ));
+        }
         // What --apply leaves is named above it: each proposal it holds back
         // by its own hint, each contested one by its warning.
         let leaves = self.named.iter().any(|step| step.held.is_some())
@@ -937,14 +978,44 @@ fn warnings(
             }
         }
     }
+    // An addition is brought in by what needs it, so one nothing needs is
+    // left, and the pull says so (choice 77, item 25). One --add left, or a
+    // proposal not applied needs, is no such one.
+    let additions = p.after.as_ref().map_or(&p.additions, |a| &a.additions);
+    for label in &additions.unneeded {
+        notes.warn(format!(
+            "{key} returned {}, which no added binding or proposal needs; it {} written",
+            text::visible(label),
+            if dry || flag(m, "check") {
+                "would not be"
+            } else {
+                "was not"
+            }
+        ));
+    }
     for item in &p.proposals {
         if let Some(sources) = contests.remove(&item.label) {
-            notes.warn(format!(
-                "{} is contested by {}; pull one source with --apply={}",
-                item.label,
-                sources.into_iter().collect::<Vec<_>>().join(", "),
-                item.label
-            ));
+            let sources: Vec<_> = sources.into_iter().collect();
+            notes.warn(match sources.as_slice() {
+                // Two of one source's own proposals write one place
+                // differently, which no choice of sources settles.
+                [source] => format!(
+                    "{} is contested by another proposal of {source}; make the change you choose in your editor",
+                    item.label
+                ),
+                _ => format!(
+                    "{} is contested by {}; pull one source with --apply={}, which leaves {} stale",
+                    item.label,
+                    sources.join(", "),
+                    item.label,
+                    // Of three or more, some may agree on one shape.
+                    if sources.len() == 2 {
+                        "the other"
+                    } else {
+                        "each that differs"
+                    }
+                ),
+            });
         }
         if !p.applied.contains(&item.label) {
             continue;
