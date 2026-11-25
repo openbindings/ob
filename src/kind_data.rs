@@ -13,8 +13,9 @@ pub(crate) struct KindSchema {
     schema: JsonValue,
 }
 
+const BASE: &str = "urn:openbindings:kind-data";
+
 pub(crate) fn prepare(schema: JsonValue) -> Result<KindSchema, &'static str> {
-    const BASE: &str = "urn:openbindings:kind-data";
     let resources = ExternalSchemas::new([ExternalSchema {
         uri: BASE.into(),
         document: schema.clone(),
@@ -24,6 +25,33 @@ pub(crate) fn prepare(schema: JsonValue) -> Result<KindSchema, &'static str> {
         .prepare(BASE, &DefaultEvaluator::new())
         .map_err(|_| "cannot prepare the kind's data schema")?;
     Ok(KindSchema { prepared, schema })
+}
+
+/// The part of a kind's data schema at `at`, a JSON Pointer in it, prepared
+/// where it stands, with the references it makes into the rest.
+pub(crate) fn prepare_at(schema: &JsonValue, at: &str) -> Result<KindSchema, &'static str> {
+    const PART: &str = "urn:openbindings:kind-data-part";
+    let fragment = percent_encoding::utf8_percent_encode(at, percent_encoding::NON_ALPHANUMERIC);
+    let reference = crate::json::quoted(&format!("{BASE}#{fragment}"));
+    let resources = [
+        (BASE, Ok(schema.clone())),
+        (PART, JsonValue::parse(format!("{{\"$ref\":{reference}}}"))),
+    ];
+    let mut documents = Vec::new();
+    for (uri, document) in resources {
+        documents.push(ExternalSchema {
+            uri: uri.into(),
+            document: document.map_err(|_| "cannot admit the kind's data schema")?,
+        });
+    }
+    let prepared = ExternalSchemas::new(documents)
+        .map_err(|_| "cannot admit the kind's data schema")?
+        .prepare(PART, &DefaultEvaluator::new())
+        .map_err(|_| "cannot prepare the kind's data schema")?;
+    Ok(KindSchema {
+        prepared,
+        schema: schema.clone(),
+    })
 }
 
 /// How deep a failing form is explained through the form it aims at.
@@ -36,6 +64,12 @@ impl KindSchema {
     /// form's own problems.
     pub(crate) fn explain(&self, value: &JsonValue) -> ValueOutcome {
         self.explained(value, FORM_DEPTH)
+    }
+
+    /// The SDK's verdict, its problems never worded from the value, which
+    /// may be a secret.
+    pub(crate) fn unworded(&self, value: &JsonValue) -> ValueOutcome {
+        self.prepared.explain(value)
     }
 
     fn explained(&self, value: &JsonValue, depth: usize) -> ValueOutcome {

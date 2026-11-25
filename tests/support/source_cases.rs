@@ -3434,3 +3434,123 @@ fn a_delegates_words_for_a_partial_read_follow_obs_after_a_colon() {
         "d   test@1   read in part: only first page\nno change\n"
     );
 }
+
+#[test]
+fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
+    // e2e9-delegate F6: "could not check the source", "cannot prepare the
+    // kind's data schema" and "could not determine whether ..." named no
+    // cause, kind or delegate.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let add = |kind: &str, code: i32| {
+        s.cmd(&[
+            "add",
+            "doc",
+            "s",
+            "--kind",
+            kind,
+            "--data",
+            r#"{"mismatch":1}"#,
+        ])
+        .code(code)
+        .stderr
+    };
+    assert_eq!(
+        add("delegate@1", 2),
+        "error: delegate@1 could not check the source through delegate d_test: its openbindings.kind-descriptor.checkSource answer names another kind\nhint: ob delegate list shows registration d_test\n"
+    );
+    assert_eq!(
+        add("test@1", 2),
+        "error: test@1 could not check the source: its check result names another kind\n"
+    );
+    assert_eq!(
+        add("odd@1", 3),
+        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+    );
+    assert_eq!(
+        add("odd@2", 3),
+        "error: cannot check the data against odd@2's source-data schema through delegate d_odd: the schema gives no verdict; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+    );
+    assert_eq!(
+        add("typed@3", 3),
+        "error: cannot check the data against typed@3's source-data schema: the schema gives no verdict; nothing was written\n"
+    );
+    assert_eq!(s.text("doc"), EMPTY);
+}
+
+#[test]
+fn an_add_says_what_the_kinds_description_supports() {
+    // e2e9-delegate F9: a delegate listing a check its description lacks was
+    // "supported only for check and pull", for want of a check.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    assert_eq!(
+        s.cmd(&["add", "doc", "s", "--kind", "odd@3", "--data", "{}"])
+            .code(3)
+            .stderr,
+        "error: this ob supports odd@3 only for pull, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+    );
+}
+
+#[test]
+fn a_source_key_that_breaks_the_name_grammar_is_refused_first() {
+    // e2e9-writer 13: it was refused by the guard, after every question, a
+    // fetch, and any check that executes.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let refusal = "error: \"http api\" breaks the name grammar (OBI-04); nothing was written\nhint: a key starts with an ASCII letter, digit or underscore, then uses only letters, digits, underscores, dots or hyphens\n";
+    for args in [
+        vec!["--kind", "nope@1"],
+        vec!["--kind", "test@1", "--data", r#"{"fail":"asked"}"#],
+        vec!["--kind", "exec@1", "--data", "null"],
+        vec!["--kind", "test@1", "--data", "null", "--dry-run"],
+    ] {
+        let mut command = vec!["add", "doc", "http api"];
+        command.extend(args);
+        assert_eq!(s.cmd(&command).code(3).stderr, refusal);
+    }
+    assert_eq!(s.text("doc"), EMPTY);
+    // Where the document already breaks OBI-04, it is written, with the
+    // guard's warning (R3).
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{"an op":{}}}"#,
+    );
+    let r = s
+        .cmd(&[
+            "add", "doc", "http api", "--kind", "test@1", "--data", "null",
+        ])
+        .code(0);
+    assert!(
+        r.stderr.contains("\nwarning: doc:") && r.stderr.contains(": OBI-04: "),
+        "{}",
+        r.stderr
+    );
+    assert!(s.doc()["sources"]["http api"].is_object());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_an_add_cannot_use_is_asked_for_again() {
+    // e2e9-writer 1 and 13, e2e9-migrator F9: untitled alternatives were a
+    // menu of "JSON value", and an answer ob could not use ended the command.
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "again");
+    assert_eq!(
+        s.doc()["sources"]["api"],
+        json!({"kind":"forms@1","data":{"artifact":{"paths":{}},"note":"abc","secret":7}})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn context_an_add_asks_for_is_asked_as_invoke_asks() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    terminal(&s, "whole");
+    assert_eq!(
+        s.doc()["sources"]["p"],
+        json!({"kind":"alts@1","data":null})
+    );
+}

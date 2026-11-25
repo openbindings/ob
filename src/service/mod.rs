@@ -6,7 +6,7 @@ pub(crate) use fetch::openapi_route;
 mod input;
 mod invoke;
 mod oauth;
-mod prompt;
+pub(crate) mod prompt;
 mod references;
 pub(crate) mod store;
 #[cfg(windows)]

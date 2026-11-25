@@ -35,6 +35,15 @@ pub(super) fn providers() -> Vec<Provider> {
         ("typed@1", "built-in", true),
         ("typed@2", "d_typed", true),
         ("typed@3", "built-in", true),
+        // Kinds a delegate describes in a schema ob cannot use, in one that
+        // gives no verdict, and with no check, though it lists one.
+        ("odd@1", "d_odd", true),
+        ("odd@2", "d_odd", true),
+        ("odd@3", "d_odd", true),
+        // A titled form whose value carries alternatives with no title.
+        ("forms@1", "built-in", true),
+        // A challenge whose alternatives have no title.
+        ("alts@1", "built-in", true),
     ]
     .map(|(kind, origin, pulls)| {
         let roles = std::rc::Rc::new(Roles(kind, origin));
@@ -56,8 +65,15 @@ pub(super) fn providers() -> Vec<Provider> {
 fn exact(v: &Value) -> JsonValue {
     JsonValue::parse(v.to_string()).expect("test carrier")
 }
-fn challenge() -> ContextChallenge {
-    ContextChallenge::from_json(exact(&json!({"message":"A credential is needed.","schema":{"type":"object","properties":{"token":{"type":"string","writeOnly":true}},"required":["token"]}})).as_object().unwrap()).unwrap()
+fn challenge(kind: &str) -> ContextChallenge {
+    let mut schema = json!({"type":"object","properties":{"token":{"type":"string","writeOnly":true}},"required":["token"]});
+    if kind == "alts@1" {
+        schema["properties"]["key"] = json!({"type":"string","writeOnly":true});
+        schema["anyOf"] = json!([{"required":["token"]},{"required":["key"]}]);
+        schema.as_object_mut().unwrap().remove("required");
+    }
+    let challenge = json!({"message":"A credential is needed.","schema":schema});
+    ContextChallenge::from_json(exact(&challenge).as_object().unwrap()).unwrap()
 }
 impl Roles {
     fn supports(&self) -> Vec<&'static str> {
@@ -68,7 +84,7 @@ impl Roles {
                 vec![openbindings_invocation::INVOKE_BINDING]
             };
         }
-        if self.0 == "pull@1" {
+        if matches!(self.0, "pull@1" | "odd@3") {
             return vec![PULL_SOURCE];
         }
         let mut ops = Vec::new();
@@ -89,8 +105,12 @@ impl KindDescriptor for Roles {
     type List<'a> = Ready<Result<Vec<KindSummary>, Self::Error>>;
     type Describe<'a> = Ready<Result<KindDescription, Self::Error>>;
     fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+        let mut supports = self.supports();
+        if self.0 == "odd@3" {
+            supports.push(CHECK_SOURCE);
+        }
         ready(
-            KindSummary::from_json(exact(&json!({"kind":self.0,"supports": self.supports()})))
+            KindSummary::from_json(exact(&json!({"kind":self.0,"supports": supports})))
                 .map(|s| vec![s])
                 .map_err(|_| std::io::Error::other("invalid fixture summary")),
         )
@@ -122,6 +142,21 @@ impl KindDescriptor for Roles {
                 json!(true)
             };
         }
+        match self.0 {
+            "odd@1" => doc["sourceData"] = json!({"type":"strng"}),
+            "odd@2" => doc["sourceData"] = json!({"$ref":"https://schemas.test/data.json"}),
+            "forms@1" => {
+                doc["sourceData"] = json!({"oneOf":[
+                    {"title":"Embedded","type":"object","required":["artifact"],"properties":{
+                        "artifact":{"title":"The document","type":"object","properties":{"paths":{},"webhooks":{}},
+                            "anyOf":[{"required":["paths"]},{"required":["webhooks"]}]},
+                        "note":{"$ref":"#/$defs/note"},
+                        "secret":{"type":"integer","writeOnly":true,"maximum":9}}},
+                    {"title":"Fetched","type":"object","properties":{"fetch":{"type":"string"}},"required":["fetch"]}],
+                    "$defs":{"note":{"maxLength":3}}});
+            }
+            _ => {}
+        }
         if self.0 == "typed@3" {
             let elsewhere = json!({"$ref":"https://schemas.test/data.json"});
             doc["sourceData"] = elsewhere.clone();
@@ -143,7 +178,7 @@ fn permitted(kind: &str, context: Option<&Context>) -> bool {
     if kind == "delegate@1" {
         return context.is_none();
     }
-    kind != "private@1"
+    !matches!(kind, "private@1" | "alts@1")
         || context.is_some_and(|c| {
             c.value().value().get("token").and_then(JsonRef::as_str) == Some("test-secret")
         })
@@ -153,7 +188,7 @@ impl SourceChecker for Roles {
     type Check<'a> = Ready<Result<CheckedSource, CheckFailure<Self::Error>>>;
     fn handle_check_source(&self, r: CheckSourceRequest, _: CancellationToken) -> Self::Check<'_> {
         if !permitted(self.0, r.context().as_ref()) {
-            return ready(Err(CheckFailure::ContextRequired(challenge())));
+            return ready(Err(CheckFailure::ContextRequired(challenge(self.0))));
         }
         if r.data().is_some_and(|v| v.get("cancel").is_some()) {
             return ready(Err(CheckFailure::Cancelled));
@@ -172,6 +207,14 @@ impl SourceChecker for Roles {
             ))
             .unwrap();
             return ready(Err(CheckFailure::Rejected(rejection)));
+        }
+        if r.data().is_some_and(|v| v.get("mismatch").is_some()) {
+            let other = exact(&json!({"kind":"other@1"}));
+            return ready(
+                CheckedSource::from_json(other).map_err(|_| {
+                    CheckFailure::Operational(std::io::Error::other("invalid fixture"))
+                }),
+            );
         }
         let data = r.data();
         // The fixture, not the CLI, chooses the description and completes data.
@@ -202,7 +245,7 @@ impl SourcePuller for Roles {
     type Pull<'a> = Ready<Result<PullResult, PullFailure<Self::Error>>>;
     fn handle_pull_source(&self, r: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
         if !permitted(self.0, r.context()) {
-            return ready(Err(PullFailure::ContextRequired(challenge())));
+            return ready(Err(PullFailure::ContextRequired(challenge(self.0))));
         }
         let data = r.interface().source(r.source()).and_then(|s| s.data());
         if data.as_ref().is_some_and(|v| v.get("cancel").is_some()) {

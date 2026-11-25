@@ -779,7 +779,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         r.stderr.contains(
             "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
         ) && r.stderr.ends_with(
-            "\nhint: ob kind example.text@1 shows each candidate\n"
+            "\nhint: ob delegate list shows the registrations\n"
         ),
         "{}",
         r.stderr
@@ -808,22 +808,34 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         "{}",
         r.stderr
     );
-    // An add cannot say it cannot check the kind's data either, so it keeps
-    // the hint that shows what this ob supports (choice 75, item 42).
-    let r = s
-        .ob(&[
-            "source",
-            "add",
-            "t.json",
-            "more",
-            "--kind",
-            "example.text@1",
-        ])
-        .code(3);
+    // An add could not establish support either: pull's sentence, for check,
+    // and the same hint (e2e9-delegate F10), with the did-you-mean of a kind
+    // close to one this ob supports.
+    let add = |kind: &str| {
+        s.ob(&["source", "add", "t.json", "more", "--kind", kind])
+            .code(3)
+    };
+    let unestablished = |kind: &str| {
+        format!(
+            "\nerror: nothing that could be asked supports {kind} for check; delegate d_0001 could not be asked, so nothing was written\n"
+        )
+    };
+    let registrations = "hint: ob delegate list shows the registrations\n";
+    let r = add("example.text@1");
     assert!(
-        r.stderr.ends_with(
-            "\nerror: this ob supports no kind named \"example.text@1\"; nothing was written\nhint: ob kind shows the kinds this ob supports, and for what\n"
-        ),
+        r.stderr.ends_with(&format!(
+            "{}{registrations}",
+            unestablished("example.text@1")
+        )),
+        "{}",
+        r.stderr
+    );
+    let r = add("openapi");
+    assert!(
+        r.stderr.ends_with(&format!(
+            "{}hint: did you mean example.openapi@1?\n{registrations}",
+            unestablished("openapi")
+        )),
         "{}",
         r.stderr
     );

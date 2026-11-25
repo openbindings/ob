@@ -693,24 +693,15 @@ fn invalid(kind: &str, key: &str, provider: &Provider, error: PullValidationErro
     unusable(kind, key, provider, &why)
 }
 /// The source could not be read: the kind answered with a pull result ob
-/// cannot use, `why` said after "its <op> answer ".
+/// cannot use, `why` said after the answer.
 fn unusable(kind: &str, key: &str, provider: &Provider, why: &str) -> Skip {
     let message = format!(
         "{} could not read source {}",
         text::visible(kind),
         text::visible(key)
     );
-    let id = provider.origin();
-    unreadable(if id == "built-in" {
-        Error::usage(format!("{message}: its pull result {why}"))
-    } else {
-        Error::usage(format!(
-            "{message} through delegate {}: its {} answer {why}",
-            text::visible(id),
-            openbindings_source_pull::PULL_SOURCE
-        ))
-        .hint(crate::install::bridge::registration_hint(id))
-    })
+    let op = openbindings_source_pull::PULL_SOURCE;
+    unreadable(super::unusable(&message, provider, op, "pull result", why))
 }
 /// A pull result whose additions would break a rule the document met: a
 /// refusal (exit 3, never skipped), worded as ob's guard words any change
@@ -808,37 +799,16 @@ fn contradiction(kind: RelationshipErrorKind, key: &str) -> String {
 /// delegate registered for pull could not be asked, that is the cause the
 /// row names, as ob kind does: the delegate may support it.
 fn unsupported(registry: &Registry, kind: &str) -> Skip {
-    let kind_text = text::visible(kind);
-    let unasked = registry.unasked();
-    if unasked.is_empty() {
-        return Skip::refusal(
+    match unestablished(registry, kind, "pull") {
+        None => Skip::refusal(
             "unsupported-kind",
-            format!("this ob does not support {kind_text} for pull"),
+            format!("this ob does not support {} for pull", text::visible(kind)),
             "; nothing was written",
         )
-        .hint(SHOWS_KINDS);
+        .hint(SHOWS_KINDS),
+        Some(cause) => Skip::refusal("delegate-unavailable", cause, ", so nothing was written")
+            .hint(SHOWS_REGISTRATIONS),
     }
-    let ids: Vec<String> = unasked
-        .iter()
-        .map(|id| text::visible(id).into_owned())
-        .collect();
-    let noun = if ids.len() == 1 {
-        "delegate"
-    } else {
-        "delegates"
-    };
-    Skip::refusal(
-        "delegate-unavailable",
-        format!(
-            "nothing that could be asked supports {kind_text} for pull; {noun} {} could not be asked",
-            edit::series(&ids)
-        ),
-        ", so nothing was written",
-    )
-    .hint(format!(
-        "ob kind {} shows each candidate",
-        text::shell(kind)
-    ))
 }
 /// The one titled alternative of the kind's source-data schema (`oneOf` or
 /// `anyOf`) that the source's data satisfies, in the kind's own words. ob

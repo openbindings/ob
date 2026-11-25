@@ -17,15 +17,43 @@ elif mode == "one":
     # A menu with one choice says Enter takes it, and Enter does.
     args = ["add", "doc", "one", "--kind", "split@1"]
     answers = [("Choose a form: [1]", "")]
+elif mode == "again":
+    # An answer ob cannot use is asked for again, never ending the command,
+    # and alternatives with no title are no menu: the value is asked for.
+    args = ["add", "doc", "api", "--kind", "forms@1"]
+    answers = [
+        ("Choose a form:", "9"),
+        ("  choose 1 to 2\r\nChoose a form:", "Embedded"),
+        ("The document (JSON):", "@api.json"),
+        ("  The document takes a JSON value; enter it again\r\nThe document (JSON):", '{"x":1}'),
+        ("enter it again\r\nThe document (JSON):", '{"paths":{}}'),
+        ("Supply note? [y/N]", "y"),
+        ("note (JSON):", '"long"'),
+        ("  note fails the kind's schema: the string is longer than 3 characters; enter it again\r\nnote (JSON):", '"abc"'),
+        ("Supply secret? [y/N]", "y"),
+        ("secret (JSON):", "12345"),
+        ("enter it again\r\nsecret (JSON):", "7"),
+    ]
+elif mode == "whole":
+    # Context is asked for as ob invoke asks: whole where its alternatives
+    # have no title, and again where the challenge's schema rejects it.
+    args = ["add", "doc", "p", "--kind", "alts@1", "--data", "null"]
+    ask = "context (JSON object; not echoed):"
+    answers = [
+        (ask, "test-secret"),
+        ("; enter it again\r\n  " + ask, '{"x":"test-secret"}'),
+        ("; enter it again\r\n  " + ask, '{"token":"test-secret"}'),
+        ("Store this context for the checked source? [y/N]", ""),
+    ]
 elif mode == "quiet":
     args = ["pull", "doc", "--check", "-q"]
-    answers = [("Run it? [y/N]", "y"), ("token:", "test-secret")]
+    answers = [("Run it? [y/N]", "y"), ("token (not echoed):", "test-secret")]
 elif mode == "race":
     args = ["add", "doc", "api", "--kind", "test@1", "--data", "null"]
     answers = [("Replace source api? [y/N]", "y")]
 else:
     args = ["add", "doc", "p", "--kind", "private@1", "--data", "null"]
-    answers = [("token:", "test-secret"), ("Store this context for the checked source? [y/N]", "y")]
+    answers = [("token (not echoed):", "test-secret"), ("Store this context for the checked source? [y/N]", "y")]
 
 master, slave = pty.openpty()
 env = dict(os.environ, OB_SOURCE_FIXTURE_ARGS=json.dumps(["ob", "source"] + args))
@@ -57,7 +85,7 @@ try:
             os.write(master, answer.encode() + b"\n")
             start = len(seen)
     if answers or proc.wait(timeout=2) != (3 if mode == "race" else 0):
-        raise AssertionError("source command did not complete the expected terminal dialogue")
+        raise AssertionError(f"source command did not complete the expected terminal dialogue: {seen!r}")
     if mode == "choose":
         menu = seen.split(b"Choose a form:")[0]
         # The kind's forms, each with its own description, and no raw schema.
@@ -65,6 +93,18 @@ try:
             raise AssertionError("the form menu does not show the kind's titles and descriptions")
         if b"oneOf" in seen or b"Source data schema" in seen:
             raise AssertionError("the prompt printed the raw source-data schema")
+    if mode == "again":
+        if b"JSON value\r\n  " in seen:
+            raise AssertionError("untitled alternatives were offered as a menu")
+        if b"The document fails the kind's schema: " not in seen:
+            raise AssertionError("the answer was not checked against its schema")
+        if b"12345" in seen:
+            raise AssertionError("a secret answer was repeated")
+    if mode == "whole":
+        if b"1) " in seen:
+            raise AssertionError("untitled alternatives were offered as a menu")
+        if b"  the context fails the challenge's schema: " not in seen:
+            raise AssertionError("the answer was not checked against the challenge's schema")
     if mode == "context" and b"writeOnly" in seen:
         raise AssertionError("the context prompt printed the raw challenge schema")
     if mode == "quiet":
@@ -75,7 +115,7 @@ try:
             b"Read the test description.",
             b"Run it? [y/N] y",
             b"private@1 asks for context for source p: A credential is needed.",
-            b"token:",
+            b"token (not echoed):",
         ]:
             raise AssertionError(f"-q printed more or less than its questions: {said}")
     # The file as given, what was not done, the code (choice 76) and the way
