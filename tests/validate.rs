@@ -1848,6 +1848,50 @@ fn a_did_you_mean_never_names_what_would_still_break_the_rule() {
     );
 }
 
+/// Nor is it a key the document may not hold: named where it was suggested,
+/// it would break OBI-04's grammar there (choice 74, item 6). A close key
+/// that meets the grammar is suggested past it.
+#[test]
+fn a_did_you_mean_names_only_keys_the_document_may_hold() {
+    let dir = Dir::new();
+    dir.write(
+        "near.obi.json",
+        r##"{
+  "openbindings": "0.2.0",
+  "operations": {
+    "renew loan": {},
+    "list": {"output": {"$ref": "#/schemas/NewLoan"}},
+    "get": {"output": {"$ref": "#/schemas/Tsak"}}
+  },
+  "sources": {"http api": {"kind": "k"}, "mcpServer": {"kind": "k"}},
+  "bindings": {
+    "a": {"operation": "renewLoan", "source": "httpApi"},
+    "b": {"operation": "renewLoan", "source": "mcpSever"}
+  },
+  "dependencies": {"d": {"operation": "renewLoan"}},
+  "schemas": {"New Loan": {}, "Task": {}, "Tsa k": {}}
+}
+"##,
+    );
+    let run = dir.run(&["validate", "near.obi.json", "-F", "json"]);
+    let suggested: Vec<_> = run.json()["documents"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| Some((f["rule"].clone(), f.get("suggestion")?.clone())))
+        .collect();
+    assert_eq!(
+        suggested,
+        [
+            (
+                serde_json::json!("OBI-12"),
+                serde_json::json!("#/schemas/Task")
+            ),
+            (serde_json::json!("OBI-07"), serde_json::json!("mcpServer"))
+        ]
+    );
+}
+
 // ---- Plain validate's kind data warning (choice 74)
 
 #[test]

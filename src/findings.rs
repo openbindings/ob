@@ -399,14 +399,14 @@ fn suggest(shown: &mut [Shown<'_>], document: &Document) {
 /// for an OBI-02 field, a field the specification defines for that object
 /// and the object does not have; for OBI-06 and OBI-08, an operation key; for
 /// OBI-07, a source key; for OBI-12, a reference of the same form to a
-/// schema the document contains, which [suggest] confirms.
+/// schema the document contains, which [suggest] confirms. A key the
+/// document may not hold (OBI-04) is never one: naming it meets no rule.
 fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
     let pointer = finding.location.as_ref()?.pointer.as_ref()?;
     let root = document.value().view();
     let named = |map: &'static str| {
         let name = root.at_pointer(pointer)?.as_str()?;
-        let keys = crate::names::keys(root, map);
-        let close = crate::names::closest(name, keys.iter().copied())?;
+        let close = crate::names::closest(name, valid_keys(root, map))?;
         Some(Suggestion::new(close, Some((map, name))))
     };
     match (finding.rule, finding.code, finding.keyword) {
@@ -425,6 +425,16 @@ fn suggestion(finding: &Finding, document: &Document) -> Option<Suggestion> {
     }
 }
 
+/// The keys of the map `map` that meet OBI-04's grammar.
+fn valid_keys<'a>(
+    root: openbindings::JsonRef<'a>,
+    map: &str,
+) -> impl Iterator<Item = &'a str> + use<'a> {
+    let keys = crate::names::keys(root, map);
+    keys.into_iter()
+        .filter(|key| openbindings::is_valid_name(key))
+}
+
 /// For a reference to a named schema the document lacks, `#/schemas/<name>`
 /// and any pointer below it, the same reference to the closest name among
 /// the document's schemas where it reaches a schema-shaped value, an object
@@ -439,8 +449,7 @@ fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Opti
         .find('/')
         .map_or((inside, ""), |i| inside.split_at(i));
     let name = token.replace("~1", "/").replace("~0", "~");
-    let schemas = root.get("schemas")?;
-    if schemas.get(&name).is_some() {
+    if root.get("schemas")?.get(&name).is_some() {
         return None;
     }
     let reaches = |key: &str| {
@@ -450,10 +459,7 @@ fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Opti
             .and_then(|at| root.at_pointer(&at))
             .is_some_and(|v| matches!(v.kind(), JsonKind::Object | JsonKind::Boolean))
     };
-    let keys = schemas
-        .members()?
-        .filter_map(|m| m.name.as_str())
-        .filter(|key| reaches(key));
+    let keys = valid_keys(root, "schemas").filter(|key| reaches(key));
     let key = crate::names::closest(&name, keys)?;
     Some(Suggestion::new(
         &schema_reference(key, rest),
