@@ -170,7 +170,8 @@ fn unsupported_transport_and_userinfo_are_rejected_before_acquisition() {
         assert_eq!(
             err,
             format!(
-                "error: cannot fetch {shown}: ob fetches only http and https URLs without credentials\n"
+                "error: cannot fetch {shown}: ob fetches only http and https URLs without credentials\n  \
+                 <stdin>:1:64 (at /schemas/x/$ref)\n"
             )
         );
     }
@@ -185,9 +186,11 @@ fn review_an_unfetchable_scheme_names_the_uri() {
         r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":"urn:example:thing"}}}}"#;
     let (out, err) = run(&["bundle", "-"], doc, 2);
     assert!(out.is_empty());
+    // Panel g16: the error names the reference that needs it.
     assert_eq!(
         err,
-        "error: cannot fetch urn:example:thing: ob fetches only http and https URLs without credentials\n"
+        "error: cannot fetch urn:example:thing: ob fetches only http and https URLs without credentials\n  \
+         <stdin>:1:63 (at /operations/get/output/$ref)\n"
     );
     let doc = r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"anyOf":[
         {"$ref":"urn:example:thing"},{"$ref":"http://127.0.0.1:9/it's.json"}]}}}}"#;
@@ -723,8 +726,10 @@ mod http {
         let doc = json!({"openbindings":"0.2.0","operations":{"get":{"output":{"$ref":slow}}}});
         fs::write(dir.path().join("d.obi.json"), doc.to_string()).unwrap();
         let document = " (ERR_DOCUMENT_UNREADABLE)";
+        // A schema is no document: no code, and the reference that needs it.
+        let reference = "\n  d.obi.json:1:63 (at /operations/get/output/$ref)";
         let commands = [
-            (vec!["bundle", "d.obi.json"], slow.clone(), ""),
+            (vec!["bundle", "d.obi.json"], slow.clone(), reference),
             (vec!["show", slow.as_str()], slow.clone(), document),
             (
                 vec!["show", server.url.as_str()],
@@ -747,7 +752,7 @@ mod http {
             })
             .collect();
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
-        for (mut child, (args, uri, code)) in children.into_iter().zip(&commands) {
+        for (mut child, (args, uri, after)) in children.into_iter().zip(&commands) {
             let status = loop {
                 if let Some(status) = child.try_wait().unwrap() {
                     break status;
@@ -762,7 +767,7 @@ mod http {
             assert_eq!(status.code(), Some(2), "{args:?}: {err}");
             assert_eq!(
                 err,
-                format!("error: cannot read {uri}: it did not answer within 30 seconds{code}\n"),
+                format!("error: cannot read {uri}: it did not answer within 30 seconds{after}\n"),
                 "{args:?}"
             );
         }
@@ -962,7 +967,10 @@ mod http {
         let meta = "https://json-schema.org/draft/2020-12/schema";
         assert_eq!(
             cli(&["bundle", "d.obi.json", meta], 2).1,
-            format!("error: \"{meta}\" is not an external schema the document references\n")
+            format!(
+                "error: \"{meta}\" is not an external schema the document references; \
+                 it references no external schemas\n"
+            )
         );
         assert_eq!(server.paths(), ["/real.json"]);
     }
@@ -1108,7 +1116,7 @@ mod http {
                 "/wrong" => (
                     200,
                     String::new(),
-                    r#"{"$id":"https://other.test/SECRET"}"#.into(),
+                    r#"{"$id":"https://other.test/elsewhere"}"#.into(),
                 ),
                 _ => panic!("unexpected path"),
             },
@@ -1123,6 +1131,21 @@ mod http {
             assert!(out.is_empty() && !err.contains("SECRET"));
             if code == 2 {
                 assert!(err.contains("403") && err.contains("hint:"));
+                // Panel g16: the reference that needs it is in the schema
+                // fetched from /a, and its place comes before the hint.
+                assert!(
+                    err.contains(&format!(
+                        "\n  in the schema fetched from {}/a (at /$ref)\nhint: ",
+                        server.url
+                    )),
+                    "{err}"
+                );
+            } else {
+                // Panel g16 (Sol 9): the refusal names the $id declared.
+                assert!(
+                    err.contains(r#"declares the $id "https://other.test/elsewhere", other"#),
+                    "{err}"
+                );
             }
             assert_eq!(fs::read_to_string(&path).unwrap(), src);
         }

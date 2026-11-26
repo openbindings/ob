@@ -23,7 +23,7 @@ pub(super) fn plan(
     mut fetch: impl FnMut(&str) -> Result<Fetched>,
 ) -> Result<Change> {
     let mut inventory = Inventory::read(doc)?;
-    let selected = selection(&inventory, requested)?;
+    let selected = selection(doc, &inventory, requested, obi)?;
     let named: Vec<String> = inventory
         .uris
         .iter()
@@ -80,6 +80,7 @@ pub(super) fn plan(
         let (schema, base) = match acquired {
             Ok(acquired) => acquired,
             Err(error) => {
+                let error = error.details(needed_at(doc, &change, &inventory, &uri, obi));
                 // Those whose copies reach the failed URI would fail again.
                 let rest = named.iter().filter(|other| {
                     **other != uri
@@ -170,24 +171,58 @@ fn naming_the_rest<'a>(error: Error, obi: &str, rest: impl Iterator<Item = &'a S
     ))
 }
 
-fn selection(inventory: &Inventory, requested: &[&str]) -> Result<HashSet<String>> {
+fn selection(
+    doc: &Document,
+    inventory: &Inventory,
+    requested: &[&str],
+    obi: &str,
+) -> Result<HashSet<String>> {
     requested
         .iter()
         .map(|uri| {
             resource::identity(uri)
                 .filter(|id| inventory.has_external(id))
-                .ok_or_else(|| {
-                    let label = fluent_uri::Uri::parse(*uri)
-                        .ok()
-                        .filter(|url| url.authority().is_none_or(|a| a.userinfo().is_none()))
-                        .map(|_| json::quoted(uri))
-                        .unwrap_or_else(|| "the supplied URI".into());
-                    Error::trouble(format!(
-                        "{label} is not an external schema the document references"
-                    ))
-                })
+                .ok_or_else(|| unreferenced(doc, inventory, uri, obi))
         })
         .collect()
+}
+
+/// A `<uri>` that names no external schema of the document, refused as a
+/// name that identifies nothing is (R4): with the one it may have meant, or
+/// those the document references, listed as names are, and past a
+/// screenful the command that names them when there is one.
+fn unreferenced(doc: &Document, inventory: &Inventory, uri: &str, obi: &str) -> Error {
+    let label = fluent_uri::Uri::parse(uri)
+        .ok()
+        .filter(|url| url.authority().is_none_or(|a| a.userinfo().is_none()))
+        .map(|_| json::quoted(uri))
+        .unwrap_or_else(|| "the supplied URI".into());
+    let message = format!("{label} is not an external schema the document references");
+    let uris: Vec<&str> = inventory.uris.iter().map(String::as_str).collect();
+    if let Some(close) = crate::names::closest(uri, uris.iter().copied()) {
+        return Error::trouble(message).hint(format!("did you mean {}?", text::visible(close)));
+    }
+    let clause = match uris.len() {
+        0 => "; it references no external schemas".to_owned(),
+        1 => "; it references 1 external schema".to_owned(),
+        n => format!("; it references {n} external schemas"),
+    };
+    // ob validate names the external schemas of a conformant document only.
+    let conformant = doc
+        .validate()
+        .is_ok_and(|checked| checked.conformant().is_some());
+    let there = crate::names::There {
+        holder: "it",
+        noun: ("external schema", "external schemas"),
+        names: &uris,
+        list: conformant.then(|| format!("ob validate {}", text::hint_document(obi))),
+    };
+    let listed = there.fallback();
+    let error = Error::trouble(message + &clause).details(listed.details);
+    match listed.hint {
+        Some(hint) => error.hint(hint),
+        None => error,
+    }
 }
 
 /// The fetched schema, identified, and its base URI: `uri` itself, or after a
@@ -224,23 +259,22 @@ fn identified(bytes: &[u8], uri: &str, served: &str) -> Result<(JsonValue, Strin
 }
 
 fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValue, String)> {
-    let invalid_id = || {
-        let from = if served == uri {
-            String::new()
-        } else {
-            format!(" (served from {})", text::visible(served))
-        };
-        Error::refused(format!(
-            "{}{from} declares an $id other than its URI, so nothing was written",
-            text::visible(uri)
-        ))
-    };
     let Some(id) = value.get("$id") else {
         let doc = Document::from_json(value);
         let identified = insert(&doc, doc.value().view(), "$id", &json::quoted(served))?;
         return Ok((identified.value().clone(), served.to_owned()));
     };
-    let id = id.as_str().ok_or_else(invalid_id)?;
+    let Some(id) = id.as_str() else {
+        return Err(declares(uri, served, "an $id that is not a string"));
+    };
+    // The refusal names the $id, the value its publisher would correct.
+    let invalid_id = || {
+        declares(
+            uri,
+            served,
+            &format!("the $id {}, other than its URI", json::quoted(id)),
+        )
+    };
     if let Some(absolute) = resource::identity(id) {
         return if absolute == uri {
             Ok((value, absolute))
@@ -259,6 +293,61 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
         .set("/$id", &absolute)
         .map_err(|e| Error::refused(e.to_string()))?;
     Ok((identified.value().clone(), base))
+}
+
+/// The refusal of the schema fetched for `uri` for declaring `what`.
+fn declares(uri: &str, served: &str, what: &str) -> Error {
+    let from = if served == uri {
+        String::new()
+    } else {
+        format!(" (served from {})", text::visible(served))
+    };
+    Error::refused(format!(
+        "{}{from} declares {what}, so nothing was written",
+        text::visible(uri)
+    ))
+}
+
+/// Where the document needs `uri`, for an error that stops the bundle at
+/// it: each reference to it, at its line, column and pointer in the
+/// document as read (R7), then each inside a schema this run fetched, at its
+/// pointer from that schema's root, as the guard places a finding there.
+fn needed_at(
+    original: &Document,
+    change: &Change,
+    inventory: &Inventory,
+    uri: &str,
+    obi: &str,
+) -> Vec<String> {
+    let name = crate::obi::label(obi);
+    let (mut places, mut fetched) = (Vec::new(), Vec::new());
+    for site in inventory.references_to(uri) {
+        let pointer = &site.reference.location.pointer;
+        let path = pointer.to_string();
+        let inside = change.fetched.iter().find_map(|(key, from)| {
+            let inside = path
+                .strip_prefix(&schema_path(key))
+                .filter(|rest| rest.is_empty() || rest.starts_with('/'))?;
+            Some(format!(
+                "in the schema fetched from {} (at {})",
+                text::visible(from),
+                text::visible(text::pointer_text(inside))
+            ))
+        });
+        if let Some(line) = inside {
+            fetched.push(line);
+        } else if let Some(at) = original.value().locate(pointer) {
+            let place = crate::findings::Place::new(original.as_bytes(), &at);
+            places.push(format!(
+                "{name}:{}:{} (at {})",
+                place.line,
+                place.column,
+                text::at(pointer)
+            ));
+        }
+    }
+    places.append(&mut fetched);
+    places
 }
 
 /// A resource that identifies `uri` and evaluates as `served` does: `$ref`

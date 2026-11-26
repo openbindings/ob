@@ -156,6 +156,13 @@ const REMOVED: &[(&str, &str)] = &[
         "context rm",
         "ob context remove <obi> <source> removes what is stored for a source",
     ),
+    // The verbs people carry from other CLIs, where the group has the
+    // command they mean (panel g16 item 8).
+    (
+        "context delete",
+        "ob context remove <obi> <source> removes what is stored for a source",
+    ),
+    ("context ls", "ob context list shows what is stored, masked"),
     (
         "context update",
         "ob context set <obi> <source> <value> replaces what is stored for a source",
@@ -254,6 +261,19 @@ const REMOVED: &[(&str, &str)] = &[
         "delegate update",
         "ob delegate list -F json shows a registration; remove it and add it again to change it",
     ),
+    (
+        "delegate get",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate rm",
+        "ob delegate remove <id> removes a registration",
+    ),
+    (
+        "delegate delete",
+        "ob delegate remove <id> removes a registration",
+    ),
+    ("delegate ls", "ob delegate list shows the registrations"),
     (
         "delegate roles",
         "ob delegate --help states the jobs and their rule",

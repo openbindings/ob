@@ -191,13 +191,15 @@ fn meta_schema_references_are_held_not_external() {
         .err()
         .unwrap();
         assert_eq!(error.status.code(), 2);
-        assert!(
-            error
-                .message
-                .ends_with(" is not an external schema the document references"),
-            "{}",
-            error.message
+        // The ones it references are listed, as names are (R4).
+        assert_eq!(
+            error.message,
+            format!(
+                "{} is not an external schema the document references; it references 2 external schemas",
+                crate::json::quoted(meta)
+            )
         );
+        assert_eq!(error.lines, [format!("  {REAL}"), format!("  {OTHER}")]);
     }
     let held = plan(&document(&META), "tasks.obi.json", &[], |uri| {
         panic!("unexpected GET {uri}")
@@ -786,6 +788,9 @@ fn a_failed_uris_hint_names_only_others_ob_fetches() {
         .err()
         .unwrap()
         .lines
+        .into_iter()
+        .filter(|line| line.starts_with("hint: "))
+        .collect::<Vec<_>>()
     };
     assert_eq!(
         hints(&[
@@ -819,9 +824,15 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
     .unwrap();
     assert_eq!(error.status.code(), 2);
     assert_eq!(error.message, "https://test/c answered HTTP 500");
+    // Panel g16: each reference that needs it, the document's at its line,
+    // column and pointer, then one inside a fetched schema, before the hint.
     assert_eq!(
         error.lines,
-        ["hint: ob bundle 'my docs.json' https://test/b bundles the others without it"]
+        [
+            "  my docs.json:2:69 (at /operations/o/input/anyOf/2/$ref)",
+            "  in the schema fetched from https://test/a (at /$ref)",
+            "hint: ob bundle 'my docs.json' https://test/b bundles the others without it"
+        ]
     );
     // A refusal of a fetched schema names the others the same way.
     let src = src.replace(r#""https://test/c""#, r#""https://test/c?key=private""#);
@@ -833,9 +844,149 @@ fn a_failed_uri_names_the_others_which_bundle_without_it() {
     .unwrap();
     assert_eq!(error.status.code(), 3);
     assert_eq!(
-        error.lines,
-        ["hint: ob bundle - '<uri>'... bundles the others without it"]
+        error.message,
+        r#"https://test/a declares the $id "https://elsewhere.test/", other than its URI, so nothing was written"#
     );
+    assert_eq!(
+        error.lines,
+        [
+            "  <stdin>:2:17 (at /operations/o/input/anyOf/0/$ref)",
+            "hint: ob bundle - '<uri>'... bundles the others without it"
+        ]
+    );
+}
+
+/// Panel g16 (Sonnet 7, Opus 8): a URI bundle could not fetch names each
+/// reference that needs it, at the line, column and pointer the file has,
+/// though a copy embedded before it moved the lines below it, and the
+/// fetch's own hint still follows the details.
+#[test]
+fn a_failed_fetch_names_each_reference_where_the_file_has_it() {
+    let src = r#"{
+  "openbindings": "0.2.0",
+  "schemas": {
+    "Local": {"$ref": "https://test/a"}
+  },
+  "operations": {
+    "o": {"input": {"$ref": "https://test/b"}, "output": {"$ref": "https://test/b#/x"}}
+  }
+}
+"#;
+    let doc = Document::parse(src).unwrap();
+    let error = plan(&doc, "tasks.obi.json", &[], |uri| match uri {
+        "https://test/a" => at(uri, r#"{"type":"string"}"#),
+        _ => Err(Error::trouble(format!("{uri} asks for sign-in")).hint("fetch it another way")),
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.status.code(), 2);
+    assert_eq!(error.message, "https://test/b asks for sign-in");
+    assert_eq!(
+        error.lines,
+        [
+            "  tasks.obi.json:7:29 (at /operations/o/input/$ref)",
+            "  tasks.obi.json:7:67 (at /operations/o/output/$ref)",
+            "hint: fetch it another way",
+            "hint: ob bundle tasks.obi.json https://test/a bundles the others without it"
+        ]
+    );
+}
+
+/// Panel g16 (Sol 9): the refusal of a fetched schema's identifier names
+/// the $id it declares, the value its publisher would correct.
+#[test]
+fn a_refused_identifier_is_named() {
+    let doc = Document::parse(
+        r#"{"openbindings":"0.2.0","operations":{"o":{"input":{"$ref":"https://test/s.json"}}}}"#,
+    )
+    .unwrap();
+    for (served, body, declares) in [
+        (
+            "https://test/s.json",
+            r#"{"$id":"leaf.json"}"#,
+            r#"https://test/s.json declares the $id "leaf.json", other than its URI"#,
+        ),
+        (
+            "https://test/s.json",
+            r#"{"$id":7}"#,
+            "https://test/s.json declares an $id that is not a string",
+        ),
+        (
+            "https://test/moved/s.json",
+            r#"{"$id":"https://test/other.json"}"#,
+            r#"https://test/s.json (served from https://test/moved/s.json) declares the $id "https://test/other.json", other than its URI"#,
+        ),
+    ] {
+        let error = plan(&doc, "tasks.obi.json", &[], |_| {
+            Ok(Fetched {
+                uri: served.to_owned(),
+                bytes: body.as_bytes().to_vec(),
+            })
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.status.code(), 3);
+        assert_eq!(error.message, format!("{declares}, so nothing was written"));
+        assert_eq!(
+            error.lines,
+            ["  tasks.obi.json:1:60 (at /operations/o/input/$ref)"]
+        );
+    }
+}
+
+/// Panel g16 (Opus 8): a <uri> the document does not reference is refused
+/// as a name that identifies nothing (R4): the one it may have meant, or
+/// those it references, past twenty the command that names them, which
+/// ob validate is only for a conformant document.
+#[test]
+fn a_uri_the_document_does_not_reference_lists_those_it_does() {
+    let document = |key: &str, n: usize| {
+        let refs: Vec<_> = (0..n)
+            .map(|i| format!(r#"{{"$ref":"https://test/s{i}.json"}}"#))
+            .collect();
+        Document::parse(format!(
+            r#"{{"openbindings":"0.2.0","operations":{{"{key}":{{"input":{{"anyOf":[{}]}}}}}}}}"#,
+            refs.join(",")
+        ))
+        .unwrap()
+    };
+    let refused = |doc: &Document, obi: &str, uri: &str| {
+        let error = plan(doc, obi, &[uri], |uri| panic!("unexpected GET {uri}"))
+            .err()
+            .unwrap();
+        assert_eq!(error.status.code(), 2);
+        (error.message, error.lines)
+    };
+    let not = r#""https://test/other.json" is not an external schema the document references"#;
+    let (message, lines) = refused(&document("o", 2), "t.json", "https://test/s1.jsn");
+    assert_eq!(
+        message,
+        r#""https://test/s1.jsn" is not an external schema the document references"#
+    );
+    assert_eq!(lines, ["hint: did you mean https://test/s1.json?"]);
+    assert_eq!(
+        refused(&document("o", 0), "t.json", "https://test/other.json"),
+        (format!("{not}; it references no external schemas"), vec![])
+    );
+    assert_eq!(
+        refused(&document("o", 1), "t.json", "https://test/other.json"),
+        (
+            format!("{not}; it references 1 external schema"),
+            vec!["  https://test/s0.json".to_owned()]
+        )
+    );
+    assert_eq!(
+        refused(&document("o", 21), "-", "https://test/other.json"),
+        (
+            format!("{not}; it references 21 external schemas"),
+            vec!["hint: ob validate '<obi>' lists them".to_owned()]
+        )
+    );
+    // A document that breaks a rule gets no ob validate list: every one.
+    let (message, lines) = refused(&document("o o", 21), "t.json", "https://test/other.json");
+    assert_eq!(message, format!("{not}; it references 21 external schemas"));
+    assert_eq!(lines.len(), 21);
+    assert_eq!(lines[20], "  https://test/s20.json");
 }
 
 /// Review rv-schema m2. An endless chain of references stops at the bound on

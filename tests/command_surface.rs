@@ -129,6 +129,44 @@ fn removed_commands_get_a_fixed_hint() {
     }
 }
 
+/// Panel g16 item 8: a verb carried from another CLI gets the command its
+/// group has for it, as ob context rm does, and only where it has one.
+#[test]
+fn group_verbs_from_other_clis_name_the_command_they_mean() {
+    let remove = "ob delegate remove <id> removes a registration";
+    for (args, hint) in [
+        (vec!["delegate", "rm", "d_0001"], remove),
+        (vec!["delegate", "delete", "d_0001"], remove),
+        (
+            vec!["delegate", "ls"],
+            "ob delegate list shows the registrations",
+        ),
+        (
+            vec!["delegate", "get", "d_0001"],
+            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        ),
+        (
+            vec!["context", "delete", "tasks.obi.json", "httpApi"],
+            "ob context remove <obi> <source> removes what is stored for a source",
+        ),
+        (
+            vec!["context", "ls"],
+            "ob context list shows what is stored, masked",
+        ),
+    ] {
+        let output = ob().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!(
+                "error: ob has no {} {} command\nhint: {hint}\n",
+                args[0], args[1]
+            )
+        );
+    }
+}
+
 /// The sources, service and installation commands the command audit
 /// removed (choice 62), each with its fixed hint from the draft's table
 /// (README section 3), exit 2.
@@ -673,6 +711,43 @@ fn run_in(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String)
         String::from_utf8(output.stdout).unwrap(),
         String::from_utf8(output.stderr).unwrap(),
     )
+}
+
+/// Panel g16 item 4: ob fmt given several documents formats each one it
+/// can, so its status 3 can follow a file it wrote, and the topic every
+/// page points to says so where it says that nothing was written.
+#[test]
+fn the_exit_codes_topic_says_what_several_documents_leave_written() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    std::fs::write(
+        path.join("dirty.obi.json"),
+        r#"{"operations":{},"openbindings":"0.2.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        path.join("future.obi.json"),
+        r#"{"openbindings":"1.0.0","operations":{}}"#,
+    )
+    .unwrap();
+    let (status, _, _) = run_in(path, &["fmt", "dirty.obi.json", "future.obi.json"]);
+    assert_eq!(status, Some(3));
+    assert!(
+        std::fs::read_to_string(path.join("dirty.obi.json"))
+            .unwrap()
+            .starts_with("{\n  \"openbindings\": \"0.2.0\",")
+    );
+    let (_, topic, _) = run_in(path, &["help", "exit-codes"]);
+    let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        "3 refused: ob understood the request and declined it; nothing was written but the \
+         other documents ob fmt was given,",
+        "Given several documents, ob validate and ob fmt take each on its own, and the most \
+         serious status wins: 2, then 3, then 1, then 4, then 0.",
+        "so it can exit 2 or 3 having written files;",
+    ] {
+        assert!(prose.contains(said), "{said}\n{topic}");
+    }
 }
 
 /// The output, exit-codes and documents topics say what ob does

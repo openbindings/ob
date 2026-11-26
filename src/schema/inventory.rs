@@ -110,6 +110,15 @@ impl Inventory {
     pub fn has_external(&self, uri: &str) -> bool {
         self.missing.contains_key(uri)
     }
+
+    /// The references to the external schema `uri`, in document order.
+    pub fn references_to(&self, uri: &str) -> impl Iterator<Item = &Site> {
+        self.missing
+            .get(uri)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.sites[i])
+    }
 }
 
 fn observe(doc: &Document) -> Result<Vec<Reference>> {
