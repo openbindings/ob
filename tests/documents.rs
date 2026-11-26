@@ -391,6 +391,30 @@ fn fmt_refuses_several_canonical_documents_and_a_canonical_report() {
     );
 }
 
+/// A document fmt could not format keeps in JSON the detail lines its text
+/// prints below the error, such as the finding that says why the text is
+/// not JSON (section 5, choice 79).
+#[test]
+fn fmt_json_carries_an_errors_detail_lines() {
+    let d = Dir::new();
+    d.put("notjson.json", r#"{"openbindings":"0.2.0","#);
+    let r = d.run(&["fmt", "notjson.json", "--check", "-F", "json"], "");
+    r.code(2);
+    let detail =
+        "notjson.json:1:25: OBI-01: the text is not JSON: expected a quoted object member name";
+    assert!(r.err().contains(&format!("\n  {detail}\n")), "{}", r.err());
+    let report: Value = serde_json::from_slice(&r.stdout).unwrap();
+    assert_eq!(
+        report["documents"][0]["error"],
+        json!({
+            "code": "ERR_DOCUMENT_UNREADABLE",
+            "message": "cannot read notjson.json as an OpenBindings document",
+            "details": [detail],
+            "reason": "not-readable"
+        })
+    );
+}
+
 /// e2e3-ci F4 and e2e3-dogfood F3: fmt --check lists names with controls
 /// escaped, so a name holding a newline and one holding the six characters
 /// \u000a read alike. -F json gives each name as a JSON string, in one
@@ -436,8 +460,8 @@ fn fmt_reports_each_document_in_json_with_its_exact_name() {
             entry(newline, "changed", false),
             entry(escaped, "changed", false),
             entry("tasks.obi.json", "no-change", false),
-            {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist", "reason": "not-found"}},
-            {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it"}},
+            {"document": "missing.json", "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.json does not exist", "details": [], "reason": "not-found"}},
+            {"document": "package.json", "error": {"code": "ERR_DOCUMENT_NON_CONFORMANT", "message": "package.json declares no OpenBindings version (OBI-03), so ob does not format it", "details": []}},
         ], "warnings": []})
     );
     // Standard error is unchanged by -F (STYLE S1): the errors, no list.
@@ -1160,7 +1184,7 @@ fn safe_deep_formatting_preserves_values_or_explains_expansion_beyond_admission(
     let report: serde_json::Value = serde_json::from_str(r.out()).unwrap();
     assert_eq!(
         report["documents"][0]["error"],
-        serde_json::json!({ "message": format!("cannot format deep.obi.json: {limit}") })
+        serde_json::json!({ "message": format!("cannot format deep.obi.json: {limit}"), "details": [] })
     );
     assert_eq!(d.get("deep.obi.json"), deep);
 }

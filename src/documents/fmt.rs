@@ -94,15 +94,25 @@ impl Failed {
                 text: problem.text(),
                 hints: problem.hints,
             },
-            Error::Command(status, message) => Self {
-                status,
-                error: Json::Line(vec![(
-                    "message",
-                    Json::string(message.lines().next().unwrap_or_default()),
-                )]),
-                text: message,
-                hints: Vec::new(),
-            },
+            Error::Command(status, message) => {
+                // The line, then its detail lines, indented, before any hint
+                // (STYLE S2), each without its indent (section 5).
+                let mut lines = message.lines();
+                let line = lines.next().unwrap_or_default();
+                let details = lines
+                    .take_while(|line| !line.starts_with("hint: "))
+                    .map(|detail| Json::string(detail.strip_prefix("  ").unwrap_or(detail)))
+                    .collect();
+                Self {
+                    status,
+                    error: Json::Line(vec![
+                        ("message", Json::string(line)),
+                        ("details", Json::Array(details)),
+                    ]),
+                    text: message,
+                    hints: Vec::new(),
+                }
+            }
             Error::Output(_) => unreachable!("an output error ends the run"),
         }
     }
@@ -328,6 +338,7 @@ mod tests {
                 serde_json::json!({
                     "code": "ERR_DOCUMENT_CHANGED",
                     "message": format!("{path} changed after ob read it; nothing was written"),
+                    "details": [],
                 })
             );
             assert_eq!(fs::read(&file).unwrap(), SAVED);

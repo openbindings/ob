@@ -250,6 +250,9 @@
             "message": {
               "type": "string"
             },
+            "details": {
+              "$ref": "common.json#/$defs/errorDetails"
+            },
             "reason": {
               "$ref": "common.json#/$defs/unreadReason"
             },
@@ -259,7 +262,8 @@
           },
           "required": [
             "code",
-            "message"
+            "message",
+            "details"
           ],
           "additionalProperties": false,
           "dependentRequired": {

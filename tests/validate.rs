@@ -874,7 +874,7 @@ none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
             serde_json::json!({
                 "document": "missing.obi.json",
                 "conclusion": "not-checked",
-                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
+                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "details": [], "reason": "not-found"}
             })
         );
     }
@@ -950,7 +950,7 @@ hint: ob help documents says which versions this ob reads
         serde_json::json!({
             "document": "missing.obi.json",
             "conclusion": "not-checked",
-            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
+            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "details": [], "reason": "not-found"}
         })
     );
     assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
@@ -1250,9 +1250,11 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
         .json();
     // The Operation Invoker's code, as ob invoke gives it: validate
     // resolves an operation as that interface does (choice 74).
+    // The names the text lists below it are its details (choice 79).
     let expected = serde_json::json!({
         "code": "ERR_OPERATION_NOT_FOUND",
-        "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
+        "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations",
+        "details": ["createTask", "listTasks", "completeTask", "notifications.send"]
     });
     assert_eq!(json["documents"][0]["error"], expected);
     let values = dir
@@ -3755,6 +3757,7 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c14
             "error": {
                 "code": "ERR_DOCUMENT_UNREADABLE",
                 "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value",
+                "details": [],
                 "reason": "not-readable"
             }
         })
