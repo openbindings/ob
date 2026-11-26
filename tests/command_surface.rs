@@ -129,6 +129,44 @@ fn removed_commands_get_a_fixed_hint() {
     }
 }
 
+/// Panel g16 item 8: a verb carried from another CLI gets the command its
+/// group has for it, as ob context rm does, and only where it has one.
+#[test]
+fn group_verbs_from_other_clis_name_the_command_they_mean() {
+    let remove = "ob delegate remove <id> removes a registration";
+    for (args, hint) in [
+        (vec!["delegate", "rm", "d_0001"], remove),
+        (vec!["delegate", "delete", "d_0001"], remove),
+        (
+            vec!["delegate", "ls"],
+            "ob delegate list shows the registrations",
+        ),
+        (
+            vec!["delegate", "get", "d_0001"],
+            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        ),
+        (
+            vec!["context", "delete", "tasks.obi.json", "httpApi"],
+            "ob context remove <obi> <source> removes what is stored for a source",
+        ),
+        (
+            vec!["context", "ls"],
+            "ob context list shows what is stored, masked",
+        ),
+    ] {
+        let output = ob().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!(
+                "error: ob has no {} {} command\nhint: {hint}\n",
+                args[0], args[1]
+            )
+        );
+    }
+}
+
 /// The sources, service and installation commands the command audit
 /// removed (choice 62), each with its fixed hint from the draft's table
 /// (README section 3), exit 2.
