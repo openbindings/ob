@@ -1699,6 +1699,37 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     assert!(!stored.contains("delegate-fixture"));
 }
 
+/// --no-input asks nothing, even at a terminal: what a question would have
+/// supplied, context or the confirmation of a call that executes, is
+/// refused as where standard input is not a terminal, and --yes still
+/// confirms (choice 79). Without it, the same call waits for an answer.
+#[cfg(unix)]
+#[test]
+fn no_input_asks_nothing_at_a_terminal() {
+    let d = Dir::new();
+    let call = ["invoke", "tasks.obi.json", "listTasks", "--no-input"];
+    let unasked = d.invoke(&["listTasks"]);
+    assert_eq!(unasked.code, 3);
+    let refused = terminal(&d, &call, &[]);
+    assert_eq!((refused.code, refused.err), (3, unasked.err));
+    let preflight = terminal(&d, &[&call[..], &["--preflight"]].concat(), &[]);
+    assert_eq!(preflight.code, 3);
+    assert!(!preflight.err.contains("> "), "{}", preflight.err);
+    d.echo("echo", "fixture.exec", "");
+    let args = ["invoke", "echo", "echo", "--input", "1", "--no-input"];
+    let unconfirmed = terminal(&d, &args, &[]);
+    assert_eq!(unconfirmed.code, 3);
+    assert!(
+        unconfirmed.err.ends_with(
+            "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n"
+        ) && !unconfirmed.err.contains("Run it?"),
+        "{}",
+        unconfirmed.err
+    );
+    let confirmed = terminal(&d, &[&args[..], &["--yes"]].concat(), &[]);
+    assert_eq!((confirmed.code, confirmed.out.as_str()), (0, "1\n"));
+}
+
 #[cfg(unix)]
 #[test]
 fn an_execution_prompt_requires_an_affirmative_answer() {

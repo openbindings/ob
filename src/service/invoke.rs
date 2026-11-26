@@ -28,6 +28,8 @@ struct Options<'a> {
     frames: bool,
     preflight: bool,
     yes: bool,
+    /// Ask nothing, even at a terminal (choice 79).
+    no_input: bool,
     timeout: Option<&'a str>,
 }
 impl<'a> Options<'a> {
@@ -48,8 +50,15 @@ impl<'a> Options<'a> {
             frames: m.get_flag("frames"),
             preflight: m.get_flag("preflight"),
             yes: m.get_flag("yes"),
+            no_input: m.get_flag("no-input"),
             timeout: m.get_one::<String>("timeout").map(String::as_str),
         }
+    }
+    /// Whether ob may ask a person: at a terminal, unless --no-input says
+    /// never. What a question would supply is otherwise refused, as where
+    /// standard input is not a terminal.
+    fn may_ask(&self) -> bool {
+        !self.no_input && prompt::interactive()
     }
     fn command(&self, binding: Option<&str>) -> String {
         let mut cmd = format!(
@@ -459,7 +468,7 @@ async fn execute(
     // only for --preflight, or at a terminal before streamed input is sent,
     // so what it predicts is acquired before the rest of the stream is read.
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
-    if opts.preflight || streamed && prompt::interactive() {
+    if opts.preflight || streamed && opts.may_ask() {
         let predicted = call.preflight(&invoker, control, &mut context).await;
         if let Some(status) = predicted.map_err(|e| call.other_bindings(e, &op, registry))? {
             return Ok(status);
@@ -917,6 +926,8 @@ impl Call<'_> {
             )?;
             let answer = if self.opts.yes {
                 true
+            } else if !self.opts.may_ask() {
+                false
             } else {
                 let _asking = self.deadline.hold();
                 prompt::confirm("Run it? [y/N] ", false).await?
@@ -971,7 +982,7 @@ impl Call<'_> {
                 }
             };
             if let Some(ch) = &challenge
-                && prompt::interactive()
+                && self.opts.may_ask()
             {
                 *context = Some(self.acquire(ch, context.as_ref()).await?);
                 if !self.opts.preflight {
@@ -1097,7 +1108,7 @@ impl Call<'_> {
     /// them to what is stored for the source: each challenge asks only for
     /// what its binding lacks.
     async fn acquire(&self, ch: &ContextChallenge, context: Option<&Context>) -> Result<Context> {
-        if !prompt::interactive() {
+        if !self.opts.may_ask() {
             return Err(self.missing(ch, context));
         }
         let _asking = self.deadline.hold();

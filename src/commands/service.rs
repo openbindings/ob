@@ -22,6 +22,7 @@ pub(super) fn cmd_invoke() -> Command {
     .arg(repeated("binding").value_name("key"))
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("yes"))
+    .arg(boolean("no-input"))
     .arg(boolean("frames"))
     .arg(boolean("preflight"))
     .arg(duration("timeout").allow_hyphen_values(true))
@@ -105,14 +106,15 @@ context holds secrets. A document read from standard input has no stored
 context: give --context. A binding that lacks something answers
 CONTEXT_REQUIRED, before any output or effect, with a message and the
 schema of what to supply. At a terminal ob asks for it, offers to store
-the answer, and tries again; otherwise it stops (exit 3) and gives the ob
-context set command, or --context for one call. Since set replaces what is
-stored, the hint names the stored members the challenge does not ask for,
-to keep.
+the answer, and tries again; otherwise, or with --no-input, it stops
+(exit 3) and gives the ob context set command, or --context for one call.
+Since set replaces what is stored, the hint names the stored members the
+challenge does not ask for, to keep.
 
 Before a call that runs something the source's or the binding's data
-names, such as a command, ob says what a call under the kind does, as
-ob kind <kind> shows it, and asks; --yes answers for a script.
+names, such as a command, ob says what a call under the kind does, as ob
+kind <kind> shows it, and asks; --yes answers for a script, and --no-input
+refuses the call.
 
 --timeout gives the call a deadline, which ob keeps itself. It covers
 everything the call does, reading the document and asking delegates
@@ -125,16 +127,17 @@ which ends with ERR_CANCELLED (exit 1; 4 with --preflight). Without
 gives up after 30 seconds, and a kind may bound its own requests.
 
 --preflight calls nothing. It prints one line of JSON, an object with
-binding and source, the keys the answer is about, and challenge, what
-the binding knows it will ask for (message and schema) exactly as it
-returned it, or null when it knows of nothing. Preflight gets the
-context the call would get, so once the stored context or --context
-holds what the binding needs, it answers null. At a terminal it also
-acquires what is missing and offers to store it; otherwise, when
-something is missing, it prints the error: line ob invoke would print,
-and how to supply it (exit 3). It is advice: exit 0 means no requirement
-the binding knows of is missing, not that the call will need nothing.
-In a CI job, with nothing stored:
+binding and source, the keys the answer is about, and challenge, what the
+binding knows it will ask for (message and schema) exactly as it returned
+it, or null when it knows of nothing. Preflight gets the context the call
+would get, so once the stored context or --context holds what the binding
+needs, it answers null. At a terminal it also acquires what is missing and
+offers to store it; otherwise, when something is missing, it prints the
+error: line ob invoke would print, and how to supply it (exit 3). It is
+advice: exit 0 means no requirement the binding knows of is missing, not
+that the call will need nothing. In a CI job, with nothing stored (invoke
+takes no -F: standard output is always JSON values, here shortened, and
+notes go to standard error, here wrapped):
 
   $ ob invoke tasks.obi.json listTasks --preflight
   {"binding":"listTasks.http","source":"httpApi","challenge":{...}}
@@ -142,9 +145,6 @@ In a CI job, with nothing stored:
   The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)
   hint: supply it with ob context set tasks.obi.json httpApi - (an object
   the schema above describes), or for one call with --context @FILE
-
-invoke takes no -F: standard output is always JSON values, here
-shortened, and notes go to standard error, here wrapped.
 
 Arguments:
   <obi>          The document: a path, - for standard input, or a URL
@@ -161,6 +161,7 @@ Options:
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
       --yes                   Run a call that executes without asking
+      --no-input              Ask nothing, even at a terminal
       --frames                Print every frame of the call
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing
