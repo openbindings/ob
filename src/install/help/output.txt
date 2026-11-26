@@ -14,10 +14,11 @@ JSON, so a script checks the exit status before it reads standard output
 (ob help exit-codes). Two commands that take several documents still
 print what they found in the others: ob validate prints an entry for
 each document it checked, and with -F json one for each document it
-could not check, carrying the error (its code and message, and, for a
-document ob could not read, reason, such as not-found, sign-in,
-http-status, unreachable or deadline, and status, the HTTP status when a
-server answered); ob fmt --check and --dry-run print their list or diffs
+could not check, carrying the error (its code, its message, the detail
+lines printed below it as details, and, for a document ob could not
+read, reason, such as not-found, sign-in, http-status, unreachable or
+deadline, and status, the HTTP status when a server answered); ob fmt
+--check and --dry-run print their list or diffs
 for the files they judged, and with -F json an entry for each document,
 as validate does. ob merge, refused for its conflicts, prints them with
 -F json. ob invoke keeps the output values printed before the error, and

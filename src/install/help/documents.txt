@@ -99,11 +99,14 @@ Everything else in a document is written in your editor, and ob validate
 checks it (ob help obi).
 
 Names: a name that identifies no part of the document gets a did-you-mean
-when one is close: a typo; the last dotted segments of one key alone,
-such as get for openbindings.document-store.get; a part of another map,
-such as schemas/Token for Token or #/schemas/Token; or the one binding of
-an operation, such as createTask.httpApi for createTask where a binding is
-named. ob suggests these and never takes them as given. Otherwise the
+when one is close: a typo, within a third of the name's length in edits
+and at most three; the last dotted segments of one key alone, such as get
+for openbindings.document-store.get; a part of another map, such as
+schemas/Token for Token or #/schemas/Token; the one binding of an
+operation, such as createTask.httpApi for createTask where a binding is
+named; or, where a command takes an operation's name, the operation that
+a part's or a reference's spelling names, such as health for
+operations/health. ob suggests these and never takes them as given. Otherwise the
 error says how many of that part the document has and lists their keys,
 up to 20, or points to ob show.
 
