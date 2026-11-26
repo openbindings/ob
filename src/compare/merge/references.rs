@@ -39,10 +39,10 @@ impl Inventory {
             .range(prefix.clone()..)
             .take_while(move |(k, _)| k.starts_with(&prefix))
     }
-    /// The entries the roots reach, each by its path, with the spelling of a
-    /// reference that reaches it. A reference into a named schema brings the
-    /// whole map entry; a reference into another operation follows only its
-    /// targeted subtree.
+    /// The entries the roots reach, each by its [unit], with the spelling of
+    /// a reference that reaches it. A reference into a named schema brings
+    /// the whole map entry; a reference into another operation follows only
+    /// its targeted subtree.
     fn reached(
         &self,
         roots: impl IntoIterator<Item = String>,
@@ -66,12 +66,12 @@ impl Inventory {
                 };
                 let whole = entry(map, &key);
                 todo.push(if whole_entries && map == "schemas" {
-                    whole.clone()
+                    whole
                 } else {
                     target.clone()
                 });
                 reached
-                    .entry(whole)
+                    .entry(unit(&target))
                     .or_insert_with(|| reference.spelling.clone().unwrap_or(target));
             }
         }
@@ -83,7 +83,7 @@ impl Inventory {
 pub(super) const RENAME: &str =
     "rename one of the two schemas in your editor, with the references to it, to make room";
 /// The same, where --theirs would replace it behind other operations.
-pub(super) const RENAME_FIRST: &str =
+const RENAME_FIRST: &str =
     "rename one side's schema first in your editor, with the references to it";
 
 fn part(pointer: &str) -> Option<(&str, String)> {
@@ -92,6 +92,23 @@ fn part(pointer: &str) -> Option<(&str, String)> {
         segments.next()?,
         segments.next()?.replace("~1", "/").replace("~0", "~"),
     ))
+}
+/// What a replacement changes as one, of the entry `target` lies in: a named
+/// schema, or an operation's input or output, the schemas an operation holds
+/// (a reference targets a schema, OBI-12). A reference into either reaches
+/// all of it, as one into a named schema reaches the whole entry.
+fn unit(target: &str) -> String {
+    let Some((map, key)) = part(target) else {
+        return target.to_owned();
+    };
+    let whole = entry(map, &key);
+    match target
+        .strip_prefix(&whole)
+        .and_then(|rest| rest.split('/').nth(1))
+    {
+        Some(slot) if map == "operations" => format!("{whole}/{slot}"),
+        _ => whole,
+    }
 }
 pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
     let source = Inventory::new(merge.from.doc.document(), &merge.from.name)?;
@@ -162,7 +179,8 @@ pub(super) fn plan(merge: &Merge<'_>, e: &mut Edits) -> Result<()> {
 }
 /// The operations of <obi> that reach each of `entries`, schemas or
 /// operations of <obi> by path, in <obi>'s order: those whose contracts
-/// replacing the entry would change.
+/// replacing the entry would change. Each is keyed by the [unit] reached, so
+/// an operation's by its input or output.
 fn reaching(merge: &Merge<'_>, entries: BTreeSet<String>) -> Result<BTreeMap<String, Vec<String>>> {
     let mut reach = BTreeMap::<String, Vec<String>>::new();
     if entries.is_empty() {
@@ -171,25 +189,36 @@ fn reaching(merge: &Merge<'_>, entries: BTreeSet<String>) -> Result<BTreeMap<Str
     let inventory = Inventory::new(merge.ours.doc.document(), &merge.ours.name)?;
     let mut operations = merge.ours.doc.operations();
     operations.sort_by_key(|op| op.value().location().byte_offset);
+    let replaced = |path: &String| {
+        entries.contains(path)
+            || part(path).is_some_and(|(map, key)| entries.contains(&entry(map, &key)))
+    };
     for op in operations {
         for path in inventory
             .reached([entry("operations", op.key())], false)
             .into_keys()
-            .filter(|path| entries.contains(path))
+            .filter(replaced)
         {
             reach.entry(path).or_default().push(op.key().into());
         }
     }
     Ok(reach)
 }
-/// Those of the operations of `reach` that schema `key` has outside the
-/// merge, which a replacement would change behind it.
-fn outside(e: &Edits, reach: &BTreeMap<String, Vec<String>>, key: &str) -> Vec<String> {
-    let ops = reach.get(&entry("schemas", key));
-    ops.into_iter()
+/// Those of the operations of `reach` that reach any of `units` from outside
+/// the merge, which a replacement would change behind it, in <obi>'s order.
+fn outside(merge: &Merge<'_>, e: &Edits, units: &[String]) -> Vec<String> {
+    let reaching: BTreeSet<&String> = units
+        .iter()
+        .filter_map(|unit| e.reach.get(unit))
         .flatten()
         .filter(|op| !e.selected.contains(*op))
-        .cloned()
+        .collect();
+    let mut operations = merge.ours.doc.operations();
+    operations.sort_by_key(|op| op.value().location().byte_offset);
+    operations
+        .iter()
+        .map(|op| op.key().to_owned())
+        .filter(|key| reaching.contains(key))
         .collect()
 }
 /// The operations of <from> to name with `--operation` to bring all of `ops`,
@@ -219,13 +248,17 @@ pub(super) fn also_named(merge: &Merge<'_>, ops: &[&String]) -> Vec<String> {
     }
     named
 }
+/// Refuse what --theirs would replace behind operations outside the merge:
+/// a named schema they reach, or the input or output of an operation it
+/// replaces, which they reach by pointer or through an `$id` declared there
+/// (panel g16, Astra 1). Identity decides, as for the replacement itself.
 fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
     for key in replaced {
-        let ops = outside(e, &e.reach, key);
+        let ops = outside(merge, e, &[entry("schemas", key)]);
         if ops.is_empty() {
             continue;
         }
-        let mut conflict = merge
+        let conflict = merge
             .both(Conflict::new(
                 "schemas",
                 key,
@@ -237,14 +270,92 @@ fn protect(merge: &Merge<'_>, e: &mut Edits, replaced: &BTreeSet<String>) {
                     text::visible(&ops.join(", "))
                 ),
             ))
-            .hint(Hint::Outside);
-        // The operations the sentence names, too.
-        let outside = ops
-            .iter()
-            .filter_map(|op| Location::new(merge.ours, &entry("operations", op)));
-        conflict.places.extend(outside);
-        conflict.outside = ops;
-        e.conflict(conflict);
+            .hint(Hint::Outside(RENAME_FIRST.into()));
+        e.conflict(used_outside(merge, conflict, ops));
+    }
+    let replaced_operations: Vec<(String, String)> = e
+        .copied
+        .iter()
+        .filter(|(_, key)| e.replaced.contains(&entry("operations", key)))
+        .map(|(incoming, key)| (incoming.clone(), key.clone()))
+        .collect();
+    for (incoming, key) in replaced_operations {
+        let (Some(old), Some(new)) = (
+            merge.ours.doc.operation(&key),
+            merge.from.doc.operation(&incoming),
+        ) else {
+            continue;
+        };
+        let path = entry("operations", &key);
+        let mut slots = Vec::new();
+        let mut units = Vec::new();
+        for slot in ["input", "output"] {
+            let unit = format!("{path}/{slot}");
+            let reached = [unit.clone(), path.clone()];
+            if outside(merge, e, &reached).is_empty()
+                || !changes(merge, old.value().get(slot), new.value().get(slot))
+            {
+                continue;
+            }
+            slots.push(slot);
+            units.extend(reached);
+        }
+        let ops = outside(merge, e, &units);
+        if ops.is_empty() {
+            continue;
+        }
+        let (named, them) = if slots.len() == 1 {
+            ("a named schema", "it")
+        } else {
+            ("named schemas", "them")
+        };
+        let key_text = text::visible(&key);
+        let slots = slots.join(" and ");
+        // Keyed as a conflict over the two operations is: by <from>'s key.
+        let mut conflict = Conflict::new(
+            "operations",
+            &incoming,
+            Reason::UsedOutside,
+            format!(
+                "replacing {key_text}'s {slots} in {} would change operations outside the merge: {}",
+                text::visible(&merge.ours.name),
+                text::visible(&ops.join(", "))
+            ),
+        )
+        .at(merge.from, [incoming.as_str()])
+        .at(merge.ours, [key.as_str()])
+        .hint(Hint::Outside(format!(
+            "make {key_text}'s {slots} {named} first in your editor, with the references to {them}"
+        )));
+        if let Some((issues, not_compared)) = e.compared.get(&key) {
+            conflict.issues.clone_from(issues);
+            conflict.not_compared.clone_from(not_compared);
+        }
+        e.conflict(used_outside(merge, conflict, ops));
+    }
+}
+/// `conflict`, over an entry that `ops`, operations of <obi> outside the
+/// merge, reach, with their places too, since its sentence names them.
+fn used_outside(merge: &Merge<'_>, mut conflict: Conflict, ops: Vec<String>) -> Conflict {
+    let places = ops
+        .iter()
+        .filter_map(|op| Location::new(merge.ours, &entry("operations", op)));
+    conflict.places.extend(places);
+    conflict.outside = ops;
+    conflict
+}
+/// Whether an operation's slot as <from> states it, which --theirs takes,
+/// is not the one <obi> states: one only one states, or two not identical.
+fn changes(merge: &Merge<'_>, ours: Option<JsonRef<'_>>, theirs: Option<JsonRef<'_>>) -> bool {
+    match (ours, theirs) {
+        (None, None) => false,
+        (Some(ours), Some(theirs)) => {
+            // Raw equality first: a named schema the slot references is a
+            // unit of its own, which its replacement protects.
+            ours.to_owned().semantic_eq(&theirs.to_owned()) != Some(true)
+                && profile::identity(merge.from, theirs, merge.ours, ours) != Ok(true)
+        }
+        _ => true,
     }
 }
 /// The first reference of a copied entry that the result would read against

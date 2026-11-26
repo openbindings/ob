@@ -9,13 +9,12 @@ copied from a shared contract claims correspondence with it. --ours or
 operation you already have instead, add the name to its aliases in your
 editor; ob compat checks the claim.
 
-A copied operation brings every named schema its input and output
-schemas reach through references, transitively; its bindings; and the
-sources those bindings go through. Dependencies are not copied: each is a
-consumption point of the software <from> describes. --operation limits
-the merge to the operations it names, by key or alias in <from>.
---no-bindings copies operations and their schemas without bindings or
-sources.
+A copied operation brings every named schema its input and output schemas
+reach through references, transitively; its bindings; and the sources
+those bindings go through. Dependencies are not copied: each is a
+consumption point of the software <from> describes. --operation limits the
+merge to the operations it names, by key or alias in <from>. --no-bindings
+copies operations and their schemas without bindings or sources.
 
 ob never rebinds a copied reference silently, and never rewrites one. A
 reference can reach into another operation of <from>, by JSON Pointer,
@@ -28,16 +27,17 @@ was not being copied, it hints --operation with that operation, which
 then follows the conflict rules below.
 
 Named schemas follow the same rule where <obi> already holds a key with
-different content. --ours keeps <obi>'s schema, so a copied operation
-that reaches it would reach a different contract than it does in
-<from>: ob refuses (exit 3), names the reference, and hints renaming
-one of the two schemas, with the references to it, to make room.
---theirs takes <from>'s schema, so it refuses (exit 3) when operations
-outside the merge use the schema, and names them: --operation limits the
-merge, and their contracts must not change behind it. Its hint gives two
-ways on: rename one side's schema first, or name those operations with
---operation too, when <from> has them. Identity decides, not
-compatibility: a compatible schema is still a different contract.
+different content. --ours keeps <obi>'s schema, so a copied operation that
+reaches it would reach a different contract than it does in <from>: ob
+refuses (exit 3), names the reference, and hints renaming one of the two
+schemas, with the references to it, to make room. --theirs takes <from>'s
+schema, so it refuses (exit 3) when operations outside the merge use it,
+or the input or output of an operation it replaces, and names them:
+--operation limits the merge, and their contracts must not change behind
+it. Its hint gives two ways on: rename one side's schema first (or make
+the operation's a named one), or name those operations with --operation
+too, when <from> has them. Identity decides, not compatibility: a
+compatible schema is still a different contract.
 
 Where <obi> already has an entry (the same key; for an operation, one
 that the incoming operation's key or one of its aliases identifies):

@@ -66,6 +66,9 @@ struct Edits {
     /// replaced and that still differs from <from>'s, with the slots it
     /// differs in (choice 79).
     differs: Vec<(String, Vec<&'static str>)>,
+    /// What comparing each operation --theirs replaces with <from>'s found,
+    /// by the operation's key, for a conflict over it.
+    compared: BTreeMap<String, (Vec<Issue>, Vec<NotCompared>)>,
 }
 impl Edits {
     /// Record an entry's new value; whether that changes the entry.
@@ -261,9 +264,9 @@ enum Hint {
     /// Make room for a schema the two documents hold differently, or
     /// --theirs.
     Schema,
-    /// Make room for a schema that operations outside the merge use, or bring
-    /// them in.
-    Outside,
+    /// Make room for a schema that operations outside the merge use, by the
+    /// edit given, or bring them in.
+    Outside(String),
 }
 impl Hint {
     /// `sides` is whether another hint offers the sides: a command is hinted
@@ -286,10 +289,8 @@ impl Hint {
                 references::RENAME
             ),
             Self::Schema => references::RENAME.to_owned(),
-            Self::Outside if !also.is_empty() => {
-                format!("{}, or also name {also}", references::RENAME_FIRST)
-            }
-            Self::Outside => references::RENAME_FIRST.to_owned(),
+            Self::Outside(first) if !also.is_empty() => format!("{first}, or also name {also}"),
+            Self::Outside(first) => first.clone(),
         })
     }
 }
@@ -1017,6 +1018,8 @@ impl Merge<'_> {
                     return Ok(());
                 }
                 e.copied.insert(row.required.clone(), key.into());
+                e.compared
+                    .insert(key.into(), (row.issues.clone(), row.not_compared.clone()));
                 self.replace_op(e, incoming, local)?;
                 self.bind(e, incoming, key)?;
             }
