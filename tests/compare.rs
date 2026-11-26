@@ -1506,7 +1506,7 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
         "track.api":{"operation":"track","source":"api"}});
     f.json("a", a.clone());
     f.json("the b", b.clone());
-    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again: ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind example.openapi@1 --replace --data -\n";
+    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind example.openapi@1 --replace --data -\n";
     for extra in [&[][..], &["--theirs"]] {
         let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
         assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
@@ -2371,7 +2371,7 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
         "rename one of the two schemas in your editor, with the references to it, to make room";
     let named = "rename one of the two sources in your editor, with the bindings that name it, to make room";
     // The two sources share a kind, so the route that takes b's (choice 79).
-    let route = "to take b's source s, replace yours with it, then merge again: ob show b sources/s -F json | jq .data | ob source add a s --kind k --replace --data -";
+    let route = "to take b's source s, replace yours with it, then merge again:";
     let mut held = source(json!({"op": string, "new":{}}), 1);
     held["bindings"] =
         json!({"new.s":{"operation":"new","source":"s"},"o":{"operation":"op","source":"s"}});

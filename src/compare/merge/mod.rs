@@ -1145,12 +1145,13 @@ impl Merge<'_> {
     /// The route that takes <from>'s source `key`, of `kind` in both
     /// documents, where a merge never swaps one (choice 79): replace <obi>'s
     /// with it through source add, which reports what it removes, then merge
-    /// again, which then finds the two sources identical. Each argument is
-    /// quoted for the shell, and a document read from standard input, which
-    /// cannot be read again, is its placeholder (STYLE S6).
+    /// again, which then finds the two sources identical. The command, too
+    /// long for the hint's line, goes on the next (STYLE S6); each argument
+    /// is quoted for the shell, and a document read from standard input,
+    /// which cannot be read again, is its placeholder.
     fn take_source(&self, key: &str, kind: &str) -> String {
         format!(
-            "to take {}'s source {}, replace yours with it, then merge again: ob show {} {} -F json | jq .data | ob source add {} {} --kind {} --replace --data -",
+            "to take {}'s source {}, replace yours with it, then merge again:\n    ob show {} {} -F json | jq .data | ob source add {} {} --kind {} --replace --data -",
             text::visible(&self.from.name),
             text::visible(key),
             validate::operand(&self.from.argument, self.from.placeholder),
