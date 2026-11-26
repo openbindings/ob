@@ -412,6 +412,26 @@ fn j18_reachable_external_refuses_before_context_and_dispatch() {
     );
 }
 
+/// A call through a deprecated operation or binding is warned of before
+/// it opens, where `using binding` prints (choice 79); preflight calls
+/// nothing and names the binding in its value.
+#[test]
+fn a_deprecated_operation_or_binding_is_warned_of_before_the_call() {
+    let d = Dir::new();
+    fs::write(
+        d.path("old"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{"deprecated":true}},"sources":{"s":{"kind":"fixture.echo"}},"bindings":{"echo.s":{"source":"s","operation":"echo","data":"echo","deprecated":true}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "old", "echo", "--input", "1"], "").exact(
+        0,
+        "1\n",
+        "warning: operation echo is deprecated\nwarning: binding echo.s is deprecated\nusing binding echo.s\n",
+    );
+    let preflight = d.run(&["invoke", "old", "echo", "--preflight"], "");
+    assert!(!preflight.err.contains("deprecated"), "{}", preflight.err);
+}
+
 #[test]
 fn streams_exchange_unary_many_empty_and_late_failures() {
     let d = Dir::new();

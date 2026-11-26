@@ -421,6 +421,16 @@ async fn execute(
         other_entry: Default::default(),
     };
     if !opts.preflight {
+        // A deprecated operation or binding is warned of before the call
+        // (choice 79): the document says it may go away.
+        if op.deprecated() == Some(true) {
+            let key = text::visible(op.key());
+            warnings.warn(format!("operation {key} is deprecated"));
+        }
+        if call.binding.deprecated() == Some(true) {
+            let key = text::visible(call.binding.key());
+            warnings.warn(format!("binding {key} is deprecated"));
+        }
         // Every call names the binding that carries it, so a script knows
         // where to store what it acquires; preflight names it in its value.
         writeln!(
