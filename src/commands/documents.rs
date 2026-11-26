@@ -107,6 +107,9 @@ The overview gives the document's name, interface-version label, declared
 OpenBindings version and description; its operations, each with its
 identifiers (key and aliases), its bindings and the dependencies that
 consume it; then its sources, bindings, dependencies and named schemas.
+Every line of a description, in the overview and in a part's text, is
+indented two spaces, the first too, so no line a document holds passes
+for one of ob's.
 
 <part> names one part of the document:
 
@@ -1002,12 +1005,13 @@ array holds an entry for each document, in the order given, as
 ob validate's does: document, the argument as given; change, changed or
 no-change; formatChanges, what changed (field-order, whitespace); and
 applied, whether fmt wrote it. A document fmt could not format has error
-in their place, with its message and, where ob has one, its code. A name
-in the report is a JSON string, so a file name that holds a newline or a
-backslash reads back exactly. The report holds no patch: formatting
-changes no value. -F json does not combine with --canonical, nor with an
-<obi> of - unless --check or --dry-run is given, since standard output
-then carries a document.
+in their place, with its message, the detail lines printed below it
+(details) and, where ob has one, its code. A name in the report is a
+JSON string, so a file name that holds a newline or a backslash reads
+back exactly. The report holds no patch: formatting changes no value.
+-F json does not combine with --canonical, nor with an <obi> of - unless
+--check or --dry-run is given, since standard output then carries a
+document.
 
 With several documents, ob formats each one it can, and the most serious
 status wins: 2, then 3, then 1, then 0, since a document that could not

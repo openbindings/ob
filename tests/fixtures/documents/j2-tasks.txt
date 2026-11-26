@@ -1,5 +1,5 @@
 Task Manager, version 1.4.0, declares OpenBindings 0.2.0
-Create, list and complete tasks.
+  Create, list and complete tasks.
 
 Operations
   createTask (acme.tasks.createTask)   realized through createTask.http, createTask.mcp

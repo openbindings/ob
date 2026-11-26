@@ -68,11 +68,11 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
                     f["required"].as_bool().unwrap(),
                     "{path} --{name} required"
                 );
+                // A flag takes no value (section 3, choice 79).
                 let takes_value = f["takesValue"].as_bool().unwrap();
-                let is_boolean = arg
-                    .get_value_names()
-                    .is_some_and(|names| names[0] == "BOOL");
-                assert_eq!(takes_value, !is_boolean, "{path} --{name} takes a value");
+                let flag = matches!(arg.get_action(), ArgAction::SetTrue);
+                assert_eq!(takes_value, !flag, "{path} --{name} takes a value");
+                assert_eq!(flag, !arg.get_action().takes_values(), "{path} --{name}");
             }
             let arguments = reference["arguments"].as_array().unwrap();
             let positions: Vec<_> = cmd
@@ -205,21 +205,15 @@ fn every_frozen_description_is_its_pages() {
 }
 
 #[test]
-fn explicit_false_repetition_and_opaque_values_are_preserved() {
+fn repetition_and_opaque_values_are_preserved() {
     let (id, matches, command) = parsed(&[
         "ob",
         "bundle",
         "any.filename",
         "https://schemas.test/a.json#",
         "urn:x",
-        "--dry-run=false",
     ]);
     assert_eq!(id, CommandId::Bundle);
-    assert_eq!(matches.get_one::<bool>("dry-run"), Some(&false));
-    assert_eq!(
-        matches.value_source("dry-run"),
-        Some(clap::parser::ValueSource::CommandLine)
-    );
     assert_eq!(
         matches
             .get_many::<String>("uri")

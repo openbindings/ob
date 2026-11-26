@@ -343,15 +343,29 @@ pub(crate) fn shown(loaded: &Loaded) -> Vec<Shown<'_>> {
     shown
 }
 
-/// Where no did-you-mean answers a field an operation does not have, the
-/// topic that lists those it has, once, at the first such finding (STYLE S6;
-/// choice 77).
+/// Where no did-you-mean answers a field an operation or an example does not
+/// have, the topic that lists those they have, once, at the first such
+/// finding, naming each object the run's findings concern (STYLE S6;
+/// choices 77 and 79).
 fn list_fields(shown: &mut [Shown<'_>]) {
-    let unanswered = shown
-        .iter_mut()
-        .find(|s| s.hint_message().is_none() && operation_field(s.finding).is_some());
-    if let Some(item) = unanswered {
-        item.field = Some("ob help obi lists an operation's fields");
+    let unanswered = |s: &Shown<'_>| {
+        s.hint_message()
+            .is_none()
+            .then(|| field_of(s.finding).map(|(object, _)| object))
+            .flatten()
+    };
+    let objects: Vec<_> = shown.iter().filter_map(unanswered).collect();
+    let hint = match (
+        objects.contains(&"operations"),
+        objects.contains(&"examples"),
+    ) {
+        (true, true) => "ob help obi lists an operation's fields and an example's",
+        (true, false) => "ob help obi lists an operation's fields",
+        (false, true) => "ob help obi lists an example's fields",
+        (false, false) => return,
+    };
+    if let Some(item) = shown.iter_mut().find(|s| unanswered(s).is_some()) {
+        item.field = Some(hint);
     }
 }
 
@@ -527,18 +541,20 @@ fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Opti
 /// For a reference that names a schema of the document in another shape, as
 /// OpenAPI or a bare name does, the reference that identifies it:
 /// #/schemas/Task for #/components/schemas/Task, #/schema/Task,
-/// #schemas/Task or Task (choice 77).
+/// #schemas/Task or Task (choice 77), and for a pointer's shape that lost its
+/// `#`, such as /schemas/Task (choice 79). A relative path that lost it,
+/// schemas/Task, is not taken for one: it may name a file.
 fn reshaped(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Option<Suggestion> {
-    const SHAPES: [&str; 4] = [
-        "#/schemas/",
-        "#/schema/",
-        "#schemas/",
-        "#/components/schemas/",
-    ];
+    const SHAPES: [&str; 4] = ["/schemas/", "/schema/", "schemas/", "/components/schemas/"];
     let reference = root.at_pointer(pointer)?.as_str()?;
+    let (path, pointers) = match reference.strip_prefix('#') {
+        Some(fragment) => (fragment, false),
+        None => (reference, true),
+    };
     let name = SHAPES
         .into_iter()
-        .find_map(|shape| reference.strip_prefix(shape))
+        .filter(|shape| !pointers || shape.starts_with('/'))
+        .find_map(|shape| path.strip_prefix(shape))
         .unwrap_or(reference);
     let key = valid_keys(root, "schemas").find(|key| *key == name)?;
     Some(Suggestion::new(&schema_reference(key, ""), None))
@@ -857,18 +873,24 @@ fn alias_hint(finding: &Finding, document: &Document) -> Option<AliasHint> {
 /// 75): the claim is each binding's (§5.3), and the one misplaced field ob
 /// says so of.
 fn misplaced(finding: &Finding) -> Option<&'static str> {
-    (operation_field(finding)? == "idempotent").then_some("idempotent is a field of a binding")
+    let (object, field) = field_of(finding)?;
+    (object == "operations" && field == "idempotent")
+        .then_some("idempotent is a field of a binding")
 }
 
 /// The field an OBI-02 finding says OpenBindings does not define for an
-/// operation.
-fn operation_field(finding: &Finding) -> Option<String> {
+/// operation or an example, with which of the two it is in, as `defined`
+/// names them: `operations` or `examples`.
+fn field_of(finding: &Finding) -> Option<(&'static str, String)> {
     if (finding.rule, finding.keyword) != ("OBI-02", Some("additionalProperties")) {
         return None;
     }
     let mut at = segments(finding.location.as_ref()?.pointer.as_ref()?)?;
     let field = at.pop()?;
-    (defined(&at) == Some(Some("operations"))).then_some(field)
+    match defined(&at)? {
+        Some(object @ ("operations" | "examples")) => Some((object, field)),
+        _ => None,
+    }
 }
 
 /// A pointer's decoded segments, or `None` through an unpaired surrogate.

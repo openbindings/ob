@@ -59,7 +59,7 @@ pub(crate) fn write(shell: &str, command: &mut Command, out: &mut impl Write) ->
 }
 
 /// An option whose value is optional and must follow `=` in the same word,
-/// such as `--examples` or `--examples=false`, takes no value from the next word,
+/// such as `--apply` or `--apply=<entry>`, takes no value from the next word,
 /// so to a shell it is a flag: completing after it offers what follows it,
 /// never its values as separate words. This copy only generates scripts.
 fn attached(command: Command) -> Command {

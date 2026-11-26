@@ -125,6 +125,13 @@
         "additionalProperties": false
       }
     },
+    "errorDetails": {
+      "description": "Each detail line printed below the error: line, without its indent, such as a finding of a document ob cannot read or the names there are for one that names nothing; empty when it has none.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "place": {
       "description": "A place in one of the documents a report compares.",
       "type": "object",

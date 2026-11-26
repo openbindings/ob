@@ -792,10 +792,12 @@ fn listed_by(mut problem: Problem, document: &ConformantDocument, show: Option<S
     problem
 }
 
-/// The identifier closest to a mistyped name, when one is close.
+/// The identifier closest to a mistyped name, when one is close: within a
+/// third of its length in edits, and never more than R4's three
+/// (crate::names::MOST_EDITS).
 pub(crate) fn suggest_key<'a>(name: &str, keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let len = name.chars().count();
-    let threshold = len / 3;
+    let threshold = (len / 3).min(crate::names::MOST_EDITS);
     keys.filter(|key| key.chars().count().abs_diff(len) <= threshold)
         .map(|key| (distance(name, key), key))
         .filter(|(d, _)| *d <= threshold)
@@ -814,7 +816,12 @@ fn suggestion(document: &ConformantDocument, name: &str) -> Option<String> {
             std::iter::once((key, None)).chain(aliases.map(move |a| (a, Some(key))))
         })
         .collect();
-    let close = crate::names::closest(name, identifiers.iter().map(|(id, _)| *id))?;
+    let ids = || identifiers.iter().map(|(id, _)| *id);
+    // A name in a part's or a reference's shape means the operation it names
+    // (`health` for `operations/health`), before any typo's match (R4).
+    let close = crate::names::operation_meant(name)
+        .and_then(|meant| ids().find(|id| *id == meant))
+        .or_else(|| crate::names::closest(name, ids()))?;
     let (identifier, of) = identifiers.iter().find(|(id, _)| *id == close)?;
     Some(match of {
         None => text::visible(identifier).into_owned(),

@@ -177,6 +177,19 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["delegate", "roles"],
             "ob delegate --help states the jobs and their rule",
         ),
+        // Section 3's rows of choice 79, each before a spelling guess.
+        (
+            vec!["context", "rm", "tasks.obi.json", "httpApi"],
+            "ob context remove <obi> <source> removes what is stored for a source",
+        ),
+        (
+            vec!["context", "update", "tasks.obi.json", "httpApi", "-"],
+            "ob context set <obi> <source> <value> replaces what is stored for a source",
+        ),
+        (
+            vec!["delegate", "update", "d_0001"],
+            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        ),
         (
             vec!["fetch", "https://api.example.com"],
             "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
@@ -587,6 +600,64 @@ fn a_file_named_like_an_option_is_an_error_never_help() {
     ]);
     assert_eq!(code, Some(2));
     assert!(!stderr.contains("option"), "{stderr}");
+}
+
+/// A flag takes no value (section 3, choice 79): a value after `=` is a
+/// usage error, never read as a switch, so `--dry-run=false` writes nothing
+/// and `--check=True` suggests no file named true; `--apply` keeps its
+/// optional value.
+#[test]
+fn a_flag_given_a_value_is_a_usage_error() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    let packed = r#"{"openbindings":"0.2.0","operations":{"a":{}}}"#;
+    std::fs::write(path.join("x.json"), packed).unwrap();
+    for (args, flag, command) in [
+        (
+            &["fmt", "x.json", "--dry-run=false"][..],
+            "--dry-run",
+            "ob fmt",
+        ),
+        (&["fmt", "x.json", "--check=True"], "--check", "ob fmt"),
+        (
+            &["fmt", "x.json", "--check", "--quiet=true"],
+            "--quiet",
+            "ob fmt",
+        ),
+        (&["fmt", "x.json", "--check", "-q=1"], "-q", "ob fmt"),
+        (
+            &["validate", "x.json", "--kinds="],
+            "--kinds",
+            "ob validate",
+        ),
+        (&["init", "y.json", "--force=false"], "--force", "ob init"),
+        (
+            &["source", "pull", "x.json", "--check=ordersApi"],
+            "--check",
+            "ob source pull",
+        ),
+        (
+            &["invoke", "x.json", "a", "--yes=1", "--preflight"],
+            "--yes",
+            "ob invoke",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_in(path, args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert_eq!(stdout, "", "{args:?}");
+        assert_eq!(
+            stderr,
+            format!("error: {flag} takes no value\nhint: {command} --help shows the syntax\n"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.join("x.json")).unwrap(),
+        packed
+    );
+    assert!(!path.join("y.json").exists());
+    let (code, _, stderr) = run_in(path, &["fmt", "x.json", "--dry-run"]);
+    assert_eq!(code, Some(0), "{stderr}");
 }
 
 /// Runs ob in `dir` and returns its status, standard output and error.

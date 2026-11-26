@@ -152,6 +152,14 @@ const REMOVED: &[(&str, &str)] = &[
         "context get",
         "ob context list <obi> <source> shows one record, masked",
     ),
+    (
+        "context rm",
+        "ob context remove <obi> <source> removes what is stored for a source",
+    ),
+    (
+        "context update",
+        "ob context set <obi> <source> <value> replaces what is stored for a source",
+    ),
     // Verbs ob never had, which a person or an agent may guess. Each row
     // comes before any spelling guess, so `ob delete` is never answered
     // with `delegate` (choice 74).
@@ -240,6 +248,10 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     (
         "delegate show",
+        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+    ),
+    (
+        "delegate update",
         "ob delegate list -F json shows a registration; remove it and add it again to change it",
     ),
     (

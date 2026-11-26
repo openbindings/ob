@@ -59,8 +59,9 @@ puts fields in ob's order. The smallest pieces:
   an operation   "archiveTask": {"input": {"$ref": "#/schemas/TaskId"}}
                  under operations; its fields are description,
                  deprecated, tags, aliases, input, output and examples
-  an example     "basic": {"input": "t_1"} under the operation's examples,
-                 which ob validate --examples checks
+  an example     "basic": {"input": "t_1"} under the operation's examples;
+                 its fields, all optional, are description, input and
+                 output, and ob validate --examples checks it
   a binding      "archiveTask.http": {"operation": "archiveTask",
                  "source": "httpApi", "data": ...} under bindings, its
                  data in the form ob kind <kind> gives, which
@@ -85,9 +86,12 @@ throughout the file. jq can rename in operations, schemas, bindings and
 dependencies and leave sources alone, but it lays the whole file out
 anew, a layout ob fmt keeps, and a key that is already taken loses what
 it held. Keeping an operation's old key among its aliases lets callers
-that know the old name still find it. ob source pull does not follow a
-renamed schema: when the source changes that schema, the pull proposes
-the source's name for it again, and its row says which references move.
+that know the old name still find it, and, for an operation a pull wrote,
+lets a later pull still match it when the source moves its target, where
+the source's kind matches operations by name. ob source pull does not
+follow a renamed schema: when the source changes that schema, the pull
+proposes the source's name for it again, and its row says which
+references move.
 
 Removing a part works the same way. A source renamed or changed by hand
 starts with no stored context (ob context --help). To claim a shared

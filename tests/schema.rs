@@ -416,6 +416,7 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
                 "ugly.obi.json",
                 "package.json",
                 "nope.json",
+                "broken.obi.json",
                 "--check",
             ],
             2,
@@ -433,11 +434,12 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
             "{args:?}: {out}"
         );
     }
-    // A value outside a value set, or a member the schema does not
-    // document, fails.
+    // A value outside a value set, a member the schema does not document,
+    // or an error without its details (choice 79), fails.
     for doctored in [
-        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m"}}],"warnings":[]}"#,
-        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"},"extra":1}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"valid","error":{"code":"C","message":"m","details":[]}}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m","details":[]},"extra":1}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","conclusion":"not-checked","error":{"code":"C","message":"m"}}],"warnings":[]}"#,
     ] {
         assert!(matches!(
             validate.evaluate(&JsonValue::parse(doctored).unwrap()),
@@ -447,6 +449,7 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
     for doctored in [
         r#"{"formatVersion":1,"documents":[{"document":"x","change":"modified","applied":false}],"warnings":[]}"#,
         r#"{"formatVersion":1,"documents":[{"document":"x","change":"changed"}],"warnings":[]}"#,
+        r#"{"formatVersion":1,"documents":[{"document":"x","error":{"message":"m"}}],"warnings":[]}"#,
     ] {
         assert!(matches!(
             fmt.evaluate(&JsonValue::parse(doctored).unwrap()),

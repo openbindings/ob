@@ -101,13 +101,16 @@ impl Problem {
     }
 
     /// The `error` of a report's entry: its code, where it has one, its
-    /// sentence, and for a document ob could not read, why (section 5).
+    /// sentence, its detail lines, and for a document ob could not read, why
+    /// (section 5; choice 79).
     pub(crate) fn json(&self) -> Json {
         let mut members = Vec::new();
         if !self.code.is_empty() {
             members.push(("code", Json::string(self.code)));
         }
         members.push(("message", Json::string(&self.message)));
+        let details = self.details.iter().map(Json::string).collect();
+        members.push(("details", Json::Array(details)));
         if let Some((why, status)) = self.unread {
             members.push(("reason", Json::string(why.as_str())));
             members.extend(status.map(|status| ("status", Json::Number(status.into()))));

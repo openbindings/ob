@@ -874,7 +874,7 @@ none.obi.json: conformant; no examples (OpenBindings 0.2.0, revision c1419c9)
             serde_json::json!({
                 "document": "missing.obi.json",
                 "conclusion": "not-checked",
-                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
+                "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "details": [], "reason": "not-found"}
             })
         );
     }
@@ -950,7 +950,7 @@ hint: ob help documents says which versions this ob reads
         serde_json::json!({
             "document": "missing.obi.json",
             "conclusion": "not-checked",
-            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "reason": "not-found"}
+            "error": {"code": "ERR_DOCUMENT_UNREADABLE", "message": "missing.obi.json does not exist", "details": [], "reason": "not-found"}
         })
     );
     assert_eq!(documents[1]["error"]["code"], "ERR_UNSUPPORTED_VERSION");
@@ -1250,9 +1250,11 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
         .json();
     // The Operation Invoker's code, as ob invoke gives it: validate
     // resolves an operation as that interface does (choice 74).
+    // The names the text lists below it are its details (choice 79).
     let expected = serde_json::json!({
         "code": "ERR_OPERATION_NOT_FOUND",
-        "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations"
+        "message": "no operation named \"zzzz\" in tasks.obi.json; it has 4 operations",
+        "details": ["createTask", "listTasks", "completeTask", "notifications.send"]
     });
     assert_eq!(json["documents"][0]["error"], expected);
     let values = dir
@@ -1277,6 +1279,69 @@ fn an_unknown_operation_with_no_close_name_lists_the_operations() {
         ) && !topic.contains("ERR_UNKNOWN_OPERATION"),
         "{topic}"
     );
+}
+
+/// Where a command takes an operation's name, a part's or a reference's
+/// shape of one is told the name, in the form the argument takes, never
+/// taken for it; and a name a third of whose length is more than three
+/// edits from another is no typo of it (R4, choice 79).
+#[test]
+fn an_operation_in_a_parts_shape_is_told_its_name() {
+    let dir = Dir::new();
+    for (typed, meant) in [
+        ("operations/listTasks", "listTasks"),
+        ("#/operations/createTask", "createTask"),
+        ("/operations/createTask/input", "createTask"),
+        (
+            "operations/acme.tasks.listTasks",
+            "acme.tasks.listTasks, an alias of listTasks",
+        ),
+    ] {
+        let hint = format!("hint: did you mean {meant}?\n");
+        for args in [
+            &[
+                "validate",
+                "tasks.obi.json",
+                "--operation",
+                typed,
+                "--input",
+                "{}",
+            ][..],
+            &["invoke", "tasks.obi.json", typed, "--preflight"],
+            &[
+                "compat",
+                "tasks.obi.json",
+                "tasks.obi.json",
+                "--operation",
+                typed,
+            ],
+        ] {
+            let run = dir.run(args);
+            assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+            assert_eq!(
+                run.stderr,
+                format!(
+                    "error: no operation named {} in tasks.obi.json (ERR_OPERATION_NOT_FOUND)\n{hint}",
+                    serde_json::to_string(typed).unwrap()
+                ),
+                "{args:?}"
+            );
+        }
+    }
+    dir.write(
+        "long.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"delete_file_api_files__file_id__delete":{}}}"#,
+    );
+    let run = dir.run(&[
+        "validate",
+        "long.obi.json",
+        "--operation",
+        "get_file_api_files__file_id__get",
+        "--input",
+        "{}",
+    ]);
+    assert_eq!(run.code, 2);
+    assert!(!run.stderr.contains("did you mean"), "{}", run.stderr);
 }
 
 #[test]
@@ -1827,8 +1892,8 @@ fn an_idempotent_claim_on_an_operation_is_told_it_is_a_bindings() {
         r##"claims.obi.json:4:11: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/a/idempotent)
 hint: idempotent is a field of a binding
 claims.obi.json:4:50: OBI-02: "idempotent" is not a field OpenBindings defines for an example (at /operations/a/examples/e/idempotent)
+hint: ob help obi lists an operation's fields and an example's
 claims.obi.json:5:11: OBI-02: "idempotnt" is not a field OpenBindings defines for an operation (at /operations/b/idempotnt)
-hint: ob help obi lists an operation's fields
 claims.obi.json:5:30: OBI-02: "preference" is not a field OpenBindings defines for an operation (at /operations/b/preference)
 claims.obi.json:6:11: OBI-02: "x" is not a field OpenBindings defines for an operation (at /operations/c/x)
 claims.obi.json:6:20: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/c/idempotent)
@@ -1843,7 +1908,8 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     let hint = "hint: idempotent is a field of a binding\n";
     // The topic that lists the fields is hinted once, whatever asks for it
     // (STYLE S6).
-    let hints = format!("{hint}hint: ob help obi lists an operation's fields\n{hint}");
+    let hints =
+        format!("{hint}hint: ob help obi lists an operation's fields and an example's\n{hint}");
     assert_eq!((run.code, run.stderr.as_str()), (1, hints.as_str()));
     for finding in run.json()["documents"][0]["findings"].as_array().unwrap() {
         let members: Vec<_> = finding.as_object().unwrap().keys().collect();
@@ -1855,6 +1921,37 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     }
     let quiet = dir.run(&["validate", "claims.obi.json", "-q"]);
     assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+}
+
+/// A field an example does not have, with no did-you-mean, points to the
+/// topic that lists an example's fields, as an operation's does, once
+/// (choice 79); the topic lists them.
+#[test]
+fn an_unknown_example_field_points_to_the_topic_that_lists_them() {
+    let dir = Dir::new();
+    dir.write(
+        "ex.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"examples":{"e":{"request":1,"inptu":2},"f":{"response":3}}}}}"#,
+    );
+    let (text, code) = dir.console(&["validate", "ex.obi.json"]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        text,
+        r#"ex.obi.json:1:61: OBI-02: "request" is not a field OpenBindings defines for an example (at /operations/a/examples/e/request)
+hint: ob help obi lists an example's fields
+ex.obi.json:1:73: OBI-02: "inptu" is not a field OpenBindings defines for an example (at /operations/a/examples/e/inptu)
+hint: did you mean input?
+ex.obi.json:1:89: OBI-02: "response" is not a field OpenBindings defines for an example (at /operations/a/examples/f/response)
+ex.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)
+"#
+    );
+    let topic = dir.run(&["help", "obi"]).stdout;
+    assert!(
+        topic.contains(
+            "its fields, all optional, are description, input and\n                 output"
+        ),
+        "{topic}"
+    );
 }
 
 /// A keyword the SDK gives no fact for is worded from its value in the
@@ -1908,7 +2005,8 @@ fn value_problems_name_the_schemas_operand() {
 /// A reference to a schema of the document in another shape, as OpenAPI
 /// writes one or a bare name, is told the reference that identifies it, never
 /// taken for it, and only where that reference does, in the scope of an $id
-/// around it (choice 77).
+/// around it (choice 77); so is a pointer's shape that lost its #, though not
+/// a relative path, which may name a file (choice 79).
 #[test]
 fn a_reference_of_another_shape_is_told_the_one_that_identifies_its_schema() {
     let dir = Dir::new();
@@ -1921,6 +2019,8 @@ fn a_reference_of_another_shape_is_told_the_one_that_identifies_its_schema() {
     "b": {"input": {"$ref": "#/schema/NewLoan"}},
     "c": {"input": {"$ref": "#schemas/NewLoan"}},
     "d": {"input": {"$ref": "#/components/schemas/NewLoan"}},
+    "e": {"input": {"$ref": "/schemas/NewLoan"}},
+    "f": {"input": {"$ref": "/components/schemas/NewLoan"}},
     "none1": {"input": {"$ref": "newloan"}},
     "none2": {"input": {"$ref": "schemas/NewLoan"}},
     "none3": {"input": {"$ref": "#/components/schemas/Other"}},
@@ -1933,7 +2033,7 @@ fn a_reference_of_another_shape_is_told_the_one_that_identifies_its_schema() {
     );
     let hint = "hint: did you mean #/schemas/NewLoan?\n";
     let run = dir.run(&["validate", "shapes.obi.json"]);
-    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(4)));
+    assert_eq!((run.code, run.stderr.as_str()), (1, &*hint.repeat(6)));
     let run = dir.run(&["validate", "shapes.obi.json", "-F", "json"]);
     satisfies_report_schema(&run);
     let json = run.json();
@@ -1953,6 +2053,8 @@ fn a_reference_of_another_shape_is_told_the_one_that_identifies_its_schema() {
             ("b", named),
             ("c", named),
             ("d", named),
+            ("e", named),
+            ("f", named),
             ("none1", None),
             ("none2", None),
             ("none3", None),
@@ -2045,9 +2147,10 @@ fn a_did_you_mean_names_only_keys_the_document_may_hold() {
 }
 
 /// Nor, for a binding, an operation that another binding through the same
-/// source realizes (choice 78): get_items_v1 was renamed searchItems, and the
+/// source realizes (choice 78): get_items was renamed searchItems, and the
 /// document that followed "did you mean get_item?" conformed, with two
-/// bindings of get_item and none of searchItems (e2e10-writer 1).
+/// bindings of get_item and none of searchItems (e2e10-writer 1, whose
+/// get_items_v1 is four edits from get_item, past R4's three since choice 79).
 #[test]
 fn a_did_you_mean_never_names_an_operation_bound_through_the_same_source() {
     let dir = Dir::new();
@@ -2059,12 +2162,12 @@ fn a_did_you_mean_never_names_an_operation_bound_through_the_same_source() {
   "sources": {"s": {"kind": "k"}, "t": {"kind": "k"}},
   "bindings": {
     "get_item.s": {"operation": "get_item", "source": "s"},
-    "get_items_v1.s": {"operation": "get_items_v1", "source": "s"},
-    "get_items_v1.t": {"operation": "get_items_v1", "source": "t"},
+    "get_items.s": {"operation": "get_items", "source": "s"},
+    "get_items.t": {"operation": "get_items", "source": "t"},
     "list_orders.s": {"operation": "list_order", "source": "s"},
     "no-source": {"operation": "get_itm"}
   },
-  "dependencies": {"d": {"operation": "get_items_v1"}}
+  "dependencies": {"d": {"operation": "get_items"}}
 }
 "##,
     );
@@ -2086,8 +2189,8 @@ fn a_did_you_mean_never_names_an_operation_bound_through_the_same_source() {
     assert_eq!(
         suggested,
         [
-            ("/bindings/get_items_v1.s/operation", None),
-            ("/bindings/get_items_v1.t/operation", Some("get_item")),
+            ("/bindings/get_items.s/operation", None),
+            ("/bindings/get_items.t/operation", Some("get_item")),
             ("/bindings/list_orders.s/operation", Some("list_orders")),
             ("/bindings/no-source/operation", Some("get_item")),
             ("/dependencies/d/operation", Some("get_item")),
@@ -3654,6 +3757,7 @@ inner.json at /left: non-conformant, 1 finding (OpenBindings 0.2.0, revision c14
             "error": {
                 "code": "ERR_DOCUMENT_UNREADABLE",
                 "message": "outer.json repeats the member \"left\" in the object at /cases/0, so /cases/0/left identifies no one value",
+                "details": [],
                 "reason": "not-readable"
             }
         })

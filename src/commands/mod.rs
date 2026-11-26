@@ -165,16 +165,10 @@ fn repeated(name: &'static str) -> Arg {
     text(name).action(ArgAction::Append)
 }
 
+/// A flag, which takes no value: `--dry-run`, never `--dry-run=false`
+/// (section 3, choice 79).
 fn boolean(name: &'static str) -> Arg {
-    text(name)
-        .num_args(0..=1)
-        .require_equals(true)
-        .default_missing_value("true")
-        .default_value("false")
-        .value_name("BOOL")
-        .hide_default_value(true)
-        .hide_possible_values(true)
-        .value_parser(clap::value_parser!(bool))
+    Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
 
 fn duration(name: &'static str) -> Arg {

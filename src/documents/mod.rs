@@ -123,6 +123,22 @@ pub(crate) fn show_value(value: openbindings::JsonRef<'_>, column: usize, pad: u
         .join("\n")
 }
 
+/// A description in a show view, one line for each line it has, every one
+/// indented two spaces, the first too, so no line of a document passes for
+/// one of ob's (STYLE S9, choice 79). An empty line stays empty; every other
+/// control character stays escaped (text::visible).
+pub(crate) fn description(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split('\n')
+        .map(|line| text::visible(line.strip_suffix('\r').unwrap_or(line)))
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("  {line}")
+            }
+        })
+}
+
 /// A value for a JSON report: every token as spelled, laid out as ob fmt
 /// lays out a value (a whole document as it lays out a document) from the
 /// report column it starts in, and indented with the report (STYLE S12,

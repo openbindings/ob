@@ -1426,7 +1426,7 @@ fn a_quiet_check_answers_through_the_exit_status() {
         "error: execution was not confirmed; nothing was written\n",
     );
     let before = s.text("doc");
-    for args in [&[][..], &["--dry-run"], &["--apply"], &["--check=false"]] {
+    for args in [&[][..], &["--dry-run"], &["--apply"]] {
         let r = s.cmd(&[&["pull", "doc", "-q"], args].concat()).code(2);
         assert_eq!(
             (r.stdout.as_str(), r.stderr.as_str()),

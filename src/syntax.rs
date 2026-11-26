@@ -424,6 +424,9 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
         }
         let cluster = &word[1..];
         let first = cluster.chars().next().unwrap_or_default();
+        if cluster[first.len_utf8()..].starts_with('=') && short_flag(leaf, first) {
+            return Some(Usage::syntax(takes_no_value(&format!("-{first}")), &path));
+        }
         if short_takes_value(leaf, first) {
             if cluster.len() == 1 {
                 wants_value = long_of(leaf, first);
@@ -538,8 +541,27 @@ fn short_takes_value(command: &Command, short: char) -> bool {
         .any(|arg| arg.get_short() == Some(short) && needs_value(arg))
 }
 
+/// Whether the command's option written `name` (`--dry-run`, `-q`) is a flag,
+/// which takes no value.
+fn flag(command: &Command, name: &str) -> bool {
+    command.get_arguments().any(|arg| {
+        let named = match name.strip_prefix("--") {
+            Some(long) => arg.get_long() == Some(long),
+            None => name.strip_prefix('-').and_then(|s| s.chars().next()) == arg.get_short(),
+        };
+        named && !arg.is_positional() && !arg.get_action().takes_values()
+    })
+}
+fn short_flag(command: &Command, short: char) -> bool {
+    flag(command, &format!("-{short}"))
+}
+/// A value given to a flag (section 3, choice 79): `--dry-run=false`.
+fn takes_no_value(typed: &str) -> String {
+    format!("{} takes no value", crate::text::visible(typed))
+}
+
 /// An option that takes the next word as its value: not a flag, and not
-/// one whose value follows `=` (`--examples=true`, `--apply=<entry>`).
+/// one whose value follows `=` (`--apply=<entry>`).
 fn needs_value(arg: &clap::Arg) -> bool {
     arg.get_action().takes_values()
         && arg.get_num_args().is_none_or(|n| n.min_values() > 0)
@@ -659,6 +681,11 @@ pub(crate) fn parser_error<S: AsRef<str>>(
                 Some(name) => Usage::new(message, Some(format!("did you mean {name} {arg}?"))),
                 None => Usage::syntax(message, &path),
             }
+        }
+        // A flag takes no value, so `--dry-run=false` is refused, never read
+        // as a switch (section 3, choice 79).
+        ErrorKind::TooManyValues if flag(leaf, &arg) => {
+            Usage::syntax(takes_no_value(&typed_argument(words, &arg)), &path)
         }
         ErrorKind::InvalidValue => {
             let name = option_name(leaf, &arg);
