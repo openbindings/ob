@@ -527,18 +527,20 @@ fn schema_suggestion(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Opti
 /// For a reference that names a schema of the document in another shape, as
 /// OpenAPI or a bare name does, the reference that identifies it:
 /// #/schemas/Task for #/components/schemas/Task, #/schema/Task,
-/// #schemas/Task or Task (choice 77).
+/// #schemas/Task or Task (choice 77), and for a pointer's shape that lost its
+/// `#`, such as /schemas/Task (choice 79). A relative path that lost it,
+/// schemas/Task, is not taken for one: it may name a file.
 fn reshaped(root: openbindings::JsonRef<'_>, pointer: &Pointer) -> Option<Suggestion> {
-    const SHAPES: [&str; 4] = [
-        "#/schemas/",
-        "#/schema/",
-        "#schemas/",
-        "#/components/schemas/",
-    ];
+    const SHAPES: [&str; 4] = ["/schemas/", "/schema/", "schemas/", "/components/schemas/"];
     let reference = root.at_pointer(pointer)?.as_str()?;
+    let (path, pointers) = match reference.strip_prefix('#') {
+        Some(fragment) => (fragment, false),
+        None => (reference, true),
+    };
     let name = SHAPES
         .into_iter()
-        .find_map(|shape| reference.strip_prefix(shape))
+        .filter(|shape| !pointers || shape.starts_with('/'))
+        .find_map(|shape| path.strip_prefix(shape))
         .unwrap_or(reference);
     let key = valid_keys(root, "schemas").find(|key| *key == name)?;
     Some(Suggestion::new(&schema_reference(key, ""), None))

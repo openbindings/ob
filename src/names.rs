@@ -8,9 +8,21 @@ use crate::text;
 /// Up to this many names are listed when the name typed is close to none.
 pub(crate) const LISTED: usize = 20;
 
+/// The most edits a suggestion may be from the name typed, however long the
+/// name: a third of a name of 32 characters is ten, and ten edits turn
+/// `get_file_api_files__file_id__get` into another operation, not a typo of
+/// it (spine, R4; choice 79).
+pub(crate) const MOST_EDITS: usize = 3;
+
+/// The edits a suggestion may be from a name of `length` characters: a
+/// third of it, at least one and at most [MOST_EDITS] (spine, R4).
+pub(crate) fn edits_allowed(length: usize) -> usize {
+    (length / 3).clamp(1, MOST_EDITS)
+}
+
 /// The name among `candidates` to suggest for `name`: the closest within a
-/// third of its length in edits, or one edit for a name shorter than three
-/// characters, an adjacent transposition counting as one edit, where the
+/// third of its length in edits, at least one and at most three
+/// ([edits_allowed]), an adjacent transposition counting as one edit, where the
 /// edits leave something the two have in common (one edit turns any name of
 /// one character into any other, which says nothing of what was meant);
 /// otherwise the only candidate that ends with `name` after a dot, as a
@@ -50,7 +62,7 @@ struct Close<'a> {
 
 fn close<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Close<'a> {
     let length = name.chars().count();
-    let threshold = (length / 3).max(1);
+    let threshold = edits_allowed(length);
     let mut edits = Vec::new();
     // None while no candidate ends with the name; Some(None) once two do.
     let mut suffixed: Option<Option<&str>> = None;
@@ -84,10 +96,10 @@ fn close<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Close
 /// same kind in another case or at another version; the only one whose name,
 /// without its namespace and version, is the typed one's (`openapi` for
 /// `example.openapi@1`); or a near spelling, within a third of that short
-/// name in edits, since the namespace and the version a kind shares with
-/// others say nothing of which kind is meant (`com.acme.rest@1` is not
-/// `com.acme.soap@1`). Kinds are still compared whole: a suggestion is never
-/// used in place of the kind given.
+/// name in edits, at most three ([edits_allowed]), since the namespace and
+/// the version a kind shares with others say nothing of which kind is meant
+/// (`com.acme.rest@1` is not `com.acme.soap@1`). Kinds are still compared
+/// whole: a suggestion is never used in place of the kind given.
 pub(crate) fn closest_kind<'a>(
     typed: &str,
     kinds: impl IntoIterator<Item = &'a str>,
@@ -123,7 +135,7 @@ pub(crate) fn closest_kind<'a>(
     kinds
         .iter()
         .map(|(kind, k)| {
-            let allowed = (short(k).chars().count() / 3).max(1);
+            let allowed = edits_allowed(short(k).chars().count());
             (distance(&typed, k), allowed, k.chars().count(), *kind)
         })
         .filter(|(edits, allowed, length, _)| {
@@ -316,6 +328,27 @@ pub(crate) fn meant(typed: &str, bare: &str, parts: &[Part<'_>]) -> Option<Strin
         _ => None,
     }
 }
+/// The operation's name that `typed`, given where a command takes an
+/// operation's name, spells in a part's or a reference's shape:
+/// `operations/health`, `#/operations/health`, `/operations/health`, or a
+/// pointer below it, `/operations/health/input`, all mean `health`, the
+/// form that argument takes (spine, R4; choice 79). It is only ever
+/// suggested, where it identifies an operation, never taken as given.
+pub(crate) fn operation_meant(typed: &str) -> Option<String> {
+    let reference = typed.strip_prefix('#').unwrap_or(typed);
+    let pointer = reference.strip_prefix('/');
+    let token = pointer
+        .unwrap_or(reference)
+        .strip_prefix("operations/")?
+        .split('/')
+        .next()?;
+    Some(match pointer {
+        // An RFC 6901 token, decoded.
+        Some(_) => token.replace("~1", "/").replace("~0", "~"),
+        None => token.to_owned(),
+    })
+}
+
 /// The one part `found` yields, if it yields exactly one.
 fn one<'p, 'a>(mut found: impl Iterator<Item = &'p Part<'a>>) -> Option<&'p Part<'a>> {
     let first = found.next()?;
@@ -392,6 +425,45 @@ mod tests {
         assert_eq!(distance("", "abc"), 3);
         assert_eq!(distance("é", "é🍎"), 1);
         assert_eq!(closest("frist", ["first"]), Some("first"));
+    }
+
+    /// A third of a long name is no typo: closeness stops at three edits,
+    /// for names and for kinds (R4, choice 79).
+    #[test]
+    fn a_suggestion_is_at_most_three_edits_away() {
+        let get = "get_file_api_files__file_id__get";
+        let delete = "delete_file_api_files__file_id__delete";
+        assert_eq!(distance(get, delete), 8);
+        assert_eq!(closest(get, [delete]), None);
+        assert_eq!(only_close(get, [delete]), None);
+        assert_eq!(closest("get_file_api_files__fileid__get", [get]), Some(get));
+        assert_eq!(closest("gt_fil_api_files__fileid__get", [get]), Some(get));
+        assert_eq!(closest("gt_fil_ap_files__fileid__get", [get]), None);
+        assert_eq!(
+            [1, 2, 3, 5, 6, 9, 12, 30].map(edits_allowed),
+            [1, 1, 1, 1, 2, 3, 3, 3]
+        );
+        let kinds = ["com.acme.inventory-service@1"];
+        assert_eq!(
+            closest_kind("com.acme.inventry-srvice@1", kinds),
+            Some(kinds[0])
+        );
+        assert_eq!(closest_kind("com.acme.invntry-srvce@1", kinds), None);
+    }
+
+    #[test]
+    fn an_operation_named_in_a_parts_or_a_references_shape_means_its_name() {
+        for typed in [
+            "operations/health",
+            "#/operations/health",
+            "/operations/health",
+            "/operations/health/input",
+        ] {
+            assert_eq!(operation_meant(typed).as_deref(), Some("health"), "{typed}");
+        }
+        assert_eq!(operation_meant("/operations/a~1b").as_deref(), Some("a/b"));
+        assert_eq!(operation_meant("health"), None);
+        assert_eq!(operation_meant("schemas/health"), None);
     }
 
     #[test]
