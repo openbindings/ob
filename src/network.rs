@@ -340,7 +340,9 @@ pub(crate) fn is_origin(url: &str) -> bool {
 }
 
 /// The client every request goes out on. It follows no redirect itself, so
-/// ob applies its own policy at each hop, and sends no referrer.
+/// ob applies its own policy at each hop, and sends no referrer. It takes
+/// its proxies from the environment, as reqwest does; before each request
+/// ob checks the variable that applies ([`proxy`]).
 pub(crate) fn client() -> Result<reqwest::Client, Failure> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
