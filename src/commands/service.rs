@@ -233,16 +233,17 @@ defines none of them, and never writes context into a document.
 
 When ob invoke meets a challenge at a terminal, it asks for each value
 the schema describes, naming it by its schema title, or, for a property
-the schema marks oauth2, offers to sign in through your browser. What
-the kind says of a challenge or a value follows the kind's name; ob does
-not know where a kind sends a call, and names no host. It offers to
-store the answer for the source, beside what is already stored for it:
-the members it acquired are added, and only those it asked for again are
-replaced, as its summary says. An answer you decline to store serves
-that run alone, and a warning says so, with the ob context set command
-that stores it. Then it tries the call again. Without a terminal it
-stops (exit 3) and gives the ob context set command, with the schema ob
-invoke --preflight prints, or --context for one call.
+the schema marks oauth2, offers to sign in through your browser, naming
+the hosts the sign-in reaches first. What the kind says of a challenge
+or a value follows the kind's name; ob does not know where a kind sends
+a call, and names no host for it. It offers to store the answer for the
+source, beside what is already stored for it: the members it acquired
+are added, and only those it asked for again are replaced, as its
+summary says. An answer you decline to store serves that run alone, and
+a warning says so, with the ob context set command that stores it. Then
+it tries the call again. Without a terminal it stops (exit 3) and gives
+the ob context set command, with the schema ob invoke --preflight
+prints, or --context for one call.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's

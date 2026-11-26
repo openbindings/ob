@@ -26,6 +26,31 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
         refused("the challenge needs an HTTPS OAuth endpoint without credentials or a fragment")
     })
 }
+/// The hosts a sign-in under `annotation` reaches first, each once, in the
+/// order ob reaches them: the authorization and token endpoints it gives, and
+/// the metadata it reads for one it does not give. A host is shown with its
+/// port when that is not the default; a URL ob would refuse is left out, as
+/// the sign-in itself refuses it.
+pub(super) fn hosts(annotation: &Value) -> Vec<String> {
+    let given = |key| annotation.get(key).and_then(Value::as_str);
+    let mut urls = vec![given("authorizationUrl"), given("tokenUrl")];
+    if urls.iter().any(Option::is_none) {
+        urls.push(given("metadataUrl"));
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for url in urls.into_iter().flatten() {
+        let Ok(url) = endpoint(Some(url)) else { continue };
+        let Some(host) = url.host_str() else { continue };
+        let host = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
 struct Server {
     authorization: Url,
     token: Url,
@@ -392,6 +417,47 @@ async fn callback(listener: &TcpListener, grant: &Grant, authorization: Url) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_sign_in_question_names_the_hosts_the_annotation_gives() {
+        let hosts = |v: Value| super::hosts(&v);
+        assert_eq!(
+            hosts(serde_json::json!({
+                "authorizationUrl": "https://auth.example.com/authorize",
+                "tokenUrl": "https://auth.example.com/token",
+                "metadataUrl": "https://meta.example.com/.well-known/oauth-authorization-server"
+            })),
+            ["auth.example.com"]
+        );
+        assert_eq!(
+            hosts(serde_json::json!({
+                "authorizationUrl": "https://auth.example.com/authorize",
+                "tokenUrl": "https://tokens.example.com:8443/token"
+            })),
+            ["auth.example.com", "tokens.example.com:8443"]
+        );
+        // Metadata is read only for an endpoint the annotation leaves out.
+        assert_eq!(
+            hosts(serde_json::json!({
+                "metadataUrl": "https://login.example.com/.well-known/openid-configuration"
+            })),
+            ["login.example.com"]
+        );
+        assert_eq!(
+            hosts(serde_json::json!({
+                "authorizationUrl": "https://auth.example.com/authorize",
+                "metadataUrl": "https://login.example.com/meta"
+            })),
+            ["auth.example.com", "login.example.com"]
+        );
+        // A URL the sign-in would refuse names no host.
+        assert!(
+            hosts(serde_json::json!({
+                "authorizationUrl": "http://auth.example.com/authorize",
+                "tokenUrl": "not a url"
+            }))
+            .is_empty()
+        );
+    }
     use super::*;
 
     fn example() -> Grant {
