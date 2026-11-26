@@ -324,9 +324,11 @@ impl ProposalEdit {
             })
         })
     }
-    /// Name what relies on each operation the proposal changes. A schema
-    /// proposal changes every operation whose input or output reaches the
-    /// schema; its own source's bindings are its view, so they are not named.
+    /// Name what relies on each operation the proposal changes. A proposal
+    /// changes every operation whose input or output reaches what it writes,
+    /// through a reference to a schema or to another operation's input or
+    /// output, besides a binding's own operation; for an operation it reaches,
+    /// its own source's bindings are its view, so they are not named.
     /// `binds` is each operation the source's additions in this run bind,
     /// which a check counts as the pull it stands for would.
     pub fn find_affected(
@@ -337,18 +339,32 @@ impl ProposalEdit {
         binds: &BTreeSet<String>,
         remaining: &mut usize,
     ) -> Result<()> {
-        if let Some(schema) = self.label.strip_prefix("schemas/") {
-            for (operation, slots) in reach.operations(schema) {
-                self.affected.push(Affected::new(operation, slots));
+        let written: Vec<&str> = self.writes.iter().map(|(path, _)| path.as_str()).collect();
+        for (operation, slots) in reach.operations(&written) {
+            match self.affected.iter_mut().find(|a| a.operation == operation) {
+                Some(a) => {
+                    for slot in slots {
+                        if !a.slots.contains(&slot) {
+                            a.slots.push(slot);
+                        }
+                    }
+                    a.slots.sort();
+                }
+                None => self.affected.push(Affected::new(operation, slots)),
             }
         }
         let own = self.label.strip_prefix("bindings/");
+        let own_operation = own.and_then(|key| {
+            let at = format!("{}/operation", label("bindings", key));
+            doc.value().at(&at).and_then(JsonRef::as_str)
+        });
         for a in &mut self.affected {
             let mut named = |list: &mut Vec<String>, name: &str| -> Result<()> {
                 reserve(remaining, size_of::<String>() + name.len())?;
                 list.push(name.to_owned());
                 Ok(())
             };
+            let reached = own_operation != Some(a.operation.as_str());
             let mut bound = binds.contains(&a.operation);
             for key in names(doc, "bindings", "operation", &a.operation) {
                 let named_source = doc
@@ -357,7 +373,7 @@ impl ProposalEdit {
                     .and_then(JsonRef::as_str);
                 let through = named_source == Some(source);
                 bound |= through;
-                if Some(key) != own && !(own.is_none() && through) {
+                if Some(key) != own && !(reached && through) {
                     named(&mut a.bindings, key)?;
                     if let Some(other) = named_source.filter(|s| !a.through.iter().any(|t| t == s))
                     {
@@ -781,58 +797,99 @@ fn annotations(schema: &Schema) -> Vec<(String, String, JsonValue, Place)> {
     found
 }
 
-/// Which operations reach each schema through their input or output,
-/// directly or through other schemas, from the SDK's resolved references.
+/// What reaches each part of the document through references: every
+/// reference from a schema or from an operation's input or output, from the
+/// SDK's resolved references, by the entry its target lies in.
 #[derive(Default)]
-pub(super) struct Reach(HashMap<String, Vec<(Option<String>, String)>>);
+pub(super) struct Reach {
+    /// By the entry the target lies in (`/schemas/<key>`, `/operations/<key>`):
+    /// the target and what refers to it.
+    within: HashMap<String, Vec<(String, Referrer)>>,
+    /// Those whose target holds whole entries, such as `#/schemas` or `#`.
+    wider: Vec<(String, Referrer)>,
+}
+/// What holds a reference: a schema, or an operation's input or output.
+enum Referrer {
+    Schema(String),
+    Slot(String, String),
+}
+impl Referrer {
+    fn pointer(&self) -> String {
+        match self {
+            Self::Schema(key) => label("schemas", key),
+            Self::Slot(operation, slot) => format!("{}/{slot}", label("operations", operation)),
+        }
+    }
+}
+/// The entry a pointer lies in, `/<map>/<key>`, when it lies in one.
+fn entry_of(pointer: &str) -> Option<&str> {
+    let mut slashes = pointer.match_indices('/').map(|(i, _)| i);
+    if slashes.next() != Some(0) {
+        return None;
+    }
+    slashes.next()?;
+    Some(slashes.next().map_or(pointer, |end| &pointer[..end]))
+}
+/// Whether one pointer lies within the other, or they are the same.
+fn overlaps(a: &str, b: &str) -> bool {
+    let within = |a: &str, b: &str| {
+        a.strip_prefix(b)
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    within(a, b) || within(b, a)
+}
 impl Reach {
     pub fn of(doc: &Document) -> Result<Self> {
-        let mut referrers: HashMap<String, Vec<(Option<String>, String)>> = HashMap::new();
+        let mut reach = Self::default();
         for (site, target) in additions::references(doc)? {
-            let mut to = target.split('/').skip(1).map(decode);
-            let (Some(map), Some(schema)) = (to.next(), to.next()) else {
-                continue;
-            };
-            if map != "schemas" {
-                continue;
-            }
             let mut from = site.split('/').skip(1).map(decode);
             let referrer = match (from.next().as_deref(), from.next(), from.next()) {
-                (Some("schemas"), Some(key), _) => (None, key),
+                (Some("schemas"), Some(key), _) => Referrer::Schema(key),
                 (Some("operations"), Some(key), Some(slot))
                     if slot == "input" || slot == "output" =>
                 {
-                    (Some(slot), key)
+                    Referrer::Slot(key, slot)
                 }
                 _ => continue,
             };
-            let list = referrers.entry(schema).or_default();
-            if !list.contains(&referrer) {
-                list.push(referrer);
+            match entry_of(&target).map(str::to_owned) {
+                Some(entry) => reach
+                    .within
+                    .entry(entry)
+                    .or_default()
+                    .push((target, referrer)),
+                None => reach.wider.push((target, referrer)),
             }
         }
-        Ok(Self(referrers))
+        Ok(reach)
     }
-    pub fn operations(&self, schema: &str) -> Vec<(String, Vec<String>)> {
-        let mut operations: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut seen = BTreeSet::from([schema.to_owned()]);
-        let mut queue = vec![schema.to_owned()];
-        while let Some(s) = queue.pop() {
-            for (slot, key) in self.0.get(&s).into_iter().flatten() {
-                match slot {
-                    Some(slot) => {
-                        let slots = operations.entry(key.clone()).or_default();
-                        if !slots.contains(slot) {
-                            slots.push(slot.clone());
-                            slots.sort();
-                        }
-                    }
-                    None if seen.insert(key.clone()) => queue.push(key.clone()),
-                    None => {}
+    /// Each operation whose input or output reaches one of `written` (JSON
+    /// Pointers), directly or through schemas and other operations' input or
+    /// output, at or within the written place, with those of its slots.
+    pub fn operations(&self, written: &[&str]) -> Vec<(String, Vec<String>)> {
+        let mut operations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut seen: BTreeSet<String> = written.iter().map(|w| (*w).to_owned()).collect();
+        let mut queue: Vec<String> = seen.iter().cloned().collect();
+        while let Some(at) = queue.pop() {
+            let near = entry_of(&at).and_then(|e| self.within.get(e));
+            for (target, referrer) in near.into_iter().flatten().chain(&self.wider) {
+                if !overlaps(target, &at) {
+                    continue;
+                }
+                if let Referrer::Slot(operation, slot) = referrer {
+                    let slots = operations.entry(operation.clone()).or_default();
+                    slots.insert(slot.clone());
+                }
+                let next = referrer.pointer();
+                if seen.insert(next.clone()) {
+                    queue.push(next);
                 }
             }
         }
-        operations.into_iter().collect()
+        operations
+            .into_iter()
+            .map(|(operation, slots)| (operation, slots.into_iter().collect()))
+            .collect()
     }
 }
 
@@ -1003,7 +1060,7 @@ mod tests {
             compatibility: vec![],
         };
         let mut budget = size_of::<String>() + 1;
-        let reach = Reach(HashMap::new());
+        let reach = Reach::default();
         let error = proposal
             .find_affected(&doc, &reach, "s", &BTreeSet::new(), &mut budget)
             .unwrap_err();

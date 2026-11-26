@@ -3794,6 +3794,80 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
 }
 
+/// Round 17, item 1b (panel g16, Astra 1): an operation whose input or output
+/// refers to what a proposal writes, through another operation's input or
+/// output or a schema, and to a place within either, is an operation the
+/// proposal changes, so what relies on it holds the proposal back and its
+/// row and JSON `affected` name it.
+#[test]
+fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"complete.s","status":"stale","change":"breaking","proposal":{"input":{"type":"object"}}},
+        {"binding":"audit.s","status":"current"}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{
+            "complete":{"input":{"type":"integer"}},
+            "queue":{"input":{"$ref":"#/operations/complete/input"}},
+            "audit":{"output":{"$ref":"#/schemas/Entry"}},
+            "list":{"output":{"type":"string"}}},
+        "schemas":{"Entry":{"$ref":"#/operations/complete/input"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"complete.s":{"source":"s","operation":"complete"},"audit.s":{"source":"s","operation":"audit"}},
+        "dependencies":{"worker":{"operation":"queue"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  stale       bindings/complete.s: complete's input: type integer becomes object  (proposal, breaking; compat: incompatible with the current complete, audit and queue; queue is consumed by worker and has no binding through s)\n  current     bindings/audit.s\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this breaking change to queue\n"
+    );
+    assert_eq!(
+        s.doc()["operations"]["complete"]["input"],
+        json!({"type":"integer"})
+    );
+    let j = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1)
+        .json();
+    // audit is bound through s, the source's own view, so nothing relies on it.
+    assert_eq!(
+        j["sources"][0]["affected"],
+        json!([
+            {"entry":"bindings/complete.s","operation":"complete","bindings":[],"dependencies":[]},
+            {"entry":"bindings/complete.s","operation":"audit","bindings":[],"dependencies":[]},
+            {"entry":"bindings/complete.s","operation":"queue","bindings":[],"dependencies":["worker"],"bound":false}])
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/complete.s"])
+        .code(0);
+    assert!(
+        r.stderr.ends_with("\nwarning: the proposal for bindings/complete.s changed queue's input, which worker consumes and no binding through s realizes; check that the change is right for queue\n"),
+        "{}",
+        r.stderr
+    );
+    // A schema proposal reaches an operation through another operation's
+    // output, at a place within it.
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"schema":"Task","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}},
+        {"binding":"get.s","status":"current"}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{
+            "get":{"output":{"anyOf":[{"$ref":"#/schemas/Task"},{"type":"null"}]}},
+            "mirror":{"output":{"$ref":"#/operations/get/output/anyOf/0"}}},
+        "schemas":{"Task":{"type":"integer"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"get.s":{"source":"s","operation":"get"}},
+        "dependencies":{"reader":{"operation":"mirror"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(
+        r.stderr.contains("(proposal, dangerous; compat: incompatible with the current get and mirror; mirror is consumed by reader and has no binding through s)\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["schemas"]["Task"], json!({"type":"integer"}));
+}
+
 /// Choice 77 (item 2; e2e9-delegate F1): what ob's own comparison finds
 /// incompatible with an operation others rely on waits for --apply=<entry>,
 /// whatever the kind calls it, and so does the removal of its input or
