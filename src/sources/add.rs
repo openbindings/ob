@@ -458,6 +458,38 @@ fn write_checked(
             "source add",
         ));
     }
+    // A kept description that differs from the one the kind derives now may
+    // be the author's or the kind's from earlier data, such as a version a
+    // live description has since moved past: ob cannot tell the two apart,
+    // so it keeps it and says so, naming both (choice 79).
+    if let Some(kept) = checked.description.as_deref()
+        && let Some(now) = checked
+            .source
+            .value()
+            .value()
+            .view()
+            .get("description")
+            .and_then(JsonRef::as_str)
+    {
+        let keeps = if flag(m, "dry-run") {
+            "would keep"
+        } else {
+            "keeps"
+        };
+        result.warnings.push(
+            Warning::new(format!(
+                "source {} {keeps} its description {}, though {} now derives {}",
+                text::visible(key),
+                json::quoted(kept),
+                text::visible(checked.provider.kind()),
+                json::quoted(now)
+            ))
+            .hints(vec![format!(
+                "to take the kind's, remove the description of source {} in your editor and run the add again",
+                text::visible(key)
+            )]),
+        );
+    }
     if old.is_some_and(|o| {
         !context::same(o.get("data"), source.value().get("data"))
             || !context::same(o.get("kind"), source.value().get("kind"))
