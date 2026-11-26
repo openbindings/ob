@@ -240,13 +240,13 @@ pub(super) fn run(
         }
         rows.push(row);
     }
-    // A later source may have added another realizer of an earlier proposal's operation.
-    let schemas = rows
+    // A later source may have added another realizer of an earlier proposal's
+    // operation, or another operation that reaches what a proposal writes.
+    let proposed = rows
         .iter()
         .filter_map(|row| row.pulled.as_ref())
-        .flat_map(|pull| &pull.proposals)
-        .any(|p| p.label.starts_with("schemas/"));
-    let reach = if schemas {
+        .any(|pull| !pull.proposals.is_empty());
+    let reach = if proposed {
         Reach::of(&plan.doc)?
     } else {
         Reach::default()

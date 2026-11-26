@@ -822,8 +822,10 @@ fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {
     assert!(page_text(&["kind"]).contains("(executes nothing on this machine)"));
     let pull = page_text(&["source", "pull"]);
     assert!(pull.contains("left out as a conflict"));
-    // The CI example checks the re-added copy in a second step (item 47).
-    assert!(pull.contains("ob source pull fresh.obi.json httpApi --check"));
+    // The CI example checks in a second step, after && (item 47), once a
+    // re-add's dry run finds the source unchanged (panel g16, Opus 2).
+    assert!(pull.contains("jq -e '.change == \"no-change\"' > /dev/null &&\n"));
+    assert!(pull.contains("    ob source pull tasks.obi.json httpApi --check"));
     assert!(!pull.contains("headed as --check heads its report"));
     assert!(page_text(&["source", "add"]).contains("did-you-mean"));
 }

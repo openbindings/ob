@@ -2524,13 +2524,39 @@ fn add_errors_name_the_value_and_the_way_out() {
             vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
             "error: --data is not JSON: expected a quoted object member name at byte 1\n",
         ),
+        // Round 17, item 9 (panel g16, Fable 6, Sol 7): what a terminal would
+        // ask for, the hints give a script: the attempt with a placeholder
+        // for each value not given, every option kept, and where ob shows
+        // what the values may be.
         (
             vec!["add", "doc", "x"],
-            "error: --kind is required without a terminal\nhint: ob source add --help shows the syntax\n",
+            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '<data>' runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
         ),
         (
-            vec!["add", "doc", "x", "--kind", "test@1"],
-            "error: --data is required without a terminal\nhint: ob source add --help shows the syntax\n",
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--data",
+                "{}",
+                "--replace",
+                "--context",
+                "@c.json",
+            ],
+            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '{}' --replace --context @c.json runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
+        ),
+        (
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--kind",
+                "test@1",
+                "--dry-run",
+                "-F",
+                "json",
+            ],
+            "error: --data is required without a terminal\nhint: ob source add doc x --kind test@1 --data '<data>' --dry-run -F json runs without a terminal\nhint: ob kind test@1 shows the data its sources take\n",
         ),
         (
             vec!["add", "https://host/doc", "x", "--kind", "test@1"],
@@ -3794,6 +3820,97 @@ fn plain_apply_leaves_a_dangerous_proposal_on_an_operation_the_source_does_not_b
     assert_eq!(r.json()["sources"][0]["affected"][0]["bound"], false);
 }
 
+/// Round 17, item 1b (panel g16, Astra 1): an operation whose input or output
+/// refers to what a proposal writes, through another operation's input or
+/// output or a schema, and to a place within either, is an operation the
+/// proposal changes, so what relies on it holds the proposal back and its
+/// row and JSON `affected` name it.
+#[test]
+fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
+    let s = Session::new();
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"complete.s","status":"stale","change":"breaking","proposal":{"input":{"type":"object"}}},
+        {"binding":"audit.s","status":"current"}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{
+            "complete":{"input":{"type":"integer"}},
+            "queue":{"input":{"$ref":"#/operations/complete/input"}},
+            "audit":{"output":{"$ref":"#/schemas/Entry"}},
+            "list":{"output":{"type":"string"}}},
+        "schemas":{"Entry":{"$ref":"#/operations/complete/input"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"complete.s":{"source":"s","operation":"complete"},"audit.s":{"source":"s","operation":"audit"}},
+        "dependencies":{"worker":{"operation":"queue"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert_eq!(
+        r.stderr,
+        "s   test@1   read in full\n  stale       bindings/complete.s: complete's input: type integer becomes object  (proposal, breaking; compat: incompatible with the current complete, audit and queue; queue is consumed by worker and has no binding through s)\n  current     bindings/audit.s\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this breaking change to queue\n"
+    );
+    assert_eq!(
+        s.doc()["operations"]["complete"]["input"],
+        json!({"type":"integer"})
+    );
+    let j = s
+        .cmd(&["pull", "doc", "s", "--check", "-F", "json"])
+        .code(1)
+        .json();
+    // audit is bound through s, the source's own view, so nothing relies on it.
+    assert_eq!(
+        j["sources"][0]["affected"],
+        json!([
+            {"entry":"bindings/complete.s","operation":"complete","bindings":[],"dependencies":[]},
+            {"entry":"bindings/complete.s","operation":"audit","bindings":[],"dependencies":[]},
+            {"entry":"bindings/complete.s","operation":"queue","bindings":[],"dependencies":["worker"],"bound":false}])
+    );
+    let r = s
+        .cmd(&["pull", "doc", "s", "--apply=bindings/complete.s"])
+        .code(0);
+    assert!(
+        r.stderr.ends_with("\nwarning: the proposal for bindings/complete.s changed queue's input, which worker consumes and no binding through s realizes; check that the change is right for queue\n"),
+        "{}",
+        r.stderr
+    );
+    // A schema proposal reaches an operation through another operation's
+    // output, at a place within it.
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"schema":"Task","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}},
+        {"binding":"get.s","status":"current"}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{
+            "get":{"output":{"anyOf":[{"$ref":"#/schemas/Task"},{"type":"null"}]}},
+            "mirror":{"output":{"$ref":"#/operations/get/output/anyOf/0"}}},
+        "schemas":{"Task":{"type":"integer"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"get.s":{"source":"s","operation":"get"}},
+        "dependencies":{"reader":{"operation":"mirror"}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+    assert!(
+        r.stderr.contains("(proposal, dangerous; compat: incompatible with the current get and mirror; mirror is consumed by reader and has no binding through s)\n"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(s.doc()["schemas"]["Task"], json!({"type":"integer"}));
+    // A proposal that removes what another operation's input refers to
+    // removes that input's schema, so --apply leaves it, as it leaves the
+    // removal of an operation's own input, rather than refusing the run.
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"complete.s","status":"stale","change":"non-breaking","proposal":{"remove":["input"]}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{
+            "complete":{"input":{"type":"integer"}},
+            "queue":{"input":{"$ref":"#/operations/complete/input"}}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"complete.s":{"source":"s","operation":"complete"}},
+        "dependencies":{"worker":{"operation":"queue"}}});
+    s.put("doc", &doc.to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
+        "s   test@1   read in full\n  stale       bindings/complete.s: removes complete's input  (proposal, non-breaking; queue is consumed by worker and has no binding through s)\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this removal of queue's input\n"
+    );
+}
+
 /// Choice 77 (item 2; e2e9-delegate F1): what ob's own comparison finds
 /// incompatible with an operation others rely on waits for --apply=<entry>,
 /// whatever the kind calls it, and so does the removal of its input or
@@ -3962,12 +4079,12 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
         .stdin(&["pull", "-", "s", "--check"], &s.text("doc"))
         .code(0);
     // The report is the check's result, on standard output (item 30); the
-    // hint checks the re-added copy in a second step (item 47).
+    // hint's route is a re-add's dry run (panel g16, Opus 2).
     assert_eq!(
         (r.stdout.as_str(), r.stderr.as_str()),
         (
             "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\n",
-            "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data '<data>' < '<obi>' > <copy> && ob source pull '<copy>' s --check\n"
+            "hint: the check compared s's bindings with the source data the document holds; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add '<obi>' s --kind test@1 --replace --data '<data>' --dry-run\n"
         )
     );
 }
