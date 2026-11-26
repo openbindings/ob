@@ -526,18 +526,20 @@ for a preview kind) and unasked, the delegates that could not be asked
 Describing. ob consults one provider's descriptor for the kind: the one
 it would pull the kind with, or, where nothing pulls it, invoke it with.
 It shows a description of what the kind reads and how its bindings reach
-their targets; the operations the provider supports it for, and for each
-what it does, in one sentence, ending (executes nothing on this machine)
-or (executes what its data names): its check (ob source add asks before
-a check that executes), its pull (ob source pull asks before a pull that
-executes) and a call under it (ob invoke asks before a call that
-executes); then its source-data schema and its binding-data schema,
-which ob source add prompts from and ob validate --kinds checks against.
-An agent fills them as it fills any JSON Schema. The built-in
-example.openapi@1 says (built in, preview), what may change, how an
-operation's input maps onto a request (a single path parameter is the
-input itself; several parameters and a body form one object) and how
-responses map onto its output (declared error statuses are outputs).
+their targets, every line indented two spaces, the first too, so no line
+a delegate gives passes for one of ob's; the operations the provider
+supports it for, and for each what it does, in one sentence, ending
+(executes nothing on this machine) or (executes what its data names):
+its check (ob source add asks before a check that executes), its pull
+(ob source pull asks before a pull that executes) and a call under it
+(ob invoke asks before a call that executes); then its source-data
+schema and its binding-data schema, which ob source add prompts from and
+ob validate --kinds checks against. An agent fills them as it fills any
+JSON Schema. The built-in example.openapi@1 says (built in, preview),
+what may change, how an operation's input maps onto a request (a single
+path parameter is the input itself; several parameters and a body form
+one object) and how responses map onto its output (declared error
+statuses are outputs).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in ob delegate --help: the only one that supports the

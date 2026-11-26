@@ -465,13 +465,15 @@ fn show_description(
         if preview { ", preview" } else { "" }
     )?;
     // A blank line in the description separates paragraphs, as the
-    // built-in kind's input and output mapping does.
+    // built-in kind's input and output mapping does. Every line is indented
+    // two spaces, the first too, so no line a delegate describes passes for
+    // one of ob's, as in ob show (STYLE S9, choice 80).
     let description = d.description().as_str().unwrap_or_default().to_owned();
     for (i, paragraph) in paragraphs(&description).enumerate() {
         if i > 0 {
             writeln!(out)?;
         }
-        wrap(out, "", &visible(&paragraph))?;
+        wrap(out, "  ", &visible(&paragraph))?;
     }
     let supports = d
         .supports()

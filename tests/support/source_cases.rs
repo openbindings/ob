@@ -4672,6 +4672,16 @@ fn a_source_entrys_proposal_waits_for_its_own_apply_whatever_its_class() {
         s.put("doc", &before.to_string());
         s.cmd(&["pull", "doc", "s", "--apply=sources/s"]).code(0);
         assert_ne!(s.doc()["sources"], before["sources"]);
+        // Beside --apply it comes with the rest in one run (choice 80).
+        s.put("doc", &before.to_string());
+        let r = s
+            .cmd(&["pull", "doc", "s", "--apply", "--apply=sources/s"])
+            .code(0);
+        assert!(r.stderr.contains("\napplied 2 proposals"), "{}", r.stderr);
+        assert!(!r.stderr.contains("left for"), "{}", r.stderr);
+        let after = s.doc();
+        assert_ne!(after["sources"], before["sources"]);
+        assert_ne!(after["bindings"], before["bindings"]);
     }
 }
 

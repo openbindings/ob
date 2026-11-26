@@ -282,15 +282,15 @@ What pull writes, and what it leaves to you:
     Others rely on it, as its row says (affected, in JSON), when other
     bindings realize it, dependencies consume it, an alias names it, or no
     binding through this source realizes it. Only --apply=<entry> applies
-    these, and warns of a shared operation's. An applied schema keeps your
-    annotations (title, description, examples and the rest ob compat ignores)
-    wherever it has a place for them, and warns of each it has no place for
-    unless it carries the same itself, and of each schema left with no
-    references. A proposal another source of the same run disputes is
-    contested and not applied; a pull of one source with --apply=<entry>
-    chooses, leaving the other stale. Schemas under names of their own settle
-    it until a source's schema changes: pull does not follow a rename. An
-    <entry> that is current is no change.
+    these, alone or beside --apply, and warns of a shared operation's.
+    An applied schema keeps your annotations (title, description, examples and
+    the rest ob compat ignores) wherever it has a place for them, and warns of
+    each it has no place for unless it carries the same itself, and of each
+    schema left with no references. A proposal another source of the same run
+    disputes is contested and not applied; a pull of one source with
+    --apply=<entry> chooses, leaving the other stale. Schemas under names of
+    their own settle it until a source's schema changes: pull does not follow
+    a rename. An <entry> that is current is no change.
   - Removals: a binding that nothing the source offers corresponds to any
     more (unmatched) is listed and left; --prune removes it. ob never removes
     an operation; when one has no bindings left, the hint says so, for you to

@@ -3134,7 +3134,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
     let kind = s.call(&["kind", "mini.none@1"], 0);
     assert!(
         text(&kind.stdout)
-            .starts_with("mini.none@1 (delegate d_0001)\nNothing.\n\nSupports   none\n"),
+            .starts_with("mini.none@1 (delegate d_0001)\n  Nothing.\n\nSupports   none\n"),
         "{}",
         text(&kind.stdout)
     );

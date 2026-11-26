@@ -195,11 +195,6 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                     "--check writes nothing: it does not combine with --add, --apply, --prune, or --dry-run",
                 );
             }
-            if apply.iter().any(|v| v.is_empty()) && apply.iter().any(|v| !v.is_empty()) {
-                return usage(
-                    "--apply does not combine with --apply=<entry>; give one or the other",
-                );
-            }
         }
         Invoke => {
             if values(m, "timeout")

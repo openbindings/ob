@@ -456,8 +456,8 @@ fn the_builtin_kind_says_it_is_a_preview_and_a_definite_no_is_a_report() {
 fn kind_describe_teaches_the_input_and_output_mapping() {
     let text = out(&["kind", KIND]);
     for paragraph in [
-        "\n\nInput: an operation with a request body and no parameters takes the body\nitself. One with a single path parameter and no body takes that parameter's\nvalue itself, such as \"t_1\" for /tasks/{id}, not an object. Any other takes\none object, with each parameter under its own name and the body under body;\none with neither takes an empty object or no input.\n\n",
-        "\n\nOutput: the body of each response the operation declares, error statuses\nincluded, so a declared 404 body is the call's output and the call succeeds.\nA status the operation does not declare, or a body where it declares none,\nfails the call.\n\n",
+        "\n\n  Input: an operation with a request body and no parameters takes the body\n  itself. One with a single path parameter and no body takes that\n  parameter's value itself, such as \"t_1\" for /tasks/{id}, not an object.\n  Any other takes one object, with each parameter under its own name and the\n  body under body; one with neither takes an empty object or no input.\n\n",
+        "\n\n  Output: the body of each response the operation declares, error statuses\n  included, so a declared 404 body is the call's output and the call\n  succeeds. A status the operation does not declare, or a body where it\n  declares none, fails the call.\n\n",
     ] {
         assert!(text.contains(paragraph), "{text}");
     }

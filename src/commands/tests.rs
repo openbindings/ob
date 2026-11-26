@@ -349,7 +349,15 @@ fn cross_argument_grammar_refuses_without_interpreting_documents() {
         vec!["ob", "fmt", "x", "--canonical", "--check"],
         vec!["ob", "source", "pull", "x", "--check", "--apply"],
         vec!["ob", "source", "pull", "x", "--check", "--dry-run"],
-        vec!["ob", "source", "pull", "x", "--apply", "--apply=entry"],
+        vec![
+            "ob",
+            "source",
+            "pull",
+            "x",
+            "--check",
+            "--apply",
+            "--apply=entry",
+        ],
         vec!["ob", "invoke", "x", "op", "--frames", "--preflight"],
         vec![
             "ob",
