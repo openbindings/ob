@@ -188,8 +188,23 @@ pub(super) enum Risk {
     /// It removes the operation's input or output, which the profile, with
     /// nothing to compare, gives no verdict on.
     Removes(Vec<String>),
+    /// It replaces or removes a source's data, which every binding of the
+    /// source is read against and the next pull reads, so it waits for its
+    /// own --apply=sources/<key>, whatever its class (choice 79).
+    Source { key: String, removes: bool },
 }
 impl Risk {
+    /// What applying the proposal does, as a hint's command does it.
+    pub fn does(&self, operations: &[String]) -> String {
+        match self {
+            Self::Source { key, removes } => format!(
+                "{} the data of source {}",
+                if *removes { "removes" } else { "replaces" },
+                text::visible(key)
+            ),
+            _ => format!("applies {}", self.change(operations)),
+        }
+    }
     /// The change it makes to `operations`, as a hint's command applies it.
     pub fn change(&self, operations: &[String]) -> String {
         let operations = operations.join(", ");
@@ -199,6 +214,7 @@ impl Risk {
             Self::Removes(slots) => {
                 format!("this removal of {operations}'s {}", slots.join(" and "))
             }
+            Self::Source { .. } => "this change to source data".into(),
         }
     }
 }
@@ -515,6 +531,11 @@ impl ProposalEdit {
     /// rely on that it leaves it for. Only --apply=<entry> applies such a
     /// proposal.
     pub fn held(&self) -> Option<(Risk, Vec<String>)> {
+        if let Some(key) = self.label.strip_prefix("sources/") {
+            let removes = self.writes.iter().all(|(_, value)| value.is_none());
+            let key = key.to_owned();
+            return Some((Risk::Source { key, removes }, vec![]));
+        }
         let mut held = self
             .shared()
             .filter_map(|(a, _)| Some((self.risk(a)?, a.operation.clone())));

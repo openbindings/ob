@@ -420,6 +420,11 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
             detail.push_str("; ");
             detail.push_str(&note);
         }
+        // A source entry's proposal waits for its own --apply=<entry>
+        // whatever its class, and its row says so (choice 79).
+        if let Some((Risk::Source { .. }, _)) = proposal.and_then(ProposalEdit::held) {
+            detail.push_str(&format!("; only --apply={label} applies it"));
+        }
         detail.push(')');
     }
     if let Some(code) = e.reason_code()
@@ -681,7 +686,7 @@ impl Named {
         match &self.held {
             None => format!("applies the proposal {waiting} {need}, then pulls again"),
             Some((risk, operations)) => {
-                let change = format!("applies {}", risk.change(operations));
+                let change = risk.does(operations);
                 if self.waiting.is_empty() {
                     change
                 } else {

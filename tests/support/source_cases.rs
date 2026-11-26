@@ -1173,8 +1173,23 @@ fn shared_breaking_proposal_and_source_data_removal() {
     d["bindings"]["b"]["preference"] = json!(9);
     d["dependencies"] = json!({"consumer":{"operation":"op"}});
     s.put("doc", &d.to_string());
+    // A source entry's proposal waits for its own --apply=<entry> (choice
+    // 79).
     let j = s
         .cmd(&["pull", "doc", "s", "--apply", "--dry-run", "-F", "json"])
+        .code(0)
+        .json();
+    assert_eq!(j["sources"][0]["appliedProposals"], json!([]));
+    let j = s
+        .cmd(&[
+            "pull",
+            "doc",
+            "s",
+            "--apply=sources/s",
+            "--dry-run",
+            "-F",
+            "json",
+        ])
         .code(0)
         .json();
     assert_eq!(j["sources"][0]["appliedProposals"], json!(["sources/s"]));
@@ -3021,7 +3036,16 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
         // Only what the run writes: without --apply, the added bindings'.
         let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
         assert_eq!(r.stderr.matches("warning: ").count(), 2, "{}", r.stderr);
-        let r = s.cmd(&["pull", "doc", "s", "--apply", "--dry-run"]).code(0);
+        let r = s
+            .cmd(&[
+                "pull",
+                "doc",
+                "s",
+                "--apply=bindings/old.s",
+                "--apply=sources/s",
+                "--dry-run",
+            ])
+            .code(0);
         assert!(
             r.stderr.ends_with(&warnings("would write", false)),
             "{}",
@@ -3030,7 +3054,19 @@ fn a_pull_warns_of_data_its_kinds_schema_rejects() {
         for format in [&[][..], &["-F", "json"]] {
             put();
             let r = s
-                .cmd(&[&["pull", "doc", "s", "--apply"], format].concat())
+                .cmd(
+                    &[
+                        &[
+                            "pull",
+                            "doc",
+                            "s",
+                            "--apply=bindings/old.s",
+                            "--apply=sources/s",
+                        ],
+                        format,
+                    ]
+                    .concat(),
+                )
                 .code(0);
             assert!(r.stderr.ends_with(&warnings("wrote", true)), "{}", r.stderr);
         }
@@ -4602,4 +4638,39 @@ fn operations_that_share_a_reason_share_one_clause_of_a_row() {
         affected[0],
         json!({"entry":"schemas/Item","operation":"cancelOrder","bindings":["cancelOrder.orders"],"dependencies":[],"bound":false})
     );
+}
+
+#[test]
+fn a_source_entrys_proposal_waits_for_its_own_apply_whatever_its_class() {
+    // Choice 79 (security F9; panel r14 Opus p21): a bare --apply replaced
+    // a source's data, what every binding of it is read against and the
+    // next pull reads, and removed its stored context.
+    let s = Session::new();
+    for (change, proposal, does) in [
+        ("non-breaking", json!({"data":{"path":"q"}}), "replaces"),
+        ("dangerous", json!({"remove":["data"]}), "removes"),
+    ] {
+        let report = json!({"added":[],"exhaustive":true,"existing":[
+            {"binding":"b","status":"stale","change":"non-breaking","proposal":{"data":{"n":2}}},
+            {"source":"s","status":"stale","change":change,"proposal":proposal}]});
+        s.put_result(report, json!({}));
+        let before = s.doc();
+        let r = s.cmd(&["pull", "doc", "s", "--apply"]).code(0);
+        assert_eq!(
+            r.stderr,
+            format!(
+                "s   test@1   read in full\n  applied     bindings/b: new binding data  (non-breaking)\n  stale       sources/s: {}  (proposal, {change}; only --apply=sources/s applies it)\napplied 1 proposal; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=sources/s {does} the data of source s\n",
+                if does == "replaces" {
+                    "new source data"
+                } else {
+                    "removes the source data"
+                }
+            )
+        );
+        let after = s.doc();
+        assert_eq!(after["sources"], before["sources"]);
+        s.put("doc", &before.to_string());
+        s.cmd(&["pull", "doc", "s", "--apply=sources/s"]).code(0);
+        assert_ne!(s.doc()["sources"], before["sources"]);
+    }
 }
