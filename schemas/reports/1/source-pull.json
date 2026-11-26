@@ -33,6 +33,12 @@
                       "type": "string"
                     }
                   },
+                  "appliedAdditions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "pruned": {
                     "type": "array",
                     "items": {
@@ -192,6 +198,7 @@
                   "kind",
                   "report",
                   "appliedProposals",
+                  "appliedAdditions",
                   "pruned",
                   "affected",
                   "contested",

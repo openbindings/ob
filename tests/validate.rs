@@ -1334,10 +1334,16 @@ fn kinds_checks_conformance_then_gives_each_unsupported_entry_no_verdict() {
             .map(|(name, _)| name)
             .collect()
     };
+    // Choice 79: a no-verdict entry carries where it is, as its line does.
     assert_eq!(
         members("mcpServer"),
-        ["part", "key", "kind", "outcome", "reason", "message"]
+        [
+            "part", "key", "kind", "outcome", "reason", "message", "location"
+        ]
     );
+    let mcp = kinds.iter().find(|row| row["key"] == "mcpServer").unwrap();
+    assert_eq!(mcp["location"]["pointer"], "/sources/mcpServer");
+    assert!(mcp["location"]["line"].as_u64().unwrap() > 1);
     assert_eq!(
         members("httpApi"),
         ["part", "key", "kind", "provider", "outcome"]

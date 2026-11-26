@@ -123,6 +123,10 @@ pub(super) struct Checks {
     failed_sources: usize,
     unchecked: usize,
     pub(super) rows: Vec<Json>,
+    /// Each delegate whose schemas judged an entry, with the kinds it gave
+    /// them for, in the order first judged, which the summary names, as
+    /// each line of an entry it judged does (choice 79).
+    delegated: Vec<(String, Vec<String>)>,
     /// The warnings, held for after the document's
     /// result line, as every warning follows the report (S2).
     warnings: Vec<Warning>,
@@ -302,22 +306,43 @@ impl Checks {
             if let Some(id) = &schemas.origin {
                 fields.push(("provider", Json::string(id)));
             }
+            // A delegate's schema judged the entry when ob could use it; a
+            // no verdict for want of one says whose in its message.
+            let judge = schemas
+                .origin
+                .as_deref()
+                .filter(|id| *id != "built-in" && schema.is_ok());
+            let data = match judge {
+                Some(id) => format!("{part} data, checked by delegate {}", text::visible(id)),
+                None => format!("{part} data"),
+            };
+            if let Some(id) = judge {
+                match checks.delegated.iter_mut().find(|(d, _)| d == id) {
+                    Some((_, kinds)) if kinds.contains(&kind) => {}
+                    Some((_, kinds)) => kinds.push(kind.clone()),
+                    None => checks.delegated.push((id.to_owned(), vec![kind.clone()])),
+                }
+            }
             // Members in section 5's order: outcome, then what explains it.
             if let Some(NoVerdict { reason, message }) = reason {
                 checks.unchecked += 1;
                 // The finding shape (R7), so every --kinds line locates its
                 // entry: no verdict in prose, its reason in parentheses.
+                let at = loaded.place(&entry.location());
                 if let Some(output) = listing {
-                    let at = loaded.place(&entry.location());
                     let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
                     output.line(&format!(
-                        "{}:{}:{}: {kind}: {part} data: no verdict ({reason}): {message} (at {pointer})",
-                        text::name(&loaded.name), at.line, at.column
+                        "{}:{}:{}: {kind}: {data}: no verdict ({reason}): {message} (at {pointer})",
+                        text::name(&loaded.name),
+                        at.line,
+                        at.column
                     ))?;
                 }
                 fields.push(("outcome", Json::string("no-verdict")));
                 fields.push(("reason", Json::string(reason)));
                 fields.push(("message", Json::string(message)));
+                // The entry's place, as its line gives it (choice 79).
+                fields.push(("location", location(&at)));
             } else if issues.is_empty() {
                 fields.push(("outcome", Json::string("satisfies")));
                 if !warnings.is_empty() {
@@ -329,7 +354,7 @@ impl Checks {
                     checks.failed_sources += 1;
                 }
                 if let Some(output) = listing {
-                    let problems = report_problems(loaded, output, part, &kind, issues)?;
+                    let problems = report_problems(loaded, output, &data, &kind, issues)?;
                     fields.push(("outcome", Json::string("fails")));
                     fields.push(("problems", problems));
                 }
@@ -411,7 +436,7 @@ impl Checks {
             1 => Some(format!("of {subjects}, 1 fails its kind's check")),
             n => Some(format!("of {subjects}, {n} fail their kinds' checks")),
         };
-        match (failures, self.unchecked) {
+        let mut line = match (failures, self.unchecked) {
             (Some(failed), 0) => failed,
             (Some(failed), n) => format!("{failed}; {n} without a verdict"),
             (None, 0) if sources + bindings == 0 => "no kind data to check".into(),
@@ -420,7 +445,20 @@ impl Checks {
                 "{n} kind check{} without a verdict",
                 if n == 1 { "" } else { "s" }
             ),
+        };
+        // Whose schemas judged, where a delegate's did (choice 79).
+        for (id, kinds) in &self.delegated {
+            let kinds: Vec<String> = kinds
+                .iter()
+                .map(|k| text::visible(k).into_owned())
+                .collect();
+            line.push_str(&format!(
+                "; delegate {} gave the schemas of {}",
+                text::visible(id),
+                text::series(&kinds, "and")
+            ));
         }
+        line
     }
 }
 
@@ -571,10 +609,12 @@ fn located(loaded: &Loaded, warnings: Vec<(JsonRef<'_>, String)>) -> Json {
     )
 }
 
+/// Each problem of an entry's data as a finding line, `data` naming the
+/// part's data and the delegate whose schema judged it, if one did.
 fn report_problems(
     loaded: &Loaded,
     output: &Output<'_>,
-    part: &str,
+    data: &str,
     kind: &str,
     issues: Vec<(JsonRef<'_>, String)>,
 ) -> io::Result<Json> {
@@ -583,7 +623,7 @@ fn report_problems(
         let at = loaded.place(&node.location());
         let pointer = at.pointer.as_ref().map_or_else(|| "/".into(), text::at);
         output.line(&format!(
-            "{}:{}:{}: {kind}: {part} data: {message} (at {pointer})",
+            "{}:{}:{}: {kind}: {data}: {message} (at {pointer})",
             text::name(&loaded.name),
             at.line,
             at.column

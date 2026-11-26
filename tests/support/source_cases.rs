@@ -4674,3 +4674,26 @@ fn a_source_entrys_proposal_waits_for_its_own_apply_whatever_its_class() {
         assert_ne!(s.doc()["sources"], before["sources"]);
     }
 }
+
+#[test]
+fn the_json_report_names_the_additions_the_run_wrote() {
+    // Choice 79 (e2e10-agent F6): which additions --add wrote was only in
+    // the patch, the report's added being the puller's whole list.
+    let s = Session::new();
+    let additions = json!({"operations":{"one":{},"two":{}},"bindings":{"one.s":{"operation":"one","source":"s"},"two.s":{"operation":"two","source":"s"}}});
+    let report = json!({"added":[{"binding":"one.s","operation":"one"},{"binding":"two.s","operation":"two"}],"exhaustive":true,"existing":[]});
+    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@1","data":{"result":{"additions":additions,"report":report}}}}}).to_string();
+    for (args, wrote) in [
+        (&["--add", "two.s"][..], json!(["two.s"])),
+        (&["--dry-run"], json!(["one.s", "two.s"])),
+        (&["--check"], json!([])),
+        (&[], json!(["one.s", "two.s"])),
+    ] {
+        s.put("doc", &doc);
+        let j = s
+            .cmd(&[&["pull", "doc", "s", "-F", "json"][..], args].concat())
+            .code(0)
+            .json();
+        assert_eq!(j["sources"][0]["appliedAdditions"], wrote, "{args:?}");
+    }
+}

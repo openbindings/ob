@@ -2541,6 +2541,43 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
     );
 }
 
+/// Choice 79 (e2e10-delegate 2): validate --kinds judged a document by a
+/// delegate's schemas and named the delegate only in JSON's provider. Each
+/// line of an entry a delegate's schema judged names it, as source add's
+/// summary names the delegate that checked a source, and so does the
+/// summary line.
+#[test]
+#[ignore = "requires permission to bind a loopback socket"]
+fn validate_kinds_names_the_delegate_whose_schemas_judged() {
+    let (doc, _) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        _ => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false},"sourceData":{"type":"object"},"bindingData":{"type":"string"}}"#,
+        ),
+    });
+    let s = seeded_for("pull", &doc);
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"o":{}},"sources":{"t":{"kind":"mini.text@1","data":{}}},"bindings":{"o.t":{"operation":"o","source":"t","data":5}}}"#,
+    );
+    let r = s.call(&["validate", "doc.obi.json", "--kinds"], 1);
+    assert_eq!(
+        text(&r.stdout),
+        "doc.obi.json:1:151: mini.text@1: binding data, checked by delegate d_0001: 5 is not a string (at /bindings/o.t/data)\n\
+         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision c1419c9)\n"
+    );
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"o":{}},"sources":{"t":{"kind":"mini.text@1","data":{}}},"bindings":{"o.t":{"operation":"o","source":"t","data":"x"}}}"#,
+    );
+    let r = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
+    assert_eq!(
+        text(&r.stdout),
+        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision c1419c9)\n"
+    );
+}
+
 const TEXT_DESCRIBED: &str = r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"],"check":{"description":"Checks.","executes":false},"pull":{"description":"Reads.","executes":false}}"#;
 /// What a working Mini Puller answers.
 fn text_puller(path: &str) -> (u16, &'static str) {
