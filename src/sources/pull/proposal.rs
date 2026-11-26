@@ -339,18 +339,31 @@ impl ProposalEdit {
         binds: &BTreeSet<String>,
         remaining: &mut usize,
     ) -> Result<()> {
+        fn merge(list: &mut Vec<String>, slots: Vec<String>) {
+            for slot in slots {
+                if !list.contains(&slot) {
+                    list.push(slot);
+                }
+            }
+            list.sort();
+        }
         let written: Vec<&str> = self.writes.iter().map(|(path, _)| path.as_str()).collect();
         for (operation, slots) in reach.operations(&written) {
             match self.affected.iter_mut().find(|a| a.operation == operation) {
-                Some(a) => {
-                    for slot in slots {
-                        if !a.slots.contains(&slot) {
-                            a.slots.push(slot);
-                        }
-                    }
-                    a.slots.sort();
-                }
+                Some(a) => merge(&mut a.slots, slots),
                 None => self.affected.push(Affected::new(operation, slots)),
+            }
+        }
+        // A slot that refers to what the proposal removes loses its schema.
+        let removes: Vec<&str> = self
+            .writes
+            .iter()
+            .filter(|(_, value)| value.is_none())
+            .map(|(path, _)| path.as_str())
+            .collect();
+        for (operation, slots) in reach.operations(&removes) {
+            if let Some(a) = self.affected.iter_mut().find(|a| a.operation == operation) {
+                merge(&mut a.removed, slots);
             }
         }
         let own = self.label.strip_prefix("bindings/");

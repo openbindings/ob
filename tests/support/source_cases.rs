@@ -3892,6 +3892,23 @@ fn a_proposal_changes_every_operation_that_reaches_what_it_writes() {
         r.stderr
     );
     assert_eq!(s.doc()["schemas"]["Task"], json!({"type":"integer"}));
+    // A proposal that removes what another operation's input refers to
+    // removes that input's schema, so --apply leaves it, as it leaves the
+    // removal of an operation's own input, rather than refusing the run.
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"complete.s","status":"stale","change":"non-breaking","proposal":{"remove":["input"]}}]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{
+            "complete":{"input":{"type":"integer"}},
+            "queue":{"input":{"$ref":"#/operations/complete/input"}}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{},"report":report}}}},
+        "bindings":{"complete.s":{"source":"s","operation":"complete"}},
+        "dependencies":{"worker":{"operation":"queue"}}});
+    s.put("doc", &doc.to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--apply"]).code(0).stderr,
+        "s   test@1   read in full\n  stale       bindings/complete.s: removes complete's input  (proposal, non-breaking; queue is consumed by worker and has no binding through s)\nno change; 1 proposal left for --apply=<entry>\nhint: ob source pull doc s --apply=bindings/complete.s applies this removal of queue's input\n"
+    );
 }
 
 /// Choice 77 (item 2; e2e9-delegate F1): what ob's own comparison finds
