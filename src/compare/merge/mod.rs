@@ -447,6 +447,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         edits.warnings =
             crate::documents::Guard::merge().example_warnings(&ours.doc, &checked, &ours.name);
     }
+    merge.selection_warnings(&mut edits, &checked, Tense::of(args.get_flag("dry-run")));
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
@@ -635,6 +636,38 @@ impl Merge<'_> {
                 text::visible(&source),
                 text::visible(&changes.join(", ")),
                 text::visible(&text::shell(&source))
+            )));
+        }
+    }
+    /// A call that names no binding is carried by the operation's only one,
+    /// and one with several must choose (the Operation Invoker's selection),
+    /// so warn of each operation of <obi> that had one binding and has
+    /// several after the merge, naming them in the result's order (choice
+    /// 79). Which kinds this ob can invoke takes asking its delegates, which
+    /// a merge does not, so every binding counts.
+    fn selection_warnings(&self, e: &mut Edits, checked: &ConformantDocument, tense: Tense) {
+        let view = checked.document().value().view();
+        let order = crate::names::keys(view, "bindings");
+        for key in crate::names::keys(self.ours.doc.document().value().view(), "operations") {
+            let had = self.ours.doc.operation(key).map(|op| op.bindings().len());
+            let now: Vec<&str> = order
+                .iter()
+                .copied()
+                .filter(|b| checked.binding(b).is_some_and(|b| b.operation_key() == key))
+                .collect();
+            if had != Some(1) || now.len() < 2 {
+                continue;
+            }
+            let has = match tense {
+                Tense::Done => "now has",
+                Tense::Would => "would have",
+            };
+            let names: Vec<_> = now.iter().map(|b| text::visible(b)).collect();
+            e.warnings.push(Warning::new(format!(
+                "{} {has} {} bindings, {}; a call must choose one with --binding",
+                text::visible(key),
+                now.len(),
+                text::series(&names, "and")
             )));
         }
     }

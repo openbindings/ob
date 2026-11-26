@@ -1409,6 +1409,51 @@ hint: keep what a has with --ours, or take what b has with --theirs
         f.run(&["merge", "a", "b", "--no-bindings"], 0);
     }
 }
+/// A call that names no binding takes the operation's only one, so a merge
+/// that gives an operation with one binding a second warns that a call must
+/// then choose, naming both, and in a dry run says it would (choice 79). An
+/// operation that had none, or already had several, is not warned of.
+#[test]
+fn merge_warns_of_an_operation_that_gains_a_second_binding() {
+    let f = Files::new();
+    let mut a = doc(json!({"ship":{},"track":{},"quote":{}}));
+    a["sources"] = json!({"mine":{"kind":"k"}});
+    a["bindings"] = json!({
+        "ship.mine":{"operation":"ship","source":"mine"},
+        "quote.mine":{"operation":"quote","source":"mine"},
+        "quote.old":{"operation":"quote","source":"mine"}});
+    let mut b = doc(json!({"ship":{},"track":{},"quote":{}}));
+    b["sources"] = json!({"api2":{"kind":"k","data":{"v":2}}});
+    b["bindings"] = json!({
+        "ship.api2":{"operation":"ship","source":"api2"},
+        "track.api2":{"operation":"track","source":"api2"},
+        "track.api3":{"operation":"track","source":"api2"},
+        "quote.api2":{"operation":"quote","source":"api2"}});
+    f.two(a, b);
+    const WARNING: &str = "ship now has 2 bindings, ship.mine and ship.api2; a call must choose one with --binding";
+    let dry = f.run(&["merge", "a", "b", "--dry-run"], 0);
+    assert!(
+        stderr(&dry).ends_with(&format!(
+            "\nwarning: {}\n",
+            WARNING.replace("now has", "would have")
+        )),
+        "{}",
+        stderr(&dry)
+    );
+    let out = f.run(&["merge", "a", "b", "-F", "json"], 0);
+    let messages: Vec<_> = report(&out)["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(messages, [WARNING]);
+    assert_eq!(
+        stderr(&out),
+        // serde_json sorts the keys, and the summary follows the result.
+        format!("added 4 bindings: quote.api2, ship.api2, track.api2, track.api3; added source api2\nwarning: {WARNING}\n")
+    );
+}
 /// --theirs settles a conflict that lies only in a schema an operation
 /// reaches: the summary names the schema it replaced, and says nothing of
 /// replacing the operation, whose entry is unchanged, as the JSON replaced
