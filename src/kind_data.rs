@@ -15,21 +15,39 @@ pub(crate) struct KindSchema {
 
 const BASE: &str = "urn:openbindings:kind-data";
 
-pub(crate) fn prepare(schema: JsonValue) -> Result<KindSchema, &'static str> {
+/// Why a kind's data schema is not one ob can use: the SDK's reason, a
+/// limit in ob's words, as a value's check gives it (choice 79).
+fn unusable(failure: &openbindings::PreparationFailure) -> String {
+    match crate::values::unprepared(failure) {
+        crate::values::Outcome::NoVerdict { message, .. } => message,
+        _ => failure.to_string(),
+    }
+}
+/// Why the SDK did not admit a kind's data schema.
+fn unadmitted(error: &openbindings::ExternalSchemaError) -> String {
+    match &error.kind {
+        openbindings::ExternalSchemaErrorKind::Limit { resource } => {
+            crate::schema::limit_reached(resource).unwrap_or_else(|| error.to_string())
+        }
+        _ => error.to_string(),
+    }
+}
+
+pub(crate) fn prepare(schema: JsonValue) -> Result<KindSchema, String> {
     let resources = ExternalSchemas::new([ExternalSchema {
         uri: BASE.into(),
         document: schema.clone(),
     }])
-    .map_err(|_| "cannot admit the kind's data schema")?;
+    .map_err(|e| unadmitted(&e))?;
     let prepared = resources
         .prepare(BASE, &DefaultEvaluator::new())
-        .map_err(|_| "cannot prepare the kind's data schema")?;
+        .map_err(|e| unusable(&e))?;
     Ok(KindSchema { prepared, schema })
 }
 
 /// The part of a kind's data schema at `at`, a JSON Pointer in it, prepared
 /// where it stands, with the references it makes into the rest.
-pub(crate) fn prepare_at(schema: &JsonValue, at: &str) -> Result<KindSchema, &'static str> {
+pub(crate) fn prepare_at(schema: &JsonValue, at: &str) -> Result<KindSchema, String> {
     const PART: &str = "urn:openbindings:kind-data-part";
     let fragment = percent_encoding::utf8_percent_encode(at, percent_encoding::NON_ALPHANUMERIC);
     let reference = crate::json::quoted(&format!("{BASE}#{fragment}"));
@@ -45,9 +63,9 @@ pub(crate) fn prepare_at(schema: &JsonValue, at: &str) -> Result<KindSchema, &'s
         });
     }
     let prepared = ExternalSchemas::new(documents)
-        .map_err(|_| "cannot admit the kind's data schema")?
+        .map_err(|e| unadmitted(&e))?
         .prepare(PART, &DefaultEvaluator::new())
-        .map_err(|_| "cannot prepare the kind's data schema")?;
+        .map_err(|e| unusable(&e))?;
     Ok(KindSchema {
         prepared,
         schema: schema.clone(),

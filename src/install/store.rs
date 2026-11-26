@@ -2,10 +2,11 @@
 //! then the original OBI bytes. One rename commits all fields of a registration.
 use super::{Problem, Result, trouble};
 use crate::service::store::{exposure, unfollowed};
+use crate::storage::Part;
 use openbindings::{ConformantDocument, JsonLimits, validate_document};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -96,6 +97,8 @@ fn directory() -> Result<PathBuf> {
     Ok(state_dir().map_err(trouble)?.0.join("delegates"))
 }
 
+/// A file of the store, made for its owner alone (mode 0600 and no access
+/// list) when this run makes it.
 fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options
@@ -106,7 +109,15 @@ fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
     #[cfg(unix)]
     options.mode(0o600);
     unfollowed(&mut options);
-    options.open(path)
+    let new = fresh || fs::symlink_metadata(path).is_err();
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    if new {
+        crate::storage::access::unlisted(Part::Open(&file))?;
+    }
+    #[cfg(not(unix))]
+    let _ = new;
+    Ok(file)
 }
 fn existing_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
@@ -117,8 +128,8 @@ fn existing_file(path: &Path) -> io::Result<File> {
 /// A registration chooses what ob runs a job through, so ob reads none
 /// that another user could have written: the check the context store makes
 /// of its own parts (choice 77), each in this store's words.
-fn check_private(path: &Path, meta: &fs::Metadata, dir: bool) -> Result<()> {
-    exposure(meta, dir).map_err(|exposure| {
+fn check_private(path: &Path, meta: &fs::Metadata, part: Part<'_>, dir: bool) -> Result<()> {
+    exposure(meta, part, dir).map_err(|exposure| {
         let problem = trouble(format!(
             "cannot read delegate registrations: {} {}",
             shown(path),
@@ -134,12 +145,12 @@ fn check_private(path: &Path, meta: &fs::Metadata, dir: bool) -> Result<()> {
 /// its place between is refused too; `open` gives it.
 fn opened(path: &Path, open: impl FnOnce(&Path) -> io::Result<File>) -> Result<io::Result<File>> {
     if let Ok(meta) = fs::symlink_metadata(path) {
-        check_private(path, &meta, false)?;
+        check_private(path, &meta, Part::Named(path), false)?;
     }
     let file = open(path);
     if let Ok(file) = &file {
         let meta = file.metadata().map_err(failed(path, READ))?;
-        check_private(path, &meta, false)?;
+        check_private(path, &meta, Part::Open(file), false)?;
     }
     Ok(file)
 }
@@ -162,13 +173,15 @@ impl Store {
         if !create && !dir.try_exists().map_err(failed(&dir, READ))? {
             return Ok(Self { dir, lock: None });
         }
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
         #[cfg(unix)]
-        builder.mode(0o700);
-        builder.create(&dir).map_err(failed(&dir, WRITE))?;
+        crate::storage::access::private_dir(&dir).map_err(failed(&dir, WRITE))?;
+        #[cfg(not(unix))]
+        fs::DirBuilder::new()
+            .recursive(true)
+            .create(&dir)
+            .map_err(failed(&dir, WRITE))?;
         let meta = fs::symlink_metadata(&dir).map_err(failed(&dir, READ))?;
-        check_private(&dir, &meta, true)?;
+        check_private(&dir, &meta, Part::Named(&dir), true)?;
         // Named as the context store names its lock.
         let path = dir.join(".lock");
         let create = |path: &Path| private_file(path, false);

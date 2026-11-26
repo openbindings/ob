@@ -153,7 +153,7 @@ async fn list(
     }
     // Assembling the registry already warned about its unasked delegates.
     for (id, cause) in &unasked[assembled..] {
-        warnings.add(bridge::warning(id, cause));
+        warnings.add(bridge::warning(id, cause, ""));
     }
     warnings.print(err)?;
     if as_json {
@@ -256,7 +256,8 @@ async fn describe(
             }
             Err(e) if provider.origin() != "built-in" => {
                 let (message, hint) = bridge::undescribed(provider.origin(), kind, &e);
-                crate::output::message(err, "error", message, &[], &[hint])?;
+                let details = bridge::undescribed_details(&e);
+                crate::output::message(err, "error", message, &details, &[hint])?;
                 return Ok(Status::NoVerdict);
             }
             Err(_) => {

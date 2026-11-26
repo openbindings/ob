@@ -41,6 +41,8 @@ pub struct Carrier {
     /// What is wrong with the delegate's answer, when that ended the call,
     /// in ob's words, said after ob's sentence about the call.
     pub why: Option<String>,
+    /// The lines below that sentence: each problem of the answer.
+    pub details: Vec<String>,
     /// That the delegate could not be asked, and why, as ob's whole sentence
     /// about the call, when the kind carrying it asked for context, which ob
     /// never sends a delegate.

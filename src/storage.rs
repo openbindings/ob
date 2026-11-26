@@ -14,8 +14,16 @@ use std::{
 use tempfile::{Builder, NamedTempFile};
 
 #[cfg(unix)]
-mod access;
+pub(crate) mod access;
 mod cleanup;
+
+/// A file or directory, by its name, never following a symbolic link there,
+/// or open.
+#[derive(Clone, Copy)]
+pub(crate) enum Part<'a> {
+    Named(&'a Path),
+    Open(&'a fs::File),
+}
 
 /// Serialize ob writers of one document. A waiter may have opened the old
 /// inode before its predecessor renamed the file; retry on the new inode.

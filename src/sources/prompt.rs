@@ -286,8 +286,12 @@ impl<'a> Form<'a> {
 /// The kind's source-data schema, as `provider` describes it, prepared to
 /// check data with.
 pub(super) fn prepare(provider: &Provider, schema: &JsonValue) -> Result<KindSchema> {
-    crate::kind_data::prepare(schema.clone())
-        .map_err(|_| unchecked(provider, "the schema is not one ob can use"))
+    crate::kind_data::prepare(schema.clone()).map_err(|why| {
+        unchecked(
+            provider,
+            &format!("the schema is not one ob can use: {why}"),
+        )
+    })
 }
 /// Data ob cannot check against the kind's source-data schema: a refusal,
 /// since the schema is at fault and not the data.

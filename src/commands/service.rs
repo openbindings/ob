@@ -22,6 +22,7 @@ pub(super) fn cmd_invoke() -> Command {
     .arg(repeated("binding").value_name("key"))
     .arg(text("context").value_name("@FILE|-"))
     .arg(boolean("yes"))
+    .arg(boolean("no-input"))
     .arg(boolean("frames"))
     .arg(boolean("preflight"))
     .arg(duration("timeout").allow_hyphen_values(true))
@@ -92,9 +93,9 @@ ERR_BINDING_NOT_FOUND (exit 2); for an operation the document only
 consumes, the message names the dependency that consumes it; any other key
 gets the close one or the list. ob never uses a binding you did not name.
 Without --binding, ob uses the operation's only binding it can invoke; if
-there are several, it stops and lists them
-(ERR_BINDING_SELECTION_REQUIRED, exit 3). Preference and deprecation are
-shown, never used to choose.
+there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3).
+Preference and deprecation are shown, never used to choose; ob warns
+before a call through a deprecated operation or binding.
 
 Context: what a binding needs beyond the input, such as a credential,
 comes from what is stored for the binding's source (ob context --help says
@@ -105,14 +106,15 @@ context holds secrets. A document read from standard input has no stored
 context: give --context. A binding that lacks something answers
 CONTEXT_REQUIRED, before any output or effect, with a message and the
 schema of what to supply. At a terminal ob asks for it, offers to store
-the answer, and tries again; otherwise it stops (exit 3) and gives the ob
-context set command, or --context for one call. Since set replaces what is
-stored, the hint names the stored members the challenge does not ask for,
-to keep.
+the answer, and tries again; otherwise, or with --no-input, it stops
+(exit 3) and gives the ob context set command, or --context for one call.
+Since set replaces what is stored, the hint names the stored members the
+challenge does not ask for, to keep.
 
 Before a call that runs something the source's or the binding's data
-names, such as a command, ob says what a call under the kind does, as
-ob kind <kind> shows it, and asks; --yes answers for a script.
+names, such as a command, ob says what a call under the kind does, as ob
+kind <kind> shows it, and asks; --yes answers for a script, and --no-input
+refuses the call.
 
 --timeout gives the call a deadline, which ob keeps itself. It covers
 everything the call does, reading the document and asking delegates
@@ -125,16 +127,17 @@ which ends with ERR_CANCELLED (exit 1; 4 with --preflight). Without
 gives up after 30 seconds, and a kind may bound its own requests.
 
 --preflight calls nothing. It prints one line of JSON, an object with
-binding and source, the keys the answer is about, and challenge, what
-the binding knows it will ask for (message and schema) exactly as it
-returned it, or null when it knows of nothing. Preflight gets the
-context the call would get, so once the stored context or --context
-holds what the binding needs, it answers null. At a terminal it also
-acquires what is missing and offers to store it; otherwise, when
-something is missing, it prints the error: line ob invoke would print,
-and how to supply it (exit 3). It is advice: exit 0 means no requirement
-the binding knows of is missing, not that the call will need nothing.
-In a CI job, with nothing stored:
+binding and source, the keys the answer is about, and challenge, what the
+binding knows it will ask for (message and schema) exactly as it returned
+it, or null when it knows of nothing. Preflight gets the context the call
+would get, so once the stored context or --context holds what the binding
+needs, it answers null. At a terminal it also acquires what is missing and
+offers to store it; otherwise, when something is missing, it prints the
+error: line ob invoke would print, and how to supply it (exit 3). It is
+advice: exit 0 means no requirement the binding knows of is missing, not
+that the call will need nothing. In a CI job, with nothing stored (invoke
+takes no -F: standard output is always JSON values, here shortened, and
+notes go to standard error, here wrapped):
 
   $ ob invoke tasks.obi.json listTasks --preflight
   {"binding":"listTasks.http","source":"httpApi","challenge":{...}}
@@ -142,9 +145,6 @@ In a CI job, with nothing stored:
   The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)
   hint: supply it with ob context set tasks.obi.json httpApi - (an object
   the schema above describes), or for one call with --context @FILE
-
-invoke takes no -F: standard output is always JSON values, here
-shortened, and notes go to standard error, here wrapped.
 
 Arguments:
   <obi>          The document: a path, - for standard input, or a URL
@@ -161,6 +161,7 @@ Options:
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
       --yes                   Run a call that executes without asking
+      --no-input              Ask nothing, even at a terminal
       --frames                Print every frame of the call
       --preflight             Print the binding's challenge, acquire what
                               is missing at a terminal, call nothing
@@ -182,11 +183,11 @@ Examples:
 Exit status:
   0    the call completed; with --preflight, no requirement the binding
        knows of is missing
-  1    the call began but did not complete, and may have taken effect:
-       the operation reported an error, an output value failed or got
-       no verdict, a later input value from -, a pipe or a device did
-       either, or the deadline passed; or no OBI is published at the
-       origin given (nothing was sent)
+  1    the call began but did not complete, and may have taken effect,
+       as the error says: the operation reported an error, an output
+       value failed, got no verdict or could not be written, a later
+       input value from -, a pipe or a device did either, or the deadline
+       passed; or no OBI is published at the origin given (nothing sent)
   2    nothing was sent: bad arguments (such as --frames with
        --preflight, or inline JSON as --context), no <operation> (ob
        lists the operations), a name or binding key that identifies
@@ -265,17 +266,21 @@ its context in place of what is stored; the two never merge.
 
 Stored context lives in the OS keychain where there is one (macOS
 Keychain, Windows Credential Manager, the Secret Service), otherwise in
-files under ob's per-user config directory, with the directory mode 0700
-and files 0600. OB_CONFIG_DIR points ob at another directory for all its
-per-user state (stored context and delegate registrations), kept there as
-plain files, so a CI job can use a throwaway store.
+files under ob's per-user config directory, with the directory mode 0700,
+files 0600 and no access list. ob refuses the store, or a file in it, that
+another user owns or that its mode or an access list opens to others,
+with the chmod that repairs it; the directories above it are not checked.
+OB_CONFIG_DIR points ob at another directory for all its per-user state
+(stored context and delegate registrations), kept there as plain files,
+so a CI job can use a throwaway store.
 
 Stored context and --context are never sent to a delegate, which
-acquires its own context (ob delegate --help). When a delegate asks for
-context during a call, ob names the delegate and the source it asks
-about and, at a terminal, sends what you enter for that attempt only;
-otherwise it refuses (exit 3). In CI, configure the delegate's own
-context.
+acquires its own context (ob delegate --help), so context stored for a
+source whose kind ob supports only through a delegate is never used. A
+delegate reached through the built-in kind, over HTTP, cannot ask for
+context either: that kind carries none of a delegate's own errors, and an
+API that needs context makes the delegate one ob could not ask. In CI,
+configure the delegate's own context.
 
 Commands:
   set       Store the context for a source
@@ -388,11 +393,11 @@ STALE says whether a call would still use each record: yes when its
 document is gone or no longer has the source, or the source now has
 another kind or data; no when the record matches the source's entry; not
 checked for a URL, which listing does not fetch, or a document ob cannot
-read. A hint gives the ob context remove command that removes a stale
-record, and -F json gives each record stale, true or false (absent when
-not checked). A record with no members shows - for them. A record ob
-cannot read is named in a warning, with the command that removes it, and
-the others are listed.
+read. A hint gives, for each stale record, the ob context remove command
+that removes it, and -F json gives each record stale, true or false
+(absent when not checked). A record with no members shows - for them. A
+record ob cannot read is named in a warning, with the command that
+removes it, and the others are listed.
 
 Given a document, or a document and a source, for which nothing is stored,
 ob reads the document: one it cannot read, or a source key it does not
@@ -633,16 +638,19 @@ this ob carries one, so it registers no invoke delegate yet. It warns when
 describeKind has no such binding. A command asks only the delegates it
 needs: ob invoke asks the ones registered for invoke, ob source pull the
 ones registered for pull, and commands that need a kind's descriptor
-(ob kind, ob source add, ob validate --kinds) ask both. Each question has
-5 seconds: a delegate that has not answered by then is skipped as could
-not be asked, with a warning naming the cause, and ob goes on without it.
-An answer that is not what its operation returns is named by where it
-fails that operation's output schema, as ob validate names a failing
-value.
+(ob kind, ob source add, ob validate --kinds) ask both. Each listKinds
+or describeKind question has 5 seconds: a delegate that has not answered
+by then is skipped as could not be asked, with a warning naming the
+cause, and ob goes on without it. A check or a pull is not a question:
+it has its kind's limits. An answer that is not what its operation
+returns is named by where it fails that operation's output schema, each
+problem on a line, as ob validate lists a failing value's.
 
 ob keeps registrations, with its copy of each delegate's OBI, under its
-per-user config directory. Registrations others could write are refused,
-as stored context is (ob context --help). OB_CONFIG_DIR points ob at
+per-user config directory. ob refuses a registration, or the directory
+that holds them, that another user owns or that its mode or an access
+list opens to others, as it refuses stored context (ob context --help).
+OB_CONFIG_DIR points ob at
 another directory for all its per-user state, registrations and stored
 context alike, so a CI job can register delegates in a throwaway store.
 
@@ -701,8 +709,9 @@ Delegate Manager requires:
                 preference, built-in support comes first, then the
                 earlier registration.
   unreachable   A delegate that cannot be asked is skipped, with a
-                warning; ob kind <kind> says so when its preference would
-                have ranked it above the provider chosen.
+                warning naming the provider used in its place; ob kind
+                <kind>, whose rows name that provider, says instead when
+                its preference would have ranked it first.
   use           ob uses the highest-ranked eligible provider. Once a
                 call has begun, it never tries another, and a preference
                 never pins a provider, however large.
@@ -718,13 +727,14 @@ of your own, is for an application built on the SDK. ob kind <kind>
 shows the choice for one kind.
 
 Stored context and --context never go to a delegate: they are for ob's
-own calls only, because the interfaces forbid choosing a
-secret's recipient by delegate preference or registration. A delegate
-acquires its own context. If it asks, ob names the delegate and the
-source it asks about and, at a terminal, sends what you enter for that
-attempt only; otherwise it refuses (exit 3). In CI, configure the
-delegate's own context. A delegate that pulls receives the whole
-document, every source's data included.
+own calls only, because the interfaces forbid choosing a secret's
+recipient by delegate preference or registration. A delegate acquires
+its own context, so context stored for a source whose kind only a
+delegate supports is never used. One reached through the built-in kind,
+over HTTP, cannot ask for context: that kind carries none of the
+delegate's own errors, and an API that needs context makes it a delegate
+ob could not ask. In CI, configure the delegate's own context. A delegate
+that pulls receives the whole document, every source's data included.
 
 Commands:
   add        Register a delegate

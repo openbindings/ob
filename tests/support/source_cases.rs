@@ -4294,7 +4294,7 @@ fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
     );
     assert_eq!(
         add("odd@1", 3),
-        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use; nothing was written\nhint: ob delegate list shows registration d_odd\n"
+        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema; nothing was written\nhint: ob delegate list shows registration d_odd\n"
     );
     assert_eq!(
         add("odd@2", 3),

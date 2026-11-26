@@ -412,6 +412,52 @@ fn j18_reachable_external_refuses_before_context_and_dispatch() {
     );
 }
 
+/// Every exit 1 of a call that had opened says, in ob's own sentence and
+/// before any words relayed, that the call may have taken effect: a failure
+/// the kind reports, the deadline and the binding's cancellation alike
+/// (choice 79).
+#[test]
+fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
+    let d = Dir::new();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("fail", "fixture.echo", "");
+    call(&[]).exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect (ERR_EXECUTION_FAILED)\n",
+    );
+    d.echo("wait", "fixture.echo", "");
+    call(&["--timeout", "300ms"]).exact(
+        1,
+        "",
+        "using binding b\nerror: the 300ms deadline for the call passed; the call may have taken effect (ERR_CANCELLED)\n",
+    );
+}
+
+/// A call through a deprecated operation or binding is warned of before
+/// it opens, where `using binding` prints (choice 79); preflight calls
+/// nothing and names the binding in its value.
+#[test]
+fn a_deprecated_operation_or_binding_is_warned_of_before_the_call() {
+    let d = Dir::new();
+    fs::write(
+        d.path("old"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{"deprecated":true}},"sources":{"s":{"kind":"fixture.echo"}},"bindings":{"echo.s":{"source":"s","operation":"echo","data":"echo","deprecated":true}}}"#,
+    )
+    .unwrap();
+    d.run(&["invoke", "old", "echo", "--input", "1"], "").exact(
+        0,
+        "1\n",
+        "warning: operation echo is deprecated\nwarning: binding echo.s is deprecated\nusing binding echo.s\n",
+    );
+    let preflight = d.run(&["invoke", "old", "echo", "--preflight"], "");
+    assert!(!preflight.err.contains("deprecated"), "{}", preflight.err);
+}
+
 #[test]
 fn streams_exchange_unary_many_empty_and_late_failures() {
     let d = Dir::new();
@@ -1653,6 +1699,37 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     assert!(!stored.contains("delegate-fixture"));
 }
 
+/// --no-input asks nothing, even at a terminal: what a question would have
+/// supplied, context or the confirmation of a call that executes, is
+/// refused as where standard input is not a terminal, and --yes still
+/// confirms (choice 79). Without it, the same call waits for an answer.
+#[cfg(unix)]
+#[test]
+fn no_input_asks_nothing_at_a_terminal() {
+    let d = Dir::new();
+    let call = ["invoke", "tasks.obi.json", "listTasks", "--no-input"];
+    let unasked = d.invoke(&["listTasks"]);
+    assert_eq!(unasked.code, 3);
+    let refused = terminal(&d, &call, &[]);
+    assert_eq!((refused.code, refused.err), (3, unasked.err));
+    let preflight = terminal(&d, &[&call[..], &["--preflight"]].concat(), &[]);
+    assert_eq!(preflight.code, 3);
+    assert!(!preflight.err.contains("> "), "{}", preflight.err);
+    d.echo("echo", "fixture.exec", "");
+    let args = ["invoke", "echo", "echo", "--input", "1", "--no-input"];
+    let unconfirmed = terminal(&d, &args, &[]);
+    assert_eq!(unconfirmed.code, 3);
+    assert!(
+        unconfirmed.err.ends_with(
+            "error: execution was not confirmed; nothing was sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n"
+        ) && !unconfirmed.err.contains("Run it?"),
+        "{}",
+        unconfirmed.err
+    );
+    let confirmed = terminal(&d, &[&args[..], &["--yes"]].concat(), &[]);
+    assert_eq!((confirmed.code, confirmed.out.as_str()), (0, "1\n"));
+}
+
 #[cfg(unix)]
 #[test]
 fn an_execution_prompt_requires_an_affirmative_answer() {
@@ -2185,9 +2262,12 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
         "{}",
         r.out
     );
+    // Each stale record gets its own command, with what ob knows of it
+    // (choice 79).
     assert_eq!(
         r.err,
-        "hint: ob context remove '<obi>' '<source>' removes stale context, which no call uses\n"
+        "hint: ob context remove other.obi.json httpApi removes stale context, which no call uses\n\
+         hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n"
     );
 }
 /// A document read from standard input cannot be read twice, so a command
@@ -2436,7 +2516,7 @@ fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
         d.run(&args, "")
     };
     d.echo("kind-failure", "fixture.echo", "");
-    let failed = "error: b did not complete: The request did not complete. (fixture.http)\n";
+    let failed = "error: b did not complete; the call may have taken effect: The request did not complete. (fixture.http)\n";
     call(&[]).exact(1, "", &format!("using binding b\n{failed}"));
     call(&["--frames"]).exact(
         1,
@@ -2702,7 +2782,7 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
     call(&[]).exact(
         1,
         "",
-        "using binding b\nerror: b did not complete: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
+        "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
     );
 }
 /// A deadline that passes while ob is still reading the document ends the

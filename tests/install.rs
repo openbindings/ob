@@ -830,7 +830,20 @@ fn reports_carry_every_warning_about_a_registration() {
         found(&["kind", "example.openapi@1"], 0)[2],
         format!("{unasked}; it might have ranked above the provider chosen")
     );
-    assert_eq!(found(&add, 0), all);
+    // Every other command that chose a provider says who served in its
+    // place, and for what (choice 79).
+    let instead = |what: &str| {
+        let mut all = all.clone();
+        all[2] = format!("{unasked}; using built-in support for {what}");
+        all
+    };
+    assert_eq!(found(&add, 0), instead("example.openapi@1"));
+    s.file(
+        "api.obi.json",
+        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"api":{{"kind":"example.openapi@1","data":{artifact}}}}}}}"#),
+    );
+    let pull = ["source", "pull", "api.obi.json", "--check"];
+    assert_eq!(found(&pull, 0), instead("pull"));
     // A definite no is a report too.
     fs::remove_file(&rank).unwrap();
     fs::remove_file(&damaged).unwrap();
@@ -2133,8 +2146,8 @@ fn a_malformed_preflight_answer_names_where_it_fails() {
         text(&out.stderr),
         "error: binding preflightBinding.http of delegate d_0001 (Mini Invoker) could not answer \
          preflight: its openbindings.binding-invoker.preflightBinding answer fails the \
-         operation's output schema: oneOf: the value does not satisfy exactly one of the \
-         alternatives (at /) (ERR_EXECUTION_FAILED)\n"
+         operation's output schema (ERR_EXECUTION_FAILED)\n  \
+         at /: oneOf: the value does not satisfy exactly one of the alternatives\n"
     );
 }
 
@@ -2531,7 +2544,8 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
     assert!(
         out.contains(
             "source data: no verdict (schema-undetermined): the source-data schema delegate \
-             d_0001 gives for mini.text@1 is not one ob can use (at /sources/t)\n"
+             d_0001 gives for mini.text@1 is not one ob can use: schema preparation failed: \
+             invalid external schema (at /sources/t)\n"
         ),
         "{out}"
     );
@@ -2688,8 +2702,12 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         assert_eq!(json["provider"], "d_0002");
         assert_eq!(json["warnings"].as_array().unwrap().len(), 1);
         preferred.lock().unwrap().clear();
+        // Every other command that chose a provider names who served in
+        // its place, and for what (choice 79).
         let pull = s.call(&["source", "pull", "doc.obi.json", "t", "--check"], 0);
-        warned(&pull, "pull");
+        let first = |out: &Output, what| warned(out, what).lines().next().unwrap().to_owned();
+        let line = first(&pull, "pull");
+        assert!(line.ends_with("; using delegate d_0002 for pull"), "{line}");
         assert_eq!(
             s.json(&["source", "pull", "doc.obi.json", "--check"])["sources"][0]["provider"],
             "d_0002"
@@ -2706,9 +2724,12 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
             ],
             0,
         );
-        warned(&add, "add");
+        let described = "; using delegate d_0002 for mini.text@1";
+        let line = first(&add, "add");
+        assert!(line.ends_with(described), "{line}");
         let checked = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
-        warned(&checked, "validate");
+        let line = first(&checked, "validate");
+        assert!(line.ends_with(described), "{line}");
         // The one passed over is asked to describe the kind once each time,
         // and nothing else.
         let asked = preferred.lock().unwrap().clone();
@@ -2965,8 +2986,9 @@ fn an_invoke_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
 const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
 
 /// An answer that is not what its operation returns is named by where it
-/// fails the operation's output schema, in ob validate's words, and never
-/// as a bare ERR_FRAME_PROTOCOL (choice 73). The delegate's own OBI states
+/// fails the operation's output schema, each problem a detail line in ob
+/// validate's words (choice 79), and never as a bare ERR_FRAME_PROTOCOL
+/// (choice 73). The delegate's own OBI states
 /// the schemas, as one made by the delegate page's recipe does, so the
 /// call itself catches the answer; a delegate whose OBI states none is
 /// checked against the output schema ob holds.
@@ -2983,7 +3005,11 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&listed.stderr),
         "warning: delegate d_0001 could not be asked: its openbindings.kind-descriptor.listKinds \
-         answer fails the operation's output schema: required: \"kind\" is missing (at /0)\n"
+         answer fails the operation's output schema\n  at /0: required: \"kind\" is missing\n"
+    );
+    assert_eq!(
+        s.json(&["kind"])["warnings"][0]["details"],
+        json!(["at /0: required: \"kind\" is missing"])
     );
     // A description whose description is a number, from a delegate whose
     // OBI states no output schema, so ob's own check names it with the
@@ -3004,8 +3030,8 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&described.stderr),
         "error: could not describe mini.echo@1 through delegate d_0001: its \
-         openbindings.kind-descriptor.describeKind answer fails the operation's output schema: \
-         type: 5 is not a string (at /description)\n\
+         openbindings.kind-descriptor.describeKind answer fails the operation's output schema\n  \
+         at /description: type: 5 is not a string\n\
          hint: ob delegate list shows registration d_0001\n"
     );
     // A pull whose report says nothing of whether it read the whole source.
@@ -3026,9 +3052,10 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&pull.stderr),
         "error: mini.text@1 could not read source t through delegate d_0001: its \
-         openbindings.source-puller.pullSource answer fails the operation's output schema: \
-         oneOf: the value does not satisfy exactly one of the alternatives (at /report), \
-         and 2 more problems\n\
+         openbindings.source-puller.pullSource answer fails the operation's output schema\n  \
+         at /report: oneOf: the value does not satisfy exactly one of the alternatives\n  \
+         at /report: required: \"added\" is missing\n  \
+         at /report/exhaustive: type: the value is not a boolean\n\
          hint: ob delegate list shows registration d_0001\n"
     );
 }
@@ -3676,6 +3703,76 @@ fn delegate_add_warns_of_data_a_built_in_kinds_check_fails() {
         0,
     );
     assert!(text(&piped.stderr).ends_with("; ob validate '<delegate-obi>' --kinds lists it\n"));
+}
+
+/// ob writes each part of its stores, delegate registrations and stored
+/// context, with no access list, clearing the entries the directory above
+/// passes on, and refuses a part whose list allows anyone but its owner, as
+/// it refuses an open mode (choice 79): a macOS list does not show in the
+/// mode. Entries that only deny, or allow the owner, are no exposure.
+#[cfg(target_os = "macos")]
+#[test]
+fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
+    use std::path::Path;
+    let s = Install::new();
+    let config = s.0.join("config");
+    fs::create_dir(&config).unwrap();
+    let chmod = |args: &[&str], path: &Path| {
+        let status = Command::new("/bin/chmod").args(args).arg(path).status();
+        assert!(status.unwrap().success(), "chmod {args:?}");
+    };
+    let inherited = "everyone allow read,list,file_inherit,directory_inherit";
+    chmod(&["+a", inherited], &config);
+    s.add(&callable(PULL), "pull");
+    s.file(
+        "d.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"acme.thing@1"}}}"#,
+    );
+    let set = ["context", "set", "d.obi.json", "api", "-"];
+    s.input(&set, br#"{"token":"secret"}"#, 0);
+    // `ls -le` prints a part's access list, an entry a line, below it.
+    let listed = |path: &Path| {
+        let out = Command::new("/bin/ls").arg("-lde").arg(path).output();
+        text(&out.unwrap().stdout)
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for store in ["delegates", "contexts"] {
+        let dir = config.join(store);
+        let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
+        assert!(parts.len() >= 3, "{parts:?}");
+        for part in parts {
+            assert_eq!(listed(&part), "", "{}", part.display());
+        }
+    }
+    let record = config.join("delegates/d_0001.obi");
+    chmod(&["+a", "everyone allow read"], &record);
+    let path = record.display();
+    assert_eq!(
+        text(&s.call(&["delegate", "list"], 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {path} is open to other users (ERR_DELEGATE)\n\
+             hint: chmod -N {path}\n"
+        )
+    );
+    chmod(&["-N"], &record);
+    let me = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    let owner = format!("user:{} allow read", text(&me.stdout).trim());
+    chmod(&["+a", "everyone deny write"], &record);
+    chmod(&["+a", &owner], &record);
+    s.call(&["delegate", "list"], 0);
+    let contexts = config.join("contexts");
+    chmod(&["+a", "everyone allow list"], &contexts);
+    let shown = contexts.display();
+    let refused = format!(
+        "error: {shown} is open to other users; the context store must allow only its owner\n\
+         hint: chmod -N {shown}\n"
+    );
+    assert_eq!(text(&s.call(&["context", "list"], 2).stderr), refused);
+    assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
 }
 
 /// Registrations another user could have written are refused before any is
