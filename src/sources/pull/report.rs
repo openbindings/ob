@@ -119,7 +119,10 @@ pub(super) fn render(
                 crate::output::error_line(&e.message, &e.code)
             )?;
             totals.skipped += 1;
-            if matches!(*reason, "context-required" | "delegate-unavailable") {
+            if matches!(
+                *reason,
+                "context-required" | "delegate-unavailable" | "unsupported-kind"
+            ) {
                 for hint in &e.hints {
                     notes.hint(hint.clone());
                 }

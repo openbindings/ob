@@ -4697,3 +4697,39 @@ fn the_json_report_names_the_additions_the_run_wrote() {
         assert_eq!(j["sources"][0]["appliedAdditions"], wrote, "{args:?}");
     }
 }
+
+#[test]
+fn a_source_of_a_kind_close_to_a_supported_one_gets_its_did_you_mean() {
+    // Choice 79 (e2e10-operator C13): ob kind acme.job@1 suggested the
+    // close kind, and source pull of a document naming it did not.
+    let s = Session::new();
+    s.put(
+        "doc",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"test@2"},"far":{"kind":"zzz.unknown@1"},"inv":{"kind":"invoke@1"}}}"#,
+    );
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s"]).code(3).stderr,
+        "error: this ob does not support test@2 for pull; nothing was written\nhint: did you mean test@1?\n"
+    );
+    // Nothing close: the hint names ob kind; the kind itself, supported for
+    // something else, is never its own suggestion.
+    for key in ["far", "inv"] {
+        let r = s.cmd(&["pull", "doc", key]).code(3);
+        assert!(
+            r.stderr
+                .ends_with("\nhint: ob kind shows the kinds this ob supports, and for what\n"),
+            "{}",
+            r.stderr
+        );
+    }
+    let r = s.cmd(&["pull", "doc"]).code(4);
+    assert!(
+        r.stderr
+            .contains("s     test@2   skipped: this ob does not support test@2 for pull\n")
+            && r.stderr
+                .ends_with("\nhint: did you mean test@1 for source s?\n")
+            && r.stderr.matches("hint: ").count() == 1,
+        "{}",
+        r.stderr
+    );
+}
