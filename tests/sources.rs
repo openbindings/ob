@@ -294,6 +294,29 @@ fn a_source_that_cannot_be_read_says_why() {
              {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
         )
     );
+    // Unnamed, the source is skipped, and its row and its JSON entry carry
+    // the code the refusal ends with (choice 79).
+    let message = format!(
+        "example.openapi@1 could not read source httpApi: Could not connect to {closed} to \
+         read the OpenAPI document."
+    );
+    let r = s.ob(&["source", "pull", "missing.json"]).code(4);
+    assert!(
+        r.stderr.starts_with(&format!(
+            "httpApi   example.openapi@1   skipped: {message} (example.openapi.unreachable)\n"
+        )),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .ob(&["source", "pull", "missing.json", "--check", "-F", "json"])
+        .code(4);
+    let report: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(
+        report["sources"][0],
+        json!({"source":"httpApi","kind":"example.openapi@1","provider":"built-in",
+            "skipped":"unreadable","message":message,"code":"example.openapi.unreachable"})
+    );
 }
 
 #[test]

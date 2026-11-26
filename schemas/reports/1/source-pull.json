@@ -222,6 +222,10 @@
                   },
                   "message": {
                     "type": "string"
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [

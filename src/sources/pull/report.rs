@@ -108,10 +108,15 @@ pub(super) fn render(
                 ("skipped", Json::string(*reason)),
                 ("message", Json::string(&e.message)),
             ]);
+            // The failure's code ends the row as it ends an error line, and
+            // JSON carries it apart (R7, choice 79).
+            if !e.code.is_empty() {
+                fields.push(("code", Json::string(&e.code)));
+            }
             writeln!(
                 report(io, m),
                 "{key:<width$}   {kind}   skipped: {}",
-                e.message
+                crate::output::error_line(&e.message, &e.code)
             )?;
             totals.skipped += 1;
             if matches!(*reason, "context-required" | "delegate-unavailable") {
