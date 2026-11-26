@@ -93,7 +93,6 @@
   "required": [
     "formatVersion",
     "document",
-    "change",
     "applied",
     "warnings"
   ]

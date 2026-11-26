@@ -279,11 +279,13 @@ pub(super) fn run(
             warnings.add(warning);
         }
         if one(m, "format") == "json" {
+            // A check writes nothing, so a change, which says what was or
+            // would be written, does not apply: the exit status is its
+            // answer (section 5, choice 79).
             json::report(
                 &mut io.out(),
                 vec![
                     ("document", Json::string(one(m, "obi"))),
-                    ("change", Json::string("no-change")),
                     ("applied", Json::Bool(false)),
                     ("sources", fields),
                 ],

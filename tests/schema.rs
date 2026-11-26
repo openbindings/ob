@@ -455,6 +455,102 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
     }
 }
 
+/// Choice 79: a pull's --check writes nothing, so its report has no change,
+/// the exit status being the answer (section 5), while every run that writes,
+/// or would, says changed or no-change; source add's and source pull's
+/// reports satisfy their published schemas either way.
+#[test]
+fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
+    let artifact: Value = parse(include_str!("fixtures/sources/v1.json"));
+    let doc = json!({"openbindings":"0.2.0","operations":{},
+        "sources":{"api":{"kind":"example.openapi@1","data":{"artifact":artifact}}}})
+    .to_string();
+    let base = "https://reports.test/1/";
+    let set = ExternalSchemas::new(
+        [
+            ("common.json", include_str!("../schemas/reports/1/common.json")),
+            (
+                "source-edit.json",
+                include_str!("../schemas/reports/1/source-edit.json"),
+            ),
+            (
+                "source-pull.json",
+                include_str!("../schemas/reports/1/source-pull.json"),
+            ),
+            (
+                "source-add.json",
+                include_str!("../schemas/reports/1/source-add.json"),
+            ),
+        ]
+        .map(|(file, src)| ExternalSchema {
+            uri: format!("{base}{file}"),
+            document: JsonValue::parse(src).unwrap(),
+        }),
+    )
+    .unwrap();
+    let schema = |file: &str| {
+        set.prepare(&format!("{base}{file}"), &DefaultEvaluator::new())
+            .unwrap()
+    };
+    let (pull, add) = (schema("source-pull.json"), schema("source-add.json"));
+    for (args, change) in [
+        (&["source", "pull", "-", "--check", "-F", "json"][..], None),
+        (
+            &["source", "pull", "-", "--dry-run", "-F", "json"],
+            Some("changed"),
+        ),
+    ] {
+        let (out, _) = run(args, &doc, 0);
+        let report = parse(&out);
+        assert_eq!(report.get("change").and_then(Value::as_str), change, "{out}");
+        assert_eq!(report["applied"], false);
+        assert!(
+            matches!(
+                pull.evaluate(&JsonValue::parse(&out).unwrap()),
+                ValueOutcome::Satisfies
+            ),
+            "{args:?}: {out}"
+        );
+    }
+    let replaced = json!({"artifact": artifact}).to_string();
+    let d = dir();
+    fs::write(d.path().join("doc.obi.json"), &doc).unwrap();
+    fs::write(d.path().join("data.json"), &replaced).unwrap();
+    let args = [
+        "source",
+        "add",
+        "doc.obi.json",
+        "api",
+        "--kind",
+        "example.openapi@1",
+        "--replace",
+        "--data",
+        "@data.json",
+        "--dry-run",
+        "-F",
+        "json",
+    ];
+    let (out, _) = output(ob(d.path(), &args, ""), 0);
+    assert!(
+        matches!(
+            add.evaluate(&JsonValue::parse(&out).unwrap()),
+            ValueOutcome::Satisfies
+        ),
+        "{out}"
+    );
+    // A check's report that says a change, or a written run's that does not,
+    // fails.
+    for doctored in [
+        r#"{"formatVersion":1,"document":"x","change":"no-change","applied":false,"sources":[],"warnings":[]}"#,
+        r#"{"formatVersion":1,"document":"x","applied":true,"patch":[],"sources":[],"warnings":[]}"#,
+    ] {
+        assert!(matches!(
+            pull.evaluate(&JsonValue::parse(doctored).unwrap()),
+            ValueOutcome::Fails { .. }
+        ));
+    }
+}
+
 mod http {
     use super::*;
     use std::{

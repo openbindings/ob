@@ -740,9 +740,12 @@
       "applied": {
         "const": false
       },
-      "change": {
-        "const": "no-change"
-      }
+      "change": false
     }
+  },
+  "else": {
+    "required": [
+      "change"
+    ]
   }
 }
