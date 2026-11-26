@@ -612,8 +612,9 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
         &[("region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
-    assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n"), "{}", r.err);
-    // A member the challenge asked for is not one to keep (choice 75).
+    assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, which lacks region, and holds apiKey, a member this challenge does not ask for\n"), "{}", r.err);
+    // A member the challenge asked for is not named as one it does not ask
+    // for (choice 75); what it requires and the object lacks is.
     d.echo("pin", "fixture.echo", "");
     d.run(
         &["context", "set", "echo", "s", "-"],
@@ -636,7 +637,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     assert_eq!((r.code, r.out.as_str()), (0, "2\n"), "{}", r.err);
     assert!(
         r.err
-            .ends_with("hint: ob context set echo s - stores it in place of the stored object\n"),
+            .ends_with("hint: ob context set echo s - stores it in place of the stored object, which lacks count\n"),
         "{}",
         r.err
     );
@@ -3331,7 +3332,10 @@ fn a_hint_that_gives_the_call_again_keeps_its_options() {
     );
 }
 /// ob context set replaces the stored object, so a hint that sends a call
-/// with stored context there names the members to keep (consumer F3, C8).
+/// with stored context there says what that object lacks of what the
+/// challenge requires, and names the members it holds that the challenge
+/// does not ask for, as such, never as ones to keep (consumer F3, C8;
+/// panel g16 Opus 3).
 #[test]
 fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     let d = Dir::new();
@@ -3341,7 +3345,7 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     d.run(&["invoke", "echo", "echo"], "").exact(
         3,
         "",
-        "using binding b\nerror: b needs different context for s: Choose a region. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object, so include the stored member apiKey\n",
+        "using binding b\nerror: b needs different context for s: Choose a region. (CONTEXT_REQUIRED)\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it in place of the stored object, which lacks region, and holds apiKey, a member this challenge does not ask for\n",
     );
     d.echo("challenge", "fixture.echo", "");
     d.run(
@@ -3356,7 +3360,7 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
     assert_eq!(r.code, 3, "{}", r.err);
     assert!(r.err.ends_with(
-        "hint: supply it with ob context set echo s - (an object the schema above describes, plus the stored members region, zone, since set replaces the stored object), or for one call with --context @FILE\n"
+        "hint: supply it with ob context set echo s - (an object the schema above describes, in place of the stored object, which lacks accessToken or apiKey, and holds region and zone, members this challenge does not ask for), or for one call with --context @FILE\n"
     ), "{}", r.err);
     // A member the challenge's schema describes is asked for again, so it is
     // not one to keep, whatever is stored for it (choice 75).
@@ -3364,10 +3368,14 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     for (stored, invoke, preflight) in [
         (
             r#"{"pin":null,"extra":"x"}"#,
-            ", so include the stored member extra",
-            ", plus the stored member extra, since set replaces the stored object",
+            ", which lacks count, and holds extra, a member this challenge does not ask for",
+            ", in place of the stored object, which lacks count, and holds extra, a member this challenge does not ask for",
         ),
-        (r#"{"pin":null}"#, "", ", in place of the stored object"),
+        (
+            r#"{"pin":null}"#,
+            ", which lacks count",
+            ", in place of the stored object, which lacks count",
+        ),
     ] {
         let set = d.run(&["context", "set", "echo", "s", "-"], stored);
         assert_eq!(set.code, 0, "{}", set.err);
@@ -3386,7 +3394,7 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     d.echo("challenge", "fixture.echo", "");
     fs::write(d.path("one.json"), r#"{"region":"eu"}"#).unwrap();
     let r = d.run(&["invoke", "echo", "echo", "--context", "@one.json"], "");
-    assert!(!r.err.contains("stored member"), "{}", r.err);
+    assert!(!r.err.contains("stored object"), "{}", r.err);
 }
 /// An empty table cell is - (STYLE S8), also for a stored object with no
 /// members (consumer C11).

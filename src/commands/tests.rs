@@ -773,10 +773,11 @@ fn pages_describe_the_round_four_service_behaviour() {
     let invoke = words(&["invoke"]);
     assert!(invoke.contains("when the failure has a code, ends with it"));
     assert!(!invoke.contains("and ends with its code"));
-    assert!(
-        invoke
-            .contains("the hint names the stored members the challenge does not ask for, to keep")
-    );
+    // A stored member the challenge does not ask for is named as such, not
+    // as one to keep, beside what the object lacks (panel g16 Opus 3).
+    assert!(invoke.contains(
+        "the hint names the members the stored object lacks and those it holds that the challenge does not ask for"
+    ));
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE says whether a call would still use each record"));
     assert!(list.contains("not checked for a URL"));

@@ -108,8 +108,8 @@ CONTEXT_REQUIRED, before any output or effect, with a message and the
 schema of what to supply. At a terminal ob asks for it, offers to store
 the answer, and tries again; otherwise, or with --no-input, it stops
 (exit 3) and gives the ob context set command, or --context for one call.
-Since set replaces what is stored, the hint names the stored members the
-challenge does not ask for, to keep.
+Since set replaces what is stored, the hint names the members the stored
+object lacks and those it holds that the challenge does not ask for.
 
 Before a call that runs something the source's or the binding's data
 names, such as a command, ob says what a call under the kind does, as ob

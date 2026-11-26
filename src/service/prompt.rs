@@ -4,7 +4,7 @@ use openbindings::{ConformantDocument, ExternalSchema, ExternalSchemas, JsonRef,
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io::{IsTerminal, Read},
 };
 pub(crate) fn interactive() -> bool {
@@ -243,6 +243,99 @@ pub(super) fn described(challenge: &ContextChallenge) -> HashSet<String> {
         }
     }
     names
+}
+/// What an object holding the members `has` lacks of what a challenge's
+/// schema requires: for each alternative the schema offers, the members
+/// `required` names in it, in what `allOf` and a `$ref` within it add, and
+/// in the branch it takes of each `oneOf` or `anyOf`, less those `has`
+/// holds. Empty when an alternative lacks nothing, or when the schema
+/// offers more alternatives, or takes more schemas to read, than a hint can
+/// name.
+pub(super) fn lacking(challenge: &ContextChallenge, has: &HashSet<String>) -> Vec<Vec<String>> {
+    let schema = challenge.schema();
+    let root = schema.value().view();
+    let mut walk = Lacking {
+        root,
+        has,
+        budget: Lacking::SCHEMAS,
+    };
+    match walk.of(root) {
+        Some(sets) if !sets.iter().any(BTreeSet::is_empty) => sets
+            .into_iter()
+            .map(|set| set.into_iter().collect())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+/// The alternatives a schema offers, each as the members it requires that
+/// the object lacks; none requires every member another does.
+type Alternatives = Vec<BTreeSet<String>>;
+struct Lacking<'a, 'h> {
+    root: JsonRef<'a>,
+    has: &'h HashSet<String>,
+    /// The schemas left to read, so a reference cycle, or a schema reached
+    /// many ways, ends the walk.
+    budget: usize,
+}
+impl<'a> Lacking<'a, '_> {
+    const SCHEMAS: usize = 256;
+    /// The most alternatives a hint names.
+    const MOST: usize = 8;
+    fn of(&mut self, schema: JsonRef<'a>) -> Option<Alternatives> {
+        self.budget = self.budget.checked_sub(1)?;
+        if schema.as_bool() == Some(false) {
+            return Some(Vec::new());
+        }
+        let required = schema.get("required").and_then(JsonRef::elements);
+        let own = (required.into_iter().flatten())
+            .filter(|v| v.as_string().is_some())
+            .map(|v| v.as_str().unwrap_or_else(|| v.text()).to_owned())
+            .filter(|name| !self.has.contains(name))
+            .collect();
+        let mut sets = vec![own];
+        let all = schema.get("allOf").and_then(JsonRef::elements);
+        let referred = schema
+            .get("$ref")
+            .and_then(JsonRef::as_str)
+            .and_then(|reference| within(self.root, reference));
+        for part in all.into_iter().flatten().chain(referred) {
+            let part = self.of(part)?;
+            sets = Self::both(&sets, &part)?;
+        }
+        for keyword in ["oneOf", "anyOf"] {
+            let Some(branches) = schema.get(keyword).and_then(JsonRef::elements) else {
+                continue;
+            };
+            let mut either = Vec::new();
+            for branch in branches {
+                for set in self.of(branch)? {
+                    either = Self::add(either, set)?;
+                }
+            }
+            sets = Self::both(&sets, &either)?;
+        }
+        Some(sets)
+    }
+    /// What meeting one alternative of `a` and one of `b` takes.
+    fn both(a: &Alternatives, b: &Alternatives) -> Option<Alternatives> {
+        let mut sets = Vec::new();
+        for x in a {
+            for y in b {
+                sets = Self::add(sets, x.union(y).cloned().collect())?;
+            }
+        }
+        Some(sets)
+    }
+    /// `set` as one more alternative, leaving out one that requires all
+    /// another does and more.
+    fn add(mut sets: Alternatives, set: BTreeSet<String>) -> Option<Alternatives> {
+        if sets.iter().any(|s| s.is_subset(&set)) {
+            return Some(sets);
+        }
+        sets.retain(|s| !set.is_subset(s));
+        sets.push(set);
+        (sets.len() <= Self::MOST).then_some(sets)
+    }
 }
 /// The value a reference `#` with a JSON Pointer identifies in `root`.
 fn within<'a>(root: JsonRef<'a>, reference: &str) -> Option<JsonRef<'a>> {
