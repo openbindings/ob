@@ -2040,6 +2040,40 @@ fn check_as_realized_is_hinted_only_where_the_whole_run_would_be_compatible() {
         stderr(&out)
     );
 }
+/// The --check-as realized hint is the run just made with one thing chosen,
+/// so it keeps each --operation given, as typed: without them it would
+/// check, and fail on, operations the user left out (panel g16, Sol 6).
+#[test]
+fn the_check_as_hint_keeps_the_operations_selected() {
+    let f = Files::new();
+    f.two(
+        doc(
+            json!({"queue":{"aliases":["enqueue"],"input":{"type":"string"}},
+            "status":{"output":{"type":"integer"}},
+            "my-job":{"input":{"type":"string"}}}),
+        ),
+        doc(
+            json!({"queue":{"aliases":["enqueue"],"input":{"type":"string","minLength":1}},
+            "status":{"output":{"type":"string"}},
+            "my-job":{"input":{"type":"string","minLength":1}}}),
+        ),
+    );
+    let argv = [
+        "compat",
+        "a",
+        "b",
+        "--operation",
+        "enqueue",
+        "--operation",
+        "my-job",
+    ];
+    let out = f.run(&argv, 1);
+    let hint = "hint: ob compat a b --operation enqueue --operation my-job --check-as realized checks only whether a serves the callers of b\n";
+    assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
+    // The run it names is compatible; without the selection it is not.
+    f.run(&[&argv[..], &["--check-as", "realized", "-q"]].concat(), 0);
+    f.run(&["compat", "a", "b", "--check-as", "realized", "-q"], 1);
+}
 /// A comparison that reaches ob's fixed work limit gives no verdict, never a
 /// no, and leaves what was found before it: the operation's verdict is error
 /// in STYLE's words, and a merge refuses for it (choice 77). The doubled
@@ -2238,6 +2272,19 @@ fn merge_refused_for_its_conflicts_prints_them() {
             [expected]
         );
     }
+    // An operation's input --theirs would replace, which another reaches,
+    // by <from>'s key, as a conflict over the two operations is.
+    f.two(
+        doc(json!({"mine":{"aliases":["get"],"input":{"type":"string"}},
+            "login":{"input":{"$ref":"#/operations/mine/input"}}})),
+        doc(json!({"get":{"input":{"type":"number"}}})),
+    );
+    let found = conflicts(&["merge", "a", "b", "--theirs"]);
+    assert_eq!(
+        found.iter().map(named).collect::<Vec<_>>(),
+        ["operation get used-outside: b/operations/get a/operations/mine a/operations/login"]
+    );
+    assert_eq!(found[0]["issues"][0]["issue"], "input-incompatible");
     // A reference the result would read against another schema.
     f.two(
         doc(json!({"list":{"output":{"type":"string"}}})),
@@ -2543,6 +2590,105 @@ fn merge_hints_operation_only_where_it_brings_every_outside_operation_in() {
     );
     let all = ["--operation", "z", "--operation", "y", "--operation", "x"];
     f.run(&[&["merge", "a", "b", "--theirs"][..], &all].concat(), 0);
+}
+/// An operation's input or output is a schema other operations can reach,
+/// by pointer, nested or through a named schema, or by an `$id` declared
+/// there: --theirs refuses to replace one that operations outside the merge
+/// reach, as it refuses a named schema they use, naming them (panel g16,
+/// Astra 1). A slot the replacement leaves identical changes no one.
+#[test]
+fn merge_theirs_protects_operations_that_reach_a_replaced_slot() {
+    let f = Files::new();
+    let acc = doc(json!({"allocate":{"input":{"type":"integer"}},
+        "audit":{"input":{"$ref":"#/operations/allocate/input"}}}));
+    f.two(
+        acc.clone(),
+        doc(json!({"allocate":{"input":{"type":"string"}}})),
+    );
+    let before = f.read("a");
+    let refusal = "error: replacing allocate's input in a would change operations outside the merge: audit; nothing was written\n";
+    let first =
+        "make allocate's input a named schema first in your editor, with the references to it";
+    for extra in [&[][..], &["--no-bindings"], &["--operation", "allocate"]] {
+        let argv = [&["merge", "a", "b", "--theirs"][..], extra].concat();
+        let out = f.run(&argv, 3);
+        assert_eq!(stderr(&out), format!("{refusal}hint: {first}\n"));
+        assert_eq!(f.read("a"), before);
+    }
+    // With no side chosen, only --ours is offered.
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert!(stderr(&out).ends_with("\nhint: keep what a has with --ours\n"));
+    // The way the hint gives: a named schema of its own keeps audit's.
+    f.json(
+        "a",
+        json!({"openbindings":"0.2.0","schemas":{"Amount":{"type":"integer"}},
+            "operations":{"allocate":{"input":{"$ref":"#/schemas/Amount"}},
+            "audit":{"input":{"$ref":"#/schemas/Amount"}}}}),
+    );
+    f.run(&["merge", "a", "b", "--theirs"], 0);
+    f.run(
+        &["validate", "a", "--operation", "audit", "--input", "7"],
+        0,
+    );
+    // Or bring audit in, where <from> has it.
+    f.two(
+        acc,
+        doc(json!({"allocate":{"input":{"type":"string"}},
+            "audit":{"input":{"$ref":"#/operations/allocate/input"}}})),
+    );
+    let argv = ["merge", "a", "b", "--theirs", "--operation", "allocate"];
+    let out = f.run(&argv, 3);
+    assert_eq!(
+        stderr(&out),
+        format!("{refusal}hint: {first}, or also name --operation audit\n")
+    );
+    f.run(&[&argv[..], &["--operation", "audit"]].concat(), 0);
+    // A nested pointer through a named schema, and an output: each slot
+    // the replacement changes names the operations that reach it.
+    let mut a = doc(json!({
+        "allocate":{"input":{"type":"object","properties":{"n":{"type":"integer"}}},
+            "output":{"type":"string"}},
+        "audit":{"input":{"$ref":"#/schemas/Via"}},
+        "report":{"output":{"$ref":"#/operations/allocate/output"}}}));
+    a["schemas"] = json!({"Via":{"$ref":"#/operations/allocate/input/properties/n"}});
+    let incoming = |n: &str, out: &str| {
+        doc(json!({"allocate":{
+            "input":{"type":"object","properties":{"n":{"type":n}}},
+            "output":{"type":out}}}))
+    };
+    f.two(a.clone(), incoming("integer", "number"));
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert_eq!(
+        stderr(&out),
+        "error: replacing allocate's output in a would change operations outside the merge: report; nothing was written\nhint: make allocate's output a named schema first in your editor, with the references to it\n"
+    );
+    f.two(a, incoming("string", "number"));
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert_eq!(
+        stderr(&out),
+        "error: replacing allocate's input and output in a would change operations outside the merge: audit, report; nothing was written\nhint: make allocate's input and output named schemas first in your editor, with the references to them\n"
+    );
+    // An identical slot, spelt differently, changes no one, where --theirs
+    // replaces the operation for its other slot, which only <from> states.
+    f.two(
+        doc(json!({"allocate":{"input":{"type":"integer"}},
+            "audit":{"input":{"$ref":"#/operations/allocate/input"}}})),
+        doc(json!({"allocate":{"input":{"type":["integer"]},"output":{"type":"string"}}})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    assert_eq!(stderr(&out), "replaced allocate with allocate from b\n");
+    // An $id declared in the slot reaches it too.
+    f.two(
+        doc(
+            json!({"allocate":{"input":{"$id":"schema:amount","type":"integer"}},
+            "audit":{"input":{"$ref":"schema:amount"}}}),
+        ),
+        doc(json!({"allocate":{"input":{"$id":"schema:amount","type":"string"}}})),
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs"], 3);
+    assert!(stderr(&out).starts_with(
+        "error: replacing allocate's input in a would change operations outside the merge: audit;"
+    ));
 }
 /// A binding <obi> keeps was written for its operation as it was: where
 /// --theirs changes what that operation takes or returns, by replacing it
