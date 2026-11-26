@@ -3641,6 +3641,76 @@ fn delegate_add_warns_of_data_a_built_in_kinds_check_fails() {
     assert!(text(&piped.stderr).ends_with("; ob validate '<delegate-obi>' --kinds lists it\n"));
 }
 
+/// ob writes each part of its stores, delegate registrations and stored
+/// context, with no access list, clearing the entries the directory above
+/// passes on, and refuses a part whose list allows anyone but its owner, as
+/// it refuses an open mode (choice 79): a macOS list does not show in the
+/// mode. Entries that only deny, or allow the owner, are no exposure.
+#[cfg(target_os = "macos")]
+#[test]
+fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
+    use std::path::Path;
+    let s = Install::new();
+    let config = s.0.join("config");
+    fs::create_dir(&config).unwrap();
+    let chmod = |args: &[&str], path: &Path| {
+        let status = Command::new("/bin/chmod").args(args).arg(path).status();
+        assert!(status.unwrap().success(), "chmod {args:?}");
+    };
+    let inherited = "everyone allow read,list,file_inherit,directory_inherit";
+    chmod(&["+a", inherited], &config);
+    s.add(&callable(PULL), "pull");
+    s.file(
+        "d.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"acme.thing@1"}}}"#,
+    );
+    let set = ["context", "set", "d.obi.json", "api", "-"];
+    s.input(&set, br#"{"token":"secret"}"#, 0);
+    // `ls -le` prints a part's access list, an entry a line, below it.
+    let listed = |path: &Path| {
+        let out = Command::new("/bin/ls").arg("-lde").arg(path).output();
+        text(&out.unwrap().stdout)
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for store in ["delegates", "contexts"] {
+        let dir = config.join(store);
+        let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
+        assert!(parts.len() >= 3, "{parts:?}");
+        for part in parts {
+            assert_eq!(listed(&part), "", "{}", part.display());
+        }
+    }
+    let record = config.join("delegates/d_0001.obi");
+    chmod(&["+a", "everyone allow read"], &record);
+    let path = record.display();
+    assert_eq!(
+        text(&s.call(&["delegate", "list"], 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {path} is open to other users (ERR_DELEGATE)\n\
+             hint: chmod -N {path}\n"
+        )
+    );
+    chmod(&["-N"], &record);
+    let me = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    let owner = format!("user:{} allow read", text(&me.stdout).trim());
+    chmod(&["+a", "everyone deny write"], &record);
+    chmod(&["+a", &owner], &record);
+    s.call(&["delegate", "list"], 0);
+    let contexts = config.join("contexts");
+    chmod(&["+a", "everyone allow list"], &contexts);
+    let shown = contexts.display();
+    let refused = format!(
+        "error: {shown} is open to other users; the context store must allow only its owner\n\
+         hint: chmod -N {shown}\n"
+    );
+    assert_eq!(text(&s.call(&["context", "list"], 2).stderr), refused);
+    assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
+}
+
 /// Registrations another user could have written are refused before any is
 /// read, as the context store's records are, by every command that reads
 /// them (choice 77): the directory, its lock, a record, the sequence.

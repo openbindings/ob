@@ -2,6 +2,7 @@
 //! record must also match before a caller may use the context.
 use super::credentials::Backend;
 use super::*;
+use crate::storage::Part;
 use openbindings::{JsonValue, Source};
 use openbindings_context::Context;
 use serde::{Deserialize, Serialize};
@@ -356,6 +357,7 @@ impl Store {
         }
         check_private(
             &fs::symlink_metadata(&self.dir).map_err(failed(&self.dir, access))?,
+            Part::Named(&self.dir),
             &self.dir,
             true,
         )?;
@@ -370,11 +372,20 @@ impl Store {
         }
         unfollowed(&mut options);
         let lock = self.dir.join(".lock");
+        let new = fs::symlink_metadata(&lock).is_err();
         let file = options.open(&lock).map_err(failed(&self.dir, access))?;
+        #[cfg(unix)]
+        if new {
+            crate::storage::access::unlisted(Part::Open(&file))
+                .map_err(failed(&self.dir, access))?;
+        }
+        #[cfg(not(unix))]
+        let _ = new;
         #[cfg(windows)]
         windows::verify_private(&wide_path(&lock))?;
         check_private(
             &file.metadata().map_err(failed(&self.dir, access))?,
+            Part::Open(&file),
             &lock,
             false,
         )?;
@@ -426,14 +437,14 @@ impl Store {
             cause,
         };
         let failed = |error: io::Error| unread(format!("{shown}: {}", obi::reason(&error)));
-        let check = |meta: &fs::Metadata| match exposure(meta, false) {
+        let check = |meta: &fs::Metadata, part| match exposure(meta, part, false) {
             Err(Exposure::Owner | Exposure::Open(_)) if exposed => Ok(()),
             checked => checked.map_err(|exposure| unread(format!("{shown} {}", exposure.is()))),
         };
         // Before it is opened, since it may not be a file at all, and once it
         // is, so one put in its place between is refused too.
         match fs::symlink_metadata(&path) {
-            Ok(meta) => check(&meta)?,
+            Ok(meta) => check(&meta, Part::Named(&path))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(failed(e).into()),
         }
@@ -442,7 +453,7 @@ impl Store {
         unfollowed(&mut options);
         let file = options.open(&path).map_err(failed)?;
         let meta = file.metadata().map_err(failed)?;
-        check(&meta)?;
+        check(&meta, Part::Open(&file))?;
         #[cfg(windows)]
         if !exposed && !windows::owner_only(&wide_path(&path)).map_err(failed)? {
             return Err(unread(format!("{shown} is open to other users")).into());
@@ -640,6 +651,8 @@ impl Store {
     fn persist(&self, id: &str, bytes: &[u8]) -> Result<()> {
         let write = || failed(&self.dir, WRITE);
         let temp = crate::storage::temporary(&self.dir, true).map_err(write())?;
+        #[cfg(unix)]
+        crate::storage::access::unlisted(Part::Open(temp.as_file())).map_err(write())?;
         #[cfg(windows)]
         windows::private(&wide_path(temp.path()))?;
         temp.as_file().write_all(bytes).map_err(write())?;
@@ -801,18 +814,17 @@ fn decode(id: &str, bytes: &[u8], at: &Place) -> Read<Record> {
         .ok_or_else(|| at.damaged().into())
 }
 fn private_dir(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir).map_err(failed(dir, WRITE))?;
+    crate::storage::access::private_dir(dir).map_err(failed(dir, WRITE))?;
     #[cfg(windows)]
     {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .create(dir)
+            .map_err(failed(dir, WRITE))?;
         check_private(
             &fs::symlink_metadata(dir).map_err(failed(dir, WRITE))?,
+            Part::Named(dir),
             dir,
             true,
         )?;
@@ -833,9 +845,9 @@ fn no_reparse(options: &mut OpenOptions) {
 /// The store holds secrets: each part of it, beside the records, must be
 /// what it should be, and the user's alone. A refusal names the part and how
 /// to repair it.
-fn check_private(meta: &fs::Metadata, path: &Path, dir: bool) -> Result<()> {
+fn check_private(meta: &fs::Metadata, part: Part<'_>, path: &Path, dir: bool) -> Result<()> {
     let shown = text::visible(&path.to_string_lossy()).into_owned();
-    exposure(meta, dir).map_err(|exposure| match &exposure {
+    exposure(meta, part, dir).map_err(|exposure| match &exposure {
         Exposure::Other(what) => {
             Error::usage(format!("the context store expects {shown} to be {what}"))
         }
@@ -856,7 +868,9 @@ pub(crate) enum Exposure {
     /// something else, such as a symbolic link.
     Other(&'static str),
     Owner,
-    /// Other users may use it, so its permissions are to be this mode.
+    /// Other users may use it, by its mode or its access list; `chmod` with
+    /// this argument repairs it: a mode, or `-N`, which removes a macOS
+    /// access list.
     Open(&'static str),
 }
 impl Exposure {
@@ -880,9 +894,15 @@ impl Exposure {
     }
 }
 /// Whether a part of ob's per-user state, a directory or a regular file, is
-/// the user's alone, from its own metadata, not that of what a symbolic link
-/// there names.
-pub(crate) fn exposure(meta: &fs::Metadata, dir: bool) -> std::result::Result<(), Exposure> {
+/// the user's alone, from its own metadata and access list, not those of
+/// what a symbolic link there names. `part` is the one `meta` describes.
+/// The directories above it are not checked: one others may write lets them
+/// remove a part, not put one of theirs in its place, which its owner shows.
+pub(crate) fn exposure(
+    meta: &fs::Metadata,
+    part: Part<'_>,
+    dir: bool,
+) -> std::result::Result<(), Exposure> {
     let other = || Exposure::Other(if dir { "a directory" } else { "a regular file" });
     #[cfg(windows)]
     {
@@ -906,7 +926,12 @@ pub(crate) fn exposure(meta: &fs::Metadata, dir: bool) -> std::result::Result<()
         if meta.mode() & 0o077 != 0 {
             return Err(Exposure::Open(if dir { "700" } else { "600" }));
         }
+        if crate::storage::access::shared(part, meta.uid()) {
+            return Err(Exposure::Open("-N"));
+        }
     }
+    #[cfg(not(unix))]
+    let _ = part;
     Ok(())
 }
 /// Open a file of ob's per-user state without following a symbolic link
