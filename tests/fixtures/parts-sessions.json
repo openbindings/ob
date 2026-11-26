@@ -3,7 +3,7 @@
     "session": "J3",
     "command": "show tasks.obi.json createTask",
     "status": 0,
-    "stdout": "createTask\nCreate a new task.\n\nAliases           acme.tasks.createTask\nTags              none\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
+    "stdout": "createTask\n  Create a new task.\n\nAliases           acme.tasks.createTask\nTags              none\nInput schema      {\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"]}\nOutput schema     {\"anyOf\":[{\"$ref\":\"#/schemas/Task\"},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          basic\n                    input    {\"title\":\"Plan the release\"}\n                    output   {\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":false}\nBindings          createTask.http   httpApi     example.openapi@1   idempotent false, preference 10\n                  createTask.mcp    mcpServer   example.mcp@1\nDependencies      none\n",
     "stderr": ""
   },
   {
@@ -38,14 +38,14 @@
     "session": "J3",
     "command": "show tasks.obi.json sources/httpApi",
     "status": 0,
-    "stdout": "httpApi\nTask Manager API 1.4.0\n\nKind       example.openapi@1\nData       {\"origin\":\"https://api.example.com/openapi.json\"}\nBindings   createTask.http, listTasks.http, completeTask.http\n",
+    "stdout": "httpApi\n  Task Manager API 1.4.0\n\nKind       example.openapi@1\nData       {\"origin\":\"https://api.example.com/openapi.json\"}\nBindings   createTask.http, listTasks.http, completeTask.http\n",
     "stderr": ""
   },
   {
     "session": "J3",
     "command": "show tasks.obi.json dependencies/assigneeNotifier",
     "status": 0,
-    "stdout": "assigneeNotifier\nTells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
+    "stdout": "assigneeNotifier\n  Tells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
     "stderr": "hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier\n"
   },
   {
@@ -59,7 +59,7 @@
     "session": "J4",
     "command": "show tasks.obi.json acme.tasks.listTasks",
     "status": 0,
-    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\nList all tasks.\n\nAliases           acme.tasks.listTasks\nTags              none\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
+    "stdout": "listTasks (identified by its alias acme.tasks.listTasks)\n  List all tasks.\n\nAliases           acme.tasks.listTasks\nTags              none\nInput schema      {\"type\":\"object\",\"maxProperties\":0}\nOutput schema     {\"anyOf\":[{\"type\":\"array\",\"items\":{\"$ref\":\"#/schemas/Task\"}},{\"$ref\":\"#/schemas/Problem\"}]}\nExamples          none\nBindings          listTasks.http   httpApi   example.openapi@1   idempotent true\nDependencies      none\n",
     "stderr": ""
   },
   {
@@ -73,7 +73,7 @@
     "session": "J26",
     "command": "show tasks.obi.json dependencies/assigneeNotifier",
     "status": 0,
-    "stdout": "assigneeNotifier\nTells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
+    "stdout": "assigneeNotifier\n  Tells an assignee about a new task.\n\nOperation   notifications.send\nKinds       example.grpc@1\n",
     "stderr": "hint: ob compat '<candidate>' tasks.obi.json --dependency assigneeNotifier\n"
   },
   {

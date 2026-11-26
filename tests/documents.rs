@@ -177,14 +177,14 @@ fn show_keeps_a_descriptions_paragraphs_and_escapes_other_controls() {
     let data = r#"{"openbindings":"0.2.0","name":"N\u001b[31m","description":"One.\r\n\nTwo\u0007.","operations":{}}"#;
     d.run(&["show", "-"], data).expect(
         0,
-        "N\\u001b[31m, declares OpenBindings 0.2.0\nOne.\n\nTwo\\u0007.\n\nOperations\n  none\n",
+        "N\\u001b[31m, declares OpenBindings 0.2.0\n  One.\n\n  Two\\u0007.\n\nOperations\n  none\n",
         "",
     );
     let data = r#"{"openbindings":"0.2.0","description":7,"operations":{}}"#;
     let result = d.run(&["show", "-"], data);
     result.code(0);
     assert!(
-        result.out().contains("\nunreadable: <stdin>:1:"),
+        result.out().contains("\n  unreadable: <stdin>:1:"),
         "{result:?}"
     );
 }

@@ -107,6 +107,9 @@ The overview gives the document's name, interface-version label, declared
 OpenBindings version and description; its operations, each with its
 identifiers (key and aliases), its bindings and the dependencies that
 consume it; then its sources, bindings, dependencies and named schemas.
+Every line of a description, in the overview and in a part's text, is
+indented two spaces, the first too, so no line a document holds passes
+for one of ob's.
 
 <part> names one part of the document:
 

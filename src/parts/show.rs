@@ -167,11 +167,14 @@ impl Entry<'_, '_> {
     }
 }
 
+/// A part's description, indented as every view indents one (STYLE S9), and
+/// so is the location of one ob cannot read.
 fn description(out: &mut String, v: JsonRef<'_>, unreadable: Option<String>) {
     if let Some(unreadable) = unreadable {
-        writeln!(out, "{unreadable}").expect("String");
+        writeln!(out, "  {unreadable}").expect("String");
     }
-    for line in field(v, "description").into_iter().flat_map(prose) {
+    let lines = field(v, "description").into_iter();
+    for line in lines.flat_map(crate::documents::description) {
         writeln!(out, "{line}").expect("String");
     }
     out.push('\n');

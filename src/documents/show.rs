@@ -81,14 +81,6 @@ fn unreadable(input: &Loaded, value: JsonRef<'_>) -> String {
 fn label(s: &str) -> String {
     text::visible(s).into_owned()
 }
-/// A description keeps its line breaks, which an author writes to separate
-/// paragraphs; every other control character stays escaped.
-fn prose(s: &str) -> String {
-    s.split('\n')
-        .map(|line| label(line.strip_suffix('\r').unwrap_or(line)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 fn metadata(input: &Loaded, value: JsonRef<'_>, field: &str) -> Option<String> {
     value.get(field).map(|v| {
         v.as_str()
@@ -191,12 +183,18 @@ fn overview(input: &Loaded, doc: &Document, links: &Links<'_>, out: &mut impl Wr
             .unwrap_or_else(|| "no OpenBindings version declared".to_owned()),
     );
     writeln!(out, "{}", title.join(", "))?;
+    // A description keeps its line breaks, which an author writes to
+    // separate paragraphs, indented as the description's place is, and so is
+    // the location of one ob cannot read (STYLE S9).
     if let Some(v) = root.get("description") {
-        let text = v
-            .as_str()
-            .map(prose)
-            .unwrap_or_else(|| unreadable(input, v));
-        writeln!(out, "{text}")?;
+        match v.as_str() {
+            Some(text) => {
+                for line in description(text) {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            None => writeln!(out, "  {}", unreadable(input, v))?,
+        }
     }
     let malformed = malformed_entries(input, doc);
     for (map, heading) in [

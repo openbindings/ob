@@ -346,12 +346,12 @@ fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
     status(&out, 0);
     assert_eq!(
         stdout(&out),
-        "a\nFirst.\n\nSecond \\u001b[31mred\nthird.\n\nAliases           none\nTags              none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
+        "a\n  First.\n\n  Second \\u001b[31mred\n  third.\n\nAliases           none\nTags              none\nInput schema      none\nOutput schema     none\nExamples          e\n                    x\n                    y\n                    input   1\nBindings          none\nDependencies      d   any\n"
     );
     let out = w.input(&["show", "-", "dependencies/d"], d);
     status(&out, 0);
     assert!(
-        stdout(&out).starts_with("d\nOne\nTwo\n\n"),
+        stdout(&out).starts_with("d\n  One\n  Two\n\n"),
         "{}",
         stdout(&out)
     );
@@ -359,7 +359,7 @@ fn show_prints_multi_line_descriptions_as_lines_and_escapes_other_controls() {
     status(&out, 0);
     assert_eq!(
         stdout(&out),
-        "s\nThree\nFour\n\nKind       k@1\nBindings   none\n"
+        "s\n  Three\n  Four\n\nKind       k@1\nBindings   none\n"
     );
 }
 
@@ -425,7 +425,7 @@ fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
     status(&show, 0);
     assert_eq!(
         stdout(&show),
-        "a\nunreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nTags              none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
+        "a\n  unreadable: <stdin>:1:58 (at /operations/a/description)\n\nAliases           none\nTags              none\nDeprecated        unreadable: <stdin>:1:73 (at /operations/a/deprecated)\nInput schema      none\nOutput schema     none\nExamples          e\n                    input   1\n                  f\n                    unreadable: <stdin>:1:133 (at /operations/a/examples/f/description)\n                    output   2\n                  g   unreadable: <stdin>:1:151 (at /operations/a/examples/g)\nBindings          none\nDependencies      none\n"
     );
     let binding = w.input(&["show", "-", "bindings/b1"], d);
     assert_eq!(
@@ -440,6 +440,53 @@ fn only_the_field_or_example_with_the_wrong_shape_is_unreadable() {
         "{}",
         stdout(&dependency)
     );
+}
+
+// Every line of a description is indented two spaces, the first too, in the
+// overview and every part view, so a document cannot print a line that
+// passes for ob's, or a section of its own (STYLE S9, choice 79). An empty
+// line stays empty, and an example's description keeps its own indent.
+#[test]
+fn every_line_of_a_description_is_indented_in_every_view() {
+    let w = Work::new();
+    let forged =
+        r#"First.\nerror: boom\n::add-mask::x\n\nOperations\n  fake   realized through fake.api"#;
+    let d = format!(
+        r#"{{"openbindings":"0.2.0","description":"{forged}","operations":{{"a":{{"description":"Op.\nhint: x","examples":{{"e":{{"description":"Ex\nerror: in example","input":1}}}}}}}},"sources":{{"s":{{"kind":"k@1","description":"S\nwarning: src"}}}},"bindings":{{"a.s":{{"operation":"a","source":"s","description":"B\nerror: binding"}}}},"dependencies":{{"d":{{"operation":"a","description":"D\nerror: dep"}}}}}}"#
+    );
+    w.write("p30.json", &d);
+    let overview = w.run(&["show", "p30.json"]);
+    status(&overview, 0);
+    assert!(
+        stdout(&overview).starts_with(
+            "Unnamed interface, declares OpenBindings 0.2.0\n  First.\n  error: boom\n  ::add-mask::x\n\n  Operations\n    fake   realized through fake.api\n\nOperations\n  a   realized through a.s; consumed by d\n"
+        ),
+        "{}",
+        stdout(&overview)
+    );
+    for (part, head) in [
+        ("a", "a\n  Op.\n  hint: x\n\nAliases"),
+        ("sources/s", "s\n  S\n  warning: src\n\nKind"),
+        ("bindings/a.s", "a.s\n  B\n  error: binding\n\nOperation"),
+        ("dependencies/d", "d\n  D\n  error: dep\n\nOperation"),
+    ] {
+        let out = w.run(&["show", "p30.json", part]);
+        status(&out, 0);
+        assert!(stdout(&out).starts_with(head), "{part}:\n{}", stdout(&out));
+    }
+    let example = stdout(&w.run(&["show", "p30.json", "a"])).to_owned();
+    assert!(
+        example.contains(
+            "Examples          e\n                    Ex\n                    error: in example\n"
+        ),
+        "{example}"
+    );
+    for line in stdout(&overview).lines() {
+        assert!(
+            !line.starts_with("error:") && !line.starts_with("::"),
+            "{line}"
+        );
+    }
 }
 
 // With findings past the SDK's retention (4096), a part past the retained
