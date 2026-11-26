@@ -242,8 +242,8 @@ are added, and only those it asked for again are replaced, as its
 summary says. An answer you decline to store serves that run alone, and
 a warning says so, with the ob context set command that stores it. Then
 it tries the call again. Without a terminal it stops (exit 3) and gives
-the ob context set command, with the schema ob invoke --preflight
-prints, or --context for one call.
+the ob context set command, or --context for one call, and the ob invoke
+--preflight command that prints the schema.
 
 ob stores context per document and source entry, since context is about
 reaching the service a source stands for: the key is the document's
@@ -320,8 +320,9 @@ against what was stored, as ob invoke's does.
 ob gives this object, whole, to a binding of <source> when it invokes,
 and to the kind when it checks or pulls the source. Which members the
 object needs is what the last challenge's schema said: ob invoke
---preflight prints it, and ob invoke, ob source add and ob source pull
-print the same schema when they stop for want of context. ob does not
+--preflight prints it, ob source add and ob source pull print it when
+they stop for want of context, and ob invoke, when it stops, gives the
+--preflight command and names what the stored object lacks. ob does not
 check the object against that schema here: the kind consumes it on the
 next attempt and challenges again if something is missing.
 
