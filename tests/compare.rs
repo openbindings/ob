@@ -1492,7 +1492,8 @@ fn merge_warns_of_an_operation_that_gains_a_second_binding() {
         "track.api3":{"operation":"track","source":"api2"},
         "quote.api2":{"operation":"quote","source":"api2"}});
     f.two(a, b);
-    const WARNING: &str = "ship now has 2 bindings, ship.mine and ship.api2; a call must choose one with --binding";
+    const WARNING: &str =
+        "ship now has 2 bindings, ship.mine and ship.api2; a call must choose one with --binding";
     let dry = f.run(&["merge", "a", "b", "--dry-run"], 0);
     assert!(
         stderr(&dry).ends_with(&format!(
@@ -1513,7 +1514,9 @@ fn merge_warns_of_an_operation_that_gains_a_second_binding() {
     assert_eq!(
         stderr(&out),
         // serde_json sorts the keys, and the summary follows the result.
-        format!("added 4 bindings: quote.api2, ship.api2, track.api2, track.api3; added source api2\nwarning: {WARNING}\n")
+        format!(
+            "added 4 bindings: quote.api2, ship.api2, track.api2, track.api3; added source api2\nwarning: {WARNING}\n"
+        )
     );
 }
 /// --theirs settles a conflict that lies only in a schema an operation
@@ -1610,6 +1613,54 @@ fn merge_theirs_names_the_operations_a_replaced_schema_changes() {
         stderr(&out),
         "replaced 2 schemas, which get reaches: A, B\n"
     );
+}
+/// An operation --theirs changes through a schema it replaces, in one slot,
+/// and leaves as it was in another, where <from> states it differently, is
+/// neither side's: the summary names it with the slot it still differs in,
+/// and JSON differs carries it as source pull's does (choices 77 item 27,
+/// 79). One the replacement makes identical to <from>'s is not named.
+#[test]
+fn merge_theirs_names_an_operation_it_leaves_half_taken() {
+    let f = Files::new();
+    let with = |input: &str, status: Value| {
+        let mut d = doc(json!({
+            "pay":{"input":{"type":"object","properties":{"to":{"type":input}}},
+                "output":{"$ref":"#/schemas/Status"}},
+            "get":{"output":{"$ref":"#/schemas/Status"}},
+            "list":{"input":{"type":"object","properties":{"to":{"type":input}}},
+                "output":{"$ref":"#/schemas/Status"}}}));
+        d["schemas"] = json!({"Status":{"type":"string","enum":status}});
+        d
+    };
+    // a realizes pay, taking more and returning less, so it is compatible
+    // with b's; list's input is the same.
+    let mut a = with("string", json!(["paid"]));
+    a["operations"]["pay"]["input"]["properties"]["to"] = json!({});
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"pay.s":{"operation":"pay","source":"s"}});
+    f.two(a, with("string", json!(["paid", "settled"])));
+    const DRIFT: &str = "warning: binding pay.s may no longer match source s, because --theirs changed pay's output; ob source pull a s --check shows whether it does\n";
+    let dry = f.run(&["merge", "a", "b", "--theirs", "--dry-run"], 0);
+    assert_eq!(
+        stderr(&dry),
+        format!(
+            "would replace schema Status, which get, list and pay reach; pay would still differ from b in its input\n{DRIFT}"
+        )
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "replaced schema Status, which get, list and pay reach; pay still differs from b in its input\n{DRIFT}"
+        )
+    );
+    assert_eq!(
+        report(&out)["differs"],
+        json!([{"entry":"operations/pay","slots":["input"]}])
+    );
+    // Nothing is left to take, so nothing differs.
+    let again = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(report(&again)["differs"], json!([]));
 }
 /// The bindings <from> has for an operation --ours keeps in a conflict are
 /// left out, and said to be (e2e9-steward 3), but not one <obi> already has,
@@ -2244,6 +2295,8 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
     let schema =
         "rename one of the two schemas in your editor, with the references to it, to make room";
     let named = "rename one of the two sources in your editor, with the bindings that name it, to make room";
+    // The two sources share a kind, so the route that takes b's (choice 79).
+    let route = "to take b's source s, replace yours with it, then merge again: ob show b sources/s -F json | jq .data | ob source add a s --kind k --replace --data -";
     let mut held = source(json!({"op": string, "new":{}}), 1);
     held["bindings"] =
         json!({"new.s":{"operation":"new","source":"s"},"o":{"operation":"op","source":"s"}});
@@ -2273,7 +2326,7 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
         (
             held,
             source(json!({"op": integer, "new":{}}), 2),
-            vec![named],
+            vec![named, route],
             [false, false],
         ),
     ] {
