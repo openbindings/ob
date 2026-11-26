@@ -7,4 +7,4 @@ acme.tasks.deleteTask   acme.tasks.deleteTask   key             realized     ind
   this may break callers of acme-tasks.obi.json served by acme-tasks-next.obi.json (checked as realized):
     input: pattern is outside the profile, at /properties/id
 
-verdict: indeterminate (2 compatible, 1 indeterminate)
+verdict: indeterminate (2 compatible, 1 indeterminate; 3 have no binding)

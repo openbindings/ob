@@ -245,9 +245,26 @@ impl Entry {
     }
 }
 
-fn dependency(contract: &Side, key: &str) -> Result<Dependency> {
+/// The dependency `key` of `contract`, the second argument. Where the other
+/// argument declares it instead, the arguments were likely given the other
+/// way round, and the hint gives the command in the order the check needs:
+/// the candidate first, then the document that declares the dependency
+/// (choice 79).
+fn dependency(contract: &Side, candidate: &Side, key: &str) -> Result<Dependency> {
     if let Some(dep) = contract.doc.dependency(key) {
         return Ok(dep);
+    }
+    if candidate.doc.dependency(key).is_some() {
+        return Err(trouble(format!(
+            "no dependency named {} in {}\nhint: {} declares {}; give it second: ob compat {} {} --dependency {}",
+            crate::json::quoted(key),
+            text::visible(&contract.name),
+            text::visible(&candidate.name),
+            text::visible(key),
+            validate::operand(&contract.argument, "<obi>"),
+            validate::operand(&candidate.argument, "<shared-contract>"),
+            text::visible(&text::shell(key))
+        )));
     }
     let keys = crate::names::keys(contract.doc.document().value().view(), "dependencies");
     let operand = validate::operand(&contract.argument, contract.placeholder);
@@ -285,7 +302,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     )?;
     let dep = args
         .get_one::<String>("dependency")
-        .map(|key| dependency(&required, key))
+        .map(|key| dependency(&required, &provided, key))
         .transpose()?;
     let mut keys = selected(args, &required)?;
     if let Some(d) = &dep {
@@ -307,6 +324,10 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     });
+    // With --operation, how many of the shared contract's operations were
+    // checked, as --at's result line says which part (choice 79).
+    let of = (!keys.is_empty() && dep.is_none())
+        .then(|| crate::names::keys(required.doc.document().value().view(), "operations").len());
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()
@@ -341,8 +362,11 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             &provided,
             &required,
             &entries,
-            verdict,
-            additional.as_deref(),
+            Summary {
+                verdict,
+                additional: additional.as_deref(),
+                of,
+            },
             dep.as_ref(),
             answer,
         )?;
@@ -373,6 +397,20 @@ fn unserved(entries: &[Entry]) -> Vec<&str> {
     entries
         .iter()
         .filter(|e| e.unserved)
+        .filter_map(|e| e.row.provided.as_deref())
+        .filter(|key| seen.insert(*key))
+        .collect()
+}
+
+/// The identified operations with no binding that no dependency consumes,
+/// each once: the verdict line counts them, even in a document with no
+/// bindings at all, while only one with bindings notes them in its rows and
+/// hints (choices 74, 79).
+fn unconsumed(entries: &[Entry]) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    entries
+        .iter()
+        .filter(|e| e.defaulted)
         .filter_map(|e| e.row.provided.as_deref())
         .filter(|key| seen.insert(*key))
         .collect()
@@ -583,15 +621,27 @@ fn json(
     }
     object
 }
+/// What the text report says of the run as a whole: the verdict, the
+/// operations listed after the table, and, with --operation, how many
+/// operations the shared contract has.
+struct Summary<'a> {
+    verdict: Verdict,
+    additional: Option<&'a [String]>,
+    of: Option<usize>,
+}
 fn show(
     provided: &Side,
     required: &Side,
     entries: &[Entry],
-    verdict: Verdict,
-    additional: Option<&[String]>,
+    summary: Summary<'_>,
     dep: Option<&Dependency>,
     answer: Answer,
 ) -> io::Result<()> {
+    let Summary {
+        verdict,
+        additional,
+        of,
+    } = summary;
     let title = [required.doc.name(), required.doc.version()]
         .into_iter()
         .flatten()
@@ -607,10 +657,16 @@ fn show(
         .map(|e| &e.row.required)
         .collect::<BTreeSet<_>>()
         .len();
-    let scope = dep.map_or_else(
-        || format!("{count} operation{}", if count == 1 { "" } else { "s" }),
-        |d| format!("dependency {}", text::visible(d.key())),
-    );
+    let scope = match (dep, of) {
+        (Some(d), _) => format!("dependency {}", text::visible(d.key())),
+        (None, Some(total)) => {
+            format!(
+                "{count} of {total} operation{}",
+                if total == 1 { "" } else { "s" }
+            )
+        }
+        (None, None) => format!("{count} operation{}", if count == 1 { "" } else { "s" }),
+    };
     let mut out = crate::output::stdout();
     writeln!(
         out,
@@ -676,7 +732,7 @@ fn show(
         1 => "; 1 slot not compared".into(),
         n => format!("; {n} slots not compared"),
     };
-    let unbound = match unserved(entries).len() {
+    let unbound = match unconsumed(entries).len() {
         0 => String::new(),
         1 => "; 1 has no binding".into(),
         n => format!("; {n} have no binding"),

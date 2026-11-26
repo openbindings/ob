@@ -553,7 +553,7 @@ fn external_schema_error_names_the_resource() {
     let out = f.run(&["compat", "i.json", "c.json"], 4);
     assert!(
         stdout(&out).contains(&format!(
-            "\n  this may break callers of c.json served by i.json (checked as realized):\n    input: {cause}\n"
+            "\n  the comparison gives no verdict for callers of c.json served by i.json (checked as realized):\n    input: {cause}\n"
         )),
         "{}",
         stdout(&out)
@@ -728,7 +728,7 @@ fn operations_no_published_name_identifies_are_listed_apart() {
         stdout(&out).ends_with(
             "  output not compared: new.obi.json states no output schema\n\n\
              not in old.obi.json: listNotes\n\n\
-             verdict: compatible (2 compatible; 1 slot not compared)\n"
+             verdict: compatible (2 compatible; 1 slot not compared; 2 have no binding)\n"
         ),
         "{}",
         stdout(&out)
@@ -869,9 +869,16 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
         "{}",
         stdout(&out)
     );
+    // A document with no bindings at all is counted too, though its rows
+    // and hints say nothing of binding (choice 79).
     f.two(doc(json!({"p":{},"q":{}})), doc(json!({"p":{},"q":{}})));
     let out = f.run(&["compat", "a", "b"], 0);
-    assert!(stdout(&out).ends_with("\nverdict: compatible (2 compatible)\n"));
+    assert!(
+        stdout(&out).ends_with("\nverdict: compatible (2 compatible; 2 have no binding)\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("has no binding in") && stderr(&out).is_empty());
     let mut a = doc(json!({"x":{},"w":{}}));
     a["sources"] = json!({"s":{"kind":"k"}});
     a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
@@ -881,6 +888,74 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
     let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
     assert!(!stdout(&out).contains("verdict:"), "{}", stdout(&out));
     assert!(!stdout(&out).contains("have no binding"));
+}
+
+/// With --operation, the report is headed with how many of the shared
+/// contract's operations it checked, so a partial run never reads as a
+/// whole one (choice 79).
+#[test]
+fn a_partial_check_says_how_many_operations_it_checked() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{},"y":{},"z":{}})),
+        doc(json!({"x":{"aliases":["ex"]},"y":{},"z":{}})),
+    );
+    let head = |argv: &[&str]| stdout(&f.run(argv, 0)).lines().next().unwrap().to_owned();
+    assert_eq!(
+        head(&["compat", "a", "b", "--operation", "ex", "--operation", "y"]),
+        "b: 2 of 3 operations, profile OB-2020-12 0.1"
+    );
+    assert_eq!(
+        head(&["compat", "a", "b"]),
+        "b: 3 operations, profile OB-2020-12 0.1"
+    );
+}
+
+/// --dependency names a dependency of the second document. Where only the
+/// first declares it, the arguments were given the other way round, and the
+/// hint gives the command in the order the check needs. A missing operation
+/// names every published name it was looked for by (choice 79).
+#[test]
+fn a_dependency_the_other_document_declares_hints_the_order() {
+    let f = Files::new();
+    let mut shop = doc(json!({"refund":{"aliases":["pay.refund"]}}));
+    shop["dependencies"] = json!({"refunder":{"operation":"refund"}});
+    f.json("shop file", shop);
+    f.json("alder", doc(json!({"other":{}})));
+    let out = f.run(
+        &["compat", "shop file", "alder", "--dependency", "refunder"],
+        2,
+    );
+    assert_eq!(
+        stderr(&out),
+        "error: no dependency named \"refunder\" in alder\nhint: shop file declares refunder; give it second: ob compat alder 'shop file' --dependency refunder\n"
+    );
+    let out = f.run(
+        &["compat", "alder", "shop file", "--dependency", "refunder"],
+        1,
+    );
+    let missing = "no operation of alder carries refund or pay.refund";
+    assert!(
+        stdout(&out).contains(&format!(
+            "\n  {missing}, so this breaks callers of shop file served by alder\n"
+        )),
+        "{}",
+        stdout(&out)
+    );
+    assert!(stdout(&out).contains(&format!("because {missing}\n")));
+    let r = report(&f.run(
+        &[
+            "compat",
+            "alder",
+            "shop file",
+            "--dependency",
+            "refunder",
+            "-F",
+            "json",
+        ],
+        1,
+    ));
+    assert_eq!(r["operations"][0]["issues"][0]["detail"], missing);
 }
 
 /// The verdict line counts the slots only one document states, each once
@@ -905,7 +980,7 @@ fn the_verdict_line_counts_the_slots_not_compared() {
     assert!(stdout(&out).contains("   realized, consumed   compatible\n"));
     ends(
         &out,
-        "verdict: compatible (1 compatible; 2 slots not compared)",
+        "verdict: compatible (1 compatible; 2 slots not compared; 1 has no binding)",
     );
     let quiet = f.run(&["compat", "a", "b", "-q"], 0);
     assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
@@ -921,7 +996,7 @@ fn the_verdict_line_counts_the_slots_not_compared() {
     f.two(a.clone(), doc(json!({"x":{},"w":{}})));
     ends(
         &f.run(&cmd, 0),
-        "verdict: compatible (2 compatible; 1 slot not compared)",
+        "verdict: compatible (2 compatible; 1 slot not compared; 2 have no binding)",
     );
     a["sources"] = json!({"s":{"kind":"k"}});
     a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
@@ -942,7 +1017,7 @@ fn the_verdict_line_counts_the_slots_not_compared() {
     );
     ends(
         &f.run(&cmd, 1),
-        "verdict: incompatible (1 compatible, 1 incompatible; 1 slot not compared)",
+        "verdict: incompatible (1 compatible, 1 incompatible; 1 slot not compared; 2 have no binding)",
     );
 }
 
@@ -1999,12 +2074,12 @@ fn a_comparison_past_obs_work_limit_gives_no_verdict() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS           VERDICT
 a                a           key             realized, consumed   compatible
 big              big         key             realized, consumed   error
-  this may break callers of b served by a (checked as realized):
+  the comparison gives no verdict for callers of b served by a (checked as realized):
     output: the comparison of big reached ob's fixed work limit, so it gives no verdict
-  this may break callers of a served by b (checked as consumed):
+  the comparison gives no verdict for callers of a served by b (checked as consumed):
     output: the comparison of big reached ob's fixed work limit, so it gives no verdict
 
-verdict: indeterminate (1 compatible, 1 error)
+verdict: indeterminate (1 compatible, 1 error; 2 have no binding)
 "
     );
     let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 4);
@@ -3463,7 +3538,7 @@ revoke           revoke      key             realized     incompatible
   this may break callers of new served by old (checked as realized):
     input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
 
-verdict: incompatible (1 incompatible)
+verdict: incompatible (1 incompatible; 1 has no binding)
 "
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
@@ -3767,11 +3842,11 @@ PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 adoptPet         adoptPet    key             realized     compatible
   adoptPet does not carry adopt, which b publishes for it
 gone             -           -               -            missing
-  no operation of a carries it, so this breaks callers of b served by a
+  no operation of a carries gone, so this breaks callers of b served by a
 aa               x           alias           realized     compatible
   x does not carry zz, which b publishes for it
 
-verdict: incompatible (2 compatible, 1 missing)
+verdict: incompatible (2 compatible, 1 missing; 2 have no binding)
 "
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
