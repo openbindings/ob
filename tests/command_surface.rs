@@ -177,6 +177,19 @@ fn removed_service_commands_get_the_drafted_hint() {
             vec!["delegate", "roles"],
             "ob delegate --help states the jobs and their rule",
         ),
+        // Section 3's rows of choice 79, each before a spelling guess.
+        (
+            vec!["context", "rm", "tasks.obi.json", "httpApi"],
+            "ob context remove <obi> <source> removes what is stored for a source",
+        ),
+        (
+            vec!["context", "update", "tasks.obi.json", "httpApi", "-"],
+            "ob context set <obi> <source> <value> replaces what is stored for a source",
+        ),
+        (
+            vec!["delegate", "update", "d_0001"],
+            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        ),
         (
             vec!["fetch", "https://api.example.com"],
             "ob show <url> -F json > <file> keeps a copy; every command reads a URL",
