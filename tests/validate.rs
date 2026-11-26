@@ -1890,8 +1890,8 @@ fn an_idempotent_claim_on_an_operation_is_told_it_is_a_bindings() {
         r##"claims.obi.json:4:11: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/a/idempotent)
 hint: idempotent is a field of a binding
 claims.obi.json:4:50: OBI-02: "idempotent" is not a field OpenBindings defines for an example (at /operations/a/examples/e/idempotent)
+hint: ob help obi lists an operation's fields and an example's
 claims.obi.json:5:11: OBI-02: "idempotnt" is not a field OpenBindings defines for an operation (at /operations/b/idempotnt)
-hint: ob help obi lists an operation's fields
 claims.obi.json:5:30: OBI-02: "preference" is not a field OpenBindings defines for an operation (at /operations/b/preference)
 claims.obi.json:6:11: OBI-02: "x" is not a field OpenBindings defines for an operation (at /operations/c/x)
 claims.obi.json:6:20: OBI-02: "idempotent" is not a field OpenBindings defines for an operation (at /operations/c/idempotent)
@@ -1906,7 +1906,8 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     let hint = "hint: idempotent is a field of a binding\n";
     // The topic that lists the fields is hinted once, whatever asks for it
     // (STYLE S6).
-    let hints = format!("{hint}hint: ob help obi lists an operation's fields\n{hint}");
+    let hints =
+        format!("{hint}hint: ob help obi lists an operation's fields and an example's\n{hint}");
     assert_eq!((run.code, run.stderr.as_str()), (1, hints.as_str()));
     for finding in run.json()["documents"][0]["findings"].as_array().unwrap() {
         let members: Vec<_> = finding.as_object().unwrap().keys().collect();
@@ -1918,6 +1919,37 @@ claims.obi.json: non-conformant, 9 findings (OpenBindings 0.2.0, revision c1419c
     }
     let quiet = dir.run(&["validate", "claims.obi.json", "-q"]);
     assert_eq!((quiet.code, quiet.stderr.as_str()), (1, ""));
+}
+
+/// A field an example does not have, with no did-you-mean, points to the
+/// topic that lists an example's fields, as an operation's does, once
+/// (choice 79); the topic lists them.
+#[test]
+fn an_unknown_example_field_points_to_the_topic_that_lists_them() {
+    let dir = Dir::new();
+    dir.write(
+        "ex.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{"a":{"examples":{"e":{"request":1,"inptu":2},"f":{"response":3}}}}}"#,
+    );
+    let (text, code) = dir.console(&["validate", "ex.obi.json"]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        text,
+        r#"ex.obi.json:1:61: OBI-02: "request" is not a field OpenBindings defines for an example (at /operations/a/examples/e/request)
+hint: ob help obi lists an example's fields
+ex.obi.json:1:73: OBI-02: "inptu" is not a field OpenBindings defines for an example (at /operations/a/examples/e/inptu)
+hint: did you mean input?
+ex.obi.json:1:89: OBI-02: "response" is not a field OpenBindings defines for an example (at /operations/a/examples/f/response)
+ex.obi.json: non-conformant, 3 findings (OpenBindings 0.2.0, revision c1419c9)
+"#
+    );
+    let topic = dir.run(&["help", "obi"]).stdout;
+    assert!(
+        topic.contains(
+            "its fields, all optional, are description, input and\n                 output"
+        ),
+        "{topic}"
+    );
 }
 
 /// A keyword the SDK gives no fact for is worded from its value in the
