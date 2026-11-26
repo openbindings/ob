@@ -4524,3 +4524,46 @@ fn the_contested_hint_names_the_operations_to_split() {
     assert!(stderr.contains(&several), "{stderr}");
     assert_eq!(stderr.matches("to settle").count(), 1, "{stderr}");
 }
+
+#[test]
+fn an_add_a_conflict_holds_back_says_it_comes_in_a_second_run() {
+    // Choice 79 (e2e10-migrator 11): an --add of a binding the pull holds
+    // back as a conflict said only that no added binding has the name.
+    let s = Session::new();
+    let conflict = |item: &str, schema: &str| json!({"status":"conflict","item":item,"existing":format!("schemas/{schema}"),"offered":{"type":"string"},"reasonCode":"c","message":"another shape"});
+    let report = json!({"added":[{"binding":"new.s","operation":"new"}],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current"},
+        {"schema":"Held","status":"stale","change":"dangerous","proposal":{"schema":{"type":"string"}}}],
+        "omitted":[conflict("operations/v","Held"),conflict("operations/w","Held"),conflict("operations/w","Held"),
+            conflict("schemas/Held","Held"),conflict("operations/m","Own")]});
+    let doc = json!({"openbindings":"0.2.0",
+        "operations":{"op":{"input":{"$ref":"#/schemas/Held"}}},
+        "schemas":{"Held":{"type":"integer"},"Own":{"type":"integer"}},
+        "sources":{"s":{"kind":"test@1","data":{"result":{"additions":{"operations":{"new":{}},"bindings":{"new.s":{"operation":"new","source":"s"}}},"report":report}}}},
+        "bindings":{"b":{"source":"s","operation":"op"}}});
+    s.put("doc", &doc.to_string());
+    let before = s.text("doc");
+    for typed in ["v.s", "bindings/v.s"] {
+        let r = s
+            .cmd(&["pull", "doc", "s", "--add", typed, "--apply=schemas/Held"])
+            .code(2);
+        assert_eq!(
+            r.stderr,
+            "error: no added binding named \"v.s\"; the pull has 1 added binding\n  new.s\n\
+             hint: conflicts hold back v and w until --apply=schemas/Held settles them; --add their bindings in a second run\n\
+             hint: a conflict holds back m, which ob source pull doc s --check shows how to settle; --add its binding in a second run\n"
+        );
+    }
+    assert_eq!(s.text("doc"), before);
+    // With no conflict, the refusal is as it was.
+    let mut plain = doc.clone();
+    plain["sources"]["s"]["data"]["result"]["report"]
+        .as_object_mut()
+        .unwrap()
+        .remove("omitted");
+    s.put("doc", &plain.to_string());
+    assert_eq!(
+        s.cmd(&["pull", "doc", "s", "--add", "v.s"]).code(2).stderr,
+        "error: no added binding named \"v.s\"; the pull has 1 added binding\n  new.s\n"
+    );
+}
