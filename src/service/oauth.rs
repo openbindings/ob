@@ -39,7 +39,9 @@ pub(super) fn hosts(annotation: &Value) -> Vec<String> {
     }
     let mut hosts: Vec<String> = Vec::new();
     for url in urls.into_iter().flatten() {
-        let Ok(url) = endpoint(Some(url)) else { continue };
+        let Ok(url) = endpoint(Some(url)) else {
+            continue;
+        };
         let Some(host) = url.host_str() else { continue };
         let host = match url.port() {
             Some(port) => format!("{host}:{port}"),

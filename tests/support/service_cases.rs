@@ -556,7 +556,7 @@ fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
         &["invoke", "tasks.obi.json", "listTasks", "--preflight"],
         &[
             ("> ", "1"),
-            ("browser for Access token? [y/N] ", "n"),
+            ("browser at auth.example.com for Access token? [y/N] ", "n"),
             ("not echoed):", "private-fixture-token"),
             ("[Y/n] ", "n"),
         ],
