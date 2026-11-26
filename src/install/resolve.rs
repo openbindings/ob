@@ -282,16 +282,25 @@ impl Consulted {
     /// call, whose error is that nothing this ob has can make it.
     async fn settle(&mut self, kind: &str, roles: &[Role]) -> Result<Settled> {
         let mut passed: Vec<PassedOver> = Vec::new();
+        let mut unasked: Vec<String> = Vec::new();
         for &role in roles {
             for candidate in self.ranked(kind, role) {
                 let Some(index) = candidate else {
-                    return Ok(Settled { passed });
+                    let served = Some((role, None));
+                    return Ok(Settled {
+                        passed,
+                        unasked,
+                        served,
+                    });
                 };
                 let id = &self.rows[index].id;
                 if (passed.iter()).any(|p| p.id == *id && matches!(p.why, Why::Undescribed(_))) {
                     continue;
                 }
                 let answer = self.ask(index).await?;
+                if answer.kinds.is_err() && !unasked.contains(&answer.row.id) {
+                    unasked.push(answer.row.id.clone());
+                }
                 let Some(summary) = answer.lists(kind) else {
                     continue;
                 };
@@ -300,7 +309,12 @@ impl Consulted {
                 };
                 let why = match describe(&provider).await {
                     Ok(description) if role.described(&description) => {
-                        return Ok(Settled { passed });
+                        let served = Some((role, Some(provider.origin().to_owned())));
+                        return Ok(Settled {
+                            passed,
+                            unasked,
+                            served,
+                        });
                     }
                     Ok(_) => Why::Lacks {
                         role,
@@ -319,7 +333,11 @@ impl Consulted {
         {
             passed.remove(first);
         }
-        Ok(Settled { passed })
+        Ok(Settled {
+            passed,
+            unasked,
+            served: None,
+        })
     }
     /// The registry of built-in support and the delegates asked, in the order
     /// they were registered. `wanted`: the kinds whose descriptions decide
@@ -342,18 +360,46 @@ impl Consulted {
         }
         registry
     }
-    /// A warning for each delegate that could not be asked.
-    fn warnings(&self) -> Vec<String> {
+    /// A warning for each delegate that could not be asked, ending with who
+    /// served in its place, as `instead` gives it for the delegate's ID.
+    fn warnings(&self, instead: impl Fn(&str) -> String) -> Vec<String> {
         (self.asked.iter().flatten())
-            .filter_map(|o| Some(warning(&o.row.id, &o.kinds.as_ref().err()?.cause())))
+            .filter_map(|o| {
+                let id = &o.row.id;
+                Some(warning(id, &o.kinds.as_ref().err()?.cause()) + &instead(id))
+            })
             .collect()
     }
 }
-/// Who was passed over for a kind before its provider was found.
+/// Who was passed over for a kind before its provider was found, and who
+/// was found.
 struct Settled {
     passed: Vec<PassedOver>,
+    /// The delegates ranked above the provider found that could not be
+    /// asked which kinds they support.
+    unasked: Vec<String>,
+    /// The role the provider was found for, and the delegate it is, none
+    /// for built-in support; none when nothing was found.
+    served: Option<(Role, Option<String>)>,
 }
 impl Settled {
+    /// Who serves the kind in place of the delegates passed over for it:
+    /// built-in support or a delegate, and what for, the job `need` is for or,
+    /// for a kind's descriptor, the kind.
+    fn instead(&self, kind: &str, need: Need) -> Option<Instead> {
+        let (_, by) = self.served.as_ref()?;
+        let who = by.as_ref().map_or_else(
+            || "built-in support".to_owned(),
+            |id| format!("delegate {}", visible(id)),
+        );
+        Some(Instead {
+            who,
+            what: need
+                .job()
+                .map_or_else(|| visible(kind).into_owned(), str::to_owned),
+            kind: visible(kind).into_owned(),
+        })
+    }
     /// Leave those passed over out of what the registry gives for `kind`.
     fn pass_over(&self, kind: &str, registry: &mut Registry) {
         for PassedOver { id, why } in &self.passed {
@@ -408,12 +454,57 @@ pub(super) async fn assemble(
         }
     }
     let mut registry = consulted.registry(kinds.unwrap_or_default());
-    let mut warnings = consulted.warnings();
-    for (kind, choice) in settled {
+    // Who served each kind a delegate that could not be asked was passed
+    // over for (choice 79).
+    let mut warnings = consulted.warnings(|id| {
+        let served = settled
+            .iter()
+            .filter(|(_, choice)| choice.unasked.iter().any(|u| u == id));
+        Instead::said(served.filter_map(|(kind, choice)| choice.instead(kind, need)))
+    });
+    for (kind, choice) in &settled {
         choice.pass_over(kind, &mut registry);
-        warnings.extend(choice.passed.iter().filter_map(|p| p.warning(kind)));
+        let instead = Instead::said(choice.instead(kind, need));
+        warnings.extend(
+            choice
+                .passed
+                .iter()
+                .filter_map(|p| Some(p.warning(kind)? + &instead)),
+        );
     }
     Ok((registry, warnings))
+}
+/// Who serves a kind in place of a delegate passed over, and what for.
+#[derive(PartialEq)]
+struct Instead {
+    who: String,
+    what: String,
+    kind: String,
+}
+impl Instead {
+    /// The end of the warning for a delegate passed over for each kind
+    /// `served` gives: `; using built-in support for pull`, or, where kinds
+    /// were served differently, who served each.
+    fn said(served: impl IntoIterator<Item = Self>) -> String {
+        let mut each: Vec<Self> = Vec::new();
+        for instead in served {
+            if !each.contains(&instead) {
+                each.push(instead);
+            }
+        }
+        let alike = each
+            .windows(2)
+            .all(|w| (&w[0].who, &w[0].what) == (&w[1].who, &w[1].what));
+        let phrases: Vec<String> = match each.first() {
+            None => return String::new(),
+            Some(first) if alike => vec![format!("{} for {}", first.who, first.what)],
+            Some(_) => each
+                .iter()
+                .map(|i| format!("{} for {}", i.who, i.kind))
+                .collect(),
+        };
+        format!("; using {}", crate::text::series(&phrases, "and"))
+    }
 }
 
 /// One provider ob considers for a job on a kind: built-in support, or a

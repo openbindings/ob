@@ -830,7 +830,20 @@ fn reports_carry_every_warning_about_a_registration() {
         found(&["kind", "example.openapi@1"], 0)[2],
         format!("{unasked}; it might have ranked above the provider chosen")
     );
-    assert_eq!(found(&add, 0), all);
+    // Every other command that chose a provider says who served in its
+    // place, and for what (choice 79).
+    let instead = |what: &str| {
+        let mut all = all.clone();
+        all[2] = format!("{unasked}; using built-in support for {what}");
+        all
+    };
+    assert_eq!(found(&add, 0), instead("example.openapi@1"));
+    s.file(
+        "api.obi.json",
+        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"api":{{"kind":"example.openapi@1","data":{artifact}}}}}}}"#),
+    );
+    let pull = ["source", "pull", "api.obi.json", "--check"];
+    assert_eq!(found(&pull, 0), instead("pull"));
     // A definite no is a report too.
     fs::remove_file(&rank).unwrap();
     fs::remove_file(&damaged).unwrap();
@@ -2651,8 +2664,12 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         assert_eq!(json["provider"], "d_0002");
         assert_eq!(json["warnings"].as_array().unwrap().len(), 1);
         preferred.lock().unwrap().clear();
+        // Every other command that chose a provider names who served in
+        // its place, and for what (choice 79).
         let pull = s.call(&["source", "pull", "doc.obi.json", "t", "--check"], 0);
-        warned(&pull, "pull");
+        let first = |out: &Output, what| warned(out, what).lines().next().unwrap().to_owned();
+        let line = first(&pull, "pull");
+        assert!(line.ends_with("; using delegate d_0002 for pull"), "{line}");
         assert_eq!(
             s.json(&["source", "pull", "doc.obi.json", "--check"])["sources"][0]["provider"],
             "d_0002"
@@ -2669,9 +2686,12 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
             ],
             0,
         );
-        warned(&add, "add");
+        let described = "; using delegate d_0002 for mini.text@1";
+        let line = first(&add, "add");
+        assert!(line.ends_with(described), "{line}");
         let checked = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
-        warned(&checked, "validate");
+        let line = first(&checked, "validate");
+        assert!(line.ends_with(described), "{line}");
         // The one passed over is asked to describe the kind once each time,
         // and nothing else.
         let asked = preferred.lock().unwrap().clone();
