@@ -713,6 +713,43 @@ fn run_in(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String)
     )
 }
 
+/// Panel g16 item 4: ob fmt given several documents formats each one it
+/// can, so its status 3 can follow a file it wrote, and the topic every
+/// page points to says so where it says that nothing was written.
+#[test]
+fn the_exit_codes_topic_says_what_several_documents_leave_written() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    std::fs::write(
+        path.join("dirty.obi.json"),
+        r#"{"operations":{},"openbindings":"0.2.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        path.join("future.obi.json"),
+        r#"{"openbindings":"1.0.0","operations":{}}"#,
+    )
+    .unwrap();
+    let (status, _, _) = run_in(path, &["fmt", "dirty.obi.json", "future.obi.json"]);
+    assert_eq!(status, Some(3));
+    assert!(
+        std::fs::read_to_string(path.join("dirty.obi.json"))
+            .unwrap()
+            .starts_with("{\n  \"openbindings\": \"0.2.0\",")
+    );
+    let (_, topic, _) = run_in(path, &["help", "exit-codes"]);
+    let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        "3 refused: ob understood the request and declined it; nothing was written but the \
+         other documents ob fmt was given,",
+        "Given several documents, ob validate and ob fmt take each on its own, and the most \
+         serious status wins: 2, then 3, then 1, then 4, then 0.",
+        "so it can exit 2 or 3 having written files;",
+    ] {
+        assert!(prose.contains(said), "{said}\n{topic}");
+    }
+}
+
 /// The output, exit-codes and documents topics say what ob does
 /// (e2e2-ci, e2e2-provider, e2e2-newcomer): a failing run prints no
 /// result except validate's entries; positions and the root are counted
