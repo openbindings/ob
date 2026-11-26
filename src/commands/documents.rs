@@ -855,11 +855,14 @@ fetching <uri> on standard error for each schema it fetches. One run
 fetches at most 100 schemas: a larger closure is refused (exit 3), so
 bundle it a few URIs at a time.
 
-It refuses a fetched schema that declares an $id other than its URI, or a
-$schema other than 2020-12 (OBI-09), and names the URI and the reason.
-Nothing is written, so every schema stays external; name the other URIs
-to bundle them without it. A URI that cannot be fetched stops the bundle
-in the same way.
+It refuses a fetched schema that declares a $schema other than 2020-12
+(OBI-09), or an $id other than its URI, and names that $id. Nothing is
+written, so every schema stays external; name the other URIs to bundle
+them without it. A URI that cannot be fetched stops the bundle in the
+same way. Either error names each reference that needs the schema: in
+the document by line, column and pointer, or by pointer in a schema
+fetched in the same run. A <uri> the document does not reference is an
+error that names those it does.
 
 Each copy's key comes from its URI, such as date-time for
 https://schemas.example.com/date-time.json, made unique among the

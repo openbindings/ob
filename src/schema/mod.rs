@@ -40,6 +40,20 @@ impl Error {
         self.lines.push(format!("hint: {}", message.as_ref()));
         self
     }
+    /// Detail lines (STYLE S2), indented under the error's line and any
+    /// details it has, before its hints.
+    fn details(mut self, details: impl IntoIterator<Item = String>) -> Self {
+        let at = self
+            .lines
+            .iter()
+            .position(|line| line.starts_with("hint: "))
+            .unwrap_or(self.lines.len());
+        self.lines.splice(
+            at..at,
+            details.into_iter().map(|detail| format!("  {detail}")),
+        );
+        self
+    }
     /// The error's line, then its detail and hint lines.
     fn text(&self) -> String {
         let mut text = self.message.clone();
