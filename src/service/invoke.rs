@@ -172,7 +172,7 @@ pub(super) fn run(
                 Err(if deadline.reading.get() {
                     fetch::deadline_while_reading(opts.doc)
                 } else {
-                    deadline_error(&opts)
+                    deadline_error(&opts, deadline.opened.get())
                 })
             }
             result = call(&opts, &deadline, kinds, &control, warnings) => result,
@@ -293,19 +293,29 @@ fn operation_keys(proof: &ConformantDocument) -> Vec<&str> {
         .filter_map(|m| m.name.as_str())
         .collect()
 }
-/// The deadline passed after ob read the document: a call may have opened
-/// and taken effect. It names the duration as it was given.
-fn deadline_error(opts: &Options<'_>) -> Error {
+/// The deadline passed after ob read the document. It names the duration
+/// as it was given, and, once the call had opened, that it may have taken
+/// effect (choice 79).
+fn deadline_error(opts: &Options<'_>, opened: bool) -> Error {
     let given = opts
         .timeout
         .map(|timeout| format!("{} ", text::visible(timeout)))
         .unwrap_or_default();
+    let effect = if opened && !opts.preflight {
+        TAKEN_EFFECT
+    } else {
+        ""
+    };
     Error::new(
         if opts.preflight { 4 } else { 1 },
         "ERR_CANCELLED",
-        format!("the {given}deadline for the call passed"),
+        format!("the {given}deadline for the call passed{effect}"),
     )
 }
+/// What ob's own sentence about a call that had opened and did not complete
+/// ends with, before any words it relays (choice 79): only ERR_REFUSED
+/// asserts that a call had no effect.
+const TAKEN_EFFECT: &str = "; the call may have taken effect";
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.
@@ -317,6 +327,9 @@ struct Deadline {
     /// ob is reading the document: no call has opened, so a deadline that
     /// passes now is a read failure, not a call that may have taken effect.
     reading: Cell<bool>,
+    /// The call has opened, so a deadline that passes now may leave it
+    /// having taken effect.
+    opened: Cell<bool>,
 }
 impl Deadline {
     fn new(duration: Option<Duration>) -> Self {
@@ -326,6 +339,7 @@ impl Deadline {
             held_since: Cell::new(None),
             changed: tokio::sync::Notify::new(),
             reading: Cell::new(false),
+            opened: Cell::new(false),
         }
     }
     /// What is left of the deadline, for a network read that takes one.
@@ -453,6 +467,7 @@ async fn execute(
     }
     loop {
         let request = call.request(context.clone());
+        call.deadline.opened.set(true);
         let invocation = invoker
             .invoke(request, control.clone())
             .map_err(|e| Error::usage(e.to_string()))?;
@@ -478,7 +493,7 @@ async fn execute(
                 if let Some(challenge) = challenge {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 } else {
-                    let mut err = terminal(&error, false, &call.binding, carrier.as_ref());
+                    let mut err = terminal(&error, false, true, &call.binding, carrier.as_ref());
                     // The binding's own refusal of a call that gave it
                     // nothing, where the operation needs something, not
                     // that of a delegate's binding, which carries another
@@ -949,6 +964,7 @@ impl Call<'_> {
                     return Err(terminal(
                         &e,
                         self.opts.preflight,
+                        false,
                         &self.binding,
                         carrier.as_ref(),
                     ));
@@ -1180,10 +1196,12 @@ impl Dropped {
 /// the kind carries as its data, a JSON string, follows ob's sentence after a
 /// colon; other data is shown below it. A failure in carrying the call to
 /// a delegate, which `carrier` names, names the delegate's own binding, whose
-/// kind governs the code.
+/// kind governs the code. `opened`: the call itself had opened, so one that
+/// did not complete may have taken effect, which ob's sentence says.
 fn terminal(
     e: &InvocationError,
     preflight: bool,
+    opened: bool,
     binding: &Binding,
     carrier: Option<&kinds::Carrier>,
 ) -> Error {
@@ -1214,6 +1232,11 @@ fn terminal(
     // A call that could not reach a delegate, for want of context ob never
     // sends one, says so in its own sentence, whatever its code.
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
+    let sentence = if status == 1 && opened {
+        sentence + TAKEN_EFFECT
+    } else {
+        sentence
+    };
     let message = match e.data().and_then(|d| d.view().as_str()) {
         Some(relayed) => format!("{sentence}: {}", text::visible(relayed)),
         None => sentence,
@@ -1306,7 +1329,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 return Err(Error::new(
                     1,
                     "ERR_TRANSPORT_CLOSED",
-                    "the call ended without a terminal frame",
+                    format!("the call ended without a terminal frame{TAKEN_EFFECT}"),
                 ));
             }
         }
@@ -1330,7 +1353,7 @@ fn invalid_value(
     // what the binding did on opening is its kind's (help: Checks).
     let consequence = match failure.direction() {
         Direction::Input => " and was not sent; the call had opened, so it may have taken effect",
-        Direction::Output => "; the call may have taken effect",
+        Direction::Output => TAKEN_EFFECT,
     };
     let mut error = Error::new(
         1,

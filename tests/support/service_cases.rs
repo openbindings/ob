@@ -412,6 +412,32 @@ fn j18_reachable_external_refuses_before_context_and_dispatch() {
     );
 }
 
+/// Every exit 1 of a call that had opened says, in ob's own sentence and
+/// before any words relayed, that the call may have taken effect: a failure
+/// the kind reports, the deadline and the binding's cancellation alike
+/// (choice 79).
+#[test]
+fn a_call_that_opened_and_did_not_complete_may_have_taken_effect() {
+    let d = Dir::new();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("fail", "fixture.echo", "");
+    call(&[]).exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect (ERR_EXECUTION_FAILED)\n",
+    );
+    d.echo("wait", "fixture.echo", "");
+    call(&["--timeout", "300ms"]).exact(
+        1,
+        "",
+        "using binding b\nerror: the 300ms deadline for the call passed; the call may have taken effect (ERR_CANCELLED)\n",
+    );
+}
+
 /// A call through a deprecated operation or binding is warned of before
 /// it opens, where `using binding` prints (choice 79); preflight calls
 /// nothing and names the binding in its value.
@@ -2459,7 +2485,7 @@ fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
         d.run(&args, "")
     };
     d.echo("kind-failure", "fixture.echo", "");
-    let failed = "error: b did not complete: The request did not complete. (fixture.http)\n";
+    let failed = "error: b did not complete; the call may have taken effect: The request did not complete. (fixture.http)\n";
     call(&[]).exact(1, "", &format!("using binding b\n{failed}"));
     call(&["--frames"]).exact(
         1,
@@ -2725,7 +2751,7 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
     call(&[]).exact(
         1,
         "",
-        "using binding b\nerror: b did not complete: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
+        "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
     );
 }
 /// A deadline that passes while ob is still reading the document ends the
