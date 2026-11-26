@@ -108,13 +108,21 @@ pub(super) fn render(
                 ("skipped", Json::string(*reason)),
                 ("message", Json::string(&e.message)),
             ]);
+            // The failure's code ends the row as it ends an error line, and
+            // JSON carries it apart (R7, choice 79).
+            if !e.code.is_empty() {
+                fields.push(("code", Json::string(&e.code)));
+            }
             writeln!(
                 report(io, m),
                 "{key:<width$}   {kind}   skipped: {}",
-                e.message
+                crate::output::error_line(&e.message, &e.code)
             )?;
             totals.skipped += 1;
-            if matches!(*reason, "context-required" | "delegate-unavailable") {
+            if matches!(
+                *reason,
+                "context-required" | "delegate-unavailable" | "unsupported-kind"
+            ) {
                 for hint in &e.hints {
                     notes.hint(hint.clone());
                 }
@@ -225,9 +233,18 @@ fn details(p: &Pulled) -> edit::Fields {
     });
     // The role's report, every token as returned, laid out as the report
     // lays out its own members (STYLE S12).
+    // The added bindings this run wrote, by key, with those the pull made
+    // again after --apply wrote (choice 79): with --add, the ones it named
+    // and the ones their closure needs; for a check, which writes nothing,
+    // none.
+    let written: Vec<&str> = additions(p)
+        .flat_map(Additions::bindings)
+        .filter_map(|label| label.strip_prefix("bindings/"))
+        .collect();
     let mut fields = vec![
         ("report", Json::Laid(p.report.value().value().clone())),
         ("appliedProposals", strings(&p.applied)),
+        ("appliedAdditions", strings(written)),
         ("pruned", strings(&p.pruned)),
         ("affected", Json::Array(affected)),
         ("contested", Json::Array(contested)),
@@ -411,11 +428,14 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!("  (proposal, {judged}"));
-        for (a, reasons) in proposal.iter().flat_map(|p| p.shared()) {
-            for reason in reasons {
-                detail.push_str("; ");
-                detail.push_str(&reason.note(&a.operation));
-            }
+        for note in proposal.map(ProposalEdit::notes).unwrap_or_default() {
+            detail.push_str("; ");
+            detail.push_str(&note);
+        }
+        // A source entry's proposal waits for its own --apply=<entry>
+        // whatever its class, and its row says so (choice 79).
+        if let Some((Risk::Source { .. }, _)) = proposal.and_then(ProposalEdit::held) {
+            detail.push_str(&format!("; only --apply={label} applies it"));
         }
         detail.push(')');
     }
@@ -678,7 +698,7 @@ impl Named {
         match &self.held {
             None => format!("applies the proposal {waiting} {need}, then pulls again"),
             Some((risk, operations)) => {
-                let change = format!("applies {}", risk.change(operations));
+                let change = risk.does(operations);
                 if self.waiting.is_empty() {
                     change
                 } else {

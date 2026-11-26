@@ -33,6 +33,12 @@
                       "type": "string"
                     }
                   },
+                  "appliedAdditions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
                   "pruned": {
                     "type": "array",
                     "items": {
@@ -192,6 +198,7 @@
                   "kind",
                   "report",
                   "appliedProposals",
+                  "appliedAdditions",
                   "pruned",
                   "affected",
                   "contested",
@@ -222,6 +229,10 @@
                   },
                   "message": {
                     "type": "string"
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -740,9 +751,12 @@
       "applied": {
         "const": false
       },
-      "change": {
-        "const": "no-change"
-      }
+      "change": false
     }
+  },
+  "else": {
+    "required": [
+      "change"
+    ]
   }
 }

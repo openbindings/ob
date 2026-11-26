@@ -95,6 +95,9 @@ struct Skip {
     reason: &'static str,
     error: Box<Error>,
     cause: Option<String>,
+    /// The hints a skipped row gives in place of the error's, when they
+    /// differ: one that must name the source among the report's rows.
+    row_hints: Option<Vec<String>>,
 }
 impl Skip {
     fn new(reason: &'static str, error: Error) -> Self {
@@ -102,6 +105,7 @@ impl Skip {
             reason,
             error: Box::new(error),
             cause: None,
+            row_hints: None,
         }
     }
     /// A source this ob cannot pull, refused when it is named with its
@@ -112,6 +116,7 @@ impl Skip {
             reason,
             error: Box::new(Error::refuse(format!("{cause}{consequence}"))),
             cause: Some(cause),
+            row_hints: None,
         }
     }
     fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -128,6 +133,9 @@ impl Skip {
         let mut error = *self.error;
         if let Some(cause) = self.cause {
             error.message = cause;
+        }
+        if let Some(hints) = self.row_hints {
+            error.hints = hints;
         }
         (self.reason, error)
     }
@@ -279,11 +287,13 @@ pub(super) fn run(
             warnings.add(warning);
         }
         if one(m, "format") == "json" {
+            // A check writes nothing, so a change, which says what was or
+            // would be written, does not apply: the exit status is its
+            // answer (section 5, choice 79).
             json::report(
                 &mut io.out(),
                 vec![
                     ("document", Json::string(one(m, "obi"))),
-                    ("change", Json::string("no-change")),
                     ("applied", Json::Bool(false)),
                     ("sources", fields),
                 ],
@@ -582,7 +592,7 @@ impl Command<'_> {
             Run::First(context) => (context, false),
             Run::Again(context) => (context, true),
         };
-        let no = || unsupported(registry, kind);
+        let no = || unsupported(registry, kind, key);
         let provider = registry.get(kind).ok_or_else(no)?;
         let puller = provider.puller().ok_or_else(no)?;
         let kind_description = describe(provider, rt).map_err(unreadable)?;
@@ -842,14 +852,36 @@ fn contradiction(kind: RelationshipErrorKind, key: &str) -> String {
 /// A source whose kind nothing this ob asked supports for pull. When a
 /// delegate registered for pull could not be asked, that is the cause the
 /// row names, as ob kind does: the delegate may support it.
-fn unsupported(registry: &Registry, kind: &str) -> Skip {
+fn unsupported(registry: &Registry, kind: &str, key: &str) -> Skip {
     match unestablished(registry, kind, "pull") {
-        None => Skip::refusal(
-            "unsupported-kind",
-            format!("this ob does not support {} for pull", text::visible(kind)),
-            "; nothing was written",
-        )
-        .hint(SHOWS_KINDS),
+        None => {
+            let skip = Skip::refusal(
+                "unsupported-kind",
+                format!("this ob does not support {} for pull", text::visible(kind)),
+                "; nothing was written",
+            );
+            // A kind close to one this ob supports gets ob kind's
+            // did-you-mean (choice 79); a skipped row's names its source,
+            // as the report lists several.
+            // The kind itself, supported for something else, is no other.
+            let others = registry.iter().map(|p| p.kind()).filter(|k| *k != kind);
+            match crate::names::closest_kind(kind, others) {
+                Some(close) => {
+                    let close = text::visible(close);
+                    Skip {
+                        row_hints: Some(vec![format!(
+                            "did you mean {close} for source {}?",
+                            text::visible(key)
+                        )]),
+                        ..skip.hint(format!("did you mean {close}?"))
+                    }
+                }
+                None => Skip {
+                    row_hints: Some(vec![]),
+                    ..skip.hint(SHOWS_KINDS)
+                },
+            }
+        }
         Some(cause) => Skip::refusal("delegate-unavailable", cause, ", so nothing was written")
             .hint(SHOWS_REGISTRATIONS),
     }

@@ -298,9 +298,9 @@ source embeds, warns of a target it could not check (ob source pull
 --check checks it), and warns when the operation's input and what the
 target takes share no JSON type; a warning never changes the result, and
 in JSON it is in the binding's warnings. Data that fails is a finding in
-the format above, with the kind in place of the rule and <pointer> a JSON
-Pointer to the problem's place in the document; a kind that nothing this
-ob can ask describes gives that entry no verdict, and ob says so.
+the format above, the kind in place of the rule; one a delegate's schema
+judged says checked by delegate d_0001, and the result line names it. An
+entry of a kind nothing this ob can ask describes gets a no verdict line.
 
 Checking examples. --examples adds a check of the examples of every
 operation, or with --operation, of that one. An example claims that each

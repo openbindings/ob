@@ -294,6 +294,29 @@ fn a_source_that_cannot_be_read_says_why() {
              {closed} to read the OpenAPI document. (example.openapi.unreachable)\n"
         )
     );
+    // Unnamed, the source is skipped, and its row and its JSON entry carry
+    // the code the refusal ends with (choice 79).
+    let message = format!(
+        "example.openapi@1 could not read source httpApi: Could not connect to {closed} to \
+         read the OpenAPI document."
+    );
+    let r = s.ob(&["source", "pull", "missing.json"]).code(4);
+    assert!(
+        r.stderr.starts_with(&format!(
+            "httpApi   example.openapi@1   skipped: {message} (example.openapi.unreachable)\n"
+        )),
+        "{}",
+        r.stderr
+    );
+    let r = s
+        .ob(&["source", "pull", "missing.json", "--check", "-F", "json"])
+        .code(4);
+    let report: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(
+        report["sources"][0],
+        json!({"source":"httpApi","kind":"example.openapi@1","provider":"built-in",
+            "skipped":"unreadable","message":message,"code":"example.openapi.unreachable"})
+    );
 }
 
 #[test]
@@ -1013,4 +1036,68 @@ fn the_contested_hint_settles_the_contest() {
     s.put_json("c.json", &doc);
     let r = s.ob(&check).code(0);
     assert!(!r.stderr.contains("contested"), "{}", r.stderr);
+}
+
+/// Choice 79 (e2e10-evaluator seam 3): a source read from a URL derives its
+/// description from what the URL serves now, while its data stays the
+/// same, so ob cannot tell its own earlier description from the author's.
+/// A replace that keeps one which differs from what the kind derives now
+/// says so, naming both, and removing it takes the kind's.
+#[test]
+#[ignore = "requires a loopback socket; run with --include-ignored on a socket-enabled host"]
+fn a_replace_that_keeps_a_description_the_kind_no_longer_derives_says_so() {
+    let (s, server) = (Session::new(), Server::start());
+    pulled(&s, &server, "live.json");
+    let before = s.json("live.json")["sources"]["httpApi"]["description"].clone();
+    assert_eq!(before, "Task Manager API 1.4.0");
+    server.serve("/openapi.json", V2);
+    let data = json!({"origin": server.url("/openapi.json")}).to_string();
+    let add = |extra: &[&str]| {
+        let args = [
+            &[
+                "source",
+                "add",
+                "live.json",
+                "httpApi",
+                "--kind",
+                "example.openapi@1",
+                "--data",
+                &data,
+                "--replace",
+            ][..],
+            extra,
+        ]
+        .concat();
+        s.ob(&args).code(0)
+    };
+    let warning = "warning: source httpApi keeps its description \"Task Manager API 1.4.0\", though example.openapi@1 now derives \"Task Manager API 1.5.0\"\n\
+                   hint: to take the kind's, remove the description of source httpApi in your editor and run the add again\n";
+    assert_eq!(add(&[]).stderr, format!("no change\n{warning}"));
+    let r = add(&["--dry-run"]);
+    assert_eq!(
+        r.stderr,
+        format!(
+            "no change\n{}",
+            warning.replacen(" keeps ", " would keep ", 1)
+        )
+    );
+    let j: Value = serde_json::from_str(&add(&["-F", "json"]).stdout).unwrap();
+    assert_eq!(
+        j["warnings"][0]["message"],
+        "source httpApi keeps its description \"Task Manager API 1.4.0\", though example.openapi@1 now derives \"Task Manager API 1.5.0\""
+    );
+    let mut doc = s.json("live.json");
+    doc["sources"]["httpApi"]
+        .as_object_mut()
+        .unwrap()
+        .remove("description");
+    s.put_json("live.json", &doc);
+    let r = add(&[]);
+    assert!(
+        r.stderr
+            .starts_with("replaced source httpApi (example.openapi@1, Task Manager API 1.5.0"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("warning:"), "{}", r.stderr);
 }

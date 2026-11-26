@@ -117,13 +117,17 @@ impl Additions {
                 .into_iter()
                 .find(|typed| typed.strip_prefix("bindings/").unwrap_or(typed) == *key)
                 .unwrap_or(key);
-            return Err(unnamed(crate::names::unknown_part(
+            let mut error = unnamed(crate::names::unknown_part(
                 &format!("no added binding named {}", json::quoted(key)),
                 typed,
                 "bindings",
                 &parts,
                 &there,
-            )));
+            ));
+            for hint in held_back(&report, full, m) {
+                error = error.hint(hint);
+            }
+            return Err(error);
         }
         // An addition comes with what it needs, and only that: a schema the
         // pull offers only for a proposal comes with the proposal (for_proposal).
@@ -324,6 +328,59 @@ fn needed(full: &Document, writes: Vec<edit::Change>) -> Result<Vec<String>> {
         .filter(|(site, _)| schemas.iter().any(|p| site.starts_with(p)))
         .filter_map(|(_, target)| part(&target))
         .collect())
+}
+/// What an --add that names no added binding is told of the operations the
+/// pull left out as conflicts: a conflict holds back an operation and its
+/// binding, which the pull offers, and --add can name, only in a run after
+/// the conflict is settled (choice 79), by the proposal of this pull that
+/// writes what it meets or, where none does, in the editor. The report names
+/// the operation left out, not the binding the kind would add for it, so the
+/// hint names the operations. One hint for each proposal that settles some,
+/// then one for those settled otherwise.
+fn held_back(report: &PullReport, full: &Document, m: &ArgMatches) -> Vec<String> {
+    let proposals = proposal::offered(report, full);
+    let mut groups: Vec<(Option<&str>, Vec<String>)> = Vec::new();
+    for conflict in report.omitted().into_iter().flatten() {
+        let Some(key) = conflict
+            .item()
+            .map(word)
+            .filter(|_| conflict.status() == OmittedStatus::Conflict)
+            .and_then(|item| item.strip_prefix("operations/").map(str::to_owned))
+        else {
+            continue;
+        };
+        let settles = proposals
+            .iter()
+            .find(|p| resolves(&conflict, p))
+            .map(|p| p.label.as_str());
+        let key = text::visible(&key).into_owned();
+        match groups.iter_mut().find(|(entry, _)| *entry == settles) {
+            Some((_, held)) if held.contains(&key) => {}
+            Some((_, held)) => held.push(key),
+            None => groups.push((settles, vec![key])),
+        }
+    }
+    groups.sort_by_key(|(entry, _)| entry.is_none());
+    groups
+        .into_iter()
+        .map(|(entry, held)| {
+            let (subject, it, its) = if held.len() == 1 {
+                ("a conflict holds", "it", "its binding")
+            } else {
+                ("conflicts hold", "them", "their bindings")
+            };
+            let held = report::few(&held);
+            match entry {
+                Some(entry) => format!(
+                    "{subject} back {held} until --apply={entry} settles {it}; --add {its} in a second run"
+                ),
+                None => format!(
+                    "{subject} back {held}, which {} shows how to settle; --add {its} in a second run",
+                    offers(m)
+                ),
+            }
+        })
+        .collect()
 }
 /// The added bindings --add names, by key or by the label the report shows
 /// (`bindings/<key>`); a binding key holds no `/` (OBI-04).
