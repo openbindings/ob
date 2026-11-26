@@ -2524,13 +2524,39 @@ fn add_errors_name_the_value_and_the_way_out() {
             vec!["add", "doc", "x", "--kind", "test@1", "--data", "{"],
             "error: --data is not JSON: expected a quoted object member name at byte 1\n",
         ),
+        // Round 17, item 9 (panel g16, Fable 6, Sol 7): what a terminal would
+        // ask for, the hints give a script: the attempt with a placeholder
+        // for each value not given, every option kept, and where ob shows
+        // what the values may be.
         (
             vec!["add", "doc", "x"],
-            "error: --kind is required without a terminal\nhint: ob source add --help shows the syntax\n",
+            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '<data>' runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
         ),
         (
-            vec!["add", "doc", "x", "--kind", "test@1"],
-            "error: --data is required without a terminal\nhint: ob source add --help shows the syntax\n",
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--data",
+                "{}",
+                "--replace",
+                "--context",
+                "@c.json",
+            ],
+            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '{}' --replace --context @c.json runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
+        ),
+        (
+            vec![
+                "add",
+                "doc",
+                "x",
+                "--kind",
+                "test@1",
+                "--dry-run",
+                "-F",
+                "json",
+            ],
+            "error: --data is required without a terminal\nhint: ob source add doc x --kind test@1 --data '<data>' --dry-run -F json runs without a terminal\nhint: ob kind test@1 shows the data its sources take\n",
         ),
         (
             vec!["add", "https://host/doc", "x", "--kind", "test@1"],

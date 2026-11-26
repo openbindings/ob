@@ -303,6 +303,20 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
     }
     command
 }
+/// The refusal of an add without a terminal to ask for `option`, with what
+/// finishes the job in a script: the attempt again with the kind and the data,
+/// a placeholder for each not given, and where ob shows what they may be.
+fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
+    let data = arg(m, "data").is_none().then_some("<data>");
+    let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
+    let shows = match kind {
+        Some(kind) => format!("ob kind {} shows the data its sources take", text::shell(kind)),
+        None => "ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take".to_owned(),
+    };
+    Error::usage(format!("{option} is required without a terminal"))
+        .hint(format!("{add} runs without a terminal"))
+        .hint(shows)
+}
 fn taken(key: &str) -> Error {
     Error::refuse(format!(
         "source {} already exists; give --replace to replace it",
@@ -323,8 +337,7 @@ fn proposed_data(
         }
         (Some(schema), input) => {
             if input.is_none() && !prompt::terminal() {
-                return Err(Error::usage("--data is required without a terminal")
-                    .hint(syntax(CommandId::SourceAdd)));
+                return Err(unprompted("--data", m, Some(provider.kind())));
             }
             let prepared = prompt::prepare(provider, &schema)?;
             let value = match input {
@@ -346,13 +359,18 @@ fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<St
         return None;
     }
     let file = arg(m, "data").and_then(|data| data.strip_prefix('@'));
-    let mut add = attempt(m, kind, Some("-"));
+    let add = with_context(attempt(m, kind, Some("-")), m);
+    crate::service::openapi_embedding(data.view(), file, &add)
+}
+/// The attempt with the --context it was given, a file for standard input,
+/// which the attempt's data or document may need.
+fn with_context(mut add: String, m: &ArgMatches) -> String {
     match arg(m, "context") {
         Some("-") => add.push_str(" --context @FILE"),
         Some(context) => add.push_str(&format!(" --context {}", text::shell(context))),
         None => {}
     }
-    crate::service::openapi_embedding(data.view(), file, &add)
+    add
 }
 
 fn check_context(
@@ -583,8 +601,7 @@ fn select<'a>(
         });
     }
     if !prompt::terminal() {
-        return Err(Error::usage("--kind is required without a terminal")
-            .hint(syntax(CommandId::SourceAdd)));
+        return Err(unprompted("--kind", m, None));
     }
     let mut providers = Vec::new();
     for p in registry.iter() {
