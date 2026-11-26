@@ -865,31 +865,30 @@ impl Call<'_> {
             )
         })
     }
-    /// What ob context set, storing a whole object in place of what is
-    /// stored, where the terminal path adds to it, would drop of the context
-    /// the call carried; nothing when the call carried none that is stored.
-    fn dropped(&self, ch: &ContextChallenge, context: Option<&Context>) -> Option<Dropped> {
+    /// The stored object ob context set, storing a whole object in place of
+    /// what is stored, where the terminal path adds to it, would replace:
+    /// the context the call carried; nothing when the call carried none that
+    /// is stored.
+    fn replaced(&self, ch: &ContextChallenge, context: Option<&Context>) -> Option<Replaced> {
         if self.opts.context.is_some() {
             return None;
         }
-        Dropped::of(context?, ch)
+        Replaced::of(context?, ch)
     }
     /// The ob context set command that stores what the source needs; it
-    /// replaces the stored object, so it names the stored members to keep.
-    fn set_stores(&self, dropped: Option<Dropped>) -> String {
+    /// replaces the stored object, so it says what that object lacks and
+    /// holds beside the challenge.
+    fn set_stores(&self, replaced: Option<Replaced>) -> String {
         let set = format!(
             "ob context set {} {} -",
             copyable(self.opts.doc),
             text::shell(self.binding.source_key())
         );
-        match dropped {
-            Some(dropped) => {
-                let include = dropped
-                    .keep()
-                    .map(|members| format!(", so include {members}"))
-                    .unwrap_or_default();
-                format!("{set} stores it in place of the stored object{include}")
-            }
+        match replaced {
+            Some(replaced) => format!(
+                "{set} stores it in place of the stored object{}",
+                replaced.which()
+            ),
             None => format!("{set} stores it"),
         }
     }
@@ -1057,19 +1056,14 @@ impl Call<'_> {
             }
             _ if self.opts.doc == "-" => "supply it for one call with --context @FILE".into(),
             _ => {
-                // ob context set replaces the stored object: keep what it
-                // holds that this challenge does not ask for again.
-                let keep = match self.dropped(ch, context) {
-                    Some(dropped) => match dropped.keep() {
-                        Some(members) => {
-                            format!(", plus {members}, since set replaces the stored object")
-                        }
-                        None => ", in place of the stored object".into(),
-                    },
-                    None => String::new(),
-                };
+                // ob context set replaces the stored object: say what it
+                // lacks and holds beside this challenge.
+                let replaced = self
+                    .replaced(ch, context)
+                    .map(|r| format!(", in place of the stored object{}", r.which()))
+                    .unwrap_or_default();
                 format!(
-                    "supply it with ob context set {} {} - (an object the schema above describes{keep}), or for one call with --context @FILE",
+                    "supply it with ob context set {} {} - (an object the schema above describes{replaced}), or for one call with --context @FILE",
                     copyable(self.opts.doc),
                     text::shell(self.binding.source_key())
                 )
@@ -1089,7 +1083,7 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None => self.set_stores(self.dropped(ch, context)),
+                    None => self.set_stores(self.replaced(ch, context)),
                 };
                 format!(
                     "{} --preflight prints what to supply; {supply}",
@@ -1156,8 +1150,8 @@ impl Call<'_> {
         key: &store::Key,
         ch: &ContextChallenge,
     ) -> Result<()> {
-        let dropped = match store.lookup(key)? {
-            store::Lookup::Found(stored) => Dropped::of(&stored, ch),
+        let replaced = match store.lookup(key)? {
+            store::Lookup::Found(stored) => Replaced::of(&stored, ch),
             store::Lookup::OtherEntry | store::Lookup::Absent => None,
         };
         let warning = Warning::new(format!(
@@ -1165,38 +1159,76 @@ impl Call<'_> {
             text::visible(&key.source)
         ));
         self.warnings
-            .warn(warning.hints(vec![self.set_stores(dropped)]));
+            .warn(warning.hints(vec![self.set_stores(replaced)]));
         Ok(())
     }
 }
-/// A stored object that ob context set would replace.
-struct Dropped {
-    /// Its members that the challenge's schema does not describe, which the
-    /// object stored in its place must hold again: a member the schema
-    /// describes is one the challenge asks for, whatever is stored for it. A
-    /// schema that names no members decides nothing, so it keeps them all.
-    members: Vec<String>,
+/// A stored object that ob context set would replace, as a hint
+/// describes it beside the challenge: set stores a whole object, so a
+/// member the object holds is dropped unless the new one holds it again.
+struct Replaced {
+    /// What it lacks of what the challenge requires, one list per
+    /// alternative the schema offers; empty when one lacks nothing or the
+    /// schema decides nothing.
+    lacks: Vec<Vec<String>>,
+    /// Its members the challenge's schema does not describe. A member the
+    /// schema describes is one the challenge asks for, whatever is stored
+    /// for it; one it does not may serve another challenge of the source.
+    unasked: Vec<String>,
+    /// Whether the schema names any member: one that names none decides
+    /// nothing, so `unasked` holds every member and is not said to be
+    /// outside what the challenge asks for.
+    decided: bool,
 }
-impl Dropped {
+impl Replaced {
     /// Nothing when `stored` has no members to drop.
     fn of(stored: &Context, ch: &ContextChallenge) -> Option<Self> {
         let stored = context::members(stored);
+        if stored.is_empty() {
+            return None;
+        }
         let described = prompt::described(ch);
-        (!stored.is_empty()).then(|| Self {
-            members: stored
-                .into_iter()
-                .filter(|(name, _)| !described.contains(name))
-                .map(|(name, _)| text::visible(&name).into_owned())
+        let has = stored.iter().map(|(name, _)| name.clone()).collect();
+        let shown = |name: &String| text::visible(name).into_owned();
+        Some(Self {
+            lacks: (prompt::lacking(ch, &has).iter())
+                .map(|set| set.iter().map(shown).collect())
                 .collect(),
+            unasked: (stored.iter())
+                .filter(|(name, _)| !described.contains(name))
+                .map(|(name, _)| shown(name))
+                .collect(),
+            decided: !described.is_empty(),
         })
     }
-    /// The members to keep, as a hint names them, if there are any.
-    fn keep(&self) -> Option<String> {
-        match self.members.as_slice() {
-            [] => None,
-            [one] => Some(format!("the stored member {one}")),
-            names => Some(format!("the stored members {}", names.join(", "))),
+    /// What a hint says after "the stored object": `, which lacks key, and
+    /// holds apiKy, a member this challenge does not ask for`; nothing when
+    /// it has nothing to name.
+    fn which(&self) -> String {
+        let mut clauses = Vec::new();
+        if !self.lacks.is_empty() {
+            let sets: Vec<String> = (self.lacks.iter())
+                .map(|set| text::series(set, "and"))
+                .collect();
+            let either = if self.lacks.iter().any(|set| set.len() > 1) {
+                sets.join(", or ")
+            } else {
+                text::series(&sets, "or")
+            };
+            clauses.push(format!("lacks {either}"));
         }
+        if !self.unasked.is_empty() {
+            let names = text::series(&self.unasked, "and");
+            clauses.push(match (self.decided, self.unasked.len()) {
+                (false, _) => format!("holds {names}"),
+                (true, 1) => format!("holds {names}, a member this challenge does not ask for"),
+                (true, _) => format!("holds {names}, members this challenge does not ask for"),
+            });
+        }
+        if clauses.is_empty() {
+            return String::new();
+        }
+        format!(", which {}", clauses.join(", and "))
     }
 }
 
@@ -1452,20 +1484,23 @@ mod tests {
         }
     }
 
-    /// The stored members a hint says to keep are those the challenge's
-    /// schema does not describe, in any of its alternatives; a schema that
-    /// names no members keeps them all (choice 75).
+    /// What a hint says of the stored object ob context set would replace:
+    /// what it lacks of what the challenge requires, and the members it
+    /// holds that the challenge's schema does not describe, in any of its
+    /// alternatives, named as ones the challenge does not ask for, never as
+    /// ones to keep; a schema that names no members decides nothing, so
+    /// each is named without either (choice 75; panel g16 Opus 3).
     #[test]
-    fn a_hint_keeps_only_the_stored_members_a_challenge_does_not_describe() {
-        let keep = |schema: &str, stored: &str| {
+    fn a_hint_names_what_the_stored_object_lacks_and_what_the_challenge_does_not_ask_for() {
+        let which = |schema: &str, stored: &str| {
             let value = |text: &str| JsonValue::parse(text).unwrap();
             let challenge = format!(r#"{{"message":"m","schema":{schema}}}"#);
             let challenge = ContextChallenge::try_from(value(&challenge)).unwrap();
             let stored = Context::try_from(value(stored)).unwrap();
-            Dropped::of(&stored, &challenge).map(|dropped| dropped.keep())
+            Replaced::of(&stored, &challenge).map(|replaced| replaced.which())
         };
         let both = r#"{"token":1,"zone":2}"#;
-        let zone = || Some(Some("the stored member zone".to_owned()));
+        let zone = || Some(", which holds zone, a member this challenge does not ask for".into());
         for schema in [
             r#"{"properties":{"token":{}}}"#,
             r#"{"required":["token"]}"#,
@@ -1473,27 +1508,90 @@ mod tests {
             r#"{"allOf":[true,{"properties":{"token":{}}}]}"#,
             r##"{"$defs":{"a b":{"required":["token"]}},"oneOf":[{"$ref":"#/$defs/a%20b"},{"$ref":"#"}]}"##,
         ] {
-            assert_eq!(keep(schema, both), zone(), "{schema}");
+            assert_eq!(which(schema, both), zone(), "{schema}");
         }
-        // Every stored member is asked for again.
+        // Every stored member is asked for again, and none is missing.
         let schema = r#"{"properties":{"token":{}},"required":["zone"]}"#;
-        assert_eq!(keep(schema, both), Some(None));
+        assert_eq!(which(schema, both), Some(String::new()));
         // A member named inside a member's own schema is not described.
         let schema = r#"{"properties":{"token":{"properties":{"zone":{}}}}}"#;
-        assert_eq!(keep(schema, both), zone());
-        // Nothing to compare: each stored member is named, as before.
+        assert_eq!(which(schema, both), zone());
+        // Nothing to compare: each stored member is named, as neither.
         for schema in [
             "{}",
             r#"{"minProperties":1,"required":"token"}"#,
             r##"{"$ref":"#/no"}"##,
         ] {
             assert_eq!(
-                keep(schema, both),
-                Some(Some("the stored members token, zone".into())),
+                which(schema, both),
+                Some(", which holds token and zone".into()),
                 "{schema}"
             );
         }
-        assert_eq!(keep(schema, "{}"), None);
+        assert_eq!(which(schema, "{}"), None);
+        // What the challenge requires and the object lacks is named, for
+        // each alternative it offers (panel g16 Opus 3: a misspelt member).
+        let key = r#"{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}"#;
+        assert_eq!(
+            which(key, r#"{"apiKy":"abc"}"#),
+            Some(
+                ", which lacks key, and holds apiKy, a member this challenge does not ask for"
+                    .into()
+            )
+        );
+        assert_eq!(which(key, r#"{"key":"wrong"}"#), Some(String::new()));
+        let fixture = include_str!("../../tests/fixtures/service-challenge.json");
+        let tasks = JsonValue::parse(fixture.trim_end()).unwrap();
+        let tasks = tasks.view().get("schema").unwrap().text().to_owned();
+        assert_eq!(
+            which(&tasks, r#"{"region":"eu","zone":"a"}"#),
+            Some(", which lacks accessToken or apiKey, and holds region and zone, members this challenge does not ask for".into())
+        );
+        assert_eq!(which(&tasks, r#"{"apiKey":"k"}"#), Some(String::new()));
+        for (schema, stored, lacks) in [
+            (
+                r#"{"oneOf":[{"required":["a","b"]},{"required":["c"]}]}"#,
+                r#"{"c":null,"b":null}"#,
+                None,
+            ),
+            (
+                r#"{"oneOf":[{"required":["a","b"]},{"required":["c"]}]}"#,
+                r#"{"b":null}"#,
+                Some("a or c"),
+            ),
+            (
+                r#"{"allOf":[{"required":["a"]},{"anyOf":[{"required":["b"]},{"required":["c"]}]}]}"#,
+                r#"{"x":null}"#,
+                Some("a and b, or a and c"),
+            ),
+            (
+                r##"{"$defs":{"k":{"required":["key"]}},"$ref":"#/$defs/k","required":["region"]}"##,
+                r#"{"region":null}"#,
+                Some("key"),
+            ),
+            (
+                r#"{"oneOf":[false,{"required":["a"]}]}"#,
+                r#"{"x":null}"#,
+                Some("a"),
+            ),
+            // A cycle, or more alternatives than a hint names, decides nothing.
+            (
+                r##"{"oneOf":[{"required":["a"]},{"$ref":"#"}]}"##,
+                r#"{"x":null}"#,
+                None,
+            ),
+            (
+                r#"{"anyOf":[{"required":["a"]},{"required":["b"]},{"required":["c"]},{"required":["d"]},{"required":["e"]},{"required":["f"]},{"required":["g"]},{"required":["h"]},{"required":["i"]}]}"#,
+                r#"{"x":null}"#,
+                None,
+            ),
+        ] {
+            let said = which(schema, stored).unwrap();
+            let named = said
+                .strip_prefix(", which lacks ")
+                .map(|rest| rest.split(", and holds").next().unwrap_or(rest).to_owned());
+            assert_eq!(named.as_deref(), lacks, "{schema} {stored}: {said}");
+        }
     }
 
     /// --timeout bounds everything the command waits on: a delegate that

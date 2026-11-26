@@ -773,13 +773,35 @@ fn pages_describe_the_round_four_service_behaviour() {
     let invoke = words(&["invoke"]);
     assert!(invoke.contains("when the failure has a code, ends with it"));
     assert!(!invoke.contains("and ends with its code"));
-    assert!(
-        invoke
-            .contains("the hint names the stored members the challenge does not ask for, to keep")
-    );
+    // A stored member the challenge does not ask for is named as such, not
+    // as one to keep, beside what the object lacks (panel g16 Opus 3).
+    assert!(invoke.contains(
+        "the hint names the members the stored object lacks and those it holds that the challenge does not ask for"
+    ));
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE says whether a call would still use each record"));
     assert!(list.contains("not checked for a URL"));
+}
+
+/// Stopping for want of context, ob source add and ob source pull print the
+/// challenge's schema, while ob invoke gives the --preflight command that
+/// prints it; the context pages say which does which (panel g16 Astra 9).
+#[test]
+fn the_context_pages_say_what_each_command_prints_when_it_stops() {
+    let words = |path: &[&str]| {
+        page_text(path)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let set = words(&["context", "set"]);
+    assert!(!set.contains("ob invoke, ob source add and ob source pull print"));
+    assert!(set.contains(
+        "ob invoke --preflight prints it, ob source add and ob source pull print it when they stop for want of context, and ob invoke, when it stops, gives the --preflight command"
+    ));
+    let context = words(&["context"]);
+    assert!(!context.contains("with the schema ob invoke --preflight prints"));
+    assert!(context.contains("and the ob invoke --preflight command that prints the schema"));
 }
 
 /// The pages describe what the round-three safety, kinds and sources
