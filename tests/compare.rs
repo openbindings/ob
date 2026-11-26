@@ -2040,6 +2040,40 @@ fn check_as_realized_is_hinted_only_where_the_whole_run_would_be_compatible() {
         stderr(&out)
     );
 }
+/// The --check-as realized hint is the run just made with one thing chosen,
+/// so it keeps each --operation given, as typed: without them it would
+/// check, and fail on, operations the user left out (panel g16, Sol 6).
+#[test]
+fn the_check_as_hint_keeps_the_operations_selected() {
+    let f = Files::new();
+    f.two(
+        doc(
+            json!({"queue":{"aliases":["enqueue"],"input":{"type":"string"}},
+            "status":{"output":{"type":"integer"}},
+            "my-job":{"input":{"type":"string"}}}),
+        ),
+        doc(
+            json!({"queue":{"aliases":["enqueue"],"input":{"type":"string","minLength":1}},
+            "status":{"output":{"type":"string"}},
+            "my-job":{"input":{"type":"string","minLength":1}}}),
+        ),
+    );
+    let argv = [
+        "compat",
+        "a",
+        "b",
+        "--operation",
+        "enqueue",
+        "--operation",
+        "my-job",
+    ];
+    let out = f.run(&argv, 1);
+    let hint = "hint: ob compat a b --operation enqueue --operation my-job --check-as realized checks only whether a serves the callers of b\n";
+    assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
+    // The run it names is compatible; without the selection it is not.
+    f.run(&[&argv[..], &["--check-as", "realized", "-q"]].concat(), 0);
+    f.run(&["compat", "a", "b", "--check-as", "realized", "-q"], 1);
+}
 /// A comparison that reaches ob's fixed work limit gives no verdict, never a
 /// no, and leaves what was found before it: the operation's verdict is error
 /// in STYLE's words, and a merge refuses for it (choice 77). The doubled

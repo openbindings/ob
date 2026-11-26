@@ -534,8 +534,10 @@ fn only_consumed_fails(entries: &[Entry]) -> bool {
 /// checked for: whether <obi> serves the callers of <shared-contract> (J31).
 /// The hint names that question, so it hides no break the default found, and
 /// prints only where the run it names would be compatible (STYLE S6, choice
-/// 77). Any other undecided pair is judged by hand, with the two operations
-/// side by side, or the named schemas their slots only reference.
+/// 77); it is the run just made with --check-as chosen, so it keeps each
+/// --operation given, which selected what was compared (panel g16, Sol 6).
+/// Any other undecided pair is judged by hand, with the two operations side
+/// by side, or the named schemas their slots only reference.
 fn undecided_hints(
     args: &ArgMatches,
     sides: (&Side, &Side),
@@ -550,8 +552,11 @@ fn undecided_hints(
         validate::operand(arg(args, "shared-contract"), "<shared-contract>"),
     );
     if defaulted && only_consumed_fails(entries) {
+        let selection: String = operations(args)
+            .map(|name| format!(" --operation {}", text::visible(&text::shell(name))))
+            .collect();
         return vec![format!(
-            "ob compat {obi} {shared} --check-as realized checks only whether {} serves the callers of {}",
+            "ob compat {obi} {shared}{selection} --check-as realized checks only whether {} serves the callers of {}",
             text::visible(&provided.name),
             text::visible(&required.name)
         )];
