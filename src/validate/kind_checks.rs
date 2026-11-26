@@ -95,7 +95,7 @@ impl Schemas {
             schema
                 .map(crate::kind_data::prepare)
                 .transpose()
-                .map_err(|_| {
+                .map_err(|why| {
                     let giver = match origin {
                         "built-in" => "ob".into(),
                         id => format!("delegate {}", text::visible(id)),
@@ -103,7 +103,7 @@ impl Schemas {
                     NoVerdict::new(
                         "schema-undetermined",
                         format!(
-                            "the {part}-data schema {giver} gives for {shown} is not one ob can use"
+                            "the {part}-data schema {giver} gives for {shown} is not one ob can use: {why}"
                         ),
                     )
                 })

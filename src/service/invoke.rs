@@ -1215,6 +1215,7 @@ fn terminal(
     };
     let mut error = Error::new(status, e.code(), message);
     error.data = e.data().cloned();
+    error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     error
 }
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(

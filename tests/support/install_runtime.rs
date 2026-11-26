@@ -54,7 +54,10 @@ async fn choose(
     (
         resolve::jobs_table(std::slice::from_ref(choice)),
         JsonValue::parse(&report).unwrap(),
-        warnings.iter().map(|w| format!("warning: {w}\n")).collect(),
+        crate::output::lines(&warnings)
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect(),
     )
 }
 /// The job rule picks, for invoke, the only registration whose Kind
@@ -629,7 +632,8 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
                     .await;
                     let (error, why) = match result {
                         Err(super::frames::Failure::Carrying(bridge::Fault::Answer(unfit))) => {
-                            (InvocationError::frame_protocol(), unfit.to_string())
+                            let why = format!("{unfit}\n  {}", unfit.details().join("\n  "));
+                            (InvocationError::frame_protocol(), why)
                         }
                         _ => panic!("expected a malformed frame"),
                     };
@@ -649,7 +653,7 @@ fn a_malformed_frame_is_named_by_where_it_fails_the_frame_schema() {
     assert_eq!(
         failure,
         "its openbindings.binding-invoker.invokeBinding answer fails the operation's output \
-         schema: oneOf: the value does not satisfy exactly one of the alternatives (at /)"
+         schema\n  at /: oneOf: the value does not satisfy exactly one of the alternatives"
     );
 }
 
@@ -1396,11 +1400,9 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
             .unwrap(),
         Rc::new(install_fake::registry(Local::default())),
     );
-    // The answer, {"kind": 5, "added": "x"}, fails each schema: the first
-    // problem, at its pointer within the answer, and how many follow.
-    let fails = |op: &str, first: &str| {
-        format!("its {op} answer fails the operation's output schema: {first}")
-    };
+    // The answer, {"kind": 5, "added": "x"}, fails each schema: each
+    // problem, at its pointer within the answer, is a line below.
+    let fails = |op: &str| format!("its {op} answer fails the operation's output schema");
     runtime()
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
@@ -1410,9 +1412,14 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
             else {
                 panic!("expected a failed check");
             };
+            let e = e.into_io();
             assert_eq!(
-                bridge::call_failed(CHECK_SOURCE, &e.into_io()),
-                Some(fails(CHECK_SOURCE, "type: 5 is not a string (at /kind)"))
+                bridge::call_failed(CHECK_SOURCE, &e),
+                Some(fails(CHECK_SOURCE))
+            );
+            assert_eq!(
+                bridge::answer_details(&e),
+                ["at /kind: type: 5 is not a string"]
             );
             let pull = PullRequest::new(target(), "remote");
             let Err(PullError::Provider(PullFailure::Operational(e))) =
@@ -1420,12 +1427,15 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
             else {
                 panic!("expected a failed pull");
             };
+            let e = e.into_io();
             assert_eq!(
-                bridge::call_failed(PULL_SOURCE, &e.into_io()),
-                Some(fails(
-                    PULL_SOURCE,
-                    r#"required: "additions" is missing (at /), and 1 more problem"#
-                ))
+                bridge::call_failed(PULL_SOURCE, &e),
+                Some(fails(PULL_SOURCE))
+            );
+            assert_eq!(bridge::answer_details(&e).len(), 2);
+            assert_eq!(
+                bridge::answer_details(&e)[0],
+                r#"at /: required: "additions" is missing"#
             );
             // ob asks a delegate through the provider it registers it as.
             let provider =
@@ -1443,14 +1453,12 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
                 (
                     format!(
                         "could not describe test.remote@1 through delegate d_0001: {}",
-                        fails(
-                            DESCRIBE_KIND,
-                            r#"required: "description" is missing (at /), and 2 more problems"#
-                        )
+                        fails(DESCRIBE_KIND)
                     ),
                     "ob delegate list shows registration d_0001".to_owned()
                 )
             );
+            assert_eq!(bridge::undescribed_details(&error).len(), 3);
         });
 }
 

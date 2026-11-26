@@ -91,6 +91,9 @@ impl Role {
 pub struct Cause {
     message: String,
     code: Option<String>,
+    /// The lines below the sentence, such as each problem of an answer
+    /// that fails its operation's output schema.
+    details: Vec<String>,
 }
 
 impl Cause {
@@ -98,7 +101,17 @@ impl Cause {
         Self {
             message: message.into(),
             code,
+            details: Vec::new(),
         }
+    }
+
+    pub fn with_details(mut self, details: Vec<String>) -> Self {
+        self.details = details;
+        self
+    }
+
+    pub fn details(&self) -> &[String] {
+        &self.details
     }
 
     pub fn message(&self) -> &str {

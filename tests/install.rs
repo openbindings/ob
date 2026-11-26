@@ -2146,8 +2146,8 @@ fn a_malformed_preflight_answer_names_where_it_fails() {
         text(&out.stderr),
         "error: binding preflightBinding.http of delegate d_0001 (Mini Invoker) could not answer \
          preflight: its openbindings.binding-invoker.preflightBinding answer fails the \
-         operation's output schema: oneOf: the value does not satisfy exactly one of the \
-         alternatives (at /) (ERR_EXECUTION_FAILED)\n"
+         operation's output schema (ERR_EXECUTION_FAILED)\n  \
+         at /: oneOf: the value does not satisfy exactly one of the alternatives\n"
     );
 }
 
@@ -2544,7 +2544,8 @@ fn a_kind_check_names_the_delegate_that_could_not_describe_the_kind_and_why() {
     assert!(
         out.contains(
             "source data: no verdict (schema-undetermined): the source-data schema delegate \
-             d_0001 gives for mini.text@1 is not one ob can use (at /sources/t)\n"
+             d_0001 gives for mini.text@1 is not one ob can use: schema preparation failed: \
+             invalid external schema (at /sources/t)\n"
         ),
         "{out}"
     );
@@ -2948,8 +2949,9 @@ fn an_invoke_delegate_whose_own_api_asks_for_context_could_not_be_asked() {
 const MINI_TEXT: &str = r#"[{"kind":"mini.text@1","supports":["openbindings.kind-descriptor.checkSource","openbindings.source-puller.pullSource"]}]"#;
 
 /// An answer that is not what its operation returns is named by where it
-/// fails the operation's output schema, in ob validate's words, and never
-/// as a bare ERR_FRAME_PROTOCOL (choice 73). The delegate's own OBI states
+/// fails the operation's output schema, each problem a detail line in ob
+/// validate's words (choice 79), and never as a bare ERR_FRAME_PROTOCOL
+/// (choice 73). The delegate's own OBI states
 /// the schemas, as one made by the delegate page's recipe does, so the
 /// call itself catches the answer; a delegate whose OBI states none is
 /// checked against the output schema ob holds.
@@ -2966,7 +2968,11 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&listed.stderr),
         "warning: delegate d_0001 could not be asked: its openbindings.kind-descriptor.listKinds \
-         answer fails the operation's output schema: required: \"kind\" is missing (at /0)\n"
+         answer fails the operation's output schema\n  at /0: required: \"kind\" is missing\n"
+    );
+    assert_eq!(
+        s.json(&["kind"])["warnings"][0]["details"],
+        json!(["at /0: required: \"kind\" is missing"])
     );
     // A description whose description is a number, from a delegate whose
     // OBI states no output schema, so ob's own check names it with the
@@ -2987,8 +2993,8 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&described.stderr),
         "error: could not describe mini.echo@1 through delegate d_0001: its \
-         openbindings.kind-descriptor.describeKind answer fails the operation's output schema: \
-         type: 5 is not a string (at /description)\n\
+         openbindings.kind-descriptor.describeKind answer fails the operation's output schema\n  \
+         at /description: type: 5 is not a string\n\
          hint: ob delegate list shows registration d_0001\n"
     );
     // A pull whose report says nothing of whether it read the whole source.
@@ -3009,9 +3015,10 @@ fn a_malformed_answer_names_where_it_fails_the_output_schema() {
     assert_eq!(
         text(&pull.stderr),
         "error: mini.text@1 could not read source t through delegate d_0001: its \
-         openbindings.source-puller.pullSource answer fails the operation's output schema: \
-         oneOf: the value does not satisfy exactly one of the alternatives (at /report), \
-         and 2 more problems\n\
+         openbindings.source-puller.pullSource answer fails the operation's output schema\n  \
+         at /report: oneOf: the value does not satisfy exactly one of the alternatives\n  \
+         at /report: required: \"added\" is missing\n  \
+         at /report/exhaustive: type: the value is not a boolean\n\
          hint: ob delegate list shows registration d_0001\n"
     );
 }

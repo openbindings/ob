@@ -7,6 +7,7 @@ use super::{
 use crate::{
     json::Json,
     kinds::{Cause, Provider, Registry, Role},
+    output::Warning,
     text::visible,
 };
 use openbindings_internal_json::decimal::Decimal;
@@ -362,11 +363,11 @@ impl Consulted {
     }
     /// A warning for each delegate that could not be asked, ending with who
     /// served in its place, as `instead` gives it for the delegate's ID.
-    fn warnings(&self, instead: impl Fn(&str) -> String) -> Vec<String> {
+    fn warnings(&self, instead: impl Fn(&str) -> String) -> Vec<Warning> {
         (self.asked.iter().flatten())
             .filter_map(|o| {
                 let id = &o.row.id;
-                Some(warning(id, &o.kinds.as_ref().err()?.cause()) + &instead(id))
+                Some(warning(id, &o.kinds.as_ref().err()?.cause(), &instead(id)))
             })
             .collect()
     }
@@ -422,7 +423,7 @@ pub(crate) async fn installed(
     builtins: Registry,
     need: Need,
     kinds: Option<&[String]>,
-) -> Result<(Registry, Vec<String>)> {
+) -> Result<(Registry, Vec<Warning>)> {
     let found = registrations(need.job())?;
     let (mut registry, warnings) = assemble(builtins, found.rows, need, kinds).await?;
     // A record ob cannot read might have supported a kind: like a delegate
@@ -430,10 +431,8 @@ pub(crate) async fn installed(
     for (id, why) in found.unreadable {
         registry.unavailable(id, why);
     }
-    Ok((
-        registry,
-        found.warnings.into_iter().chain(warnings).collect(),
-    ))
+    let found = found.warnings.into_iter().map(Warning::from);
+    Ok((registry, found.chain(warnings).collect()))
 }
 /// [installed] over `rows`.
 pub(super) async fn assemble(
@@ -441,7 +440,7 @@ pub(super) async fn assemble(
     rows: Vec<Registration>,
     need: Need,
     kinds: Option<&[String]>,
-) -> Result<(Registry, Vec<String>)> {
+) -> Result<(Registry, Vec<Warning>)> {
     let mut consulted = Consulted::new(builtins, rows);
     let mut settled = Vec::new();
     match kinds {
@@ -469,7 +468,7 @@ pub(super) async fn assemble(
             choice
                 .passed
                 .iter()
-                .filter_map(|p| Some(p.warning(kind)? + &instead)),
+                .filter_map(|p| Some(Warning::new(p.warning(kind)? + &instead))),
         );
     }
     Ok((registry, warnings))
@@ -729,18 +728,15 @@ pub(crate) fn jobs_table(choices: &[Choice]) -> String {
 pub(crate) async fn survey(
     builtins: Registry,
     kind: &str,
-) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
+) -> Result<(Registry, Vec<Choice>, Vec<Warning>)> {
     let found = registrations(None)?;
     let unread = !found.unreadable.is_empty();
     let (mut registry, choices, warnings) = survey_rows(builtins, found.rows, unread, kind).await?;
     for (id, why) in found.unreadable {
         registry.unavailable(id, why);
     }
-    Ok((
-        registry,
-        choices,
-        found.warnings.into_iter().chain(warnings).collect(),
-    ))
+    let found = found.warnings.into_iter().map(Warning::from);
+    Ok((registry, choices, found.chain(warnings).collect()))
 }
 /// [survey] over `rows`, `unread` saying whether there are registrations
 /// beside them whose records could not be read.
@@ -749,7 +745,7 @@ pub(super) async fn survey_rows(
     rows: Vec<Registration>,
     unread: bool,
     kind: &str,
-) -> Result<(Registry, Vec<Choice>, Vec<String>)> {
+) -> Result<(Registry, Vec<Choice>, Vec<Warning>)> {
     let mut consulted = Consulted::new(builtins.clone(), rows);
     consulted.ask_all().await?;
     let mut described = Vec::new();
@@ -783,13 +779,14 @@ pub(super) async fn survey_rows(
     let mut warnings = Vec::new();
     for (o, described) in &observations {
         let id = &o.row.id;
-        let mut warn = |text: String, above: bool| {
-            let suffix = "; it might have ranked above the provider chosen";
-            warnings.push(text + if above { suffix } else { "" });
+        let suffix = |above| match above {
+            true => "; it might have ranked above the provider chosen",
+            false => "",
         };
         let above = choices.iter().any(|c| c.passed_over(id));
+        let mut warn = |text: String, above| warnings.push(Warning::new(text + suffix(above)));
         match (&o.kinds, described) {
-            (Err(unasked), _) => warn(warning(id, &unasked.cause()), above),
+            (Err(unasked), _) => warnings.push(warning(id, &unasked.cause(), suffix(above))),
             (Ok(_), Some(Err((sentence, _)))) if consulted.as_ref() != Some(id) => {
                 warn(sentence.clone(), above);
             }

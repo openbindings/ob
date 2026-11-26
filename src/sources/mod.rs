@@ -459,10 +459,11 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
     }
     if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
-        let failed = Error::usage(format!(
+        let mut failed = Error::usage(format!(
             "{message} through delegate {}: {cause}",
             text::visible(id),
         ));
+        failed.details = crate::install::bridge::answer_details(error);
         return if crate::install::bridge::answered_with_error(error) {
             failed
         } else {
@@ -635,7 +636,9 @@ fn describe(provider: &Provider, rt: &tokio::runtime::Runtime) -> Result<KindDes
         err if provider.origin() != "built-in" => {
             let (message, hint) =
                 crate::install::bridge::undescribed(provider.origin(), provider.kind(), &err);
-            Error::refuse(message).hint(hint)
+            let mut error = Error::refuse(message).hint(hint);
+            error.details = crate::install::bridge::undescribed_details(&err);
+            error
         }
         _ => Error::refuse(format!(
             "could not describe kind {}",

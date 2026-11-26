@@ -120,36 +120,29 @@ pub(crate) struct Unfit {
     op: &'static str,
     /// What is wrong, said after "its <op> answer ".
     why: String,
+    /// The lines below the sentence: each problem at its pointer within the
+    /// answer, as ob validate lists a failing value's.
+    details: Vec<String>,
 }
 impl Unfit {
-    /// An answer that fails the operation's output schema: the first
-    /// problem, at its pointer within the answer, and how many follow.
+    /// An answer that fails the operation's output schema, with each of its
+    /// problems (choice 79).
     fn fails(op: &'static str, problems: &[crate::values::Problem]) -> Self {
-        use crate::text::{at, visible};
-        let Some(first) = problems.first() else {
-            return Self::unusable(op, "fails the operation's output schema");
-        };
-        let more = match problems.len() - 1 {
-            0 => String::new(),
-            1 => ", and 1 more problem".to_owned(),
-            n => format!(", and {n} more problems"),
-        };
-        Self::unusable(
-            op,
-            format!(
-                "fails the operation's output schema: {}: {} (at {}){more}",
-                visible(&first.keyword),
-                visible(&first.message),
-                at(&first.pointer)
-            ),
-        )
+        let mut unfit = Self::unusable(op, "fails the operation's output schema");
+        unfit.details = problems.iter().map(|p| p.line(None)).collect();
+        unfit
     }
     /// An answer ob cannot use, `why` said after "its <op> answer ".
     fn unusable(op: &'static str, why: impl Into<String>) -> Self {
         Self {
             op,
             why: why.into(),
+            details: Vec::new(),
         }
+    }
+    /// The lines below the sentence that names the answer.
+    pub(crate) fn details(&self) -> &[String] {
+        &self.details
     }
     /// A limit of ob's reached reading the answer, by the SDK's name for it.
     fn over(op: &'static str, resource: &str) -> Self {
@@ -266,6 +259,11 @@ fn unsupplied(error: &std::io::Error) -> Option<&Unsupplied> {
 pub(crate) fn unfit(error: &std::io::Error) -> Option<&Unfit> {
     error.get_ref()?.downcast_ref()
 }
+/// The lines below ob's sentence about `error`: where a delegate's answer
+/// fails its operation's output schema, each problem; none otherwise.
+pub(crate) fn answer_details(error: &std::io::Error) -> Vec<String> {
+    unfit(error).map_or_else(Vec::new, |unfit| unfit.details().to_vec())
+}
 /// A failed listKinds call: its code and, when it gave one, its message.
 pub(crate) struct Failure {
     code: String,
@@ -348,7 +346,11 @@ impl Unasked {
             Self::Unsupplied(unsupplied) => Some(unsupplied.code().to_owned()),
             _ => None,
         };
-        Cause::new(self.why(&subject), code)
+        let cause = Cause::new(self.why(&subject), code);
+        match self {
+            Self::Malformed(unfit) => cause.with_details(unfit.details().to_vec()),
+            _ => cause,
+        }
     }
 }
 impl std::fmt::Display for Unasked {
@@ -360,9 +362,14 @@ impl std::fmt::Display for Unasked {
 pub(crate) fn said(cause: &Cause) -> String {
     crate::output::error_line(cause.message(), cause.code().unwrap_or_default())
 }
-/// The warning about registration `id`: it could not be asked, and why.
-pub(crate) fn warning(id: &str, cause: &Cause) -> String {
-    unasked(id, &said(cause))
+/// The warning about registration `id`: it could not be asked, and why,
+/// `instead` ending its sentence, with the lines below the cause.
+pub(crate) fn warning(id: &str, cause: &Cause, instead: &str) -> crate::output::Warning {
+    let mut warning = crate::output::Warning::new(unasked(id, &said(cause)) + instead);
+    for line in cause.details() {
+        warning.detail(line.clone());
+    }
+    warning
 }
 fn unasked(id: &str, why: &str) -> String {
     format!(
@@ -417,6 +424,15 @@ pub(crate) fn undescribed(
         ),
         registration_hint(id),
     )
+}
+
+/// The lines below [undescribed]'s sentence: each problem of an answer
+/// that fails describeKind's output schema.
+pub(crate) fn undescribed_details(error: &KindError<std::io::Error>) -> Vec<String> {
+    match error {
+        KindError::Provider(e) => answer_details(e),
+        _ => Vec::new(),
+    }
 }
 
 /// The hint after the failure of a delegate that could not be asked, or
@@ -637,12 +653,14 @@ impl Delegate {
                 subject: format!("binding {} of {delegate}", visible(binding.key())),
                 kind: binding.source().kind().to_owned(),
                 why: None,
+                details: Vec::new(),
                 unasked: None,
             },
             Err(_) => Carrier {
                 subject: delegate,
                 kind: String::new(),
                 why: None,
+                details: Vec::new(),
                 unasked: None,
             },
         }
@@ -680,6 +698,7 @@ impl Delegate {
             }
             Fault::Answer(unfit) => {
                 carrier.why = Some(unfit.to_string());
+                carrier.details = unfit.details().to_vec();
                 if op == INVOKE_BINDING {
                     InvocationError::frame_protocol()
                 } else {
