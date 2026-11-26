@@ -51,7 +51,7 @@ pub(super) async fn load(
             }
             _ => Problem::from(failure).into(),
         })?;
-    if let Some(warning) = served.media_warning() {
+    for warning in served.warnings() {
         warnings.warn(warning);
     }
     obi::Versioned {

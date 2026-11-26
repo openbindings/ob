@@ -211,7 +211,7 @@ impl<'a> Reader<'a> {
             return local(argument);
         }
         let served = self.network.document(argument)?;
-        if let Some(warning) = served.media_warning() {
+        for warning in served.warnings() {
             self.warnings.warn(warning);
         }
         Ok(Versioned {
@@ -231,10 +231,11 @@ impl<'a> Reader<'a> {
         if network::is_origin(argument) {
             return Ok(self.versioned(argument)?.text.to_vec());
         }
-        Ok(self
-            .network
-            .get(argument, network::Purpose::Document)?
-            .bytes)
+        let (bytes, moved) = self.network.document_bytes(argument)?;
+        if let Some(warning) = moved {
+            self.warnings.warn(warning);
+        }
+        Ok(bytes)
     }
 }
 

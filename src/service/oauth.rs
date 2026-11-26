@@ -90,8 +90,10 @@ impl Server {
         })
     }
 }
-/// One exchange with the OAuth server, bounded as every read of ob's is.
+/// One exchange with the OAuth server, bounded as every read of ob's is,
+/// and never sent past a proxy variable ob cannot use.
 async fn within(url: &Url, exchange: impl Future<Output = Result<Value>>) -> Result<Value> {
+    crate::network::proxy_check(url.as_str()).map_err(|message| refused(&message))?;
     tokio::time::timeout(crate::network::DEADLINE, exchange)
         .await
         .unwrap_or_else(|_| {
@@ -462,6 +464,45 @@ mod tests {
         assert_eq!(
             error.message,
             "cannot read https://example.com/token: it did not answer within 30 seconds"
+        );
+        assert_eq!((error.status, error.code.as_str()), (3, "ERR_REFUSED"));
+    }
+    // Panel r14 item 33: an exchange is never sent past a proxy variable ob
+    // cannot use. The check reads the environment, so it runs again in a
+    // process of its own whose environment names one.
+    #[tokio::test]
+    async fn an_exchange_is_not_sent_past_a_proxy_ob_cannot_use() {
+        if std::env::var_os("OB_TEST_OAUTH_PROXY").is_none() {
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+            run.args([
+                "--exact",
+                "service::oauth::tests::an_exchange_is_not_sent_past_a_proxy_ob_cannot_use",
+            ]);
+            for name in [
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "all_proxy",
+                "NO_PROXY",
+                "no_proxy",
+            ] {
+                run.env_remove(name);
+            }
+            let run = run
+                .env_remove("REQUEST_METHOD")
+                .env("OB_TEST_OAUTH_PROXY", "1")
+                .env("https_proxy", "ftp://joe:secret@proxy.example")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && out.contains(" 1 passed"), "{run:?}");
+            return;
+        }
+        let url = Url::parse("https://example.com/token").unwrap();
+        let sent = async { unreachable!("the exchange was sent") };
+        let error = within(&url, sent).await.err().unwrap();
+        assert_eq!(
+            error.message,
+            "cannot read https://example.com/token: https_proxy names the proxy ftp://proxy.example, and ob uses only http and https proxies"
         );
         assert_eq!((error.status, error.code.as_str()), (3, "ERR_REFUSED"));
     }

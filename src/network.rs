@@ -20,7 +20,13 @@
 //!   one undetermined; a longer schema is refused, as is a longer document
 //!   at an origin, of which the SDK's discovery keeps nothing;
 //! - messages name a URL without its userinfo, query or fragment, which can
-//!   hold a secret, and say where a redirect led.
+//!   hold a secret, and say where a redirect led; a document served by
+//!   another host or port than the URL typed is warned of once, on success
+//!   too, since what it says then comes from there;
+//! - each request goes through the proxy the environment names for it, as
+//!   the client reads the variables ([`proxy`]), and one ob cannot use is
+//!   refused before anything is sent, never passed over for a direct
+//!   connection; a failure to reach the proxy names it.
 //!
 //! A bare origin is looked up at /.well-known/openbindings through the SDK's
 //! HTTP discovery; any other URL is fetched as given (R1).
@@ -49,6 +55,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+mod proxy;
+use proxy::Route;
 
 /// How long one retrieval may take, from connecting to the last byte of the
 /// body. A deadline of the command's own, such as `ob invoke --timeout`, can
@@ -85,6 +94,21 @@ pub(crate) struct Fetched {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// A direct retrieval and the redirects it followed.
+#[derive(Debug)]
+struct Retrieval {
+    fetched: Fetched,
+    redirects: usize,
+}
+impl Retrieval {
+    /// The warning a document read of `asked` gives when another host or
+    /// port served it ([`moved`]). A schema ob bundle fetches gives none:
+    /// bundle names each fetch.
+    fn moved_from(&self, asked: &str) -> Option<String> {
+        moved(asked, &self.fetched.uri, self.redirects)
+    }
+}
+
 /// What a document URL held: its bytes as served, judged as a file's are,
 /// and for an origin the well-known URL that answered.
 pub(crate) struct Served {
@@ -96,13 +120,20 @@ pub(crate) struct Served {
     /// application/vnd.openbindings+json, and allows application/json);
     /// `Some("")` when the response named none.
     pub(crate) unnamed_media_type: Option<String>,
+    /// The warning that another host or port served the document.
+    moved: Option<String>,
 }
 impl Served {
+    /// The warnings a read gives, once per read in every command that reads
+    /// a document by URL: that another host or port served it, and the
+    /// media type of a discovery read.
+    pub(crate) fn warnings(&self) -> impl Iterator<Item = String> {
+        self.moved.clone().into_iter().chain(self.media_warning())
+    }
     /// The warning a discovery read gives when the well-known path served
     /// the document as a media type HTTP Discovery does not name. No rule
     /// names one for a document at a URL of its own, so that gives none.
-    /// Every command that reads by discovery gives it, once per read.
-    pub(crate) fn media_warning(&self) -> Option<String> {
+    fn media_warning(&self) -> Option<String> {
         let (media, endpoint) = (self.unnamed_media_type.as_ref()?, self.endpoint.as_ref()?);
         let served = if media.is_empty() {
             "with no media type".to_owned()
@@ -115,6 +146,38 @@ impl Served {
         ))
     }
 }
+/// The warning that a document `asked` for was served, after `redirects`,
+/// from `served` on another host or port (panel r14 item 31): what it says
+/// comes from there, merge copies its sources and invoke sends calls where
+/// it says. An upgrade from http to https on the same host, between the
+/// default ports, moves nothing. Both URLs are shown as messages show one,
+/// without the userinfo, query or fragment that can hold a secret.
+fn moved(asked: &str, served: &str, redirects: usize) -> Option<String> {
+    let (from, to) = (
+        reqwest::Url::parse(asked).ok()?,
+        reqwest::Url::parse(served).ok()?,
+    );
+    let upgrade = from.scheme() == "http"
+        && to.scheme() == "https"
+        && from.port().is_none()
+        && to.port().is_none();
+    if redirects == 0
+        || from.host() == to.host()
+            && (from.port_or_known_default() == to.port_or_known_default() || upgrade)
+    {
+        return None;
+    }
+    let after = match redirects {
+        1 => "a redirect".to_owned(),
+        n => format!("{n} redirects"),
+    };
+    Some(format!(
+        "{} was served by {}, after {after}",
+        without_credentials(asked),
+        without_credentials(served)
+    ))
+}
+
 /// The media types HTTP Discovery names for the well-known path (DISC-S-02).
 const DISCOVERY_MEDIA_TYPES: [&str; 2] = ["application/vnd.openbindings+json", "application/json"];
 /// The response's media type when it is not one HTTP Discovery names: its
@@ -316,6 +379,17 @@ pub(crate) async fn get(
     purpose: Purpose,
     limit: Duration,
 ) -> Result<Fetched, Failure> {
+    retrieve(client, uri, purpose, limit)
+        .await
+        .map(|retrieval| retrieval.fetched)
+}
+
+async fn retrieve(
+    client: &reqwest::Client,
+    uri: &str,
+    purpose: Purpose,
+    limit: Duration,
+) -> Result<Retrieval, Failure> {
     #[cfg(test)]
     if std::env::var_os("OB_SERVICE_FIXTURE_HTTP").is_some() {
         return timed(uri, purpose, limit, |url, _| fixture::request(url)).await;
@@ -349,6 +423,17 @@ impl Session {
         let (runtime, client) = self.started()?;
         runtime.block_on(get(client, uri, purpose, DEADLINE))
     }
+    /// A document URL's bytes as served, not judged, and the warning that
+    /// another host or port served them.
+    pub(crate) fn document_bytes(
+        &mut self,
+        url: &str,
+    ) -> Result<(Vec<u8>, Option<String>), Failure> {
+        let (runtime, client) = self.started()?;
+        let retrieval = runtime.block_on(retrieve(client, url, Purpose::Document, DEADLINE))?;
+        let moved = retrieval.moved_from(url);
+        Ok((retrieval.fetched.bytes, moved))
+    }
 }
 
 async fn read_document<B, F>(
@@ -368,10 +453,13 @@ where
         checked_url(url)?;
         return origin(url, limit, get).await;
     }
-    let fetched = timed(url, purpose, limit, get).await?;
+    let retrieval = timed(url, purpose, limit, get).await?;
+    let moved = retrieval.moved_from(url);
+    let bytes = retrieval.fetched.bytes;
     Ok(Served {
-        validation: validate_document(&fetched.bytes),
-        bytes: fetched.bytes.into(),
+        validation: validate_document(&bytes),
+        moved,
+        bytes: bytes.into(),
         endpoint: None,
         // No rule names a media type for a document at a URL of its own.
         unnamed_media_type: None,
@@ -427,7 +515,7 @@ async fn timed<B, F>(
     purpose: Purpose,
     limit: Duration,
     get: impl FnMut(String, &'static str) -> F,
-) -> Result<Fetched, Failure>
+) -> Result<Retrieval, Failure>
 where
     B: ResponseBody,
     F: Future<Output = Result<HttpResponse<B>, RequestError>>,
@@ -451,7 +539,7 @@ async fn direct<B, F>(
     limit: Duration,
     hops: &RefCell<Hops>,
     mut get: impl FnMut(String, &'static str) -> F,
-) -> Result<Fetched, Failure>
+) -> Result<Retrieval, Failure>
 where
     B: ResponseBody,
     F: Future<Output = Result<HttpResponse<B>, RequestError>>,
@@ -482,9 +570,12 @@ where
         let bytes = body(&place, purpose, limit, &mut response.body)
             .await
             .map_err(|f| f.answered(status))?;
-        return Ok(Fetched {
-            uri: current,
-            bytes,
+        return Ok(Retrieval {
+            fetched: Fetched {
+                uri: current,
+                bytes,
+            },
+            redirects: hops.borrow().redirects,
         });
     }
 }
@@ -747,6 +838,7 @@ where
     Ok(Served {
         bytes,
         validation,
+        moved: moved(url, &hops.last, hops.redirects),
         endpoint: Some(endpoint),
         unnamed_media_type: result
             .metadata
@@ -765,19 +857,34 @@ impl discovery::DiscoveryTimer for Clock {
     }
 }
 
-/// One hop on the client: the response before its body is read.
+/// Before a request ob sends on the client for its own purposes outside
+/// this module, such as the OAuth exchanges of a sign-in: the read failure
+/// to give instead, `cannot read <url>: <cause>`, when the proxy the
+/// environment names for `url` is one ob cannot use.
+pub(crate) fn proxy_check(url: &str) -> Result<(), String> {
+    proxy::route(url)
+        .map(drop)
+        .map_err(|cause| format!("cannot read {}: {cause}", text::public_url(url)))
+}
+
+/// One hop on the client: the response before its body is read. It goes
+/// through the proxy the environment names for its URL, or not at all.
 async fn request(
     client: &reqwest::Client,
     url: String,
     accept: &'static str,
 ) -> Result<HttpResponse<Body>, RequestError> {
+    let route = proxy::route(&url).map_err(|cause| RequestError::new(ErrorKind::Other, cause))?;
     let response = client
         .get(&url)
         .header(reqwest::header::ACCEPT, accept)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
-        .map_err(transport)?;
+        .map_err(|error| match &route {
+            Route::Proxy(proxy) => unreached(proxy, &error).unwrap_or_else(|| transport(error)),
+            Route::Direct => transport(error),
+        })?;
     if response.status().is_success()
         && response
             .headers()
@@ -864,6 +971,43 @@ fn transport(error: reqwest::Error) -> RequestError {
     RequestError::new(kind, reason)
 }
 
+/// A request through a proxy that failed before the proxy carried it, in
+/// words that name the proxy: the connection the client makes is to the
+/// proxy, so a refused or unreachable one is the proxy's, as is a tunnel the
+/// proxy would not open for an https URL, which hyper-util reports in these
+/// words of its own. A failed TLS handshake is the URL's host's, through
+/// the tunnel.
+fn unreached(proxy: &str, error: &reqwest::Error) -> Option<RequestError> {
+    if !error.is_connect() {
+        return None;
+    }
+    let refused = || format!("the proxy {proxy} refused the connection");
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let reason = match cause.to_string().as_str() {
+            "tunnel error: unsuccessful" => Some(refused()),
+            "tunnel error: proxy authorization required" => Some(format!(
+                "the proxy {proxy} asks for sign-in (407), which ob does not supply"
+            )),
+            _ => match plain_reason(cause) {
+                Some(REFUSED) => Some(refused()),
+                Some(UNSECURED | UNVERIFIED) => return None,
+                Some(reason) => Some(format!("the proxy {proxy} could not be reached: {reason}")),
+                None => None,
+            },
+        };
+        if let Some(reason) = reason {
+            return Some(RequestError::new(ErrorKind::Network, reason));
+        }
+        source = cause.source();
+    }
+    None
+}
+
+const REFUSED: &str = "the connection was refused";
+const UNSECURED: &str = "the secure connection could not be set up";
+const UNVERIFIED: &str = "its certificate could not be verified";
+
 /// A cause in plain words: an OS reason by its kind; a failed TLS handshake,
 /// which the TLS library reports as its own error, or as "tls handshake
 /// eof" when the server closes the connection during it; and a failed host
@@ -872,10 +1016,9 @@ fn transport(error: reqwest::Error) -> RequestError {
 /// sources, and the client wraps a TLS failure in one, so that is read too.
 fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
     use std::io::ErrorKind::*;
-    const UNSECURED: &str = "the secure connection could not be set up";
     if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
         return Some(match tls {
-            rustls::Error::InvalidCertificate(_) => "its certificate could not be verified",
+            rustls::Error::InvalidCertificate(_) => UNVERIFIED,
             _ => UNSECURED,
         });
     }
@@ -887,7 +1030,7 @@ fn plain_reason(cause: &(dyn std::error::Error + 'static)) -> Option<&'static st
             return Some(reason);
         }
         return match io.kind() {
-            ConnectionRefused => Some("the connection was refused"),
+            ConnectionRefused => Some(REFUSED),
             ConnectionReset => Some("the connection was reset"),
             ConnectionAborted => Some("the connection was aborted"),
             NetworkUnreachable => Some("the network is unreachable"),
@@ -944,7 +1087,9 @@ mod tests {
         purpose: Purpose,
         get: impl FnMut(String, &'static str) -> Ready<Result<HttpResponse<Bytes>, RequestError>>,
     ) -> Result<Fetched, Failure> {
-        runtime().block_on(timed(uri, purpose, DEADLINE, get))
+        runtime()
+            .block_on(timed(uri, purpose, DEADLINE, get))
+            .map(|retrieval| retrieval.fetched)
     }
 
     #[test]
@@ -1305,5 +1450,80 @@ mod tests {
             error.message,
             "https://test/.well-known/openbindings redirected to http://test/plain; ob does not follow a redirect from https to http"
         );
+    }
+
+    // Panel r14 item 31: a document another host or port served is warned
+    // of once, naming the URL typed and the one that answered, each without
+    // its userinfo, query or fragment.
+    #[test]
+    fn another_host_or_port_that_served_a_document_is_named() {
+        assert_eq!(
+            moved(
+                "http://a.test/d.json?t=1#x",
+                "http://b.test/d.json?sig=2",
+                1
+            )
+            .as_deref(),
+            Some("http://a.test/d.json was served by http://b.test/d.json, after a redirect")
+        );
+        assert_eq!(
+            moved("http://a.test:8080/d", "http://a.test:8081/d", 3).as_deref(),
+            Some("http://a.test:8080/d was served by http://a.test:8081/d, after 3 redirects")
+        );
+        // Ports as given: an upgrade between other ports moves the port.
+        assert!(moved("http://a.test:8080/d", "https://a.test:8443/d", 1).is_some());
+        // The same host and port, a path moved within it, or an upgrade
+        // from http to https between the default ports: nothing moved.
+        for (asked, served) in [
+            ("http://A.test/d", "http://a.test/e"),
+            ("http://a.test/d", "https://a.test/d"),
+            ("http://a.test:80/d", "https://a.test/d"),
+            ("https://a.test/d", "https://a.test:443/e"),
+        ] {
+            assert_eq!(moved(asked, served, 1), None, "{asked} {served}");
+        }
+    }
+
+    #[test]
+    fn a_read_by_url_and_by_discovery_warn_of_the_host_that_served_it() {
+        let doc = br#"{"openbindings":"0.2.0","operations":{}}"#;
+        let mut n = 0;
+        let served = runtime()
+            .block_on(read_document("http://a.test/d.json", DEADLINE, |_, _| {
+                n += 1;
+                answered(if n == 1 {
+                    response(302, Some("http://b.test/d.json?ticket=1"), b"")
+                } else {
+                    response(200, None, doc)
+                })
+            }))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(
+            served.warnings().collect::<Vec<_>>(),
+            ["http://a.test/d.json was served by http://b.test/d.json, after a redirect"]
+        );
+        let mut n = 0;
+        let served = runtime()
+            .block_on(read_document("https://a.test", DEADLINE, |_, _| {
+                n += 1;
+                answered(if n == 1 {
+                    response(301, Some("https://b.test/.well-known/openbindings"), b"")
+                } else {
+                    response(200, None, doc)
+                })
+            }))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        let warnings = served.warnings().collect::<Vec<_>>();
+        assert_eq!(
+            warnings[0],
+            "https://a.test was served by https://b.test/.well-known/openbindings, after a redirect"
+        );
+        // Served where it was asked for: no warning of where it came from.
+        let served = runtime()
+            .block_on(read_document("https://a.test/d.json", DEADLINE, |_, _| {
+                answered(response(200, None, doc))
+            }))
+            .unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(served.warnings().count(), 0);
     }
 }

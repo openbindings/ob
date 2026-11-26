@@ -1102,6 +1102,8 @@ dependencies = [
  "dynamic-openapi-client",
  "fluent-uri",
  "getrandom 0.4.3",
+ "http",
+ "hyper-util",
  "libc",
  "ob-openapi-native",
  "openbindings",

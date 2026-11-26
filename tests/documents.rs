@@ -1257,10 +1257,187 @@ fn show_reads_discovery_and_direct_urls_distinguishes_404_and_follows_redirects(
     let foreign = r#" {"openbindings":"0.3.0","a":0,"a":1} "#;
     let (target, t) = server(200, foreign, "");
     let (start, s) = server(302, "", &format!("Location: {target}/next\r\n"));
+    // Another port served it, which the read warns of (panel r14 item 31).
     d.run(&["show", &format!("{start}/file"), "-F", "json"], "")
-        .expect(0, foreign, "");
+        .expect(
+            0,
+            foreign,
+            &format!("warning: {start}/file was served by {target}/next, after a redirect\n"),
+        );
     s.join().unwrap();
     assert!(t.join().unwrap().starts_with("GET /next HTTP"));
+}
+
+/// A loopback server that answers each of `answers` in turn, one connection
+/// each, and returns the request lines it was sent.
+fn answering(answers: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let join = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for answer in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            requests.push(line.trim_end().to_owned());
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (url, join)
+}
+fn http(status: &str, extra: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+/// ob with only the proxy variables given, whatever the test's own
+/// environment holds.
+fn with_proxies(d: &Dir, args: &[&str], vars: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ob"));
+    command
+        .args(args)
+        .current_dir(d.0.path())
+        .env("OB_CONFIG_DIR", d.0.path().join("config"))
+        .stdin(Stdio::null());
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "REQUEST_METHOD",
+    ] {
+        command.env_remove(name);
+    }
+    let output = command.envs(vars.iter().copied()).output().unwrap();
+    warnings::check(&output.stdout, &output.stderr);
+    output
+}
+
+/// Panel r14 item 31: every read of a document by URL warns once when
+/// another host or port served it, in JSON too, and -q hides it.
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn a_document_another_host_served_is_warned_of_once() {
+    let d = Dir::new();
+    let (target, served) = answering(vec![http("200 OK", "", MIN); 3]);
+    let moved = format!("Location: {target}/moved?sig=1\r\n");
+    let (start, asked) = answering(vec![http("302 Found", &moved, ""); 3]);
+    let url = format!("{start}/d.json?ticket=1");
+    let warning = format!("{start}/d.json was served by {target}/moved, after a redirect");
+    d.run(&["show", &url, "-F", "json"], "")
+        .expect(0, MIN, &format!("warning: {warning}\n"));
+    let r = d.run(&["validate", &url, "-F", "json"], "");
+    r.code(0);
+    let report: Value = serde_json::from_str(r.out()).unwrap();
+    assert_eq!(
+        report["warnings"],
+        json!([{"message": warning, "details": []}])
+    );
+    d.run(&["validate", &url, "-q"], "").expect(0, "", "");
+    assert_eq!(asked.join().unwrap(), ["GET /d.json?ticket=1 HTTP/1.1"; 3]);
+    assert_eq!(served.join().unwrap(), ["GET /moved?sig=1 HTTP/1.1"; 3]);
+}
+
+/// Panel r14 item 33: a proxy variable ob cannot use is refused before any
+/// request, naming it and its value without userinfo, never passed over for
+/// a direct connection; a proxy that refuses the connection is named.
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn a_proxy_ob_cannot_use_is_refused_and_a_refusing_proxy_is_named() {
+    let d = Dir::new();
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/d.json", target.local_addr().unwrap());
+    let unread =
+        |cause: &str| format!("error: cannot read {url}: {cause} (ERR_DOCUMENT_UNREADABLE)\n");
+    for (var, value, shown) in [
+        (
+            "http_proxy",
+            "ftp://joe:secret@proxy.example",
+            "ftp://proxy.example",
+        ),
+        (
+            "ALL_PROXY",
+            "socks5://127.0.0.1:1080",
+            "socks5://127.0.0.1:1080",
+        ),
+    ] {
+        with_proxies(&d, &["show", &url], &[(var, value)]).expect(
+            2,
+            "",
+            &unread(&format!(
+                "{var} names the proxy {shown}, and ob uses only http and https proxies"
+            )),
+        );
+    }
+    with_proxies(&d, &["show", &url], &[("HTTP_PROXY", "http://")]).expect(
+        2,
+        "",
+        &unread("HTTP_PROXY names the proxy http://, which is not a valid URL"),
+    );
+    // Nothing went to the target directly.
+    target.set_nonblocking(true).unwrap();
+    assert!(target.accept().is_err());
+    // A port nothing listens on refuses the connection.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = closed.local_addr().unwrap().to_string();
+    drop(closed);
+    with_proxies(
+        &d,
+        &["show", &url],
+        &[("http_proxy", &format!("http://joe:pw@{proxy}"))],
+    )
+    .expect(
+        2,
+        "",
+        &unread(&format!("the proxy {proxy} refused the connection")),
+    );
+    // So does a proxy that will not open a tunnel for an https URL; one
+    // that asks for sign-in says so.
+    let secure = url.replacen("http:", "https:", 1);
+    for (answer, cause) in [
+        ("403 Forbidden", "refused the connection"),
+        (
+            "407 Proxy Authentication Required",
+            "asks for sign-in (407), which ob does not supply",
+        ),
+    ] {
+        let (proxy, connects) = answering(vec![http(answer, "", "")]);
+        let at = proxy.trim_start_matches("http://");
+        with_proxies(&d, &["show", &secure], &[("HTTPS_PROXY", &proxy)]).expect(
+            2,
+            "",
+            &format!(
+                "error: cannot read {secure}: the proxy {at} {cause} (ERR_DOCUMENT_UNREADABLE)\n"
+            ),
+        );
+        let authority = secure
+            .trim_start_matches("https://")
+            .trim_end_matches("/d.json");
+        assert_eq!(
+            connects.join().unwrap(),
+            [format!("CONNECT {authority} HTTP/1.1")]
+        );
+    }
+    // NO_PROXY exempts the host, so no proxy variable applies to it.
+    let (origin, served) = answering(vec![http("200 OK", "", MIN)]);
+    let exempt = [
+        ("http_proxy", "ftp://proxy.example"),
+        ("NO_PROXY", "127.0.0.1"),
+    ];
+    with_proxies(
+        &d,
+        &["show", &format!("{origin}/d.json"), "-F", "json"],
+        &exempt,
+    )
+    .expect(0, MIN, "");
+    served.join().unwrap();
 }
 
 #[test]

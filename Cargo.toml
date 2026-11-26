@@ -26,6 +26,10 @@ percent-encoding = "2.3.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
 # reqwest's own TLS library, named only to recognise its errors.
 rustls = { version = "0.23.46", default-features = false }
+# reqwest's own proxy matcher and the URI type it takes, named only to ask it
+# which proxy the client takes from the environment.
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
+http = "1.5.0"
 serde_json = { version = "1.0.151", features = ["raw_value"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "signal", "net", "io-util"] }
 
