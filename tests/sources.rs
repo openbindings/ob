@@ -793,13 +793,14 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
     // pipeline that checks a newer description (e2e3-provider F2,
     // e2e3-contracts F9). ob reads no URL from the kind's data, so the
     // pipeline holds a placeholder for it.
-    // The report is the check's result, on standard output (item 30), and
-    // the pipeline checks the re-added copy in a second step (item 47).
+    // The report is the check's result, on standard output (item 30). The
+    // route is a re-add's dry run, which compares the whole source, where
+    // the check compares only what the bindings rest on (panel g16, Opus 2).
     let r = s.ob(&["source", "pull", "e.json", "--check"]).code(0);
     assert!(
         r.stdout
             .ends_with("\nfound nothing stale, unmatched or in conflict; 1 omitted\n")
-            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - httpApi --kind example.openapi@1 --replace --data '<data>' < e.json > <copy> && ob source pull '<copy>' httpApi --check\n"),
+            && r.stderr.ends_with("\nhint: the check compared httpApi's bindings with the source data the document holds, in the kind's form \"Embed a document you have\"; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add e.json httpApi --kind example.openapi@1 --replace --data '<data>' --dry-run\n"),
         "{}\n{}",
         r.stdout,
         r.stderr
@@ -831,6 +832,61 @@ fn a_check_that_finds_nothing_says_what_it_compared() {
         &added.code(0).stdout,
     );
     assert_eq!(r.code, 1, "{}", r.stderr);
+    assert_eq!(s.text("e.json"), before);
+    // A newer description that moves only the server leaves every binding
+    // current, so a check of the re-added copy passes; the hint's dry run,
+    // and its JSON change, which the pull page's CI example tests, say that
+    // the source changes, and the same description again changes nothing.
+    let mut moved: Value = serde_json::from_str(V1).unwrap();
+    moved["servers"][0]["url"] = json!("http://localhost:18089");
+    s.put("moved.data", &json!({"artifact":moved}).to_string());
+    s.put("same.data", &format!("{{\"artifact\":{V1}}}"));
+    let replace = |data: &str, extra: &[&str]| {
+        let mut args = vec![
+            "source",
+            "add",
+            "e.json",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--replace",
+            "--data",
+            data,
+        ];
+        args.extend(extra);
+        s.ob(&args)
+    };
+    let added = s.ob_in(
+        &[
+            "source",
+            "add",
+            "-",
+            "httpApi",
+            "--kind",
+            "example.openapi@1",
+            "--data",
+            "@moved.data",
+            "--replace",
+        ],
+        &before,
+    );
+    s.ob_in(
+        &["source", "pull", "-", "httpApi", "--check"],
+        &added.code(0).stdout,
+    )
+    .code(0);
+    let change = |data: &str| {
+        let r = replace(data, &["--dry-run", "-F", "json"]).code(0);
+        serde_json::from_str::<Value>(&r.stdout).unwrap()["change"].clone()
+    };
+    assert_eq!(change("@moved.data"), "changed");
+    assert_eq!(change("@same.data"), "no-change");
+    let r = replace("@moved.data", &["--dry-run"]).code(0);
+    assert!(
+        r.stdout.contains("+") && r.stdout.contains("localhost:18089"),
+        "{}",
+        r.stdout
+    );
     assert_eq!(s.text("e.json"), before);
 }
 

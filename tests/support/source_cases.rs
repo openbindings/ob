@@ -4062,12 +4062,12 @@ fn a_passing_check_says_what_it_compared_and_how_to_check_other_data() {
         .stdin(&["pull", "-", "s", "--check"], &s.text("doc"))
         .code(0);
     // The report is the check's result, on standard output (item 30); the
-    // hint checks the re-added copy in a second step (item 47).
+    // hint's route is a re-add's dry run (panel g16, Opus 2).
     assert_eq!(
         (r.stdout.as_str(), r.stderr.as_str()),
         (
             "s   test@1   read in full\n  current     bindings/b\nfound nothing stale, unmatched or in conflict\n",
-            "hint: the check compared s's bindings with the source data the document holds; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - s --kind test@1 --replace --data '<data>' < '<obi>' > <copy> && ob source pull '<copy>' s --check\n"
+            "hint: the check compared s's bindings with the source data the document holds; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add '<obi>' s --kind test@1 --replace --data '<data>' --dry-run\n"
         )
     );
 }

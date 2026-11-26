@@ -137,8 +137,9 @@ the document at a URL" is read from the URL on every pull, so --check
 sees the API as it is now. "Embed the document fetched from a URL" and
 "Embed a document you have" store the document in the source, and the
 URL of a fetched one is not kept, so --check compares with that copy,
-and a job that checks such a source against the API re-adds it first
-(ob source pull --help). ob kind <kind> lists the kind's forms.
+and a job that checks such a source against the API re-adds it with
+--dry-run, which says whether the source would change (ob source pull
+--help). ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source
 pull adds those, and a hint gives that command. Add needs this ob to
@@ -326,10 +327,10 @@ does an unmatched one; a stale entry still fails, and a definite failure
 anywhere in the run outranks no verdict. --check compares the bindings with
 the source data the document holds: for an embedded source, that copy. It
 compares operations, schemas and binding data, not the rest of a source's
-data, such as a server or a security scheme, which re-adding the source
-compares, as the last example does (ob source add --help compares a kind's
-forms). --dry-run writes nothing and prints the unified diff, its rows and
-closing line saying would.
+data, such as a server or a security scheme; re-adding the source with
+--dry-run says whether a newer description changes it, as the last example
+checks (ob source add --help compares a kind's forms). --dry-run writes
+nothing and prints the unified diff, its rows and closing line saying would.
 
 A kind may need context to read a source, such as a token: built-in support
 gets what is stored for the source's exact entry, or --context in its place,
@@ -388,11 +389,11 @@ Examples:
   # In CI: fail when the document no longer matches its sources
   ob source pull tasks.obi.json --check
 
-  # In CI: re-add an embedded source from its description, then check
-  ob source add - httpApi --kind example.openapi@1 --replace \
-      --data '{"fetch":"https://api.example.com/openapi.json"}' \
-      < tasks.obi.json > fresh.obi.json &&
-    ob source pull fresh.obi.json httpApi --check
+  # In CI: also fail when an embedded source's description has changed
+  ob source add tasks.obi.json httpApi --kind example.openapi@1 --replace \
+      --data '{"fetch":"https://api.example.com/openapi.json"}' --dry-run \
+      -F json | jq -e '.change == "no-change"' > /dev/null &&
+    ob source pull tasks.obi.json httpApi --check
 
 Exit status:
   0    pulled: additions applied, and the proposals and removals asked

@@ -862,15 +862,16 @@ impl Steps {
         // document holds, in the form the kind titles, the title quoted as
         // the form's name so no capitalized phrase of the kind's runs inside
         // ob's sentence. Then, in the same hint (one per next step), the way
-        // to compare with data the document does not hold. Whether the data
-        // follows the service or holds a copy is the kind's to say, and the
-        // Kind Descriptor says it only in words, so the route is a purpose
-        // the reader takes or leaves. ob reads no URL from the data, so
-        // <data> stands for it. The copy is checked in a second step, after
-        // &&, as the pull page's last example checks it (item 47): a pipe
-        // would hand the check an empty document when the re-add fails.
-        // The hint is the re-add's, so it is given only where ob source add
-        // can run, for a kind whose check this ob runs (e2e8-ci F3).
+        // to learn whether data the document does not hold changes the
+        // source: a re-add's dry run, which compares the whole entry, where
+        // the check compares only what the bindings rest on, so a server
+        // that moved passes it (panel g16, Opus 2). Whether the data follows
+        // the service or holds a copy is the kind's to say, and the Kind
+        // Descriptor says it only in words, so the route is a purpose the
+        // reader takes or leaves. ob reads no URL from the data, so <data>
+        // stands for it. The hint is the re-add's, so it is given only where
+        // ob source add can run, for a kind whose check this ob runs
+        // (e2e8-ci F3).
         if mode == Mode::Check && super::verdict(&p.report) == Status::Done && p.re_add {
             let mut what = format!(
                 "the check compared {}'s bindings with the source data the document holds",
@@ -882,10 +883,10 @@ impl Steps {
                     json::quoted(&form.title)
                 ));
             }
-            let doc = hint_document(one(m, "obi"));
-            let key = text::shell(&row.key);
             self.compared.push(format!(
-                "{what}; to compare them with other data, such as a newer copy of a description, re-add the source first:\n    ob source add - {key} --kind {} --replace --data '<data>' < {doc} > <copy> && ob source pull '<copy>' {key} --check",
+                "{what}; to see whether other data, such as a newer copy of a description, changes the source, re-add it with --dry-run:\n    ob source add {} {} --kind {} --replace --data '<data>' --dry-run",
+                hint_document(one(m, "obi")),
+                text::shell(&row.key),
                 text::shell(&row.kind)
             ));
         }
