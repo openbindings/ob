@@ -1,0 +1,245 @@
+//! The proxy a request takes from the environment, decided as ob's client
+//! decides it: reqwest reads the variables through hyper-util's matcher,
+//! with curl's names and rules, when the client is built. For a request's
+//! scheme the variable that applies is `HTTP_PROXY` or `HTTPS_PROXY`, else
+//! `ALL_PROXY`, each spelled in capitals before lowercase, the first that is
+//! set winning and an empty one counting as unset; `NO_PROXY` exempts a host
+//! from all of them; and in a CGI request (`REQUEST_METHOD` set) none
+//! applies, since a client's `Proxy` header arrives there as `HTTP_PROXY`.
+//!
+//! The matcher drops a value it cannot use, and the client then connects
+//! directly, defeating a proxy set to control where requests go. So ob asks
+//! the matcher itself about the variable that applies, before each request,
+//! and refuses one that names no http or https proxy: ob's client has no
+//! other kind. Asking the client's own matcher keeps the decision its.
+use hyper_util::client::proxy::matcher::Matcher;
+use std::ffi::OsString;
+
+const HTTP: [&str; 2] = ["HTTP_PROXY", "http_proxy"];
+const HTTPS: [&str; 2] = ["HTTPS_PROXY", "https_proxy"];
+const ALL: [&str; 2] = ["ALL_PROXY", "all_proxy"];
+const NO: [&str; 2] = ["NO_PROXY", "no_proxy"];
+const CGI: &str = "REQUEST_METHOD";
+
+/// Where a request goes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// Straight to its host.
+    Direct,
+    /// Through the proxy at this host and port, as messages name it.
+    Proxy(String),
+}
+
+/// The route of a request to `url`, or, as the cause of a read failure, why
+/// ob does not send it.
+pub(crate) fn route(url: &str) -> Result<Route, String> {
+    decide(url, |name| std::env::var_os(name))
+}
+
+fn decide(url: &str, env: impl Fn(&str) -> Option<OsString>) -> Result<Route, String> {
+    if env(CGI).is_some() {
+        return Ok(Route::Direct);
+    }
+    // A URL the client cannot send fails before any connection.
+    let Ok(uri) = url.parse::<http::Uri>() else {
+        return Ok(Route::Direct);
+    };
+    let scheme = match uri.scheme_str() {
+        Some("http") => HTTP,
+        Some("https") => HTTPS,
+        _ => return Ok(Route::Direct),
+    };
+    // As the matcher reads a variable: the first spelling set as text.
+    let first = |names: [&'static str; 2]| {
+        names
+            .into_iter()
+            .find_map(|name| Some((name, env(name)?.into_string().ok()?)))
+    };
+    let set = |names| first(names).filter(|(_, value)| !value.is_empty());
+    let Some((name, value)) = set(scheme).or_else(|| set(ALL)) else {
+        return Ok(Route::Direct);
+    };
+    let exempt = first(NO).map(|(_, hosts)| hosts).unwrap_or_default();
+    // The matcher answers NO_PROXY only beside a proxy it can use, so it is
+    // asked with a stand-in that no request goes to.
+    let stand_in = Matcher::builder().all("http://proxy.invalid").no(exempt);
+    if stand_in.build().intercept(&uri).is_none() {
+        return Ok(Route::Direct);
+    }
+    let named = Matcher::builder()
+        .all(value.clone())
+        .build()
+        .intercept(&uri);
+    let proxy = named.as_ref().map(|found| found.uri());
+    match proxy.map(|p| (p.scheme_str(), p.authority())) {
+        Some((Some("http" | "https"), Some(at))) => Ok(Route::Proxy(at.to_string())),
+        _ => Err(unusable(name, &value)),
+    }
+}
+
+/// Why a variable names no proxy ob can use (STYLE S4), its value shown
+/// without the userinfo that can hold a password.
+fn unusable(name: &str, value: &str) -> String {
+    let named = format!("{name} names the proxy {}", shown(value));
+    match value.parse::<http::Uri>() {
+        Ok(uri)
+            if uri
+                .scheme_str()
+                .is_some_and(|s| s != "http" && s != "https") =>
+        {
+            format!("{named}, and ob uses only http and https proxies")
+        }
+        Ok(_) => format!("{named}, which names no host"),
+        Err(_) => format!("{named}, which is not a valid URL"),
+    }
+}
+
+/// A proxy value for a message: its userinfo left out, controls escaped.
+fn shown(value: &str) -> String {
+    let start = value.find("://").map_or(0, |at| at + 3);
+    let (scheme, rest) = value.split_at(start);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    crate::text::visible(&format!("{scheme}{host}{path}")).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(vars: &[(&str, &str)], url: &str) -> Result<Route, String> {
+        decide(url, |name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| OsString::from(v))
+        })
+    }
+    fn proxy(at: &str) -> Result<Route, String> {
+        Ok(Route::Proxy(at.into()))
+    }
+
+    // Panel r14 item 33: a value the client cannot use is refused, never
+    // dropped for a direct connection.
+    #[test]
+    fn a_value_ob_cannot_use_is_refused_naming_the_variable() {
+        let url = "http://test/d.json";
+        for (value, message) in [
+            (
+                "ftp://proxy.example",
+                "http_proxy names the proxy ftp://proxy.example, and ob uses only http and https proxies",
+            ),
+            (
+                "gopher://x",
+                "http_proxy names the proxy gopher://x, and ob uses only http and https proxies",
+            ),
+            (
+                "socks5://127.0.0.1:1080",
+                "http_proxy names the proxy socks5://127.0.0.1:1080, and ob uses only http and https proxies",
+            ),
+            (
+                "http://",
+                "http_proxy names the proxy http://, which is not a valid URL",
+            ),
+            (
+                "http://joe:secret@",
+                "http_proxy names the proxy http://, which is not a valid URL",
+            ),
+            (
+                "/proxy",
+                "http_proxy names the proxy /proxy, which names no host",
+            ),
+            (
+                "http://pro xy:3128",
+                "http_proxy names the proxy http://pro xy:3128, which is not a valid URL",
+            ),
+        ] {
+            assert_eq!(with(&[("http_proxy", value)], url), Err(message.into()));
+        }
+        // The userinfo, which can hold a password, is never shown.
+        let refused = with(
+            &[("HTTPS_PROXY", "ftp://joe:secret@proxy.example")],
+            "https://test",
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            "HTTPS_PROXY names the proxy ftp://proxy.example, and ob uses only http and https proxies"
+        );
+    }
+
+    #[test]
+    fn a_usable_value_routes_through_its_host_and_port() {
+        let url = "http://test/d.json";
+        assert_eq!(
+            with(&[("http_proxy", "http://127.0.0.1:19612")], url),
+            proxy("127.0.0.1:19612")
+        );
+        // A value without a scheme is an http proxy, as curl reads it.
+        assert_eq!(
+            with(&[("http_proxy", "proxy.example:3128")], url),
+            proxy("proxy.example:3128")
+        );
+        assert_eq!(
+            with(&[("http_proxy", "https://joe:secret@proxy.example")], url),
+            proxy("proxy.example")
+        );
+        assert_eq!(with(&[], url), Ok(Route::Direct));
+    }
+
+    // The variable that applies is the one the client reads: capitals before
+    // lowercase, the scheme's before ALL_PROXY, an empty one as unset.
+    #[test]
+    fn the_variable_that_applies_follows_the_clients_precedence() {
+        let good = "http://127.0.0.1:19612";
+        let http = "http://test/d.json";
+        let https = "https://test/d.json";
+        // Another scheme's variable does not apply.
+        assert_eq!(with(&[("https_proxy", "ftp://x")], http), Ok(Route::Direct));
+        assert_eq!(with(&[("http_proxy", "ftp://x")], https), Ok(Route::Direct));
+        // The scheme's variable before ALL_PROXY, even where ALL_PROXY could
+        // be used: the matcher would fall back to it silently.
+        let error = with(&[("http_proxy", "ftp://x"), ("ALL_PROXY", good)], http).unwrap_err();
+        assert!(error.starts_with("http_proxy names"), "{error}");
+        assert_eq!(
+            with(&[("ALL_PROXY", good)], https),
+            proxy("127.0.0.1:19612")
+        );
+        let error = with(&[("all_proxy", "ftp://x")], https).unwrap_err();
+        assert!(error.starts_with("all_proxy names"), "{error}");
+        // Capitals first: a set capital spelling hides the lowercase one,
+        // and when it is empty the scheme has none, so ALL_PROXY applies.
+        let error = with(&[("HTTP_PROXY", "ftp://x"), ("http_proxy", good)], http).unwrap_err();
+        assert!(error.starts_with("HTTP_PROXY names"), "{error}");
+        assert_eq!(
+            with(&[("HTTP_PROXY", ""), ("http_proxy", "ftp://x")], http),
+            Ok(Route::Direct)
+        );
+        assert_eq!(
+            with(&[("HTTP_PROXY", ""), ("ALL_PROXY", good)], http),
+            proxy("127.0.0.1:19612")
+        );
+    }
+
+    #[test]
+    fn no_proxy_and_a_cgi_request_leave_no_variable_to_check() {
+        let http = "http://internal.test:8080/d.json";
+        let bad = ("http_proxy", "ftp://x");
+        for exempt in ["internal.test", ".test", "*", "other.test, internal.test"] {
+            assert_eq!(with(&[bad, ("NO_PROXY", exempt)], http), Ok(Route::Direct));
+        }
+        assert_eq!(
+            with(&[bad, ("no_proxy", "127.0.0.0/8")], "http://127.0.0.1/"),
+            Ok(Route::Direct)
+        );
+        assert!(with(&[bad, ("NO_PROXY", "nternal.test")], http).is_err());
+        // NO_PROXY in capitals hides no_proxy, as the matcher reads it.
+        assert!(with(&[bad, ("NO_PROXY", ""), ("no_proxy", "*")], http).is_err());
+        assert_eq!(
+            with(&[bad, ("REQUEST_METHOD", "GET")], http),
+            Ok(Route::Direct)
+        );
+    }
+}

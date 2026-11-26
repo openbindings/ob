@@ -751,7 +751,15 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
         (
             "documents",
             "Its fetches use the proxy the environment names (HTTP_PROXY, HTTPS_PROXY, \
-             ALL_PROXY, NO_PROXY); what a kind sends follows the kind.",
+             ALL_PROXY, NO_PROXY, or in lowercase). ob refuses a value that names no http or \
+             https proxy before it sends anything (exit 2), rather than connecting directly, and \
+             names a proxy that refuses the connection. What a kind sends follows the kind.",
+        ),
+        (
+            "documents",
+            "A document that another host or port served after a redirect gets a warning \
+             naming the URL that answered; an upgrade from http to https on the same host does \
+             not.",
         ),
         (
             "output",
