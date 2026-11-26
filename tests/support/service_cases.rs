@@ -2205,9 +2205,12 @@ fn context_list_marks_a_record_its_source_no_longer_matches() {
         "{}",
         r.out
     );
+    // Each stale record gets its own command, with what ob knows of it
+    // (choice 79).
     assert_eq!(
         r.err,
-        "hint: ob context remove '<obi>' '<source>' removes stale context, which no call uses\n"
+        "hint: ob context remove other.obi.json httpApi removes stale context, which no call uses\n\
+         hint: ob context remove tasks.obi.json httpApi removes stale context, which no call uses\n"
     );
 }
 /// A document read from standard input cannot be read twice, so a command

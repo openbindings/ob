@@ -464,19 +464,13 @@ fn list(
         }
     }
     warnings.print(&mut crate::output::stderr())?;
-    let stale: Vec<_> = rows.iter().filter(|r| r.3 == Some(true)).collect();
-    let hint = match stale.as_slice() {
-        [] => None,
-        [(record, ..)] => Some(format!(
+    // Each stale record's own command, with what ob knows of it (choice 79).
+    for (record, ..) in rows.iter().filter(|r| r.3 == Some(true)) {
+        let hint = format!(
             "ob context remove {} {} removes stale context, which no call uses",
             text::document_argument(&as_typed(&record.document)),
             text::shell(&record.source)
-        )),
-        _ => Some(
-            "ob context remove '<obi>' '<source>' removes stale context, which no call uses".into(),
-        ),
-    };
-    if let Some(hint) = hint {
+        );
         crate::output::diagnostic(&mut crate::output::stderr(), "hint", hint)?;
     }
     Ok(0)
