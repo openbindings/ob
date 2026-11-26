@@ -553,7 +553,7 @@ fn external_schema_error_names_the_resource() {
     let out = f.run(&["compat", "i.json", "c.json"], 4);
     assert!(
         stdout(&out).contains(&format!(
-            "\n  this may break callers of c.json served by i.json (checked as realized):\n    input: {cause}\n"
+            "\n  the comparison gives no verdict for callers of c.json served by i.json (checked as realized):\n    input: {cause}\n"
         )),
         "{}",
         stdout(&out)
@@ -728,7 +728,7 @@ fn operations_no_published_name_identifies_are_listed_apart() {
         stdout(&out).ends_with(
             "  output not compared: new.obi.json states no output schema\n\n\
              not in old.obi.json: listNotes\n\n\
-             verdict: compatible (2 compatible; 1 slot not compared)\n"
+             verdict: compatible (2 compatible; 1 slot not compared; 2 have no binding)\n"
         ),
         "{}",
         stdout(&out)
@@ -869,9 +869,16 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
         "{}",
         stdout(&out)
     );
+    // A document with no bindings at all is counted too, though its rows
+    // and hints say nothing of binding (choice 79).
     f.two(doc(json!({"p":{},"q":{}})), doc(json!({"p":{},"q":{}})));
     let out = f.run(&["compat", "a", "b"], 0);
-    assert!(stdout(&out).ends_with("\nverdict: compatible (2 compatible)\n"));
+    assert!(
+        stdout(&out).ends_with("\nverdict: compatible (2 compatible; 2 have no binding)\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("has no binding in") && stderr(&out).is_empty());
     let mut a = doc(json!({"x":{},"w":{}}));
     a["sources"] = json!({"s":{"kind":"k"}});
     a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
@@ -881,6 +888,74 @@ fn the_verdict_line_counts_the_operations_with_no_binding() {
     let out = f.run(&["compat", "a", "b", "--dependency", "d"], 1);
     assert!(!stdout(&out).contains("verdict:"), "{}", stdout(&out));
     assert!(!stdout(&out).contains("have no binding"));
+}
+
+/// With --operation, the report is headed with how many of the shared
+/// contract's operations it checked, so a partial run never reads as a
+/// whole one (choice 79).
+#[test]
+fn a_partial_check_says_how_many_operations_it_checked() {
+    let f = Files::new();
+    f.two(
+        doc(json!({"x":{},"y":{},"z":{}})),
+        doc(json!({"x":{"aliases":["ex"]},"y":{},"z":{}})),
+    );
+    let head = |argv: &[&str]| stdout(&f.run(argv, 0)).lines().next().unwrap().to_owned();
+    assert_eq!(
+        head(&["compat", "a", "b", "--operation", "ex", "--operation", "y"]),
+        "b: 2 of 3 operations, profile OB-2020-12 0.1"
+    );
+    assert_eq!(
+        head(&["compat", "a", "b"]),
+        "b: 3 operations, profile OB-2020-12 0.1"
+    );
+}
+
+/// --dependency names a dependency of the second document. Where only the
+/// first declares it, the arguments were given the other way round, and the
+/// hint gives the command in the order the check needs. A missing operation
+/// names every published name it was looked for by (choice 79).
+#[test]
+fn a_dependency_the_other_document_declares_hints_the_order() {
+    let f = Files::new();
+    let mut shop = doc(json!({"refund":{"aliases":["pay.refund"]}}));
+    shop["dependencies"] = json!({"refunder":{"operation":"refund"}});
+    f.json("shop file", shop);
+    f.json("alder", doc(json!({"other":{}})));
+    let out = f.run(
+        &["compat", "shop file", "alder", "--dependency", "refunder"],
+        2,
+    );
+    assert_eq!(
+        stderr(&out),
+        "error: no dependency named \"refunder\" in alder\nhint: shop file declares refunder; give it second: ob compat alder 'shop file' --dependency refunder\n"
+    );
+    let out = f.run(
+        &["compat", "alder", "shop file", "--dependency", "refunder"],
+        1,
+    );
+    let missing = "no operation of alder carries refund or pay.refund";
+    assert!(
+        stdout(&out).contains(&format!(
+            "\n  {missing}, so this breaks callers of shop file served by alder\n"
+        )),
+        "{}",
+        stdout(&out)
+    );
+    assert!(stdout(&out).contains(&format!("because {missing}\n")));
+    let r = report(&f.run(
+        &[
+            "compat",
+            "alder",
+            "shop file",
+            "--dependency",
+            "refunder",
+            "-F",
+            "json",
+        ],
+        1,
+    ));
+    assert_eq!(r["operations"][0]["issues"][0]["detail"], missing);
 }
 
 /// The verdict line counts the slots only one document states, each once
@@ -905,7 +980,7 @@ fn the_verdict_line_counts_the_slots_not_compared() {
     assert!(stdout(&out).contains("   realized, consumed   compatible\n"));
     ends(
         &out,
-        "verdict: compatible (1 compatible; 2 slots not compared)",
+        "verdict: compatible (1 compatible; 2 slots not compared; 1 has no binding)",
     );
     let quiet = f.run(&["compat", "a", "b", "-q"], 0);
     assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
@@ -921,7 +996,7 @@ fn the_verdict_line_counts_the_slots_not_compared() {
     f.two(a.clone(), doc(json!({"x":{},"w":{}})));
     ends(
         &f.run(&cmd, 0),
-        "verdict: compatible (2 compatible; 1 slot not compared)",
+        "verdict: compatible (2 compatible; 1 slot not compared; 2 have no binding)",
     );
     a["sources"] = json!({"s":{"kind":"k"}});
     a["bindings"] = json!({"w.s":{"operation":"w","source":"s"}});
@@ -942,7 +1017,7 @@ fn the_verdict_line_counts_the_slots_not_compared() {
     );
     ends(
         &f.run(&cmd, 1),
-        "verdict: incompatible (1 compatible, 1 incompatible; 1 slot not compared)",
+        "verdict: incompatible (1 compatible, 1 incompatible; 1 slot not compared; 2 have no binding)",
     );
 }
 
@@ -1409,6 +1484,116 @@ hint: keep what a has with --ours, or take what b has with --theirs
         f.run(&["merge", "a", "b", "--no-bindings"], 0);
     }
 }
+/// A source both documents hold with the same kind and different data is
+/// refused either way, with the route that takes <from>'s: replace it through
+/// source add with the data ob show prints, then merge again, which brings
+/// the rest (choice 79). Followed here without jq, the route works; a source
+/// of another kind gets no such hint.
+#[test]
+fn a_source_clash_hints_the_route_that_takes_from_s_source() {
+    let f = Files::new();
+    let api = |version: &str| {
+        json!({"kind":"example.openapi@1","description":format!("T {version}"),
+            "data":{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":version},"paths":{}}}})
+    };
+    let mut a = doc(json!({"ship":{}}));
+    a["sources"] = json!({"api": api("1")});
+    a["bindings"] = json!({"ship.api":{"operation":"ship","source":"api"}});
+    let mut b = doc(json!({"ship":{},"track":{}}));
+    b["sources"] = json!({"api": api("2")});
+    b["bindings"] = json!({
+        "ship.api":{"operation":"ship","source":"api"},
+        "track.api":{"operation":"track","source":"api"}});
+    f.json("a", a.clone());
+    f.json("the b", b.clone());
+    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind example.openapi@1 --replace --data -\n";
+    for extra in [&[][..], &["--theirs"]] {
+        let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
+        assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
+    }
+    let piped = f.stdin(&["merge", "a", "-"], &b.to_string(), 3);
+    assert!(
+        stderr(&piped).contains("ob show '<from>' sources/api -F json"),
+        "{}",
+        stderr(&piped)
+    );
+    // The route, with serde_json in jq's place.
+    let shown = report(&f.run(&["show", "the b", "sources/api", "-F", "json"], 0));
+    f.stdin(
+        &[
+            "source",
+            "add",
+            "a",
+            "api",
+            "--kind",
+            "example.openapi@1",
+            "--replace",
+            "--data",
+            "-",
+        ],
+        &shown["data"].to_string(),
+        0,
+    );
+    let out = f.run(&["merge", "a", "the b"], 0);
+    assert_eq!(
+        stderr(&out),
+        // serde_json sorts the keys, and the summary follows the result.
+        "added binding track.api; added operation track\n"
+    );
+    // Another kind cannot take that data.
+    b["sources"]["api"]["kind"] = json!("other");
+    f.two(a, b);
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert!(!stderr(&out).contains("to take"), "{}", stderr(&out));
+}
+/// A call that names no binding takes the operation's only one, so a merge
+/// that gives an operation with one binding a second warns that a call must
+/// then choose, naming both, and in a dry run says it would (choice 79). An
+/// operation that had none, or already had several, is not warned of.
+#[test]
+fn merge_warns_of_an_operation_that_gains_a_second_binding() {
+    let f = Files::new();
+    let mut a = doc(json!({"ship":{},"track":{},"quote":{}}));
+    a["sources"] = json!({"mine":{"kind":"k"}});
+    a["bindings"] = json!({
+        "ship.mine":{"operation":"ship","source":"mine"},
+        "quote.mine":{"operation":"quote","source":"mine"},
+        "quote.old":{"operation":"quote","source":"mine"}});
+    let mut b = doc(json!({"ship":{},"track":{},"quote":{}}));
+    b["sources"] = json!({"api2":{"kind":"k","data":{"v":2}}});
+    b["bindings"] = json!({
+        "ship.api2":{"operation":"ship","source":"api2"},
+        "track.api2":{"operation":"track","source":"api2"},
+        "track.api3":{"operation":"track","source":"api2"},
+        "quote.api2":{"operation":"quote","source":"api2"}});
+    f.two(a, b);
+    const WARNING: &str =
+        "ship now has 2 bindings, ship.mine and ship.api2; a call must choose one with --binding";
+    let dry = f.run(&["merge", "a", "b", "--dry-run"], 0);
+    assert!(
+        stderr(&dry).ends_with(&format!(
+            "\nwarning: {}\n",
+            WARNING.replace("now has", "would have")
+        )),
+        "{}",
+        stderr(&dry)
+    );
+    let out = f.run(&["merge", "a", "b", "-F", "json"], 0);
+    let messages: Vec<_> = report(&out)["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["message"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(messages, [WARNING]);
+    assert_eq!(
+        stderr(&out),
+        // serde_json sorts the keys, and the summary follows the result.
+        format!(
+            "added 4 bindings: quote.api2, ship.api2, track.api2, track.api3; added source api2\nwarning: {WARNING}\n"
+        )
+    );
+}
 /// --theirs settles a conflict that lies only in a schema an operation
 /// reaches: the summary names the schema it replaced, and says nothing of
 /// replacing the operation, whose entry is unchanged, as the JSON replaced
@@ -1503,6 +1688,54 @@ fn merge_theirs_names_the_operations_a_replaced_schema_changes() {
         stderr(&out),
         "replaced 2 schemas, which get reaches: A, B\n"
     );
+}
+/// An operation --theirs changes through a schema it replaces, in one slot,
+/// and leaves as it was in another, where <from> states it differently, is
+/// neither side's: the summary names it with the slot it still differs in,
+/// and JSON differs carries it as source pull's does (choices 77 item 27,
+/// 79). One the replacement makes identical to <from>'s is not named.
+#[test]
+fn merge_theirs_names_an_operation_it_leaves_half_taken() {
+    let f = Files::new();
+    let with = |input: &str, status: Value| {
+        let mut d = doc(json!({
+            "pay":{"input":{"type":"object","properties":{"to":{"type":input}}},
+                "output":{"$ref":"#/schemas/Status"}},
+            "get":{"output":{"$ref":"#/schemas/Status"}},
+            "list":{"input":{"type":"object","properties":{"to":{"type":input}}},
+                "output":{"$ref":"#/schemas/Status"}}}));
+        d["schemas"] = json!({"Status":{"type":"string","enum":status}});
+        d
+    };
+    // a realizes pay, taking more and returning less, so it is compatible
+    // with b's; list's input is the same.
+    let mut a = with("string", json!(["paid"]));
+    a["operations"]["pay"]["input"]["properties"]["to"] = json!({});
+    a["sources"] = json!({"s":{"kind":"k"}});
+    a["bindings"] = json!({"pay.s":{"operation":"pay","source":"s"}});
+    f.two(a, with("string", json!(["paid", "settled"])));
+    const DRIFT: &str = "warning: binding pay.s may no longer match source s, because --theirs changed pay's output; ob source pull a s --check shows whether it does\n";
+    let dry = f.run(&["merge", "a", "b", "--theirs", "--dry-run"], 0);
+    assert_eq!(
+        stderr(&dry),
+        format!(
+            "would replace schema Status, which get, list and pay reach; pay would still differ from b in its input\n{DRIFT}"
+        )
+    );
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "replaced schema Status, which get, list and pay reach; pay still differs from b in its input\n{DRIFT}"
+        )
+    );
+    assert_eq!(
+        report(&out)["differs"],
+        json!([{"entry":"operations/pay","slots":["input"]}])
+    );
+    // Nothing is left to take, so nothing differs.
+    let again = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0);
+    assert_eq!(report(&again)["differs"], json!([]));
 }
 /// The bindings <from> has for an operation --ours keeps in a conflict are
 /// left out, and said to be (e2e9-steward 3), but not one <obi> already has,
@@ -1841,12 +2074,12 @@ fn a_comparison_past_obs_work_limit_gives_no_verdict() {
 PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS           VERDICT
 a                a           key             realized, consumed   compatible
 big              big         key             realized, consumed   error
-  this may break callers of b served by a (checked as realized):
+  the comparison gives no verdict for callers of b served by a (checked as realized):
     output: the comparison of big reached ob's fixed work limit, so it gives no verdict
-  this may break callers of a served by b (checked as consumed):
+  the comparison gives no verdict for callers of a served by b (checked as consumed):
     output: the comparison of big reached ob's fixed work limit, so it gives no verdict
 
-verdict: indeterminate (1 compatible, 1 error)
+verdict: indeterminate (1 compatible, 1 error; 2 have no binding)
 "
     );
     let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 4);
@@ -2137,6 +2370,8 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
     let schema =
         "rename one of the two schemas in your editor, with the references to it, to make room";
     let named = "rename one of the two sources in your editor, with the bindings that name it, to make room";
+    // The two sources share a kind, so the route that takes b's (choice 79).
+    let route = "to take b's source s, replace yours with it, then merge again:";
     let mut held = source(json!({"op": string, "new":{}}), 1);
     held["bindings"] =
         json!({"new.s":{"operation":"new","source":"s"},"o":{"operation":"op","source":"s"}});
@@ -2166,7 +2401,7 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
         (
             held,
             source(json!({"op": integer, "new":{}}), 2),
-            vec![named],
+            vec![named, route],
             [false, false],
         ),
     ] {
@@ -3303,7 +3538,7 @@ revoke           revoke      key             realized     incompatible
   this may break callers of new served by old (checked as realized):
     input: new requires the property \"reason\", which old forbids with additionalProperties: false; the profile does not decide this, at /properties/reason
 
-verdict: incompatible (1 incompatible)
+verdict: incompatible (1 incompatible; 1 has no binding)
 "
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));
@@ -3607,11 +3842,11 @@ PUBLISHED NAME   OPERATION   IDENTIFIED BY   CHECKED AS   VERDICT
 adoptPet         adoptPet    key             realized     compatible
   adoptPet does not carry adopt, which b publishes for it
 gone             -           -               -            missing
-  no operation of a carries it, so this breaks callers of b served by a
+  no operation of a carries gone, so this breaks callers of b served by a
 aa               x           alias           realized     compatible
   x does not carry zz, which b publishes for it
 
-verdict: incompatible (2 compatible, 1 missing)
+verdict: incompatible (2 compatible, 1 missing; 2 have no binding)
 "
     );
     let r = report(&f.run(&[&cmd[..], &["-F", "json"]].concat(), 1));

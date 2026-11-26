@@ -280,33 +280,47 @@ impl Row {
     /// as consumed, an implementation of `required`'s operation serves the
     /// callers of `provided`'s. A definite issue breaks them; an undecided
     /// one may, under a header of its own, so no header says more than the
-    /// lines under it (e2e4-contracts F3).
+    /// lines under it (e2e4-contracts F3); a comparison that failed decides
+    /// nothing, so its header says there is no verdict for them, never that
+    /// they may break (choice 77 item 10). A missing operation's line names
+    /// every published name it was looked for by (choice 79).
     pub fn lines(&self, required: &Side, provided: &Side) -> Vec<String> {
         let (required, provided) = (text::visible(&required.name), text::visible(&provided.name));
         let mut lines = Vec::new();
         if self.provided.is_none() {
+            let missing = self.issues.first().map(Issue::line).unwrap_or_default();
             lines.push(format!(
-                "no operation of {provided} carries it, so this breaks callers of {required} served by {provided}"
+                "{missing}, so this breaks callers of {required} served by {provided}"
             ));
             return lines;
         }
+        // Definite, then undecided, then failed: each issue under one.
+        let group = |i: &Issue| match (i.definite(), i.kind) {
+            (true, _) => 0,
+            (false, "comparison-error") => 2,
+            (false, _) => 1,
+        };
         for role in [Role::Realized, Role::Consumed, Role::Both] {
             let (callers, server) = if role == Role::Consumed {
                 (&provided, &required)
             } else {
                 (&required, &provided)
             };
-            for (definite, verb) in [(true, "breaks"), (false, "may break")] {
+            for (kind, lead) in [
+                (0, "this breaks callers of"),
+                (1, "this may break callers of"),
+                (2, "the comparison gives no verdict for callers of"),
+            ] {
                 let issues: Vec<_> = self
                     .issues
                     .iter()
-                    .filter(|i| i.role == Some(role) && i.definite() == definite)
+                    .filter(|i| i.role == Some(role) && group(i) == kind)
                     .collect();
                 if issues.is_empty() {
                     continue;
                 }
                 lines.push(format!(
-                    "this {verb} callers of {callers} served by {server} (checked as {}):",
+                    "{lead} {callers} served by {server} (checked as {}):",
                     role_name(role)
                 ));
                 lines.extend(issues.into_iter().map(|i| format!("  {}", i.line())));
@@ -448,6 +462,16 @@ pub(super) fn interface(
         }
         let row = rows.last_mut().expect("a correspondence row");
         let (Some(key), Some(role)) = (provided_key, checked.role()) else {
+            // Every published name the operation was looked for by, key
+            // first, as the SDK tries them (choice 79).
+            let target = required.doc.operation(&row.required);
+            let names: Vec<&str> = std::iter::once(row.required.as_str())
+                .chain(
+                    target
+                        .iter()
+                        .flat_map(|t| t.aliases().into_iter().flatten()),
+                )
+                .collect();
             row.verdict = Verdict::Incompatible;
             row.issues.push(Issue {
                 kind: "missing",
@@ -455,7 +479,11 @@ pub(super) fn interface(
                 slot: None,
                 pointer: None,
                 role: None,
-                detail: format!("no operation of {} carries {}", provided.name, row.required),
+                detail: format!(
+                    "no operation of {} carries {}",
+                    provided.name,
+                    text::series(&names, "or")
+                ),
                 locations: Location::new(required, &entry("operations", &row.required))
                     .into_iter()
                     .collect(),

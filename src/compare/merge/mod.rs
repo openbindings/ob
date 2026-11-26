@@ -59,6 +59,13 @@ struct Edits {
     /// The bindings the result holds as <from> has them for an incoming
     /// operation, brought in or already identical: <from> vouches for them.
     from_bindings: BTreeSet<String>,
+    /// The operation of <from> that identified each one skipped as already
+    /// compatible, by the skipped operation's key.
+    matched: BTreeMap<String, String>,
+    /// Each operation whose schemas --theirs changed through a schema it
+    /// replaced and that still differs from <from>'s, with the slots it
+    /// differs in (choice 79).
+    differs: Vec<(String, Vec<&'static str>)>,
 }
 impl Edits {
     /// Record an entry's new value; whether that changes the entry.
@@ -152,6 +159,8 @@ impl Edits {
             .sort_by_cached_key(|key| place(result, &entry("operations", key)));
         self.messages
             .sort_by_cached_key(|(pointer, _)| place(result, pointer));
+        self.differs
+            .sort_by_cached_key(|(key, _)| place(result, &entry("operations", key)));
         self.bindings_skipped
             .sort_by_cached_key(|(pointer, _)| place(from, pointer));
     }
@@ -447,6 +456,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         edits.warnings =
             crate::documents::Guard::merge().example_warnings(&ours.doc, &checked, &ours.name);
     }
+    merge.selection_warnings(&mut edits, &checked, Tense::of(args.get_flag("dry-run")));
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
@@ -585,16 +595,58 @@ impl Merge<'_> {
     }
     /// An operation is skipped as already compatible only where the merge
     /// leaves its schemas as they are: one that reaches what --theirs
-    /// replaces takes part of what <from> has (e2e9-steward 1).
+    /// replaces takes part of what <from> has (e2e9-steward 1). Where it
+    /// still differs from <from>'s, in a slot the merge kept, the report
+    /// says in which (choices 77 item 27, 79).
     fn unskip_changed(&self, e: &mut Edits, checked: &ConformantDocument) {
         let reach: BTreeSet<&String> = e.reach.values().flatten().collect();
         if reach.is_empty() {
             return;
         }
         let after = self.result_side(checked);
+        let mut differs = Vec::new();
         e.skipped.retain(|key| {
-            !reach.contains(key) || self.changed_slots(&after, checked, key).is_empty()
+            if !reach.contains(key) || self.changed_slots(&after, checked, key).is_empty() {
+                return true;
+            }
+            let slots = e
+                .matched
+                .get(key)
+                .map(|incoming| self.differing_slots(&after, checked, key, incoming))
+                .unwrap_or_default();
+            if !slots.is_empty() {
+                differs.push((key.clone(), slots));
+            }
+            false
         });
+        e.differs = differs;
+    }
+    /// The slots in which <obi>'s operation `key`, as the merge leaves it,
+    /// is not identical to <from>'s operation `incoming`.
+    fn differing_slots(
+        &self,
+        after: &Side,
+        checked: &ConformantDocument,
+        key: &str,
+        incoming: &str,
+    ) -> Vec<&'static str> {
+        let (Some(ours), Some(theirs)) =
+            (checked.operation(key), self.from.doc.operation(incoming))
+        else {
+            return Vec::new();
+        };
+        ["input", "output"]
+            .into_iter()
+            .filter(
+                |slot| match (ours.value().get(slot), theirs.value().get(slot)) {
+                    (None, None) => false,
+                    (Some(o), Some(t)) => {
+                        !matches!(profile::identity(after, o, self.from, t), Ok(true))
+                    }
+                    _ => true,
+                },
+            )
+            .collect()
     }
     /// A binding <obi> keeps declares a realization of its operation as
     /// that operation was (spec §5.3). Where --theirs changed what the
@@ -635,6 +687,38 @@ impl Merge<'_> {
                 text::visible(&source),
                 text::visible(&changes.join(", ")),
                 text::visible(&text::shell(&source))
+            )));
+        }
+    }
+    /// A call that names no binding is carried by the operation's only one,
+    /// and one with several must choose (the Operation Invoker's selection),
+    /// so warn of each operation of <obi> that had one binding and has
+    /// several after the merge, naming them in the result's order (choice
+    /// 79). Which kinds this ob can invoke takes asking its delegates, which
+    /// a merge does not, so every binding counts.
+    fn selection_warnings(&self, e: &mut Edits, checked: &ConformantDocument, tense: Tense) {
+        let view = checked.document().value().view();
+        let order = crate::names::keys(view, "bindings");
+        for key in crate::names::keys(self.ours.doc.document().value().view(), "operations") {
+            let had = self.ours.doc.operation(key).map(|op| op.bindings().len());
+            let now: Vec<&str> = order
+                .iter()
+                .copied()
+                .filter(|b| checked.binding(b).is_some_and(|b| b.operation_key() == key))
+                .collect();
+            if had != Some(1) || now.len() < 2 {
+                continue;
+            }
+            let has = match tense {
+                Tense::Done => "now has",
+                Tense::Would => "would have",
+            };
+            let names: Vec<_> = now.iter().map(|b| text::visible(b)).collect();
+            e.warnings.push(Warning::new(format!(
+                "{} {has} {} bindings, {}; a call must choose one with --binding",
+                text::visible(key),
+                now.len(),
+                text::series(&names, "and")
             )));
         }
     }
@@ -814,6 +898,7 @@ impl Merge<'_> {
         // once.
         if !same && !e.skipped.iter().any(|skipped| skipped == key) {
             e.skipped.push(key.into());
+            e.matched.insert(key.into(), incoming.key().into());
         }
         if self.choice == Choice::Theirs {
             e.gain(incoming, local);
@@ -1057,6 +1142,25 @@ impl Merge<'_> {
             .at(self.from, [key.as_str()])
             .at(self.ours, [key.as_str()])
     }
+    /// The route that takes <from>'s source `key`, of `kind` in both
+    /// documents, where a merge never swaps one (choice 79): replace <obi>'s
+    /// with it through source add, which reports what it removes, then merge
+    /// again, which then finds the two sources identical. The command, too
+    /// long for the hint's line, goes on the next (STYLE S6); each argument
+    /// is quoted for the shell, and a document read from standard input,
+    /// which cannot be read again, is its placeholder.
+    fn take_source(&self, key: &str, kind: &str) -> String {
+        format!(
+            "to take {}'s source {}, replace yours with it, then merge again:\n    ob show {} {} -F json | jq .data | ob source add {} {} --kind {} --replace --data -",
+            text::visible(&self.from.name),
+            text::visible(key),
+            validate::operand(&self.from.argument, self.from.placeholder),
+            text::shell(&format!("sources/{key}")),
+            validate::operand(&self.ours.argument, self.ours.placeholder),
+            text::shell(key),
+            text::shell(kind)
+        )
+    }
     /// A binding or source the two documents hold differently.
     fn differing(&self, map: &'static str, key: &str) -> Conflict {
         self.both(Conflict::new(
@@ -1141,8 +1245,8 @@ impl Merge<'_> {
                 _ => false,
             };
             if !same_data || old.kind() != source.kind() {
-                e.conflict(
-                    self.both(Conflict::new(
+                let mut conflict = self
+                    .both(Conflict::new(
                         "sources",
                         key,
                         Reason::Rebinds,
@@ -1156,8 +1260,11 @@ impl Merge<'_> {
                     .hint(Hint::Fixed(
                         "rename one of the two sources in your editor, with the bindings that name it, to make room"
                             .into(),
-                    )),
-                );
+                    ));
+                if old.kind() == source.kind() && source.data().is_some() {
+                    conflict = conflict.hint(Hint::Fixed(self.take_source(key, source.kind())));
+                }
+                e.conflict(conflict);
                 return;
             }
             match self.choice {
@@ -1288,7 +1395,10 @@ fn finish(
         crate::storage::diff(&text::visible(&merge.ours.name), before, after, warnings)?;
     }
     // A dry run says what the merge would do, as the merge says what it did.
-    crate::output::summary(&mut err, summary(e, changed, Tense::of(dry)))?;
+    crate::output::summary(
+        &mut err,
+        summary(e, changed, Tense::of(dry), &merge.from.name),
+    )?;
     // Summary lines, then warnings, then hints (STYLE S2).
     warnings.print(&mut err)?;
     for hint in &e.hints {
@@ -1355,7 +1465,7 @@ fn dropped(e: &Edits, map: &str, key: &str, tense: Tense) -> String {
 /// <key>` for one entry or `<verb> <n> <parts>: <keys>` for several, so a
 /// merge of twenty entries does not print twenty clauses. A dry run's says
 /// the same in the conditional (STYLE S10).
-fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
+fn summary(e: &Edits, changed: bool, tense: Tense, from: &str) -> String {
     let mut parts: Vec<String> = e
         .messages
         .iter()
@@ -1424,12 +1534,44 @@ fn summary(e: &Edits, changed: bool, tense: Tense) -> String {
             n => format!("{action} {n} {part}s{fact}: {keys_text}"),
         });
     }
+    parts.extend(differs(e, from, tense));
     parts.extend(dropped_clauses.into_iter().filter(|c| !c.is_empty()));
     parts.extend(e.identifiers.iter().map(|(path, aliases)| {
         let key = path.rsplit('/').next().expect("entry path");
         aliases_added(aliases, &key.replace("~1", "/").replace("~0", "~"), tense)
     }));
     parts.join("; ")
+}
+/// The clauses for the operations --theirs leaves differing from <from>,
+/// those that differ in the same slots sharing one (STYLE S7):
+/// `createPayment still differs from pay.obi.json in its input`.
+fn differs(e: &Edits, from: &str, tense: Tense) -> Vec<String> {
+    let mut groups: Vec<(&[&'static str], Vec<String>)> = Vec::new();
+    for (key, slots) in &e.differs {
+        let key = text::visible(key).into_owned();
+        match groups.iter_mut().find(|(s, _)| *s == slots.as_slice()) {
+            Some((_, keys)) => keys.push(key),
+            None => groups.push((slots, vec![key])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(slots, keys)| {
+            let one = keys.len() == 1;
+            let verb = match (tense, one) {
+                (Tense::Would, _) => "would still differ",
+                (Tense::Done, true) => "still differs",
+                (Tense::Done, false) => "still differ",
+            };
+            format!(
+                "{} {verb} from {} in {} {}",
+                text::series(&keys, "and"),
+                text::visible(from),
+                if one { "its" } else { "their" },
+                slots.join(" and ")
+            )
+        })
+        .collect()
 }
 /// The operations of <obi> that reach a replaced schema, so whose schemas
 /// the replacement may change: `, which get and list reach`. Empty for an
@@ -1488,6 +1630,20 @@ fn edit_report(
             ("replaced", locations(result, &e.replaced)?),
             ("kept", locations(result, &e.kept)?),
             ("aliasesAdded", locations(result, &e.aliases)?),
+            (
+                "differs",
+                Json::Array(
+                    e.differs
+                        .iter()
+                        .map(|(key, slots)| {
+                            Json::Object(vec![
+                                ("entry", Json::string(&entry("operations", key)[1..])),
+                                ("slots", report::strings(slots.iter().copied())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
         ],
     ))
 }
