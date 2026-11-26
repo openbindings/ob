@@ -1409,6 +1409,68 @@ hint: keep what a has with --ours, or take what b has with --theirs
         f.run(&["merge", "a", "b", "--no-bindings"], 0);
     }
 }
+/// A source both documents hold with the same kind and different data is
+/// refused either way, with the route that takes <from>'s: replace it through
+/// source add with the data ob show prints, then merge again, which brings
+/// the rest (choice 79). Followed here without jq, the route works; a source
+/// of another kind gets no such hint.
+#[test]
+fn a_source_clash_hints_the_route_that_takes_from_s_source() {
+    let f = Files::new();
+    let api = |version: &str| {
+        json!({"kind":"example.openapi@1","description":format!("T {version}"),
+            "data":{"artifact":{"openapi":"3.1.0","info":{"title":"T","version":version},"paths":{}}}})
+    };
+    let mut a = doc(json!({"ship":{}}));
+    a["sources"] = json!({"api": api("1")});
+    a["bindings"] = json!({"ship.api":{"operation":"ship","source":"api"}});
+    let mut b = doc(json!({"ship":{},"track":{}}));
+    b["sources"] = json!({"api": api("2")});
+    b["bindings"] = json!({
+        "ship.api":{"operation":"ship","source":"api"},
+        "track.api":{"operation":"track","source":"api"}});
+    f.json("a", a.clone());
+    f.json("the b", b.clone());
+    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again: ob show 'the b' sources/api -F json | jq .data | ob source add a api --kind example.openapi@1 --replace --data -\n";
+    for extra in [&[][..], &["--theirs"]] {
+        let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
+        assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
+    }
+    let piped = f.stdin(&["merge", "a", "-"], &b.to_string(), 3);
+    assert!(
+        stderr(&piped).contains("ob show '<from>' sources/api -F json"),
+        "{}",
+        stderr(&piped)
+    );
+    // The route, with serde_json in jq's place.
+    let shown = report(&f.run(&["show", "the b", "sources/api", "-F", "json"], 0));
+    f.stdin(
+        &[
+            "source",
+            "add",
+            "a",
+            "api",
+            "--kind",
+            "example.openapi@1",
+            "--replace",
+            "--data",
+            "-",
+        ],
+        &shown["data"].to_string(),
+        0,
+    );
+    let out = f.run(&["merge", "a", "the b"], 0);
+    assert_eq!(
+        stderr(&out),
+        // serde_json sorts the keys, and the summary follows the result.
+        "added binding track.api; added operation track\n"
+    );
+    // Another kind cannot take that data.
+    b["sources"]["api"]["kind"] = json!("other");
+    f.two(a, b);
+    let out = f.run(&["merge", "a", "b"], 3);
+    assert!(!stderr(&out).contains("to take"), "{}", stderr(&out));
+}
 /// A call that names no binding takes the operation's only one, so a merge
 /// that gives an operation with one binding a second warns that a call must
 /// then choose, naming both, and in a dry run says it would (choice 79). An

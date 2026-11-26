@@ -1090,6 +1090,24 @@ impl Merge<'_> {
             .at(self.from, [key.as_str()])
             .at(self.ours, [key.as_str()])
     }
+    /// The route that takes <from>'s source `key`, of `kind` in both
+    /// documents, where a merge never swaps one (choice 79): replace <obi>'s
+    /// with it through source add, which reports what it removes, then merge
+    /// again, which then finds the two sources identical. Each argument is
+    /// quoted for the shell, and a document read from standard input, which
+    /// cannot be read again, is its placeholder (STYLE S6).
+    fn take_source(&self, key: &str, kind: &str) -> String {
+        format!(
+            "to take {}'s source {}, replace yours with it, then merge again: ob show {} {} -F json | jq .data | ob source add {} {} --kind {} --replace --data -",
+            text::visible(&self.from.name),
+            text::visible(key),
+            validate::operand(&self.from.argument, self.from.placeholder),
+            text::shell(&format!("sources/{key}")),
+            validate::operand(&self.ours.argument, self.ours.placeholder),
+            text::shell(key),
+            text::shell(kind)
+        )
+    }
     /// A binding or source the two documents hold differently.
     fn differing(&self, map: &'static str, key: &str) -> Conflict {
         self.both(Conflict::new(
@@ -1174,8 +1192,8 @@ impl Merge<'_> {
                 _ => false,
             };
             if !same_data || old.kind() != source.kind() {
-                e.conflict(
-                    self.both(Conflict::new(
+                let mut conflict = self
+                    .both(Conflict::new(
                         "sources",
                         key,
                         Reason::Rebinds,
@@ -1189,8 +1207,11 @@ impl Merge<'_> {
                     .hint(Hint::Fixed(
                         "rename one of the two sources in your editor, with the bindings that name it, to make room"
                             .into(),
-                    )),
-                );
+                    ));
+                if old.kind() == source.kind() && source.data().is_some() {
+                    conflict = conflict.hint(Hint::Fixed(self.take_source(key, source.kind())));
+                }
+                e.conflict(conflict);
                 return;
             }
             match self.choice {
