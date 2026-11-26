@@ -517,17 +517,17 @@ schemas a slot only references, to judge by hand.
 With -F json, the report adds profileVersion and additionalOperations, the
 keys listed after the table (omitted with --operation or --dependency). An
 identified operation's entry adds unbound, true when it has no bindings;
-namesNotCarried, the published names it does not carry; and notCompared,
-each slot only one document states a schema for, with the document that
-states none. Each issue is missing, input-incompatible, output-incompatible
-(the profile's input_incompatible and output_incompatible), outside-profile
-(with keyword, the keyword left undecided), unresolved or comparison-error,
-with checkedAs (the side), slot (input or output), pointer (into the slot's
-schema, "" at its root), detail (the text's words) and locations: where each
-document states that position, or the shared contract a missing operation,
-each a location (ob help output) with the document's name. A missing
-operation's remedies are remedy alias, with alias, the name to add to an
-operation's aliases, then remedy merge, with command (quoted for the shell)
+namesNotCarried, the published names it does not carry; and notCompared, each
+slot only one document states a schema for, with the document that states
+none. Each issue is missing, input-incompatible, output-incompatible (the
+profile's input_incompatible and output_incompatible), outside-profile (with
+keyword, where the detail names the one left undecided), unresolved or
+comparison-error, with checkedAs (the side), slot (input or output), pointer
+(into the slot's schema, "" at its root), detail (the text's words) and
+locations: where each document states that position, or the shared contract a
+missing operation, each a location (ob help output) naming the document. A
+missing operation's remedies are remedy alias, with alias, the name to add to
+an operation's aliases, then remedy merge, with command (quoted for the shell)
 and argv (its arguments, ob first, each placeholder an element of its own).
 
 --dependency checks <obi>, the candidate, such as the OBI of a service that
