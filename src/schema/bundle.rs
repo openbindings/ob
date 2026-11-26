@@ -267,12 +267,13 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
     let Some(id) = id.as_str() else {
         return Err(declares(uri, served, "an $id that is not a string"));
     };
-    // The refusal names the $id, the value its publisher would correct.
+    // The refusal names the $id, the value its publisher would correct, as
+    // ob prints a URL it fetched: it is the server's text (public_id).
     let invalid_id = || {
         declares(
             uri,
             served,
-            &format!("the $id {}, other than its URI", json::quoted(id)),
+            &format!("the $id {}, other than its URI", public_id(id)),
         )
     };
     if let Some(absolute) = resource::identity(id) {
@@ -293,6 +294,24 @@ fn object_with_id(value: JsonValue, uri: &str, served: &str) -> Result<(JsonValu
         .set("/$id", &absolute)
         .map_err(|e| Error::refused(e.to_string()))?;
     Ok((identified.value().clone(), base))
+}
+
+/// A declared `$id` as a refusal prints it, quoted: without the query,
+/// fragment or user information it may carry, which may be private, as
+/// `text::public_url` prints a URL ob fetched. The rest names it.
+fn public_id(id: &str) -> String {
+    let id = id.split(['?', '#']).next().unwrap_or(id);
+    let shown = match id.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("{scheme}://{host}{path}")
+        }
+        None => id.to_owned(),
+    };
+    json::quoted(&shown)
 }
 
 /// The refusal of the schema fetched for `uri` for declaring `what`.

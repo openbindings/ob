@@ -1116,7 +1116,7 @@ mod http {
                 "/wrong" => (
                     200,
                     String::new(),
-                    r#"{"$id":"https://other.test/elsewhere"}"#.into(),
+                    r#"{"$id":"https://u:SECRET@other.test/elsewhere?SECRET#SECRET"}"#.into(),
                 ),
                 _ => panic!("unexpected path"),
             },
@@ -1141,7 +1141,8 @@ mod http {
                     "{err}"
                 );
             } else {
-                // Panel g16 (Sol 9): the refusal names the $id declared.
+                // Panel g16 (Sol 9): the refusal names the $id declared,
+                // without what of it may be private (SECRET, above).
                 assert!(
                     err.contains(r#"declares the $id "https://other.test/elsewhere", other"#),
                     "{err}"
