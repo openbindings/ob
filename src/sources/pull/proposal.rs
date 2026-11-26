@@ -44,6 +44,8 @@ pub(super) struct Judged {
 pub(super) struct Affected {
     pub operation: String,
     pub bindings: Vec<String>,
+    /// The sources those bindings name, each once, in their order.
+    pub through: Vec<String>,
     pub dependencies: Vec<String>,
     pub aliases: Vec<String>,
     /// The pulled source, when no binding through it realizes the operation.
@@ -57,6 +59,7 @@ impl Affected {
         Self {
             operation: operation.into(),
             bindings: vec![],
+            through: vec![],
             dependencies: vec![],
             aliases: vec![],
             unbound: None,
@@ -68,7 +71,7 @@ impl Affected {
     fn reliance(&self) -> Vec<Reliance<'_>> {
         let mut reasons = Vec::new();
         if !self.bindings.is_empty() {
-            reasons.push(Reliance::Realized(&self.bindings));
+            reasons.push(Reliance::Realized(&self.bindings, &self.through));
         }
         if !self.dependencies.is_empty() {
             reasons.push(Reliance::Consumed(&self.dependencies));
@@ -83,8 +86,8 @@ impl Affected {
 /// Why an operation a proposal changes counts as shared (choice 59, revised
 /// in choice 75), as a proposal's row and the warning of an applied one say.
 pub(super) enum Reliance<'a> {
-    /// Other bindings realize it.
-    Realized(&'a [String]),
+    /// Other bindings realize it, through these sources.
+    Realized(&'a [String], &'a [String]),
     /// Dependencies consume it.
     Consumed(&'a [String]),
     /// It carries aliases, each a name others may know it by.
@@ -99,17 +102,25 @@ impl Reliance<'_> {
     /// (choice 59; J11). The other reasons are why --apply leaves a proposal
     /// ([Risk]), and are given for one it leaves.
     fn uses(&self) -> bool {
-        matches!(self, Self::Realized(_) | Self::Consumed(_))
+        matches!(self, Self::Realized(..) | Self::Consumed(_))
     }
-    /// The row's words, a sentence about the operation.
-    pub fn note(&self, operation: &str) -> String {
+    /// What the row says of the operations that share the reason, after
+    /// naming them: the bindings that also realize one operation, and for
+    /// several, whose bindings are each its own, the sources those name.
+    /// Two operations share it when this is the same for both.
+    fn predicate(&self, several: bool) -> String {
+        let verb = |one: &'static str, many: &'static str| if several { many } else { one };
         match self {
-            Self::Realized(keys) => {
-                format!("{operation} is also realized by {}", keys.join(", "))
+            Self::Realized(_, through) if several => {
+                format!("are also realized through {}", edit::series(through))
             }
-            Self::Consumed(keys) => format!("{operation} is consumed by {}", keys.join(", ")),
+            Self::Realized(keys, _) => format!("is also realized by {}", keys.join(", ")),
+            Self::Consumed(keys) => {
+                format!("{} consumed by {}", verb("is", "are"), keys.join(", "))
+            }
             Self::Named(aliases) => format!(
-                "{operation} carries the {} {}",
+                "{} the {} {}",
+                verb("carries", "carry"),
                 if aliases.len() == 1 {
                     "alias"
                 } else {
@@ -117,8 +128,14 @@ impl Reliance<'_> {
                 },
                 aliases.join(", ")
             ),
-            Self::Unbound(source) => format!("{operation} has no binding through {source}"),
+            Self::Unbound(source) => {
+                format!("{} no binding through {source}", verb("has", "have"))
+            }
         }
+    }
+    /// Whether two operations share this reason: the same predicate.
+    fn shared_with(&self, other: &Self) -> bool {
+        self.predicate(true) == other.predicate(true)
     }
     /// The warning's words, after "which".
     fn clause(&self) -> String {
@@ -130,7 +147,7 @@ impl Reliance<'_> {
             )
         };
         match self {
-            Self::Realized(keys) => agree(keys, "also realizes", "also realize"),
+            Self::Realized(keys, _) => agree(keys, "also realizes", "also realize"),
             Self::Consumed(keys) => agree(keys, "consumes", "consume"),
             Self::Named(aliases) => format!(
                 "the {} {}",
@@ -318,14 +335,18 @@ impl ProposalEdit {
             };
             let mut bound = binds.contains(&a.operation);
             for key in names(doc, "bindings", "operation", &a.operation) {
-                let through = doc
+                let named_source = doc
                     .value()
                     .at(&format!("{}/source", label("bindings", key)))
-                    .and_then(JsonRef::as_str)
-                    == Some(source);
+                    .and_then(JsonRef::as_str);
+                let through = named_source == Some(source);
                 bound |= through;
                 if Some(key) != own && !(own.is_none() && through) {
                     named(&mut a.bindings, key)?;
+                    if let Some(other) = named_source.filter(|s| !a.through.iter().any(|t| t == s))
+                    {
+                        named(&mut a.through, other)?;
+                    }
                 }
             }
             for key in names(doc, "dependencies", "operation", &a.operation) {
@@ -370,6 +391,42 @@ impl ProposalEdit {
                 (a, reasons)
             })
             .filter(|(_, reasons)| !reasons.is_empty())
+    }
+    /// What the proposal's row says of the operations others rely on, as
+    /// clauses: operations that share a reason share one clause, naming the
+    /// first three and how many more, and a clause names each reason its
+    /// operations share, so a schema many operations reach is one clause and
+    /// not one per operation (choice 79). JSON `affected` keeps each.
+    pub fn notes(&self) -> Vec<String> {
+        // Each reason, with the operations that share it, in first order.
+        let mut reasons: Vec<(Reliance<'_>, Vec<String>)> = Vec::new();
+        for (a, held) in self.shared() {
+            for reason in held {
+                match reasons.iter_mut().find(|(r, _)| r.shared_with(&reason)) {
+                    Some((_, operations)) => operations.push(a.operation.clone()),
+                    None => reasons.push((reason, vec![a.operation.clone()])),
+                }
+            }
+        }
+        // The reasons of one set of operations, said once of it.
+        let mut clauses: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        for (reason, operations) in reasons {
+            let predicate = reason.predicate(operations.len() > 1);
+            match clauses.iter_mut().find(|(ops, _)| *ops == operations) {
+                Some((_, predicates)) => predicates.push(predicate),
+                None => clauses.push((operations, vec![predicate])),
+            }
+        }
+        clauses
+            .into_iter()
+            .map(|(operations, predicates)| {
+                format!(
+                    "{} {}",
+                    super::report::few(&operations),
+                    predicates.join(" and ")
+                )
+            })
+            .collect()
     }
     /// Compare each operation the proposal changes, after it against
     /// before it, under the comparison profile, checked as the document

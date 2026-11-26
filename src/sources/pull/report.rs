@@ -416,11 +416,9 @@ fn existing_entry(p: &Pulled, e: &ExistingEntry, mode: Mode) -> Option<Entry> {
     let mut detail = format!("{label}{}", what_changed(p, e, &label));
     if let Some(judged) = judgment(e, proposal) {
         detail.push_str(&format!("  (proposal, {judged}"));
-        for (a, reasons) in proposal.iter().flat_map(|p| p.shared()) {
-            for reason in reasons {
-                detail.push_str("; ");
-                detail.push_str(&reason.note(&a.operation));
-            }
+        for note in proposal.map(ProposalEdit::notes).unwrap_or_default() {
+            detail.push_str("; ");
+            detail.push_str(&note);
         }
         detail.push(')');
     }

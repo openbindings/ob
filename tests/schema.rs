@@ -468,7 +468,10 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
     let base = "https://reports.test/1/";
     let set = ExternalSchemas::new(
         [
-            ("common.json", include_str!("../schemas/reports/1/common.json")),
+            (
+                "common.json",
+                include_str!("../schemas/reports/1/common.json"),
+            ),
             (
                 "source-edit.json",
                 include_str!("../schemas/reports/1/source-edit.json"),
@@ -502,7 +505,11 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
     ] {
         let (out, _) = run(args, &doc, 0);
         let report = parse(&out);
-        assert_eq!(report.get("change").and_then(Value::as_str), change, "{out}");
+        assert_eq!(
+            report.get("change").and_then(Value::as_str),
+            change,
+            "{out}"
+        );
         assert_eq!(report["applied"], false);
         assert!(
             matches!(
