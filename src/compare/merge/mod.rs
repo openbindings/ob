@@ -236,7 +236,7 @@ enum Reason {
     /// A reference or a binding of <from> would be read against another
     /// entry than in <from>, whichever side is chosen.
     Rebinds,
-    /// Operations outside the merge use the entry --theirs would replace.
+    /// Bringing in a schema would change operations outside the merge.
     UsedOutside,
     /// An operation of one document identifies several of the other.
     Several,
@@ -487,10 +487,11 @@ impl Merge<'_> {
                 return Ok(Err(Conflicts(edits.conflicts)));
             }
             let result = edit::document(original, self.from.doc.document(), &edits)?;
-            if !edits.copied.is_empty()
-                && let Some(conflict) = references::rebound(self, &edits, &result)?
-            {
-                return Ok(Err(Conflicts(vec![conflict])));
+            if !edits.copied.is_empty() {
+                let conflicts = references::check(self, &edits, &result)?;
+                if !conflicts.is_empty() {
+                    return Ok(Err(Conflicts(conflicts)));
+                }
             }
             let checked = guard(&self.ours.argument, &result)?;
             // An edit to another operation or named schema can change a
@@ -520,7 +521,13 @@ impl Merge<'_> {
             return ways;
         }
         let mut theirs = Vec::new();
-        if self.choice == Choice::Neither {
+        if self.choice == Choice::Neither
+            && conflicts
+                .0
+                .iter()
+                .flat_map(|c| &c.hints)
+                .any(|hint| matches!(hint, Hint::Sides | Hint::Schema))
+        {
             ways.ours = matches!(self.under(Choice::Ours, keys), Ok(Ok(_)));
             match self.under(Choice::Theirs, keys) {
                 Ok(Ok(_)) => ways.theirs = true,
@@ -528,17 +535,19 @@ impl Merge<'_> {
                 Err(_) => {}
             }
         }
-        // Which operations a schema would change behind the merge, --theirs
-        // alone says. With none named, every operation is in the merge.
-        let refused = match self.choice {
-            Choice::Neither => &theirs,
-            _ => &conflicts.0,
-        };
+        // For a refused replacement we may be offering --theirs, while a
+        // capture can also refuse the merge as asked.
+        let (refused, choice) =
+            if self.choice == Choice::Neither && conflicts.0.iter().all(|c| c.outside.is_empty()) {
+                (&theirs, Choice::Theirs)
+            } else {
+                (&conflicts.0, self.choice)
+            };
         let outside: Vec<&String> = refused.iter().flat_map(|c| &c.outside).collect();
         let also = references::also_named(self, &outside);
         if !keys.is_empty() && !also.is_empty() {
             let named = keys.iter().chain(&also).cloned().collect();
-            if matches!(self.under(Choice::Theirs, &named), Ok(Ok(_))) {
+            if matches!(self.under(choice, &named), Ok(Ok(_))) {
                 ways.also = also;
             }
         }

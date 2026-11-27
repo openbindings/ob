@@ -2591,6 +2591,126 @@ fn merge_hints_operation_only_where_it_brings_every_outside_operation_in() {
     let all = ["--operation", "z", "--operation", "y", "--operation", "x"];
     f.run(&[&["merge", "a", "b", "--theirs"][..], &all].concat(), 0);
 }
+#[test]
+fn merge_refuses_to_capture_an_outside_operations_external_reference() {
+    let f = Files::new();
+    let id = "https://not-fetched.invalid/amount";
+    let audit = json!({"input":{"$ref":id}});
+    let local = doc(json!({"audit":audit}));
+    let incoming = doc(json!({"n":{"input":{"$id":id,"type":"string"}}}));
+    f.two(local.clone(), incoming.clone());
+    let before = f.read("a");
+    for options in [
+        &[][..],
+        &["--dry-run"],
+        &["--ours", "--no-bindings"],
+        &["--theirs", "--operation", "n"],
+    ] {
+        let args = [&["merge", "a", "b"][..], options].concat();
+        let out = f.run(&args, 3);
+        assert_eq!(
+            stderr(&out),
+            "error: bringing an $id under operations/n into a would change operations outside the merge: audit; nothing was written\n  external reference at /operations/audit/input/$ref would resolve in the merged document\nhint: change the incoming $id and the references to it in your editor\n"
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(f.read("a"), before);
+    }
+    let out = f.run(&["merge", "a", "b", "--dry-run", "-F", "json"], 3);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["applied"], false);
+    assert!(report.get("patch").is_none());
+    let conflict = &report["conflicts"][0];
+    assert_eq!(conflict["reason"], "used-outside");
+    assert_eq!(conflict["part"], "operation");
+    assert_eq!(conflict["key"], "n");
+    assert_eq!(conflict["locations"][0]["pointer"], "/operations/n");
+    assert_eq!(
+        conflict["locations"][1]["pointer"],
+        "/operations/audit/input/$ref"
+    );
+    assert_eq!(f.read("a"), before);
+
+    // A different identifier does not change audit's reference.
+    let mut renamed = incoming.clone();
+    renamed["operations"]["n"]["input"]["$id"] = json!("https://not-fetched.invalid/other");
+    f.two(local.clone(), renamed);
+    f.run(&["merge", "a", "b"], 0);
+    f.run(
+        &["validate", "a", "--operation", "audit", "--input", "7"],
+        4,
+    );
+
+    // An identifier in copied kind data is not a schema declaration.
+    let mut opaque = doc(json!({"n":{}}));
+    opaque["sources"] = json!({"s":{"kind":"k@1","data":{"$id":id}}});
+    opaque["bindings"] = json!({"n.s":{"operation":"n","source":"s","data":{"$id":id}}});
+    f.two(local.clone(), opaque);
+    f.run(&["merge", "a", "b"], 0);
+    f.run(
+        &["validate", "a", "--operation", "audit", "--input", "7"],
+        4,
+    );
+
+    // Selection can include audit where it is also part of the incoming
+    // contract. The hint gives this option only where it resolves the conflict.
+    let mut both = incoming;
+    both["operations"]["audit"] = audit;
+    f.two(local, both);
+    let args = ["merge", "a", "b", "--theirs", "--operation", "n"];
+    let out = f.run(&args, 3);
+    assert!(stderr(&out).ends_with("or also name --operation audit\n"));
+    f.run(&[&args[..], &["--operation", "audit"]].concat(), 0);
+}
+
+#[test]
+fn merge_checks_external_references_through_shared_and_replaced_schemas() {
+    let f = Files::new();
+    let id = "https://not-fetched.invalid/amount";
+    let mut local = doc(json!({
+        "audit": {"input":{"$ref":"#/schemas/External"}},
+        "report": {"output":{"$ref":"#/operations/audit/input"}}
+    }));
+    local["schemas"] = json!({
+        "External": {"$id":"https://not-fetched.invalid/context",
+            "$dynamicRef":"amount#root"}
+    });
+    let mut incoming = doc(json!({"n":{"output":{"$ref":"#/schemas/Amount"}}}));
+    let amount = json!({"$defs":{"nested":{"$id":id,"$dynamicAnchor":"root","type":"string"}}});
+    incoming["schemas"] = json!({"Amount":amount});
+    for old in [None, Some(json!({"type":"boolean"}))] {
+        let mut dest = local.clone();
+        if let Some(old) = &old {
+            dest["schemas"]["Amount"] = old.clone();
+        }
+        f.two(dest, incoming.clone());
+        let before = f.read("a");
+        let flags: &[&str] = if old.is_some() {
+            &["--theirs"]
+        } else {
+            &["--ours"]
+        };
+        let args = [&["merge", "a", "b", "--no-bindings"][..], flags].concat();
+        let out = f.run(&args, 3);
+        assert!(
+            stderr(&out).contains("bringing an $id under schemas/Amount into a would change operations outside the merge: audit, report; nothing was written"),
+            "{}",
+            stderr(&out)
+        );
+        assert!(stderr(&out).contains("/schemas/External/$dynamicRef"));
+        assert_eq!(f.read("a"), before);
+    }
+    // The incoming operation's key differs when --theirs replaces by alias.
+    local["operations"]["own"] = json!({"aliases":["n"],"output":{"type":"boolean"}});
+    f.two(local, doc(json!({"n":{"output":amount}})));
+    let before = f.read("a");
+    let out = f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 3);
+    assert!(stderr(&out).contains("an $id under operations/own into a"));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["conflicts"][0]["key"], "n");
+    assert_eq!(f.read("a"), before);
+    f.run(&["merge", "a", "b", "--ours"], 0);
+}
+
 /// An operation's input or output is a schema other operations can reach,
 /// by pointer, nested or through a named schema, or by an `$id` declared
 /// there: --theirs refuses to replace one that operations outside the merge

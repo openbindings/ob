@@ -48,34 +48,49 @@ impl Inventory {
         roots: impl IntoIterator<Item = String>,
         whole_entries: bool,
     ) -> BTreeMap<String, String> {
+        let mut reached = BTreeMap::new();
+        self.walk(roots, whole_entries, |_, reference, target| {
+            if let Some(target) = target {
+                reached
+                    .entry(unit(target))
+                    .or_insert_with(|| reference.spelling.clone().unwrap_or_else(|| target.into()));
+            }
+        });
+        reached
+    }
+    /// Visit references in the roots and the local targets they reach.
+    fn walk(
+        &self,
+        roots: impl IntoIterator<Item = String>,
+        whole_entries: bool,
+        mut visit: impl FnMut(&str, &Reference, Option<&str>),
+    ) {
         let mut todo: Vec<_> = roots.into_iter().collect();
         let mut visited = BTreeSet::new();
-        let mut reached = BTreeMap::new();
         while let Some(pos) = todo.pop() {
             if !visited.insert(pos.clone()) {
                 continue;
             }
-            for (_, reference) in self.below(&pos) {
-                let ReferenceResolution::Located { target, .. } = &reference.resolution else {
+            for (site, reference) in self.below(&pos) {
+                let target = local_target(reference).map(ToString::to_string);
+                visit(site, reference, target.as_deref());
+                let Some(target) = target else {
                     continue;
                 };
-                let target = target.pointer.to_string();
-                let Some((map, key)) = part(&target) else {
-                    todo.push(target);
-                    continue;
-                };
-                let whole = entry(map, &key);
-                todo.push(if whole_entries && map == "schemas" {
-                    whole
-                } else {
-                    target.clone()
-                });
-                reached
-                    .entry(unit(&target))
-                    .or_insert_with(|| reference.spelling.clone().unwrap_or(target));
+                match part(&target) {
+                    Some(("schemas", key)) if whole_entries => todo.push(entry("schemas", &key)),
+                    _ => todo.push(target),
+                }
             }
         }
-        reached
+    }
+}
+fn local_target(reference: &Reference) -> Option<&openbindings::Pointer> {
+    match &reference.resolution {
+        ReferenceResolution::Located { target, .. } if target.retrieval_uri.is_none() => {
+            Some(&target.pointer)
+        }
+        _ => None,
     }
 }
 /// The way past a named schema the two documents hold differently: a rename
@@ -358,11 +373,129 @@ fn changes(merge: &Merge<'_>, ours: Option<JsonRef<'_>>, theirs: Option<JsonRef<
         _ => true,
     }
 }
+/// Check both documents' references against the complete candidate, before
+/// the same result can be previewed or written.
+pub(super) fn check(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<Vec<Conflict>> {
+    let result = Inventory::new(doc, "the merged document")?;
+    let captures = captures(merge, e, &result)?;
+    if !captures.is_empty() {
+        return Ok(captures);
+    }
+    Ok(rebound(merge, e, doc, &result)?.into_iter().collect())
+}
+
+#[derive(Default)]
+struct Capture<'a> {
+    sites: BTreeSet<&'a str>,
+    operations: Vec<String>,
+}
+
+/// An incoming identifier can change a reference without replacing any of
+/// the schemas an outside operation used before the merge. Find those
+/// changed sites first, then follow the original graph from outside operations.
+fn captures(merge: &Merge<'_>, e: &Edits, result: &Inventory) -> Result<Vec<Conflict>> {
+    let mut outside: Vec<_> = merge
+        .ours
+        .doc
+        .operations()
+        .into_iter()
+        .filter(|op| !e.selected.contains(op.key()))
+        .collect();
+    if outside.is_empty() {
+        return Ok(Vec::new());
+    }
+    let original = Inventory::new(merge.ours.doc.document(), &merge.ours.name)?;
+    let captured: BTreeMap<_, _> = original
+        .0
+        .iter()
+        .filter_map(|(site, reference)| {
+            let ReferenceResolution::Unresolved { detail } = &reference.resolution else {
+                return None;
+            };
+            detail.resource_uri.as_ref()?;
+            let after = result.0.get(site)?;
+            if after.spelling != reference.spelling {
+                return None;
+            }
+            let target = local_target(after)?.to_string();
+            let (map, key) = part(&target)?;
+            e.maps
+                .get(map)?
+                .contains_key(&key)
+                .then(|| (site.as_str(), entry(map, &key)))
+        })
+        .collect();
+    if captured.is_empty() {
+        return Ok(Vec::new());
+    }
+    outside.sort_by_key(|op| op.value().location().byte_offset);
+    let mut entries = BTreeMap::<&str, Capture>::new();
+    for op in outside {
+        original.walk([entry("operations", op.key())], false, |site, _, _| {
+            if let Some((&site, holder)) = captured.get_key_value(site) {
+                let capture = entries.entry(holder).or_default();
+                capture.sites.insert(site);
+                if capture
+                    .operations
+                    .last()
+                    .is_none_or(|last| last != op.key())
+                {
+                    capture.operations.push(op.key().into());
+                }
+            }
+        });
+    }
+    Ok(entries
+        .into_iter()
+        .map(|(holder, capture)| capture_conflict(merge, e, holder, capture))
+        .collect())
+}
+
+fn capture_conflict(merge: &Merge<'_>, e: &Edits, holder: &str, capture: Capture<'_>) -> Conflict {
+    let (map, key) = part(holder).expect("capturing entry");
+    let (map, incoming) = if map == "operations" {
+        let incoming = e.copied.iter().find(|(_, local)| **local == key);
+        (
+            "operations",
+            incoming.map_or(key.as_str(), |(from, _)| from),
+        )
+    } else {
+        ("schemas", key.as_str())
+    };
+    let mut conflict = Conflict::new(
+        map,
+        incoming,
+        Reason::UsedOutside,
+        format!(
+            "bringing an $id under {} into {} would change operations outside the merge: {}",
+            text::visible(&holder[1..]),
+            text::visible(&merge.ours.name),
+            text::visible(&capture.operations.join(", "))
+        ),
+    )
+    .at(merge.from, [incoming])
+    .hint(Hint::Outside(
+        "change the incoming $id and the references to it in your editor".into(),
+    ));
+    for site in capture.sites {
+        conflict.details.push(format!(
+            "external reference at {} would resolve in the merged document",
+            text::visible(site)
+        ));
+        conflict.places.extend(Location::new(merge.ours, site));
+    }
+    used_outside(merge, conflict, capture.operations)
+}
+
 /// The first reference of a copied entry that the result would read against
 /// another schema than <from> does, as the conflict the merge is refused for.
-pub(super) fn rebound(merge: &Merge<'_>, e: &Edits, doc: &Document) -> Result<Option<Conflict>> {
+fn rebound(
+    merge: &Merge<'_>,
+    e: &Edits,
+    doc: &Document,
+    result: &Inventory,
+) -> Result<Option<Conflict>> {
     let from = Inventory::new(merge.from.doc.document(), &merge.from.name)?;
-    let result = Inventory::new(doc, "the merged document")?;
     let before = merge.from.context.document();
     let after = ComparisonContext::new(doc.value().clone());
     let mut todo: Vec<_> = e
