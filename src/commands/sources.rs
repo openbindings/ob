@@ -99,10 +99,10 @@ kinds it supports for check and asks, and Enter takes the only one.
 --data gives the data as the schema describes it: JSON, @FILE, or - for
 standard input; --data null is the JSON value null. Without --data, at a
 terminal, ob prompts from the schema, where a JSON value may be given as
-@FILE; without a terminal, --data is required. A kind whose sources
-carry no data has no source-data schema: the entry is the kind alone,
-and --data is a usage error for it. ob records the description the
-kind's check derives, if any; one of your own is written in your editor.
+@FILE. Without a terminal, give --kind and, if its sources carry data,
+--data. A kind with no source-data schema takes no --data. ob records the
+description the kind's check derives, if any. Write a description of
+your own in your editor.
 A kind's check may need context, such as a token to read a description
 behind sign-in. Stored context belongs to one exact source entry, its
 key, kind and data (ob context --help), so the check gets what is stored
@@ -204,9 +204,9 @@ Examples:
 
 Exit status:
   0    the source was added or replaced, or an identical one was there
-  2    bad arguments, such as no --data without a terminal, or data the
-       kind's schema does not accept; <obi> is a URL or cannot be read;
-       or the kind's check failed, saying what is wrong
+  2    bad arguments, such as a missing --kind or required --data without
+       a terminal, or data the kind does not take. <obi> is a URL or
+       cannot be read, or the kind's check failed, saying what is wrong
   3    refused: <key> names a different source and --replace was not
        given, this ob supports no such kind or cannot run its check,
        the check needs context ob cannot ask for, a check that executes

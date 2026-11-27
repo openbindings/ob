@@ -2525,12 +2525,11 @@ fn add_errors_name_the_value_and_the_way_out() {
             "error: --data is not JSON: expected a quoted object member name at byte 1\n",
         ),
         // Round 17, item 9 (panel g16, Fable 6, Sol 7): what a terminal would
-        // ask for, the hints give a script: the attempt with a placeholder
-        // for each value not given, every option kept, and where ob shows
-        // what the values may be.
+        // ask for, the hints give a script: the attempt with its options
+        // kept, what it still needs, and where ob shows the kind's data.
         (
             vec!["add", "doc", "x"],
-            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '<data>' runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
+            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
         ),
         (
             vec![
@@ -2583,6 +2582,33 @@ fn add_errors_name_the_value_and_the_way_out() {
     ] {
         assert_eq!(s.cmd(&args).code(2).stderr, expected, "{args:?}");
     }
+    assert_eq!(s.text("doc"), EMPTY);
+}
+
+#[test]
+fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
+    let s = Session::new();
+    s.put("doc", EMPTY);
+    let missing_kind = s
+        .cmd(&["add", "doc", "x", "--dry-run", "-F", "json"])
+        .code(2);
+    assert_eq!(
+        missing_kind.stderr,
+        "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n"
+    );
+    let no_data = s
+        .cmd(&[
+            "add",
+            "doc",
+            "x",
+            "--kind",
+            "empty@1",
+            "--dry-run",
+            "-F",
+            "json",
+        ])
+        .code(0);
+    assert_eq!(no_data.json()["added"], json!(["x"]));
     assert_eq!(s.text("doc"), EMPTY);
 }
 

@@ -304,17 +304,29 @@ fn attempt(m: &ArgMatches, kind: &str, data: Option<&str>) -> String {
     command
 }
 /// The refusal of an add without a terminal to ask for `option`, with what
-/// finishes the job in a script: the attempt again with the kind and the data,
-/// a placeholder for each not given, and where ob shows what they may be.
+/// finishes the job in a script: the kind and any data it takes, and where
+/// ob shows what each kind takes.
 fn unprompted(option: &str, m: &ArgMatches, kind: Option<&str>) -> Error {
-    let data = arg(m, "data").is_none().then_some("<data>");
-    let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
-    let shows = match kind {
-        Some(kind) => format!("ob kind {} shows the data its sources take", text::shell(kind)),
-        None => "ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take".to_owned(),
+    let (data, qualifier, shows) = match kind {
+        Some(kind) => (
+            Some("<data>"),
+            "",
+            format!("ob kind {} shows the data its sources take", text::shell(kind)),
+        ),
+        None if arg(m, "data").is_none() => (
+            None,
+            " for a kind whose sources carry no data",
+            "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'".to_owned(),
+        ),
+        None => (
+            None,
+            "",
+            "ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take".to_owned(),
+        ),
     };
+    let add = with_context(attempt(m, kind.unwrap_or("<kind>"), data), m);
     Error::usage(format!("{option} is required without a terminal"))
-        .hint(format!("{add} runs without a terminal"))
+        .hint(format!("{add} runs without a terminal{qualifier}"))
         .hint(shows)
 }
 fn taken(key: &str) -> Error {
