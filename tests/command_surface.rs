@@ -750,6 +750,40 @@ fn the_exit_codes_topic_says_what_several_documents_leave_written() {
     }
 }
 
+#[test]
+fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).unwrap();
+    let path = dir.path();
+    let document = serde_json::json!({
+        "openbindings":"0.2.0", "operations":{}, "sources":{
+            "api":{"kind":"example.openapi@1","data":{"artifact":{
+                "openapi":"3.1.0", "info":{"title":"Fixture","version":"1"},
+                "paths":{"/hello":{"get":{"operationId":"hello","responses":{
+                    "200":{"description":"OK","content":{"application/json":{
+                        "schema":{"type":"string"}
+                    }}}
+                }}}}
+            }}},
+            "other":{"kind":"unsupported@1"}
+        }
+    });
+    let file = path.join("mixed.obi.json");
+    std::fs::write(&file, document.to_string()).unwrap();
+    let (status, _, stderr) = run_in(path, &["source", "pull", "mixed.obi.json"]);
+    assert_eq!(status, Some(4), "{stderr}");
+    assert!(stderr.contains("added 1 operation and 1 binding; 1 source skipped"));
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(written["operations"].get("hello").is_some());
+    let (status, topic, _) = run_in(path, &["help", "exit-codes"]);
+    assert_eq!(status, Some(0));
+    let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains("4 no verdict: a check could not decide, or ob source pull skipped a source and may have written changes"),
+        "{topic}"
+    );
+}
+
 /// The output, exit-codes and documents topics say what ob does
 /// (e2e2-ci, e2e2-provider, e2e2-newcomer): a failing run prints no
 /// result except validate's entries; positions and the root are counted

@@ -161,7 +161,7 @@
                 "type": "string"
               },
               "reason": {
-                "description": "differs: the two documents hold the entry differently, and --ours or --theirs chooses a side. rebinds: a reference or binding of <from> would be read against another entry, whichever side is chosen. used-outside: operations outside the merge use the schema --theirs would replace. several: an operation of one document identifies several of the other.",
+                "description": "differs: the two documents hold the entry differently, and --ours or --theirs chooses a side. rebinds: a reference or binding of <from> would be read against another entry, whichever side is chosen. used-outside: a schema the merge would bring in changes operations outside the merge. several: an operation of one document identifies several of the other.",
                 "enum": [
                   "differs",
                   "rebinds",

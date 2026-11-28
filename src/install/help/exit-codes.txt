@@ -10,12 +10,13 @@ Exit status
        operation took effect. Output a binding printed before ERR_REFUSED
        stays printed, and neither CONTEXT_REQUIRED nor ERR_REFUSED
        promises that no request was sent
-  4    no verdict: a check could not decide
+  4    no verdict: a check could not decide, or ob source pull skipped
+       a source and may have written changes
   130  cancelled
 
 Scripts read ob as they read grep: 0 yes, 1 no, 2 trouble. Statuses 3
-and 4 separate a refusal and a check with no verdict from both. Where a
-check gives some answers and some no verdict, a definite no wins;
+and 4 separate a refusal and no verdict from both. Where a check gives
+some answers and some no verdict, a definite no wins;
 ob compat's comparison profile ranks its outcomes the same way. Each
 command's help lists the statuses it uses.
 

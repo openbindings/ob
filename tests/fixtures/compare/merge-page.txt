@@ -26,18 +26,16 @@ Otherwise ob refuses (exit 3) and names the reference; when the operation
 was not being copied, it hints --operation with that operation, which
 then follows the conflict rules below.
 
-Named schemas follow the same rule where <obi> already holds a key with
-different content. --ours keeps <obi>'s schema, so a copied operation that
-reaches it would reach a different contract than it does in <from>: ob
-refuses (exit 3), names the reference, and hints renaming one of the two
-schemas, with the references to it, to make room. --theirs takes <from>'s
-schema, so it refuses (exit 3) when operations outside the merge use it,
-or the input or output of an operation it replaces, and names them:
---operation limits the merge, and their contracts must not change behind
-it. Its hint gives two ways on: rename one side's schema first (or make
-the operation's a named one), or name those operations with --operation
-too, when <from> has them. Identity decides, not compatibility: a
-compatible schema is still a different contract.
+When a copied operation reaches a named schema <obi> holds differently,
+--ours refuses (exit 3), names the reference, and hints renaming one
+schema with the references to it. --theirs refuses to replace a named
+schema or an operation's input or output that outside operations use.
+Merge also refuses to bring in an $id that makes an outside operation's
+external reference resolve inside the document. ob names the operations
+and hints an edit: rename a schema, make an operation's schema a named
+one, or change the incoming $id, with the references to it. Where
+naming those operations with --operation also works, ob hints it too.
+A compatible schema can still change a contract outside the merge.
 
 Where <obi> already has an entry (the same key; for an operation, one
 that the incoming operation's key or one of its aliases identifies):
@@ -173,7 +171,7 @@ Exit status:
   3    refused: a conflict without --ours or --theirs; a source key
        both documents hold differently; a name that identifies two
        operations of <obi>; a copied reference the result would rebind;
-       --theirs replacing a schema that other operations use; a result
+       a schema change that affects operations outside the merge; a result
        that would break a rule; or a document that does not conform or
        declares a version outside the 0.2 line; nothing was written
   See 'ob help exit-codes'.
