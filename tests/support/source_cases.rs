@@ -2464,6 +2464,7 @@ fn a_report_says_which_schemas_a_conflict_over_an_operation_differs_in() {
 
 // Round two: STYLE.md (style-audit/INVENTORY.md) and the end-to-end reports.
 
+#[cfg(unix)]
 #[test]
 fn an_edit_refuses_a_read_only_document_as_every_edit_does() {
     use std::os::unix::fs::PermissionsExt;

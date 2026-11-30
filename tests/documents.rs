@@ -1000,17 +1000,19 @@ fn missing_files_and_directories_are_named_alike() {
     }
     // What --force cannot replace is not offered it (e2e10-evaluator).
     fs::create_dir(d.0.path().join("dir")).unwrap();
-    let mut named = vec![("dir", "it is a directory")];
+    #[cfg(not(unix))]
+    let named = [("dir", "it is a directory")];
     #[cfg(unix)]
-    {
+    let named = {
         std::os::unix::fs::symlink("dir", d.0.path().join("link")).unwrap();
         let made = Command::new("mkfifo").arg(d.0.path().join("pipe")).status();
         assert!(made.unwrap().success());
-        named.extend([
+        [
+            ("dir", "it is a directory"),
             ("link", "it is a directory"),
             ("pipe", "it is not a regular file"),
-        ]);
-    }
+        ]
+    };
     for (name, cause) in named {
         for args in [&["init", name][..], &["init", "--force", name]] {
             d.run(args, "")

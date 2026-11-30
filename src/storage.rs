@@ -20,6 +20,13 @@ mod cleanup;
 /// A file or directory, by its name, never following a symbolic link there,
 /// or open.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "only macOS reads an access list, by name or open file"
+    )
+)]
 pub(crate) enum Part<'a> {
     Named(&'a Path),
     Open(&'a fs::File),

@@ -32,9 +32,7 @@ impl Backend {
             return Self::SecretService;
         }
         #[cfg(windows)]
-        {
-            return Self::Windows;
-        }
+        return Self::Windows;
         #[cfg(not(windows))]
         Self::Files
     }
