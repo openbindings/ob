@@ -266,10 +266,12 @@ _ob_quote() {
 }
 # File names for the word being completed, added to COMPREPLY. bash 4 and
 # later have readline quote each and mark a directory (compopt -o
-# filenames); bash 3 has no compopt, so _ob_quote does.
+# filenames); bash 3 has no compopt, so _ob_quote does. After an opening
+# double quote _ob_quote does on every bash: bash 5.2's readline leaves a $
+# in a name unescaped there, so the shell would expand it.
 _ob_files() {
     local f dirs _ob_word
-    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 && ${COMP_WORDS[COMP_CWORD]} != \"* ]]; then
         while IFS= read -r f; do
             [[ -n $f ]] && COMPREPLY+=("$f")
         done < <(compgen -f -- "${cur}")
