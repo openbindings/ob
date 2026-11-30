@@ -13,13 +13,32 @@ child = subprocess.Popen(
     [sys.argv[1], "--exact", "service_cases::service_driver", "--nocapture", "--quiet"],
     stdin=slave, stderr=slave, stdout=subprocess.PIPE,
 )
-os.close(slave)
+# This copy of the terminal stays open until the CLI has exited: on macOS the
+# last close of a terminal's child side discards output not yet read here.
 transcript = bytearray()
 cursor = 0
 deadline = time.monotonic() + 10
 steps = json.loads(os.environ["OB_SERVICE_TTY_STEPS"])
 # A person takes this long to answer each prompt.
 pause = float(os.environ.get("OB_SERVICE_TTY_PAUSE", "0"))
+
+
+def read_some():
+    """What the terminal shows within a moment: b"" while the CLI runs and
+    shows nothing new, None once it has exited and everything is read. The
+    exit is looked at first, so output written just before it is still read."""
+    exited = child.poll() is not None
+    ready, _, _ = select.select([master], [], [], 0 if exited else 0.05)
+    if ready:
+        try:
+            data = os.read(master, 8192)
+        except OSError:
+            data = b""
+        if data:
+            return data
+    return None if exited else b""
+
+
 try:
     for end, answer in steps:
         if end == "<paste until EOF>":
@@ -30,14 +49,10 @@ try:
             os.write(master, answer.encode() + b"\n\x04")
             continue
         while transcript.find(end.encode(), cursor) < 0:
-            ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
-            if not ready:
+            if time.monotonic() >= deadline:
                 raise RuntimeError("prompt did not arrive")
-            try:
-                data = os.read(master, 8192)
-            except OSError:
-                data = b""
-            if not data:
+            data = read_some()
+            if data is None:
                 # The CLI ended before asking; fail now rather than spin.
                 raise RuntimeError("terminal closed before the prompt")
             transcript.extend(data)
@@ -45,14 +60,10 @@ try:
         time.sleep(pause)
         os.write(master, answer.encode() + b"\n")
     while True:
-        ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
-        if not ready:
+        if time.monotonic() >= deadline:
             raise RuntimeError("terminal did not close")
-        try:
-            data = os.read(master, 8192)
-        except OSError:
-            break
-        if not data:
+        data = read_some()
+        if data is None:
             break
         transcript.extend(data)
     out, _ = child.communicate(timeout=5)
@@ -63,4 +74,5 @@ finally:
     if child.poll() is None:
         child.kill()
         child.wait()
+    os.close(slave)
     os.close(master)

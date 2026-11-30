@@ -498,9 +498,11 @@ fn streams_exchange_unary_many_empty_and_late_failures() {
         refused.out,
         "{\"kind\":\"output\",\"value\":1}\n{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\",\"data\":{\"reason\":\"closed\"}}}\n"
     );
+    // The fixture waits forever; the deadline is long enough that it passes
+    // during the call, not while ob still reads the document on a slow runner.
     d.echo("wait", "fixture.echo", "");
-    let timed = call(&["--timeout", "20ms", "--frames"], "");
-    assert_eq!(timed.code, 1);
+    let timed = call(&["--timeout", "2s", "--frames"], "");
+    assert_eq!(timed.code, 1, "{}", timed.err);
     assert!(timed.out.contains("ERR_CANCELLED"));
 }
 #[cfg(unix)]
@@ -1762,13 +1764,15 @@ fn a_deadline_can_cancel_waiting_for_a_busy_context_store() {
     // Release the fixture lock independently so a regression cannot hang the test.
     let (done, wait) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
-        let _ = wait.recv_timeout(std::time::Duration::from_secs(3));
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
         drop(lock);
     });
-    let r = d.invoke(&["listTasks", "--timeout", "50ms", "--frames"]);
+    // Long enough to pass while ob waits for the store, not while it still
+    // reads the document on a slow runner; short of the lock's release.
+    let r = d.invoke(&["listTasks", "--timeout", "2s", "--frames"]);
     let _ = done.send(());
     holder.join().unwrap();
-    assert_eq!(r.code, 1);
+    assert_eq!(r.code, 1, "{}", r.err);
     assert!(r.out.contains("ERR_CANCELLED"));
 }
 
@@ -3141,9 +3145,10 @@ fn the_deadline_stops_while_a_person_answers() {
         &[("region: ", "eu-west"), ("[Y/n] ", "n")],
     );
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
+    // As above: a deadline that passes during the call, not during the read.
     d.echo("wait", "fixture.echo", "");
-    let timed = d.run(&["invoke", "echo", "echo", "--timeout", "20ms"], "");
-    assert_eq!(timed.code, 1);
+    let timed = d.run(&["invoke", "echo", "echo", "--timeout", "2s"], "");
+    assert_eq!(timed.code, 1, "{}", timed.err);
 }
 /// e2e3 consumer F6: an inline --input that is not JSON is a bad argument
 /// with a hint: the word as a JSON string, or @ before a file of that name.

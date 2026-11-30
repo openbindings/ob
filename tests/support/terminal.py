@@ -74,14 +74,18 @@ master, slave = pty.openpty()
 env = dict(os.environ, OB_SOURCE_FIXTURE_ARGS=json.dumps(["ob", "source"] + args))
 proc = subprocess.Popen([binary, "--exact", "source_cases::fixture_cli", "--nocapture", "--quiet"],
                         stdin=slave, stdout=slave, stderr=slave, env=env)
-os.close(slave)
+# This copy of the terminal stays open until the command has exited: on macOS
+# the last close of a terminal's child side discards output not yet read here.
 seen = b""
 start = 0
 deadline = time.monotonic() + 10
 try:
     while time.monotonic() < deadline:
-        if not select.select([master], [], [], 0.15)[0]:
-            if proc.poll() is not None:
+        # The exit is looked at first, so output written just before it is
+        # still read.
+        exited = proc.poll() is not None
+        if not select.select([master], [], [], 0 if exited else 0.15)[0]:
+            if exited:
                 break
             continue
         try:
@@ -143,7 +147,8 @@ try:
     if b"test-secret" in seen:
         raise AssertionError("context was echoed in terminal output")
 finally:
-    os.close(master)
     if proc.poll() is None:
         proc.kill()
         proc.wait()
+    os.close(slave)
+    os.close(master)
