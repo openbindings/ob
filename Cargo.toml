@@ -38,8 +38,8 @@ similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
 openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "0ef997233defca4ad0bfceae0e8b9ed86aab5414" }
-dynamic-openapi-client = { path = "../in20/openapi-client/rust/client" }
-ob-openapi-native = { path = "src/kinds/native" }
+dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "a0cf6abb6d85830178dfcede9f820e330ce253a5" }
+dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "a0cf6abb6d85830178dfcede9f820e330ce253a5" }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"

@@ -12,15 +12,20 @@ pub(super) trait Transport {
 }
 
 #[derive(Default)]
-pub(super) struct Native(OnceCell<ob_openapi_native::Client>);
+pub(super) struct Native(OnceCell<dynamic_openapi_client_reqwest::Client>);
 
 impl Transport for Native {
     async fn send(&self, request: &PreparedRequest, cancel: Cancellation) -> Result<Outcome> {
         if self.0.get().is_none() {
-            let client = ob_openapi_native::Client::new().map_err(|_| HTTP)?;
+            let client = dynamic_openapi_client_reqwest::Client::new().map_err(|_| HTTP)?;
             self.0.set(client).map_err(|_| HTTP)?;
         }
-        Ok(ob_openapi_native::advanced::execute(self.0.get().ok_or(HTTP)?, request, cancel).await)
+        Ok(dynamic_openapi_client_reqwest::advanced::execute(
+            self.0.get().ok_or(HTTP)?,
+            request,
+            cancel,
+        )
+        .await)
     }
 }
 

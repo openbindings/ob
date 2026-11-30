@@ -61,6 +61,7 @@ jobs:
               doc = pathlib.Path(directory) / 'new.obi'
               subprocess.run([binary, 'init', doc], check=True)
               subprocess.run([binary, 'validate', doc], check=True)
+          PY
 
   ci:
     if: always()
