@@ -438,7 +438,13 @@ fn syntax_selection_help_and_remedy_quoting() {
         rem["command"]
             .as_str()
             .unwrap()
-            .contains("'my docs'\\'' copy'")
+            // A quote in a quoted word, as a POSIX shell, or on Windows
+            // PowerShell, writes it.
+            .contains(if cfg!(windows) {
+                "'my docs'' copy'"
+            } else {
+                "'my docs'\\'' copy'"
+            })
     );
     let r = report(&f.stdin(
         &["compat", "-", "b", "-F", "json"],

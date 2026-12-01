@@ -601,5 +601,5 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         ob(&second, ""),
         (Some(2), "error: --input 2 holds no JSON value".into())
     );
-    assert!(!scratch.path().join("config/contexts").exists());
+    assert!(!scratch.path().join("config").join("contexts").exists());
 }

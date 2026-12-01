@@ -48,6 +48,16 @@ preserved on
 - A fixed hint for each command an earlier draft had, naming its replacement.
 - Required Rust CI on Linux, macOS, and Windows, including an optimized build
   and executable smoke checks.
+- Windows support. An edit replaces a document by one rename, which handles
+  open on the document do not stop, under a lock that only another ob meets,
+  and the new file takes the document's access list. The context store and
+  delegate registrations must be their owner's alone as OpenSSH for Windows
+  judges a private key: owned by the user, SYSTEM or the Administrators group,
+  granting nobody else anything; ob makes them the user's alone, and names
+  the `icacls` command that repairs one. A message shows a Windows path's
+  backslashes as they are, and a suggested command is quoted for PowerShell;
+  `fmt --canonical`'s refusal of several documents gives each one's command
+  on its own line, with no POSIX loop.
 
 ### Changed
 

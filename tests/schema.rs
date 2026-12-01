@@ -195,10 +195,13 @@ fn review_an_unfetchable_scheme_names_the_uri() {
     let doc = r#"{"openbindings":"0.2.0","operations":{"get":{"output":{"anyOf":[
         {"$ref":"urn:example:thing"},{"$ref":"http://127.0.0.1:9/it's.json"}]}}}}"#;
     let (_, err) = run(&["bundle", "-"], doc, 2);
+    // A quote in a quoted word, as a POSIX shell, or on Windows PowerShell,
+    // writes it.
+    let quote = if cfg!(windows) { "''" } else { r"'\''" };
     assert!(
-        err.ends_with(
-            "\nhint: ob bundle - 'http://127.0.0.1:9/it'\\''s.json' bundles the others without it\n"
-        ),
+        err.ends_with(&format!(
+            "\nhint: ob bundle - 'http://127.0.0.1:9/it{quote}s.json' bundles the others without it\n"
+        )),
         "{err}"
     );
 }

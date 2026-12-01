@@ -670,9 +670,10 @@ impl Command<'_> {
                 Err(PullError::Provider(PullFailure::ContextRequired(c))) => {
                     let hint = if builtin {
                         format!(
-                            "ob context set {} {} @FILE supplies context for this source",
+                            "ob context set {} {} {} supplies context for this source",
                             hint_document(path),
-                            text::shell(key)
+                            text::shell(key),
+                            text::shell("@FILE")
                         )
                     } else {
                         format!(

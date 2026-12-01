@@ -903,8 +903,22 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
         serde_json::from_str(include_str!("../src/install/contracts/pull.json")).unwrap();
     puller["name"] = json!("Text Puller");
     puller["version"] = json!("1.0.0");
-    let store = s.path("config/delegates");
+    let store = s.path("config").join("delegates");
     std::fs::create_dir_all(&store).unwrap();
+    // As ob makes its store on Windows: an access list for the user alone,
+    // which what is written in it takes.
+    #[cfg(windows)]
+    {
+        let user = Command::new("whoami").output().unwrap();
+        let user = String::from_utf8(user.stdout).unwrap();
+        let grant = format!("{}:(OI)(CI)F", user.trim());
+        let set = Command::new("icacls")
+            .arg(&store)
+            .args(["/inheritance:r", "/grant:r", &grant])
+            .output()
+            .unwrap();
+        assert!(set.status.success(), "{set:?}");
+    }
     std::fs::write(
         store.join("d_0001.obi"),
         format!("{{\"jobs\":[\"pull\"],\"preferences\":{{}}}}\n{puller}"),

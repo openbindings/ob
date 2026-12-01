@@ -1,0 +1,502 @@
+//! Windows access lists and file replacement.
+//!
+//! A part of ob's per-user state is its owner's alone as OpenSSH for Windows
+//! judges a private key: it belongs to the user running ob, SYSTEM or the
+//! Administrators group, and grants nobody else anything. The system's own
+//! accounts can take any file, as root can elsewhere. What ob makes there it
+//! makes the user's alone.
+//!
+//! A document's replacement takes the document's access list, and takes its
+//! name by a rename that the handles open on the document do not stop. ob's
+//! writers of a document wait for each other under a lock that no reader or
+//! editor meets.
+use super::Part;
+use std::{
+    fs, io,
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::Path,
+    ptr,
+};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, LocalFree},
+    Security::{
+        ACCESS_ALLOWED_ACE, ACL,
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+        },
+        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
+        GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+        SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        UNPROTECTED_DACL_SECURITY_INFORMATION, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    },
+    Storage::FileSystem::{
+        CreateDirectoryW, DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
+        FILE_RENAME_INFO_0, FileRenameInfoEx, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
+        SetFileInformationByHandle,
+    },
+    System::{
+        IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0},
+        SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
+        Threading::{GetCurrentProcess, OpenProcessToken},
+        WindowsProgramming::{
+            FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
+        },
+    },
+};
+
+/// `FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE`, which windows-sys does not
+/// name: a rename replaces a read-only file, as rename(2) does elsewhere.
+const IGNORE_READONLY: u32 = 0x40;
+
+/// `path`, nul-terminated.
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// The user ob runs as.
+struct User(Vec<usize>);
+impl User {
+    fn current() -> io::Result<Self> {
+        let mut token = ptr::null_mut();
+        // SAFETY: the token handle is closed below, and GetTokenInformation
+        // writes no more than the length it is given into the aligned buffer.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut length = 0;
+            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut length);
+            let mut buffer = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+            let read = GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            );
+            let error = io::Error::last_os_error();
+            CloseHandle(token);
+            if read == 0 {
+                return Err(error);
+            }
+            Ok(Self(buffer))
+        }
+    }
+    /// The user's SID, which lives as long as this does.
+    fn sid(&self) -> PSID {
+        // SAFETY: GetTokenInformation filled the buffer with a TOKEN_USER.
+        unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+    /// Whether `sid` may hold a part of ob's per-user state: this user, or
+    /// the system's own accounts.
+    fn trusts(&self, sid: PSID) -> bool {
+        // SAFETY: both SIDs are valid while their owners live.
+        unsafe {
+            EqualSid(sid, self.sid()) != 0
+                || IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+        }
+    }
+}
+
+/// `sid` in its string form, `S-1-...`, as icacls takes it after a `*`.
+fn string(sid: PSID) -> io::Result<String> {
+    let mut text = ptr::null_mut();
+    // SAFETY: the SID is valid, and ConvertSidToStringSidW allocates a
+    // nul-terminated string, read here and freed once.
+    unsafe {
+        if ConvertSidToStringSidW(sid, &mut text) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let string = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Ok(string)
+    }
+}
+
+/// A security descriptor the system allocated, and its parts.
+struct Descriptor {
+    descriptor: PSECURITY_DESCRIPTOR,
+    owner: PSID,
+    list: *mut ACL,
+}
+impl Descriptor {
+    /// What `part` has of `what`: its own, not that of what a link names.
+    fn of(part: Part<'_>, what: u32) -> io::Result<Self> {
+        let (mut owner, mut list, mut descriptor) =
+            (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        // SAFETY: the name lives until the call returns, the handle is open,
+        // and the descriptor is freed when this is dropped.
+        let status = unsafe {
+            match part {
+                Part::Named(path) => GetNamedSecurityInfoW(
+                    wide(path).as_ptr(),
+                    SE_FILE_OBJECT,
+                    what,
+                    &mut owner,
+                    ptr::null_mut(),
+                    &mut list,
+                    ptr::null_mut(),
+                    &mut descriptor,
+                ),
+                Part::Open(file) => GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    what,
+                    &mut owner,
+                    ptr::null_mut(),
+                    &mut list,
+                    ptr::null_mut(),
+                    &mut descriptor,
+                ),
+            }
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(Self {
+            descriptor,
+            owner,
+            list,
+        })
+    }
+    /// Whether its access list ignores what its directory passes on.
+    fn protected(&self) -> io::Result<bool> {
+        let (mut control, mut revision) = (0, 0);
+        // SAFETY: the descriptor lives until this is dropped.
+        if unsafe { GetSecurityDescriptorControl(self.descriptor, &mut control, &mut revision) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(control & SE_DACL_PROTECTED != 0)
+    }
+    /// Who an entry of its access list allows anything that `user` does not
+    /// trust, by SID, if anyone: none for a list that grants nobody else
+    /// anything. An entry that denies is no grant; one of any other kind
+    /// cannot be told, and counts as one to someone it cannot name, as does
+    /// no list at all, which grants everyone everything.
+    fn others(&self, user: &User) -> Option<Vec<String>> {
+        if self.list.is_null() {
+            return Some(Vec::new());
+        }
+        let (mut others, mut open) = (Vec::new(), false);
+        // SAFETY: the list and its entries live until this is dropped; an
+        // allowing entry has its SID last.
+        unsafe {
+            for index in 0..u32::from((*self.list).AceCount) {
+                let mut entry = ptr::null_mut();
+                if GetAce(self.list, index, &mut entry) == 0 {
+                    open = true;
+                    continue;
+                }
+                let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                match u32::from((*entry).Header.AceType) {
+                    ACCESS_DENIED_ACE_TYPE => {}
+                    ACCESS_ALLOWED_ACE_TYPE => {
+                        let sid = ptr::addr_of_mut!((*entry).SidStart).cast();
+                        if !user.trusts(sid) {
+                            open = true;
+                            others.extend(string(sid).ok().filter(|sid| !others.contains(sid)));
+                        }
+                    }
+                    _ => open = true,
+                }
+            }
+        }
+        open.then_some(others)
+    }
+}
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: the system allocated it with LocalAlloc, and only this frees it.
+        unsafe { LocalFree(self.descriptor) };
+    }
+}
+
+/// Why a part of ob's per-user state is not its owner's alone.
+pub(crate) enum Exposed {
+    /// It belongs to someone else.
+    Owner,
+    /// Its access list grants someone else something, or cannot be read:
+    /// the arguments after its name that make `icacls` repair it, where they
+    /// can be told. They drop the entries it inherits and those that grant
+    /// the others it names, and grant the user everything, passed on to what
+    /// a directory holds.
+    Open(Option<String>),
+}
+
+/// Whether others may use `part`, a directory when `dir`, from its owner and
+/// access list.
+pub(crate) fn exposed(part: Part<'_>, dir: bool) -> Option<Exposed> {
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let (Ok(user), Ok(descriptor)) = (User::current(), Descriptor::of(part, what)) else {
+        return Some(Exposed::Open(None));
+    };
+    if descriptor.owner.is_null() || !user.trusts(descriptor.owner) {
+        return Some(Exposed::Owner);
+    }
+    let others = descriptor.others(&user)?;
+    let repair = string(user.sid()).ok().map(|user| {
+        let mut words = vec!["/inheritance:r".to_owned()];
+        if !others.is_empty() {
+            words.push("/remove:g".into());
+            words.extend(others.iter().map(|sid| format!("*{sid}")));
+        }
+        let rights = if dir { "(OI)(CI)F" } else { "F" };
+        words.extend(["/grant:r".into(), format!("*{user}:{rights}")]);
+        let words: Vec<_> = words.iter().map(|word| crate::text::shell(word)).collect();
+        words.join(" ")
+    });
+    Some(Exposed::Open(repair))
+}
+
+/// What makes a part of ob's per-user state the user's alone: theirs, with an
+/// access list granting them everything and nobody else anything, which
+/// ignores what its directory passes on and, for a directory, passes itself
+/// on to what it holds.
+struct Alone(PSECURITY_DESCRIPTOR);
+impl Alone {
+    fn new(dir: bool) -> io::Result<Self> {
+        let user = string(User::current()?.sid())?;
+        let passed = if dir { "OICI" } else { "" };
+        let text = wide(Path::new(&format!("O:{user}D:P(A;{passed};FA;;;{user})")));
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: the text lives until the call returns, and the descriptor
+        // it makes is a LocalAlloc that this frees when it is dropped.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(descriptor))
+    }
+}
+impl Drop for Alone {
+    fn drop(&mut self) {
+        // SAFETY: the system allocated it with LocalAlloc, and only this frees it.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Make the file at `path`, which this run just made and has written
+/// nothing to, the user's alone, as [Alone] says.
+pub(crate) fn private(path: &Path) -> io::Result<()> {
+    let alone = Alone::new(false)?;
+    // SAFETY: the name lives until the call returns, and the descriptor
+    // until `alone` is dropped.
+    let set = unsafe {
+        SetFileSecurityW(
+            wide(path).as_ptr(),
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            alone.0,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Make the directory `dir` of ob's per-user state, and each missing one
+/// above it, the user's alone as each is made, as [Alone] says: another run
+/// that finds one never finds it with what its directory passes on.
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
+    let missing: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|above| !above.as_os_str().is_empty() && fs::symlink_metadata(above).is_err())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let alone = Alone::new(true)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: alone.0,
+        bInheritHandle: 0,
+    };
+    for made in missing.into_iter().rev() {
+        let mut name = verbatim(made)?;
+        name.push(0);
+        // SAFETY: the name and the attributes live until the call returns.
+        if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+            let e = io::Error::last_os_error();
+            // Another run made it meanwhile, as this one would have.
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give the file at `name`, a new one of this run's own, the access list of
+/// `from`, entry for entry, and whether it ignores what its directory passes
+/// on. Its own file system call takes the list as given, so an entry that the
+/// directory passes on now and `from` lacks is none of the new file's.
+pub(super) fn carry(from: &fs::File, name: &Path) -> io::Result<()> {
+    let old = Descriptor::of(Part::Open(from), DACL_SECURITY_INFORMATION)?;
+    let passed = if old.protected()? {
+        PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        UNPROTECTED_DACL_SECURITY_INFORMATION
+    };
+    // SAFETY: the name lives until the call returns, and the descriptor
+    // until `old` is dropped.
+    let set = unsafe {
+        SetFileSecurityW(
+            wide(name).as_ptr(),
+            DACL_SECURITY_INFORMATION | passed,
+            old.descriptor,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Under a list that denies its deletion, the new file could not take the
+    // document's name, and ob could not remove its own.
+    let removable = fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(name);
+    if let Err(e) = removable {
+        private(name)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Lock `file`, a document, against ob's other writers of it until it is
+/// closed. Windows denies every other reader and writer the bytes a lock
+/// covers, so the lock covers one byte past where any document ends, which
+/// only another ob asks for, as an advisory lock elsewhere is one only
+/// another ob heeds.
+pub(super) fn lock(file: &fs::File) -> io::Result<()> {
+    const BEYOND: u64 = 1 << 62;
+    let mut at = OVERLAPPED {
+        Anonymous: OVERLAPPED_0 {
+            Anonymous: OVERLAPPED_0_0 {
+                Offset: BEYOND as u32,
+                OffsetHigh: (BEYOND >> 32) as u32,
+            },
+        },
+        ..Default::default()
+    };
+    // SAFETY: the handle is open and synchronous, so the call returns once
+    // the lock is held, and `at` outlives it.
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK,
+            0,
+            1,
+            0,
+            &mut at,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Give the file at `from` the name `to` in one step, replacing what is
+/// there, read-only or not, as rename(2) does: with POSIX semantics, which
+/// the handles open on the file replaced, ob's lock among them, do not stop,
+/// and where the file system has none, by MoveFileExW.
+pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let target = verbatim(to)?;
+    let renamed = fs::OpenOptions::new()
+        .access_mode(DELETE | SYNCHRONIZE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(from)
+        .and_then(|file| renamed(&file, &target));
+    match renamed {
+        Err(e)
+            if [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED]
+                .map(|code| Some(code as i32))
+                .contains(&e.raw_os_error()) =>
+        {
+            let source = wide(from);
+            let mut target = target;
+            target.push(0);
+            // SAFETY: both names are nul-terminated and live until it returns.
+            let moved = unsafe {
+                MoveFileExW(
+                    source.as_ptr(),
+                    target.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if moved == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Rename the open `file` to `target`, a full name without its nul.
+fn renamed(file: &fs::File, target: &[u16]) -> io::Result<()> {
+    let name = size_of_val(target);
+    let size = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + name + size_of::<u16>();
+    // A buffer of whole FILE_RENAME_INFOs, so it is aligned for one, with
+    // room for the name and its nul after the fixed part.
+    let mut buffer =
+        vec![FILE_RENAME_INFO::default(); size.div_ceil(size_of::<FILE_RENAME_INFO>())];
+    let info = buffer.as_mut_ptr();
+    // SAFETY: the buffer holds `size` bytes, aligned for the struct, and the
+    // name is copied into the room after its fixed part.
+    unsafe {
+        (*info).Anonymous = FILE_RENAME_INFO_0 {
+            Flags: FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+                | FILE_RENAME_FLAG_POSIX_SEMANTICS
+                | IGNORE_READONLY,
+        };
+        (*info).RootDirectory = ptr::null_mut();
+        (*info).FileNameLength = name as u32;
+        let at = ptr::addr_of_mut!((*info).FileName).cast::<u16>();
+        at.copy_from_nonoverlapping(target.as_ptr(), target.len());
+        at.add(target.len()).write(0);
+        if SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileRenameInfoEx,
+            info.cast(),
+            size as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// `path` in full and verbatim, `\\?\C:\...` or `\\?\UNC\server\...`, as a
+/// rename by handle takes it, without its nul.
+fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+    let full: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let prefix = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    if full.starts_with(&prefix(r"\\?\")) || full.starts_with(&prefix(r"\\.\")) {
+        return Ok(full);
+    }
+    if let Some(share) = full.strip_prefix(prefix(r"\\").as_slice()) {
+        return Ok([prefix(r"\\?\UNC\").as_slice(), share].concat());
+    }
+    Ok([prefix(r"\\?\").as_slice(), &full].concat())
+}

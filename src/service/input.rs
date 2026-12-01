@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fs::File,
-    io::{IsTerminal, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::PathBuf,
 };
 use tokio::sync::mpsc;
@@ -267,7 +267,7 @@ impl Stream {
                 let path = text::visible(&path.to_string_lossy()).into_owned();
                 (path, false)
             }
-            _ => ("standard input".into(), io::stdin().is_terminal()),
+            _ => ("standard input".into(), prompt::stdin_is_terminal()),
         };
         Self {
             source,
@@ -459,7 +459,7 @@ fn start_reader(path: Option<PathBuf>) -> Result<mpsc::Receiver<Result<Vec<u8>>>
         .name("ob stream input".into())
         .spawn(move || {
             let result = match path {
-                Some(path) => File::open(path).and_then(|f| copy_chunks(f, &tx)),
+                Some(path) => crate::obi::open(path).and_then(|f| copy_chunks(f, &tx)),
                 None => copy_chunks(io::stdin().lock(), &tx),
             };
             if let Err(e) = result {

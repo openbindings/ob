@@ -185,7 +185,7 @@ fn local_bytes(argument: &str) -> Result<Vec<u8>, Problem> {
     if argument == "-" {
         admitted(io::stdin().lock())
     } else {
-        std::fs::File::open(argument).and_then(admitted)
+        open(argument).and_then(admitted)
     }
     .map_err(|error| unreadable(argument, &error))
 }
@@ -315,6 +315,22 @@ pub(crate) fn gated_with_hint(requested: &str, status: u16, hint: String) -> Pro
 pub(crate) fn is_url(argument: &str) -> bool {
     let lower = argument.get(..8).unwrap_or(argument).to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Open a file a person names, to read it. Windows refuses to open a
+/// directory as a file with the error it gives for denied access, so there a
+/// refusal says what the name is, as reading one says elsewhere (STYLE S4).
+pub(crate) fn open(path: impl AsRef<std::path::Path>) -> io::Result<std::fs::File> {
+    let path = path.as_ref();
+    let opened = std::fs::File::open(path);
+    #[cfg(windows)]
+    if let Err(error) = &opened
+        && error.kind() == io::ErrorKind::PermissionDenied
+        && std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+    opened
 }
 
 /// Read at most one byte past the SDK's default admission limit: the SDK

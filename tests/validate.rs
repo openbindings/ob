@@ -1503,7 +1503,7 @@ fn the_report_carries_every_warning_the_check_printed() {
     );
     // With --kinds: the delegates ob could not ask, then what the kinds
     // left unchecked or no call can take.
-    let delegates = dir.0.join("config/delegates");
+    let delegates = dir.0.join("config").join("delegates");
     fs::create_dir_all(&delegates).unwrap();
     fs::write(delegates.join("stray.obi"), "{}").unwrap();
     fs::write(delegates.join("d_0001.obi"), "damaged").unwrap();
@@ -2897,15 +2897,20 @@ fn a_target_unchecked_in_a_url_is_checked_through_ob_show() {
 #[test]
 fn json_identifies_stdin_by_the_argument() {
     let dir = Dir::new();
-    dir.write("<stdin>", TASKS);
-    let run = dir.run_with(
-        &["validate", "-", "<stdin>", "-F", "json"],
-        TASKS.as_bytes(),
-    );
-    assert_eq!(run.code, 0);
-    let report = run.json();
-    assert_eq!(report["documents"][0]["document"], "-");
-    assert_eq!(report["documents"][1]["document"], "<stdin>");
+    // No Windows file name holds `<` or `>`, so a file there is never
+    // named as standard input is shown.
+    #[cfg(not(windows))]
+    {
+        dir.write("<stdin>", TASKS);
+        let run = dir.run_with(
+            &["validate", "-", "<stdin>", "-F", "json"],
+            TASKS.as_bytes(),
+        );
+        assert_eq!(run.code, 0);
+        let report = run.json();
+        assert_eq!(report["documents"][0]["document"], "-");
+        assert_eq!(report["documents"][1]["document"], "<stdin>");
+    }
 
     for (args, content, status) in [
         (vec!["validate", "-", "--examples", "-F", "json"], TASKS, 0),
@@ -3111,7 +3116,13 @@ fn a_name_holding_a_backslash_reads_apart_from_an_escaped_control() {
 #[test]
 fn validate_diagnostics_escape_terminal_controls_and_keep_json_identity() {
     let dir = Dir::new();
-    let name = "record\t\u{2066}x\u{2069}";
+    // No Windows file name holds a control character such as a tab; one may
+    // hold the bidirectional ones.
+    let name = if cfg!(windows) {
+        "record\u{2066}x\u{2069}"
+    } else {
+        "record\t\u{2066}x\u{2069}"
+    };
     let key = "/\u{0085}~";
     dir.write(
         name,
@@ -3434,9 +3445,17 @@ fn a_value_that_is_not_json_is_named_by_its_argument_with_a_hint() {
         validate("Plan", b""),
         "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input '\"<text>\"' gives a JSON string\n"
     );
+    // PowerShell, which a hint is quoted for on Windows, splats a bare `@`.
+    let file = if cfg!(windows) {
+        "'@value.json'"
+    } else {
+        "@value.json"
+    };
     assert_eq!(
         validate("value.json", b""),
-        "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input @value.json reads the file\n"
+        format!(
+            "error: --input is not JSON: expected a JSON value at byte 0\nhint: --input {file} reads the file\n"
+        )
     );
     let second = "is not JSON: expected a JSON value at byte 26\n";
     assert_eq!(

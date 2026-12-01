@@ -1477,7 +1477,7 @@ mod tests {
             } else {
                 vec![format!(
                     "ob invoke {} '<operation>' calls one of them",
-                    doc.display()
+                    crate::text::shell(doc.to_str().unwrap())
                 )]
             };
             assert_eq!(error.hints, hints);
@@ -1608,7 +1608,9 @@ mod tests {
         .unwrap();
         for (preflight, status) in [(false, 1), (true, 4)] {
             let mut args = vec!["ob", "invoke", path.to_str().unwrap(), "listTasks"];
-            args.extend(["--timeout", "50ms"]);
+            // Room to read the document, which a deadline that passes
+            // first reports instead, on the slowest runner too.
+            args.extend(["--timeout", "2s"]);
             if preflight {
                 args.push("--preflight");
             }

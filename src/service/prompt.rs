@@ -7,8 +7,21 @@ use std::{
     collections::{BTreeSet, HashSet},
     io::{IsTerminal, Read},
 };
+/// Whether a person can answer: standard input and standard error are a
+/// terminal.
 pub(crate) fn interactive() -> bool {
-    io::stdin().is_terminal() && io::stderr().is_terminal()
+    static ANSWER: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| stdin_is_terminal() && io::stderr().is_terminal());
+    *ANSWER
+}
+/// Whether standard input is a terminal, asked once, before ob reads it. On
+/// Windows the question waits behind a read of the same pipe that another
+/// thread has begun: telling an msys terminal from a pipe asks the pipe its
+/// name, which waits for the handle's pending read.
+pub(crate) fn stdin_is_terminal() -> bool {
+    static ANSWER: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| io::stdin().is_terminal());
+    *ANSWER
 }
 
 #[cfg(unix)]

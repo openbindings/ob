@@ -568,9 +568,18 @@ mod tests {
         let url = Url::parse("https://example.com/token").unwrap();
         let sent = async { unreachable!("the exchange was sent") };
         let error = within(&url, sent).await.err().unwrap();
+        // Windows has one variable whatever the case of its name, which ob
+        // names as it looks it up.
+        let name = if cfg!(windows) {
+            "HTTPS_PROXY"
+        } else {
+            "https_proxy"
+        };
         assert_eq!(
             error.message,
-            "cannot read https://example.com/token: https_proxy names the proxy ftp://proxy.example, and ob uses only http and https proxies"
+            format!(
+                "cannot read https://example.com/token: {name} names the proxy ftp://proxy.example, and ob uses only http and https proxies"
+            )
         );
         assert_eq!((error.status, error.code.as_str()), (3, "ERR_REFUSED"));
     }

@@ -4,7 +4,6 @@ use crate::{json::Json, values};
 use openbindings::{Evidence, JsonRef, JsonValue};
 use openbindings_context::Context;
 use std::collections::HashMap;
-use std::io::IsTerminal;
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Context> {
     let label = "context";
@@ -29,7 +28,7 @@ fn object(value: JsonValue, label: &str) -> Result<Context> {
 /// or `<value>`). Pasted at a terminal it is not echoed, and one line says
 /// what is read (R10; choice 77, item 22).
 pub(crate) async fn supplied(arg: &str, option: &'static str) -> Result<Context> {
-    let typed = arg == "-" && io::stdin().is_terminal();
+    let typed = arg == "-" && super::prompt::stdin_is_terminal();
     let _echo = prompt::hidden(typed)?;
     if typed {
         prompt::reading("the context object", ", not echoed")?;

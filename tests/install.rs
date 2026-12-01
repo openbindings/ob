@@ -84,7 +84,7 @@ impl Install {
     /// no kind it invokes built in carries invokeBinding's frames, or one
     /// ob could not call at all (choice 74).
     fn seed(&self, job: &str, doc: &str) -> String {
-        let dir = self.0.join("config/delegates");
+        let dir = self.0.join("config").join("delegates");
         fs::create_dir_all(&dir).unwrap();
         let sequence = dir.join("sequence");
         let n = fs::read_to_string(&sequence).map_or(0, |n| n.parse::<u64>().unwrap()) + 1;
@@ -146,6 +146,14 @@ impl Drop for Install {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+/// Whether the shell `command` runs is installed: it answers --version. On
+/// Windows `bash` names WSL's launcher, which fails with no Linux installed.
+fn installed(mut command: Command) -> bool {
+    command
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 fn text(b: &[u8]) -> &str {
     std::str::from_utf8(b).unwrap()
@@ -356,7 +364,10 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     // A record ob cannot read is a delegate it could not ask, for why the
     // record could not be read, which its warning gives too.
     let third = s.seed("pull", &callable(PULL));
-    let damaged = s.0.join(format!("config/delegates/{third}.obi"));
+    let damaged =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{third}.obi"));
     fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
     let record = format!("{} is not a valid registration record", damaged.display());
     refused(
@@ -412,7 +423,10 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
     let failed = s.seed("pull", &callable(PULL));
     let unbound = s.seed("invoke", INVOKE);
     let unread = s.seed("pull", &callable(PULL));
-    let damaged = s.0.join(format!("config/delegates/{unread}.obi"));
+    let damaged =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
     let call = "its openbindings.kind-descriptor.listKinds call failed: Could not connect to \
          127.0.0.1:9, so the request was not sent.";
@@ -497,7 +511,10 @@ fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_
     let id = s.seed("pull", &callable(PULL));
     reasons(&s, answered, supports);
     // A record ob cannot read does not say which jobs it is for.
-    let damaged = s.0.join(format!("config/delegates/{id}.obi"));
+    let damaged =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{id}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
     reasons(&s, answered, answered);
     s.call(&["delegate", "remove", &id], 0);
@@ -579,13 +596,22 @@ fn retained_obi_and_preferences_keep_their_exact_spelling() {
     );
     assert!(tokens(text(&listed.stdout)).contains(&tokens(&original)));
     assert!(text(&listed.stdout).contains("\"pull\": -0.000"));
-    let record = fs::read(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
+    let record = fs::read(
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{id}.obi")),
+    )
+    .unwrap();
     assert!(record.ends_with(original.as_bytes()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata =
-            fs::metadata(s.0.join("config/delegates").join(format!("{id}.obi"))).unwrap();
+        let metadata = fs::metadata(
+            s.0.join("config")
+                .join("delegates")
+                .join(format!("{id}.obi")),
+        )
+        .unwrap();
         assert_eq!(metadata.permissions().mode() & 0o077, 0);
     }
     s.file("bridge", &original);
@@ -781,7 +807,7 @@ fn reports_carry_every_warning_about_a_registration() {
     let s = Install::new();
     let unbound = s.seed("pull", PULL);
     let unread = s.seed("pull", &callable(PULL));
-    let dir = s.0.join("config/delegates");
+    let dir = s.0.join("config").join("delegates");
     let damaged = dir.join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
     fs::write(dir.join("stray.obi"), b"{}").unwrap();
@@ -1337,7 +1363,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
         }
         // Execute bash's completer in every command context. Also verify the
         // powershell completer's per-command model (pwsh is optional).
-        if shell == "bash" && Command::new("bash").arg("--version").output().is_ok() {
+        if shell == "bash" && installed(Command::new("bash")) {
             s.file("ob.bash", script);
             let mut calls = String::from("source ob.bash\n");
             for (path, flags) in &commands {
@@ -1429,7 +1455,7 @@ fn completion_covers_the_generated_tree_in_all_four_shells() {
             );
             assert_eq!(model["ob completion"]["commands"], json!([]));
         }
-        if shell == "powershell" && Command::new("pwsh").arg("--version").output().is_ok() {
+        if shell == "powershell" && installed(Command::new("pwsh")) {
             s.file("ob.ps1", script);
             s.file(
                 "check.ps1",
@@ -1465,7 +1491,7 @@ foreach ($case in @(
                 .unwrap();
             assert!(run.status.success(), "{}", text(&run.stderr));
         }
-        if shell == "zsh" && Command::new("zsh").arg("--version").output().is_ok() {
+        if shell == "zsh" && installed(Command::new("zsh")) {
             s.file("_ob", script);
             let mut check = include_str!("support/completion.zsh").to_owned();
             for (path, flags) in &commands {
@@ -1486,7 +1512,7 @@ foreach ($case in @(
                 .unwrap();
             assert!(run.status.success(), "{}", text(&run.stderr));
         }
-        if shell == "fish" && Command::new("fish").arg("--version").output().is_ok() {
+        if shell == "fish" && installed(Command::new("fish")) {
             s.file("ob.fish", script);
             let output = Command::new("fish")
                 .args([
@@ -1755,7 +1781,7 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     let puller = callable(PULL);
     let first = s.add(&puller, "pull");
     let second = s.add(&puller, "pull");
-    let dir = s.0.join("config/delegates");
+    let dir = s.0.join("config").join("delegates");
     let damaged = dir.join(format!("{second}.obi"));
     fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
     fs::write(dir.join("stray.obi"), b"{}").unwrap();
@@ -2619,7 +2645,7 @@ fn ranked(
     let s = Install::new();
     s.seed(job, &preferred.to_string());
     s.seed(job, &next.to_string());
-    let record = s.0.join("config/delegates/d_0001.obi");
+    let record = s.0.join("config").join("delegates").join("d_0001.obi");
     let set = format!(r#""preferences":{{"{job}":"5"}}"#);
     let text = fs::read_to_string(&record).unwrap();
     fs::write(&record, text.replacen(r#""preferences":{}"#, &set, 1)).unwrap();
@@ -3094,7 +3120,7 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
         "/listKinds"
     );
     // The registration as removed and added again with a preference.
-    let record = s.0.join("config/delegates/d_0001.obi");
+    let record = s.0.join("config").join("delegates").join("d_0001.obi");
     let text = fs::read_to_string(&record).unwrap();
     fs::write(
         &record,
@@ -3154,7 +3180,10 @@ fn a_delegate_that_cannot_be_chosen_is_not_asked() {
     let silent: Reply = |_| (500, r#"{"message":"not asked"}"#);
     let preferences = |s: &Install, first: &str, second: &str| {
         for (id, value) in [("d_0001", first), ("d_0002", second)] {
-            let record = s.0.join(format!("config/delegates/{id}.obi"));
+            let record =
+                s.0.join("config")
+                    .join("delegates")
+                    .join(format!("{id}.obi"));
             let text = fs::read_to_string(&record).unwrap();
             let at = text.find(r#""preferences":{"#).unwrap() + r#""preferences":{"#.len();
             let end = at + text[at..].find('}').unwrap();
@@ -3326,7 +3355,10 @@ fn an_add_refused_for_want_of_a_check_names_who_has_none() {
         _ => (500, r#"{"message":"boom"}"#),
     });
     let id = s.seed("pull", &silent.to_string());
-    let record = s.0.join(format!("config/delegates/{id}.obi"));
+    let record =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{id}.obi"));
     let held = fs::read_to_string(&record).unwrap();
     let held = held
         .replacen(r#""jobs":["pull"]"#, r#""jobs":["invoke","pull"]"#, 1)
@@ -3580,13 +3612,22 @@ fn all_per_user_state_shares_one_base_directory() {
     // stored context already lives; a relative XDG_CONFIG_HOME is ignored.
     run(&[], 0);
     run(&[("XDG_CONFIG_HOME", std::path::Path::new("relative"))], 0);
-    let base = s.0.join("home/.config/ob/delegates");
+    let base =
+        s.0.join("home")
+            .join(".config")
+            .join("ob")
+            .join("delegates");
     assert!(base.join("d_0001.obi").is_file() && base.join("d_0002.obi").is_file());
     // One name for every store's lock: contexts/.lock and delegates/.lock.
     assert!(base.join(".lock").is_file() && !base.join("lock").exists());
     let xdg = s.0.join("xdg");
     run(&[("XDG_CONFIG_HOME", &xdg)], 0);
-    assert!(xdg.join("ob/delegates/d_0001.obi").is_file());
+    assert!(
+        xdg.join("ob")
+            .join("delegates")
+            .join("d_0001.obi")
+            .is_file()
+    );
     // An empty OB_CONFIG_DIR is a mistake, never a fallback to the user's store.
     let empty = run(&[("OB_CONFIG_DIR", std::path::Path::new(""))], 2);
     assert_eq!(
@@ -3641,8 +3682,8 @@ fn a_store_ob_cannot_write_is_named_with_where_it_came_from() {
     cmd.env_remove("OB_CONFIG_DIR")
         .env_remove("XDG_CONFIG_HOME")
         .env("HOME", &home);
-    fs::create_dir_all(home.join(".config/ob/delegates")).unwrap();
-    let delegates = home.join(".config/ob/delegates");
+    fs::create_dir_all(home.join(".config").join("ob").join("delegates")).unwrap();
+    let delegates = home.join(".config").join("ob").join("delegates");
     mode(&delegates, 0o000);
     let out = cmd.output().unwrap();
     mode(&delegates, 0o755);
@@ -3748,7 +3789,7 @@ fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
             assert_eq!(listed(&part), "", "{}", part.display());
         }
     }
-    let record = config.join("delegates/d_0001.obi");
+    let record = config.join("delegates").join("d_0001.obi");
     chmod(&["+a", "everyone allow read"], &record);
     let path = record.display();
     assert_eq!(
@@ -3775,6 +3816,122 @@ fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
     assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
 }
 
+/// On Windows ob makes each part of its stores the user's alone: theirs,
+/// with an access list that grants them everything and ignores what the
+/// directory above passes on. It refuses a part whose list grants anyone
+/// else anything, as OpenSSH for Windows refuses a private key, and names
+/// the icacls command that repairs it, which PowerShell runs as printed.
+/// Entries that only deny, or grant the system's own accounts, are no
+/// exposure.
+#[cfg(windows)]
+#[test]
+fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
+    use std::path::Path;
+    const EVERYONE: &str = "*S-1-1-0";
+    let s = Install::new();
+    let config = s.0.join("config");
+    fs::create_dir(&config).unwrap();
+    let icacls = |path: &Path, args: &[&str]| {
+        let out = Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?}: {out:?}");
+    };
+    // Windows PowerShell, with its own modules: one PowerShell 7 started
+    // passes on the path to its own, which Windows PowerShell cannot load.
+    let powershell = |command: &str, part: &Path| {
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .env_remove("PSModulePath")
+            .env("OB_TEST_PART", part)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        text(&out.stdout).trim().to_owned()
+    };
+    // Everyone may read what the directory above holds.
+    icacls(&config, &["/grant", &format!("{EVERYONE}:(OI)(CI)R")]);
+    s.add(&callable(PULL), "pull");
+    s.file(
+        "d.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"acme.thing@1"}}}"#,
+    );
+    let set = ["context", "set", "d.obi.json", "api", "-"];
+    s.input(&set, br#"{"token":"secret"}"#, 0);
+    let whoami = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    let user = text(&whoami.stdout).trim().rsplit(',').next().unwrap();
+    let user = user.trim_matches('"').to_owned();
+    // A part's access list: whether it ignores what its directory passes
+    // on, then each entry, its holder by SID, as .NET reads them. SDDL would
+    // name a well-known holder by an alias, such as LA for Administrator.
+    let listed = |part: &Path| {
+        let read = powershell(
+            "$list = Get-Acl -LiteralPath $env:OB_TEST_PART; $list.AreAccessRulesProtected; \
+             $list.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | \
+             ForEach-Object { \"$($_.AccessControlType) $($_.IdentityReference) $($_.FileSystemRights) $($_.InheritanceFlags)\" }",
+            part,
+        );
+        read.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    for store in ["delegates", "contexts"] {
+        let dir = config.join(store);
+        let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
+        assert!(parts.len() >= 3, "{parts:?}");
+        for part in parts {
+            let passed = if part.is_dir() {
+                "ContainerInherit, ObjectInherit"
+            } else {
+                "None"
+            };
+            let alone = [
+                "True".to_owned(),
+                format!("Allow {user} FullControl {passed}"),
+            ];
+            assert_eq!(listed(&part), alone, "{}", part.display());
+        }
+    }
+    let record = config.join(r"delegates\d_0001.obi");
+    icacls(&record, &["/grant", &format!("{EVERYONE}:(R)")]);
+    let path = record.display();
+    let repair =
+        format!("icacls {path} /inheritance:r /remove:g '{EVERYONE}' /grant:r '*{user}:F'");
+    assert_eq!(
+        text(&s.call(&["delegate", "list"], 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {path} is open to other users (ERR_DELEGATE)\n\
+             hint: {repair}\n"
+        )
+    );
+    powershell(&repair, &record);
+    s.call(&["delegate", "list"], 0);
+    icacls(&record, &["/deny", &format!("{EVERYONE}:(W)")]);
+    icacls(&record, &["/grant", "*S-1-5-18:(R)", "*S-1-5-32-544:(R)"]);
+    s.call(&["delegate", "list"], 0);
+    let contexts = config.join("contexts");
+    icacls(&contexts, &["/grant", &format!("{EVERYONE}:(RD)")]);
+    let shown = contexts.display();
+    let repair = format!(
+        "icacls {shown} /inheritance:r /remove:g '{EVERYONE}' /grant:r '*{user}:(OI)(CI)F'"
+    );
+    let refused = format!(
+        "error: {shown} is open to other users; the context store must allow only its owner\n\
+         hint: {repair}\n"
+    );
+    assert_eq!(text(&s.call(&["context", "list"], 2).stderr), refused);
+    assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
+    powershell(&repair, &contexts);
+    s.call(&["context", "list"], 0);
+    // What the test denied everyone, the user included, goes before the
+    // directory does.
+    icacls(&record, &["/remove:d", EVERYONE]);
+}
+
 /// Registrations another user could have written are refused before any is
 /// read, as the context store's records are, by every command that reads
 /// them (choice 77): the directory, its lock, a record, the sequence.
@@ -3783,7 +3940,7 @@ fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
 fn registrations_open_to_other_users_are_refused() {
     let s = Install::new();
     s.add(&callable(PULL), "pull");
-    let store = s.0.join("config/delegates");
+    let store = s.0.join("config").join("delegates");
     let expected = |path: &std::path::Path, mode: &str| {
         let path = path.display();
         format!(
@@ -3970,13 +4127,13 @@ fn completion_offers_only_what_each_word_can_be() {
     // where a file goes, never as a fallback (e2e3-ci F3), and after an @
     // for a value given as @FILE; no values after a flag whose value must
     // follow = (e2e-ci).
-    if Command::new("bash").arg("--version").output().is_ok() {
+    if installed(Command::new("bash")) {
         let bash = script("bash");
         assert!(
             !bash.contains("-o default") && !bash.contains("-o bashdefault"),
             "bash falls back to file names"
         );
-        fs::create_dir_all(s.0.join("comp/sub")).unwrap();
+        fs::create_dir_all(s.0.join("comp").join("sub")).unwrap();
         for name in ["a.obi.json", "ctx.json"] {
             fs::write(s.0.join("comp").join(name), "{}").unwrap();
         }
@@ -4056,7 +4213,7 @@ fn completion_offers_only_what_each_word_can_be() {
     );
     // A real interactive zsh, pressing Tab.
     if cfg!(unix)
-        && Command::new("zsh").arg("--version").output().is_ok()
+        && installed(Command::new("zsh"))
         && Command::new("python3").arg("--version").output().is_ok()
     {
         fs::create_dir(s.0.join("functions")).unwrap();
@@ -4122,6 +4279,9 @@ fn bash_completion_inserts_file_names_as_typed() {
         {
             shells.push(real);
         }
+    }
+    if shells.is_empty() {
+        return;
     }
     s.file("ob.bash", text(&s.call(&["completion", "bash"], 0).stdout));
     let dir = s.0.join("odd");

@@ -12,10 +12,7 @@ use openbindings::{
     ValueOutcome, ValueProblem, ValueProblemDetails,
 };
 use openbindings_json_schema_evaluator::{DefaultEvaluator, DefaultValidator};
-use std::{
-    fs::File,
-    io::{self, Read},
-};
+use std::io::{self, Read};
 
 /// A value argument ob could not read: why, in the words every value
 /// option uses (STYLE S4), and the hint that follows the error, if any.
@@ -47,7 +44,7 @@ pub(crate) fn read(
         return Ok(sequence(io::stdin().lock(), "standard input", &label)?);
     }
     if let Some(path) = file(argument) {
-        let opened = File::open(path).map_err(|error| unreadable(option, path, &error))?;
+        let opened = obi::open(path).map_err(|error| unreadable(option, path, &error))?;
         return Ok(sequence(opened, &crate::text::visible(path), &label)?);
     }
     Ok(vec![inline(argument, option, position, Takes::Value)?])
@@ -71,7 +68,7 @@ pub(crate) fn referenced(argument: &str, option: &str) -> Result<Option<Vec<u8>>
         let read = io::stdin().lock().take(limit).read_to_end(&mut text);
         read.map_err(|error| format!("cannot read standard input: {}", obi::reason(&error)))?;
     } else if let Some(path) = file(argument) {
-        let read = File::open(path).and_then(|file| file.take(limit).read_to_end(&mut text));
+        let read = obi::open(path).and_then(|file| file.take(limit).read_to_end(&mut text));
         read.map_err(|error| unreadable(option, path, &error))?;
     } else {
         return Ok(None);
@@ -1057,6 +1054,9 @@ mod tests {
         let file = dir.path().join("schema.json");
         std::fs::write(&file, "{}").unwrap();
         let file = file.to_str().unwrap();
+        // A temporary directory's name may need quoting, as one on Windows
+        // does for its leading `@`.
+        let reads = crate::text::shell(&format!("@{file}")).into_owned();
         let unread = |argument: &str| {
             let error = read(argument, "--input", Some(2)).expect_err("not JSON");
             (error.message, error.hint)
@@ -1070,7 +1070,7 @@ mod tests {
         );
         assert_eq!(
             unread(file).1,
-            Some(format!("--input @{file} reads the file"))
+            Some(format!("--input {reads} reads the file"))
         );
         for begun in ["{type:string}", "[1,", r#""t1"#, " {"] {
             assert_eq!(unread(begun).1, None, "{begun}");
@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(hint("--data", "target", Takes::Object), None);
         assert_eq!(
             hint("<schema>", file, Takes::Object),
-            Some(format!("@{file} reads the file"))
+            Some(format!("{reads} reads the file"))
         );
     }
 

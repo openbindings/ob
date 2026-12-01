@@ -361,8 +361,6 @@ impl Store {
             &self.dir,
             true,
         )?;
-        #[cfg(windows)]
-        windows::verify_private(&wide_path(&self.dir))?;
         let mut options = OpenOptions::new();
         options.create(true).read(true).write(true);
         #[cfg(unix)]
@@ -374,15 +372,9 @@ impl Store {
         let lock = self.dir.join(".lock");
         let new = fs::symlink_metadata(&lock).is_err();
         let file = options.open(&lock).map_err(failed(&self.dir, access))?;
-        #[cfg(unix)]
         if new {
-            crate::storage::access::unlisted(Part::Open(&file))
-                .map_err(failed(&self.dir, access))?;
+            crate::storage::private_file(&file, &lock).map_err(failed(&self.dir, access))?;
         }
-        #[cfg(not(unix))]
-        let _ = new;
-        #[cfg(windows)]
-        windows::verify_private(&wide_path(&lock))?;
         check_private(
             &file.metadata().map_err(failed(&self.dir, access))?,
             Part::Open(&file),
@@ -454,10 +446,6 @@ impl Store {
         let file = options.open(&path).map_err(failed)?;
         let meta = file.metadata().map_err(failed)?;
         check(&meta, Part::Open(&file))?;
-        #[cfg(windows)]
-        if !exposed && !windows::owner_only(&wide_path(&path)).map_err(failed)? {
-            return Err(unread(format!("{shown} is open to other users")).into());
-        }
         // A source entry can occupy one full admitted document, and context
         // one full admitted JSON value. A JSON string escapes at most 6:1.
         let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
@@ -653,8 +641,6 @@ impl Store {
         let temp = crate::storage::temporary(&self.dir, true).map_err(write())?;
         #[cfg(unix)]
         crate::storage::access::unlisted(Part::Open(temp.as_file())).map_err(write())?;
-        #[cfg(windows)]
-        windows::private(&wide_path(temp.path()))?;
         temp.as_file().write_all(bytes).map_err(write())?;
         temp.as_file().sync_all().map_err(write())?;
         temp.persist(self.dir.join(id))
@@ -814,28 +800,8 @@ fn decode(id: &str, bytes: &[u8], at: &Place) -> Read<Record> {
         .ok_or_else(|| at.damaged().into())
 }
 fn private_dir(dir: &Path) -> Result<()> {
-    #[cfg(unix)]
-    crate::storage::access::private_dir(dir).map_err(failed(dir, WRITE))?;
-    #[cfg(windows)]
-    {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .create(dir)
-            .map_err(failed(dir, WRITE))?;
-        check_private(
-            &fs::symlink_metadata(dir).map_err(failed(dir, WRITE))?,
-            Part::Named(dir),
-            dir,
-            true,
-        )?;
-        windows::private(&wide_path(dir))?;
-    }
+    crate::storage::private_dir(dir).map_err(failed(dir, WRITE))?;
     Ok(())
-}
-#[cfg(windows)]
-fn wide_path(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 #[cfg(windows)]
 fn no_reparse(options: &mut OpenOptions) {
@@ -862,16 +828,16 @@ fn check_private(meta: &fs::Metadata, part: Part<'_>, path: &Path, dir: bool) ->
 }
 /// What makes a part of ob's per-user state, stored context or delegate
 /// registrations, one ob refuses to use: another user could have written it.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Exposure {
     /// It is not `a directory` or `a regular file`, as it should be, but
     /// something else, such as a symbolic link.
     Other(&'static str),
     Owner,
-    /// Other users may use it, by its mode or its access list; `chmod` with
-    /// this argument repairs it: a mode, or `-N`, which removes a macOS
-    /// access list.
-    Open(&'static str),
+    /// Other users may use it, by its mode or its access list. These
+    /// arguments repair it: `chmod`'s before its name, a mode, or `-N`, which
+    /// removes a macOS access list; on Windows `icacls`'s after its name,
+    /// where they can be told.
+    Open(Option<String>),
 }
 impl Exposure {
     /// What is wrong with the part, after its name.
@@ -884,18 +850,23 @@ impl Exposure {
     }
     /// The command that repairs the part at `path`, when one does.
     pub(crate) fn repair(&self, path: &Path) -> Option<String> {
-        match self {
-            Self::Open(mode) => Some(format!(
-                "chmod {mode} {}",
-                text::shell(&path.to_string_lossy())
-            )),
-            _ => None,
+        let Self::Open(Some(arguments)) = self else {
+            return None;
+        };
+        let path = path.to_string_lossy();
+        let path = text::shell(&path);
+        if cfg!(windows) {
+            Some(format!("icacls {path} {arguments}"))
+        } else {
+            Some(format!("chmod {arguments} {path}"))
         }
     }
 }
 /// Whether a part of ob's per-user state, a directory or a regular file, is
 /// the user's alone, from its own metadata and access list, not those of
-/// what a symbolic link there names. `part` is the one `meta` describes.
+/// what a symbolic link there names. `part` is the one `meta` describes. On
+/// Windows that is its owner and access list alone, judged as
+/// [crate::storage::windows] says.
 /// The directories above it are not checked: one others may write lets them
 /// remove a part, not put one of theirs in its place, which its owner shows.
 pub(crate) fn exposure(
@@ -924,14 +895,21 @@ pub(crate) fn exposure(
             return Err(Exposure::Owner);
         }
         if meta.mode() & 0o077 != 0 {
-            return Err(Exposure::Open(if dir { "700" } else { "600" }));
+            let mode = if dir { "700" } else { "600" };
+            return Err(Exposure::Open(Some(mode.into())));
         }
         if crate::storage::access::shared(part, meta.uid()) {
-            return Err(Exposure::Open("-N"));
+            return Err(Exposure::Open(Some("-N".into())));
         }
     }
-    #[cfg(not(unix))]
-    let _ = part;
+    #[cfg(windows)]
+    match crate::storage::windows::exposed(part, dir) {
+        Some(crate::storage::windows::Exposed::Owner) => return Err(Exposure::Owner),
+        Some(crate::storage::windows::Exposed::Open(repair)) => {
+            return Err(Exposure::Open(repair));
+        }
+        None => {}
+    }
     Ok(())
 }
 /// Open a file of ob's per-user state without following a symbolic link

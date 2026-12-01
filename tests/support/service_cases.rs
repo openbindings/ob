@@ -948,6 +948,11 @@ fn a_late_challenge_replays_input_without_consuming_the_terminal_answer() {
     }
 }
 
+/// `@file`, as a hint gives it: quoted for the shell it is written for, as
+/// PowerShell, on Windows, needs a leading `@` to be.
+fn at(file: &str) -> String {
+    crate::text::shell(&format!("@{file}")).into_owned()
+}
 fn next_output(child: &mut std::process::Child) -> std::io::BufReader<std::process::ChildStdout> {
     use std::{
         io::{BufRead, BufReader},
@@ -973,8 +978,13 @@ fn next_output(child: &mut std::process::Child) -> std::io::BufReader<std::proce
     });
     rx.recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|error| {
+            // What ob said before it was stopped says where it waited.
             let _ = child.kill();
-            panic!("no live output: {error}")
+            let mut said = String::new();
+            if let Some(mut err) = child.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut err, &mut said);
+            }
+            panic!("no live output: {error}; standard error: {said:?}")
         })
 }
 
@@ -1415,7 +1425,12 @@ fn concurrent_context_replacements_stay_whole() {
         })
         .collect();
     for child in children {
-        assert!(child.wait_with_output().unwrap().status.success());
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let stored = d.stored_json("tasks.obi.json", "httpApi");
     assert_eq!(stored["first"], stored["second"]);
@@ -2196,12 +2211,15 @@ fn context_reports_use_the_report_layout() {
         d.stored(&doc, "httpApi").unwrap(),
         fs::read_to_string(d.path("context.json")).unwrap()
     );
-    let absolute = d.path(&doc);
+    // The document as ob names it, its own separators throughout, and as a
+    // JSON string spells it.
+    let absolute = d.path(long).join("tasks.obi.json");
     let path = absolute.to_str().unwrap();
+    let document = serde_json::to_string(path).unwrap();
     d.run(&["context", "list", "-F", "json"], "").exact(
         0,
         &format!(
-            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": \"{path}\",\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
+            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{ \"masked\": true }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
         ),
         "",
     );
@@ -3157,9 +3175,10 @@ fn an_inline_input_that_is_not_json_hints_a_string_or_a_file() {
     let d = Dir::new();
     d.echo("echo", "fixture.echo", r#""input":{"type":"string"}"#);
     fs::write(d.path("t1.json"), "\"t1\"").unwrap();
+    let file = format!("--input {} reads the file", at("t1.json"));
     for (argument, hint) in [
         ("t1", r#"--input '"<text>"' gives a JSON string"#),
-        ("t1.json", "--input @t1.json reads the file"),
+        ("t1.json", &file),
     ] {
         d.run(&["invoke", "echo", "echo", "--input", argument], "")
             .exact(
@@ -3286,7 +3305,10 @@ fn an_unreachable_binding_names_the_operations_other_bindings() {
     .exact(
         2,
         "{\"kind\":\"error\",\"error\":{\"code\":\"example.openapi.unreachable\",\"data\":\"Could not connect to api.test:443, so the request was not sent.\"}}\n",
-        "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input 1 --context @ctx.json --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input 1 --frames --timeout 1m30s calls it through source local\n",
+        &format!(
+            "using binding echo.api\nerror: echo.api could not reach its service: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\nhint: ob invoke two echo --binding echo.api2 --input 1 --context {} --yes --frames --timeout 1m30s calls it through source api\nhint: ob invoke two echo --binding echo.local --input 1 --frames --timeout 1m30s calls it through source local\n",
+            at("ctx.json")
+        ),
     );
 }
 /// A hint that gives the call again with a binding chosen keeps every other
@@ -3313,12 +3335,13 @@ fn a_hint_that_gives_the_call_again_keeps_its_options() {
             .collect()
     };
     let input = r#"--input '{"title":"Plan"}'"#;
+    let context = at("ctx.json");
     // No binding named, and several through the source named.
     for named in [&[][..], &["--binding", "httpApi"]] {
         assert_eq!(
             hints("createTask", &[named, &["--preflight"]].concat()),
             ["createTask.http", "createTask.http2"].map(|binding| format!(
-                "createTask --binding {binding} {input} --context @ctx.json --yes --preflight --timeout 1s"
+                "createTask --binding {binding} {input} --context {context} --yes --preflight --timeout 1s"
             )),
         );
     }
@@ -3332,7 +3355,7 @@ fn a_hint_that_gives_the_call_again_keeps_its_options() {
     assert_eq!(
         hints("createTask", &["--binding", "listTasks.http"]),
         ["createTask.http", "createTask.http2"].map(|binding| format!(
-            "createTask --binding {binding} {input} --context @ctx.json --yes --timeout 1s"
+            "createTask --binding {binding} {input} --context {context} --yes --timeout 1s"
         )),
     );
 }

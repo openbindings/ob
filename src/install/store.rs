@@ -98,7 +98,8 @@ fn directory() -> Result<PathBuf> {
 }
 
 /// A file of the store, made for its owner alone (mode 0600 and no access
-/// list) when this run makes it.
+/// list, or on Windows an access list for its owner alone) when this run
+/// makes it.
 fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options
@@ -111,12 +112,9 @@ fn private_file(path: &Path, fresh: bool) -> io::Result<File> {
     unfollowed(&mut options);
     let new = fresh || fs::symlink_metadata(path).is_err();
     let file = options.open(path)?;
-    #[cfg(unix)]
     if new {
-        crate::storage::access::unlisted(Part::Open(&file))?;
+        crate::storage::private_file(&file, path)?;
     }
-    #[cfg(not(unix))]
-    let _ = new;
     Ok(file)
 }
 fn existing_file(path: &Path) -> io::Result<File> {
@@ -173,13 +171,7 @@ impl Store {
         if !create && !dir.try_exists().map_err(failed(&dir, READ))? {
             return Ok(Self { dir, lock: None });
         }
-        #[cfg(unix)]
-        crate::storage::access::private_dir(&dir).map_err(failed(&dir, WRITE))?;
-        #[cfg(not(unix))]
-        fs::DirBuilder::new()
-            .recursive(true)
-            .create(&dir)
-            .map_err(failed(&dir, WRITE))?;
+        crate::storage::private_dir(&dir).map_err(failed(&dir, WRITE))?;
         let meta = fs::symlink_metadata(&dir).map_err(failed(&dir, READ))?;
         check_private(&dir, &meta, Part::Named(&dir), true)?;
         // Named as the context store names its lock.

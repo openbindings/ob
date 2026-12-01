@@ -8,8 +8,19 @@ pub(crate) fn public_url(url: &str) -> Cow<'_, str> {
     visible(url.split(['?', '#']).next().unwrap_or(url))
 }
 
-/// An argument quoted for a POSIX shell where it needs it.
+/// An argument quoted where it needs it, for the shell a person types ob's
+/// suggestions into: a POSIX shell, and on Windows PowerShell, the shell
+/// it opens and one `ob completion` serves.
 pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        powershell(argument)
+    } else {
+        posix(argument)
+    }
+}
+
+/// An argument quoted for a POSIX shell where it needs it.
+fn posix(argument: &str) -> Cow<'_, str> {
     if argument.chars().any(needs_escape) {
         // POSIX dollar-single-quotes keep control bytes out of the command
         // text, including a trailing newline in the argument.
@@ -38,6 +49,52 @@ pub(crate) fn shell(argument: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(format!("'{}'", argument.replace('\'', r"'\''")))
     }
+}
+
+/// An argument quoted for PowerShell where it needs it. A backslash is a
+/// path's separator there and plain, as is the tilde of a short name such
+/// as `RUNNER~1`; a leading `@` would splat a variable, a leading `~` name a
+/// home directory and a comma make a list, so they are quoted. Single quotes
+/// keep the rest as it is, a quote doubled, and PowerShell reads the
+/// typographic single quotes as quotes too.
+fn powershell(argument: &str) -> Cow<'_, str> {
+    if argument.chars().any(needs_escape) {
+        // Double quotes, in which a subexpression gives each UTF-16 unit of a
+        // control character, in every PowerShell version; a backtick escapes
+        // what would otherwise end or expand the string.
+        let mut word = String::from("\"");
+        for c in argument.chars() {
+            if needs_escape(c) {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    let _ = write!(word, "$([char]0x{unit:04x})");
+                }
+                continue;
+            }
+            if matches!(c, '`' | '$' | '"' | '\u{201c}' | '\u{201d}' | '\u{201e}') {
+                word.push('`');
+            }
+            word.push(c);
+        }
+        word.push('"');
+        return Cow::Owned(word);
+    }
+    let plain = !argument.is_empty()
+        && !argument.starts_with(['@', '~'])
+        && argument
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./:\\@~%+=".contains(&b));
+    if plain {
+        return Cow::Borrowed(argument);
+    }
+    let mut word = String::from("'");
+    for c in argument.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            word.push(c);
+        }
+        word.push(c);
+    }
+    word.push('\'');
+    Cow::Owned(word)
 }
 
 /// Names joined as prose with `conjunction`: `a`, `a and b`, `a, b and c`.
@@ -118,14 +175,17 @@ pub(crate) fn displayed(text: &str) -> (String, usize) {
 /// A name as text shows it, such as a document's file name (STYLE S3):
 /// controls escaped as `visible` escapes them, and a backslash doubled, so
 /// a name holding the six characters `\u000a` reads apart from one holding
-/// a newline (e2e4-ci F16). A name with neither is shown as it is.
+/// a newline (e2e4-ci F16). A name with neither is shown as it is. On
+/// Windows a backslash separates a path's names, and stays as it is: no
+/// Windows file name holds a control character, so none reads as escaped.
 pub(crate) fn name(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(|c| c == '\\' || needs_escape(c)) {
+    let doubled = |c| c == '\\' && !cfg!(windows);
+    if !text.chars().any(|c| doubled(c) || needs_escape(c)) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len() + 1);
     for c in text.chars() {
-        if c == '\\' {
+        if doubled(c) {
             out.push_str("\\\\");
         } else if needs_escape(c) {
             escape(&mut out, c);
@@ -220,10 +280,34 @@ mod tests {
 
     #[test]
     fn shell_quotes_only_where_needed() {
-        assert_eq!(shell("tasks.obi.json"), "tasks.obi.json");
-        assert_eq!(shell("https://api.example.com"), "https://api.example.com");
-        assert_eq!(shell("my docs/it's.json"), r"'my docs/it'\''s.json'");
-        assert_eq!(shell(""), "''");
+        assert_eq!(posix("tasks.obi.json"), "tasks.obi.json");
+        assert_eq!(posix("https://api.example.com"), "https://api.example.com");
+        assert_eq!(posix("my docs/it's.json"), r"'my docs/it'\''s.json'");
+        assert_eq!(posix(r"C:\docs\tasks.json"), r"'C:\docs\tasks.json'");
+        assert_eq!(posix("@tasks.json"), "@tasks.json");
+        assert_eq!(posix("a\nb"), r"$'a\012b'");
+        assert_eq!(posix(""), "''");
+    }
+
+    /// PowerShell reads a backslash as itself, a leading `@` as a splat and a
+    /// comma as a list, and its single quotes take typographic ones too.
+    #[test]
+    fn powershell_quotes_only_where_needed() {
+        assert_eq!(powershell("tasks.obi.json"), "tasks.obi.json");
+        assert_eq!(powershell(r"C:\docs\tasks.json"), r"C:\docs\tasks.json");
+        assert_eq!(powershell(r"@C:\docs\v.json"), r"'@C:\docs\v.json'");
+        assert_eq!(powershell("a@b"), "a@b");
+        assert_eq!(
+            powershell(r"C:\Users\RUNNER~1\t.json"),
+            r"C:\Users\RUNNER~1\t.json"
+        );
+        assert_eq!(powershell("~/t.json"), "'~/t.json'");
+        assert_eq!(powershell("a,b"), "'a,b'");
+        assert_eq!(powershell("my docs/it's.json"), "'my docs/it''s.json'");
+        assert_eq!(powershell("it\u{2019}s"), "'it\u{2019}\u{2019}s'");
+        assert_eq!(powershell("$a b"), "'$a b'");
+        assert_eq!(powershell("a\n$`\"b"), "\"a$([char]0x000a)`$```\"b\"");
+        assert_eq!(powershell(""), "''");
     }
 
     #[test]
@@ -232,6 +316,7 @@ mod tests {
         assert_eq!(visible("/plain/é"), "/plain/é");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_name_escapes_its_escape_character() {
         assert_eq!(name("tasks.obi.json"), "tasks.obi.json");
@@ -241,6 +326,15 @@ mod tests {
             name(r#"back\slash "q".obi.json"#),
             r#"back\\slash "q".obi.json"#
         );
+    }
+
+    /// A Windows path's separators stay as they are; its controls cannot be
+    /// in a file name, and are escaped.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_name_keeps_its_separators() {
+        assert_eq!(name(r"C:\docs\tasks.obi.json"), r"C:\docs\tasks.obi.json");
+        assert_eq!(name("bad\nnl.obi.json"), r"bad\u000anl.obi.json");
     }
 
     #[test]
