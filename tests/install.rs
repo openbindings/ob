@@ -3148,7 +3148,7 @@ fn a_real_r3_binding_carries_delegate_queries_and_reports_connection_failure() {
         ),
         _ => (
             200,
-            r#"{"exhaustive":true,"added":[],"existing":[],"omitted":[]}"#,
+            r#"{"additions":{},"report":{"exhaustive":true,"added":[]}}"#,
         ),
     });
     let source = &mut doc["sources"]["http"];
