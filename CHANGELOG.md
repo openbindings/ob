@@ -74,6 +74,14 @@ preserved on
   an earlier build of this working draft holds no digest, so it matches no
   entry: no call uses it, `ob context list` marks it stale, and storing
   context for its source replaces it.
+- A context challenge is asked for value by value, at any depth: a value its
+  schema fixes (a const, an enum of one value, or an exact set of names) is
+  supplied without asking; titled alternatives are a menu, and a lone one is
+  taken without one; several allowed values of a member are a menu; and a
+  value is typed without echo wherever its schema, or one within or around
+  it, marks it writeOnly or with the oauth2 annotation, which offers a
+  sign-in at any depth. What ob cannot walk, such as alternatives only some
+  of which have a title, is asked for whole, without echo.
 
 ### Removed
 

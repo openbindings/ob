@@ -1,5 +1,7 @@
 //! Service sessions using test-only transports and kind roles.
 use crate::{command_id, commands, service, syntax};
+#[path = "service_context.rs"]
+mod context;
 #[path = "service_kind.rs"]
 mod kinds;
 use std::{

@@ -1,3 +1,4 @@
+mod challenge;
 pub(crate) mod context;
 mod credentials;
 mod declaration;
