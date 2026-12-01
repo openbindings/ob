@@ -81,6 +81,16 @@ pub(super) fn run(
             return Err(prompt::unconfirmed());
         }
     }
+    let planned = if is_r3(provider) {
+        data.as_ref()
+            .map(|data| plan_r3(doc, key, provider.kind(), data, old))
+            .transpose()?
+    } else {
+        None
+    };
+    let data = planned
+        .as_ref()
+        .map_or(data, |(_, data)| Some(data.clone()));
     let (checked, acquired) = checked(provider, &rt, data, ctx, m).map_err(|e| {
         // A check that could not say what the data stands for cannot show
         // the entry identical; the key stays taken.
@@ -100,6 +110,7 @@ pub(super) fn run(
             description: kept,
             provider,
             schema: desc.source_data(),
+            plan: planned.map(|(plan, _)| plan),
         },
         acquired.filter(|_| provider.origin() == "built-in"),
         io,
@@ -129,7 +140,56 @@ struct Checked<'a> {
     description: Option<String>,
     provider: &'a Provider,
     schema: Option<JsonValue>,
+    plan: Option<Plan>,
 }
+
+/// The pinned r3 checker returns its kind and data unchanged, without a
+/// generated description. Check the actual text the plan will write, so
+/// whitespace in the destination OBI counts the same at add and at pull.
+fn plan_r3(
+    doc: &Document,
+    key: &str,
+    kind: &str,
+    data: &JsonValue,
+    old: Option<JsonRef<'_>>,
+) -> Result<(Plan, JsonValue)> {
+    let kind_value = JsonValue::string(kind).map_err(|e| Error::usage(e.to_string()))?;
+    let mut fields =
+        std::collections::BTreeMap::from([("data", data.clone()), ("kind", kind_value)]);
+    if let Some(old) = old
+        && old.get("kind").and_then(JsonRef::as_str) == Some(kind)
+        && let Some(description) = old.get("description")
+    {
+        fields.insert("description", description.to_owned());
+    }
+    let source = JsonValue::from_serializable(&fields).map_err(|e| Error::usage(e.to_string()))?;
+    let entry = label("sources", key);
+    let plan = place(doc, &entry, &source)?;
+    let data = plan
+        .doc
+        .value()
+        .at(&entry)
+        .and_then(|source| source.get("data"))
+        .ok_or_else(|| Error::refuse("cannot locate the written source data"))?
+        .to_owned();
+    Ok((plan, data))
+}
+
+fn place(doc: &Document, entry: &str, source: &JsonValue) -> Result<Plan> {
+    let mut plan = Plan::new(doc);
+    plan.ensure_maps(["sources".into()])?;
+    plan.batch(vec![(entry.to_owned(), Some(source.clone()))])?;
+    Ok(plan)
+}
+
+fn is_r3(provider: &Provider) -> bool {
+    provider.origin() == "built-in"
+        && matches!(
+            provider.kind(),
+            openbindings_openapi::KIND_30 | openbindings_openapi::KIND_31
+        )
+}
+
 /// The description of the replaced entry, when the author wrote it: one the
 /// kind did not derive from that entry's data. A replace keeps it; a
 /// description the kind derived gives way to the one it derives now. ob
@@ -439,10 +499,11 @@ fn write_checked(
     {
         return Err(taken(key));
     }
-    let mut plan = Plan::new(doc);
-    plan.ensure_maps(["sources".into()])?;
     let entry = label("sources", key);
-    plan.batch(vec![(entry.clone(), Some(source.value().clone()))])?;
+    let plan = match checked.plan {
+        Some(plan) => plan,
+        None => place(doc, &entry, source.value())?,
+    };
     let verb = if old.is_none() {
         crate::output::ADD
     } else {
