@@ -493,9 +493,11 @@ pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<St
 /// Whether a delegate's call failed with an error the delegate itself
 /// answered, as with a status its operation does not declare: it could be
 /// asked, so its registration is not what to look at (STYLE S6). ob reaches
-/// a delegate only through a kind it invokes built in, whose codes say so.
+/// a delegate only through a kind it invokes built in, whose codes say so,
+/// or whose record of the call's requests shows a server answered the last.
 pub(crate) fn answered_with_error(error: &std::io::Error) -> bool {
     crate::kinds::invocation_error(error).is_some_and(|e| crate::kinds::responded(e.code()))
+        || crate::kinds::explanation(error).is_some_and(Explanation::answered)
 }
 
 #[derive(Clone)]
@@ -829,13 +831,18 @@ impl Delegate {
     }
     /// `fault` with what the built-in kind carrying the call through the
     /// delegate's binding for `op` tells ob of it through its hooks, where
-    /// it tells anything: for a refusal that carries nothing of the kind's
-    /// own, its reason, asked for the one value the call sent, if it sent
-    /// one. A delegate is never sent context, so the request carries none.
+    /// it tells anything: what the call's requests showed, read as the call
+    /// ends, and for a refusal that carries nothing of the kind's own, its
+    /// reason, asked for the one value the call sent, if it sent one. A
+    /// delegate is never sent context, so the request carries none.
     fn explained(&self, op: &'static str, fault: Fault, sent: Option<&JsonValue>) -> Fault {
         let Fault::Call(error) = fault else {
             return fault;
         };
+        // A challenge is answered, not explained.
+        if error.context_required().is_some() {
+            return Fault::Call(error);
+        }
         let carrying = (self.invoker)
             .select(&self.interface, &self.request(op).address)
             .ok()
@@ -843,15 +850,21 @@ impl Delegate {
         let Some((provider, binding)) = carrying else {
             return Fault::Call(error);
         };
-        let mut explanation = Explanation::default();
+        let mut explanation = Explanation {
+            exchange: provider.exchange(),
+            ..Default::default()
+        };
         if error.code() == InvocationError::refused().code() && error.data().is_none() {
             let request = BindingRequest::new(self.interface.clone(), binding.key());
             explanation.refusal = provider.refusal_reason(&request, sent);
         }
-        if explanation == Explanation::default() {
-            Fault::Call(error)
-        } else {
+        // A call that sent no request has no record that says anything.
+        let told = explanation.refusal.is_some()
+            || (explanation.exchange.as_ref()).is_some_and(|exchange| !exchange.hops.is_empty());
+        if told {
             Fault::Explained(Explained { error, explanation })
+        } else {
+            Fault::Call(error)
         }
     }
 }

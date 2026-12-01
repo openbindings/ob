@@ -1,3 +1,4 @@
+use super::exchange::{Exchange, Hop};
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
@@ -24,6 +25,7 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<String>>;
+type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Why a delegate's operation cannot be called, None where it can.
@@ -55,26 +57,43 @@ pub struct Carrier {
 
 /// What a built-in kind tells ob of a call that failed, beyond the call's
 /// error, through its ob-only hooks: why it refused
-/// ([Provider::refusal_reason]). No interface carries it, so a delegate's
-/// own call has none.
+/// ([Provider::refusal_reason]), and what the call's requests showed
+/// ([Provider::exchange]). No interface carries it, so a delegate's own
+/// call has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Explanation {
     /// The kind's reason for refusing the call, in its own words.
     pub refusal: Option<String>,
+    /// What the call's requests showed.
+    pub exchange: Option<Exchange>,
 }
 
 impl Explanation {
     /// The words ob relays after its sentence about a call that ended with
     /// `error`, when the error carries nothing of the kind's own: for a
-    /// refusal, the kind's reason.
+    /// refusal, the kind's reason; otherwise, or without one, what the
+    /// call's requests showed.
     pub fn words(&self, error: &InvocationError) -> Option<String> {
         if error.data().is_some() {
             return None;
         }
-        match error.code() {
+        let refusal = match error.code() {
             "ERR_REFUSED" => self.refusal.clone(),
             _ => None,
-        }
+        };
+        refusal.or_else(|| self.exchange.as_ref()?.said())
+    }
+
+    /// The request nothing was sent with, when the call sent nothing at all
+    /// ([Exchange::unsent]).
+    pub fn unsent(&self) -> Option<&Hop> {
+        self.exchange.as_ref()?.unsent()
+    }
+
+    /// Whether a server answered the request the call ended on, so a
+    /// delegate reached through it could be asked.
+    pub fn answered(&self) -> bool {
+        self.exchange.as_ref().is_some_and(Exchange::answered)
     }
 }
 
@@ -159,6 +178,7 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     refusal_reason: Option<RefusalReason>,
+    exchange: Option<ExchangeOf>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
@@ -261,6 +281,7 @@ impl Provider {
             preflight: None,
             binding_check: None,
             refusal_reason: None,
+            exchange: None,
             target_input: None,
             carrier: None,
             unrouted: None,
@@ -390,6 +411,25 @@ impl Provider {
         input: Option<&JsonValue>,
     ) -> Option<String> {
         self.refusal_reason.as_ref()?(request, input)
+    }
+
+    /// Attach what reads a built-in kind's record of the requests of the
+    /// last call it carried, which its errors need not say anything of: the
+    /// kind's transport records it, call by call. No interface carries it,
+    /// so installation code attaches none to a delegate's provider.
+    #[must_use]
+    pub fn with_exchange(mut self, record: ExchangeOf) -> Self {
+        self.exchange = Some(record);
+        self
+    }
+
+    /// What the requests of the last call this provider carried showed, as
+    /// its kind's transport recorded them; None when it keeps no record, as
+    /// a provider without the hook does. ob reads it as that call ends,
+    /// before it makes another through the provider, and never for a
+    /// preflight, which sends nothing.
+    pub fn exchange(&self) -> Option<Exchange> {
+        self.exchange.as_ref()?()
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

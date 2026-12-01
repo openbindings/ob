@@ -470,7 +470,9 @@ async fn execute(
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
     if opts.preflight || streamed && opts.may_ask() {
         let predicted = call.preflight(&invoker, control, &mut context).await;
-        if let Some(status) = predicted.map_err(|e| call.other_bindings(e, &op, registry))? {
+        // A preflight sends nothing, so it has no record of requests to
+        // read; only its kind's code can say it could not reach a service.
+        if let Some(status) = predicted.map_err(|e| call.other_bindings(e, false, &op, registry))? {
             return Ok(status);
         }
     }
@@ -501,10 +503,13 @@ async fn execute(
                 let carrier = call.provider.carrier(&error);
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
-                    context = Some(call.acquire(&challenge, context.as_ref()).await?);
+                    let rejected = call.rejected();
+                    context = Some(call.acquire(&challenge, context.as_ref(), rejected).await?);
                 } else {
                     let explanation =
                         (carrier.is_none()).then(|| call.explain(&error, context.as_ref(), &sent));
+                    let unsent =
+                        unreached(&error, call.binding.source().kind(), explanation.as_ref());
                     let mut err = terminal(
                         &error,
                         false,
@@ -524,7 +529,7 @@ async fn execute(
                     {
                         err.hints.extend(input_hint(opts, &op));
                     }
-                    return Err(call.other_bindings(err, &op, registry));
+                    return Err(call.other_bindings(err, unsent, &op, registry));
                 }
             }
         }
@@ -804,8 +809,16 @@ impl Call<'_> {
     /// command through each of the operation's other bindings ob can invoke
     /// is a safe next try, for a call and --preflight alike (the invoke
     /// page's Errors), once it leaves out what was given for this source.
-    fn other_bindings(&self, mut err: Error, op: &Operation, registry: &Registry) -> Error {
-        if !kinds::unreachable(self.binding.source().kind(), &err.code) {
+    /// `unsent`: what its kind recorded of the call's requests shows it
+    /// sent nothing ([unreached]); otherwise only the kind's code can say so.
+    fn other_bindings(
+        &self,
+        mut err: Error,
+        unsent: bool,
+        op: &Operation,
+        registry: &Registry,
+    ) -> Error {
+        if !unsent && !kinds::unreachable(self.binding.source().kind(), &err.code) {
             return err;
         }
         let verb = if self.opts.preflight {
@@ -836,16 +849,20 @@ impl Call<'_> {
     }
     /// What the built-in kind that carried the call tells ob, through its
     /// hooks, of the failure `error` carries nothing of the kind's own of:
-    /// for a refusal, its reason, asked for the call's `context` and the one
-    /// input value it sent, or none. A reason is about one value at most,
-    /// so a call that sent more is not asked about.
+    /// what the call's requests showed, read as the call ends, and for a
+    /// refusal, its reason, asked for the call's `context` and the one input
+    /// value it sent, or none. A reason is about one value at most, so a
+    /// call that sent more is not asked about.
     fn explain(
         &self,
         error: &InvocationError,
         context: Option<&Context>,
         sent: &input::Sent,
     ) -> kinds::Explanation {
-        let mut explanation = kinds::Explanation::default();
+        let mut explanation = kinds::Explanation {
+            exchange: self.provider.exchange(),
+            ..Default::default()
+        };
         if error.code() == "ERR_REFUSED" && error.data().is_none() && sent.count() <= 1 {
             let mut request =
                 BindingRequest::new(self.binding.document().clone(), self.binding.key());
@@ -855,6 +872,24 @@ impl Call<'_> {
                 .refusal_reason(&request, sent.value(1).as_ref());
         }
         explanation
+    }
+    /// That the server rejected the credentials the call's last request
+    /// carried, when the built-in kind that carried it recorded that a
+    /// server answered a request that carried some and the call asks for
+    /// context again: a person then acquires other credentials rather than
+    /// entering the same ones. Read as the call ends.
+    fn rejected(&self) -> Option<String> {
+        let exchange = self.provider.exchange()?;
+        let hop = exchange.rejected()?;
+        let schemes: Vec<String> = (hop.credentials.iter())
+            .map(|name| text::visible(name).into_owned())
+            .collect();
+        Some(format!(
+            "the server at {} rejected the credentials for {}, answering {}",
+            text::visible(&hop.origin),
+            text::series(&schemes, "and"),
+            hop.status?
+        ))
     }
     fn key(&self) -> Result<Option<store::Key>> {
         if self.opts.doc == "-" || self.provider.origin() != "built-in" {
@@ -1018,7 +1053,7 @@ impl Call<'_> {
             if let Some(ch) = &challenge
                 && self.opts.may_ask()
             {
-                *context = Some(self.acquire(ch, context.as_ref()).await?);
+                *context = Some(self.acquire(ch, context.as_ref(), None).await?);
                 if !self.opts.preflight {
                     return Ok(None);
                 }
@@ -1109,7 +1144,15 @@ impl Call<'_> {
         err.hint(action)
     }
     /// The call's answer when the binding asks for context ob cannot ask for.
-    fn missing(&self, ch: &ContextChallenge, context: Option<&Context>) -> Error {
+    /// `rejected` says the server rejected the credentials the call's last
+    /// request carried, when it did ([Call::rejected]): a reason, so a
+    /// detail line under the error (STYLE S2).
+    fn missing(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+        rejected: Option<String>,
+    ) -> Error {
         let provided = context.is_some();
         let hint = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
@@ -1127,6 +1170,7 @@ impl Call<'_> {
             }
         };
         let mut err = Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, provided));
+        err.details.extend(rejected);
         err.details.extend(self.other_entry_note(provided));
         err = err.hint(hint);
         err.data = Some(ch.value().value().clone());
@@ -1136,9 +1180,16 @@ impl Call<'_> {
     /// carries the call's context with the answers added, and storing adds
     /// them to what is stored for the source: each challenge asks only for
     /// what its binding lacks.
-    async fn acquire(&self, ch: &ContextChallenge, context: Option<&Context>) -> Result<Context> {
+    /// `rejected` says the server rejected the credentials the call's last
+    /// request carried, before ob asks for others ([Call::rejected]).
+    async fn acquire(
+        &self,
+        ch: &ContextChallenge,
+        context: Option<&Context>,
+        rejected: Option<String>,
+    ) -> Result<Context> {
         if !self.opts.may_ask() {
-            return Err(self.missing(ch, context));
+            return Err(self.missing(ch, context, rejected));
         }
         let _asking = self.deadline.hold();
         let from = prompt::speaker(self.provider);
@@ -1150,6 +1201,9 @@ impl Call<'_> {
                 text::visible(reason)
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs context")?,
+        }
+        if let Some(rejected) = rejected {
+            writeln!(crate::output::stderr(), "  {rejected}")?;
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
         if self.provider.origin() != "built-in" {
@@ -1297,7 +1351,7 @@ fn terminal(
         None => (text::visible(binding.key()), source.kind(), explanation),
     };
     let (status, sentence) = match e.code() {
-        code if kinds::unreachable(kind, code) => (2, format!("{b} could not reach its service")),
+        _ if unreached(e, kind, explanation) => (2, format!("{b} could not reach its service")),
         "ERR_REFUSED" if preflight => (3, format!("{b} would refuse the call")),
         "ERR_REFUSED" => (3, format!("{b} refused the call")),
         "ERR_CANCELLED" => (
@@ -1338,6 +1392,17 @@ fn terminal(
     error.data = e.data().cloned();
     error.details = carrier.map(|c| c.details.clone()).unwrap_or_default();
     error
+}
+/// Whether the call ending with `e` could not reach its service, so it sent
+/// nothing: the code of its kind, `kind`, says so, or what the kind told ob
+/// of it shows that none of the call's requests was sent. A refusal says so
+/// already, and a challenge or a cancellation is no failure to reach.
+fn unreached(e: &InvocationError, kind: &str, explanation: Option<&kinds::Explanation>) -> bool {
+    kinds::unreachable(kind, e.code())
+        || (!matches!(
+            e.code(),
+            "ERR_REFUSED" | "CONTEXT_REQUIRED" | "ERR_CANCELLED"
+        ) && explanation.and_then(kinds::Explanation::unsent).is_some())
 }
 async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     invocation: Invocation<F>,

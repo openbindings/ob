@@ -12,8 +12,10 @@ use std::{
     pin::Pin,
 };
 
-use crate::kinds::{Provider, Registry};
-struct Fixture(&'static str);
+use crate::kinds::{Exchange, Hop, Provider, Registry};
+/// A test kind, and what its transport recorded of the requests of the
+/// last call it carried.
+struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 /// The sessions' installation, which invokes example.openapi@1 built in
 /// and supports no other kind of tasks.obi.json (example.mcp@1 has no
 /// provider), beside the test-only fixture kinds. fixture.delegate is
@@ -33,10 +35,12 @@ pub(super) fn registry() -> Registry {
         } else {
             "built-in"
         };
-        let role = std::rc::Rc::new(Fixture(kind));
-        let mut provider = Provider::new(kind, origin, role.clone()).with_invoker(role, 0);
+        let role = std::rc::Rc::new(Fixture(kind, Default::default()));
+        let mut provider = Provider::new(kind, origin, role.clone()).with_invoker(role.clone(), 0);
         if origin == "built-in" {
-            provider = provider.with_refusal_reason(std::rc::Rc::new(refusal));
+            provider = provider
+                .with_refusal_reason(std::rc::Rc::new(refusal))
+                .with_exchange(std::rc::Rc::new(move || Some(role.1.borrow().clone())));
         }
         registry.register(provider);
     }
@@ -116,6 +120,23 @@ fn unreachable() -> InvocationError {
 fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
+const CONNECT: &str = "connection or TLS establishment failed";
+/// A request as the fixture's transport records it.
+fn hop(origin: &str, status: Option<u16>, credentials: &[&str]) -> Hop {
+    Hop {
+        origin: origin.into(),
+        status,
+        dispatched: status.is_some(),
+        failure: status.is_none().then(|| CONNECT.to_owned()),
+        credentials: credentials.iter().map(|c| c.to_string()).collect(),
+    }
+}
+impl Fixture {
+    /// Record the requests of the call it is carrying.
+    fn record(&self, hops: Vec<Hop>) {
+        *self.1.borrow_mut() = Exchange { hops };
+    }
+}
 fn behavior(req: &BindingRequest) -> String {
     req.interface
         .binding(&req.binding)
@@ -158,6 +179,8 @@ impl BindingInvoker for Fixture {
         _: CancellationToken,
     ) -> Self::Invoke<'_> {
         Box::pin(async move {
+            // A call that sends no request records none.
+            self.record(Vec::new());
             let mode = behavior(&r);
             if (self.0 == "example.openapi@1"
                 || matches!(mode.as_str(), "challenge" | "late-challenge"))
@@ -236,6 +259,39 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // Failures whose errors carry nothing: what the kind's
+                // transport recorded says what happened.
+                "unsent" => {
+                    self.record(vec![hop("https://api.test", None, &[])]);
+                    return Err(InvocationError::execution_failed());
+                }
+                "answered" => {
+                    self.record(vec![hop("https://api.test", Some(404), &[])]);
+                    return Err(InvocationError::new("fixture.status", None).unwrap());
+                }
+                "redirected-unsent" => {
+                    self.record(vec![
+                        hop("https://api.test", Some(307), &[]),
+                        hop("https://b.test", None, &[]),
+                    ]);
+                    return Err(InvocationError::execution_failed());
+                }
+                // A server that answers 401 to any key but "good", so the
+                // kind asks for context again, as the OpenAPI kind does.
+                "rejected" => {
+                    let key = r.context.as_ref().and_then(|c| {
+                        let key = c.value().value().get("apiKey")?;
+                        key.as_str().map(str::to_owned)
+                    });
+                    let carried: &[&str] = if key.is_some() { &["api_key"] } else { &[] };
+                    if key.as_deref() == Some("good") {
+                        self.record(vec![hop("https://api.test", Some(200), carried)]);
+                        io.send(output(r#""ok""#)).await?;
+                        return Ok(());
+                    }
+                    self.record(vec![hop("https://api.test", Some(401), carried)]);
+                    return Err(InvocationError::challenge(challenge()));
+                }
                 // A refusal that carries nothing: the kind says why through
                 // ob's hook, once it has read the call's input.
                 "refused-quietly" => {

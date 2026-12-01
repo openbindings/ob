@@ -2868,6 +2868,115 @@ fn a_connection_the_kind_could_not_make_is_a_network_failure() {
         "using binding b\nerror: b did not complete; the call may have taken effect: Could not connect to api.test:443, so the request was not sent. (example.openapi.unreachable)\n",
     );
 }
+/// What a built-in kind's transport recorded of a call's requests says
+/// what an error carrying nothing does not. A call none of whose requests
+/// was sent could not reach its service (exit 2, nothing sent), with the
+/// operation's other bindings to try; the status a server answered with is
+/// named; and after a request a server answered, such as a redirect,
+/// something was sent, so the call may have taken effect.
+#[test]
+fn what_a_calls_requests_showed_says_what_its_error_does_not() {
+    let d = Dir::new();
+    fs::write(
+        d.path("two"),
+        r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.echo"},"local":{"kind":"fixture.echo"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"unsent"},"echo.local":{"operation":"echo","source":"local","data":"echo"}}}"#,
+    )
+    .unwrap();
+    let unsent = "error: echo.api could not reach its service: nothing was sent to https://api.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\nhint: ob invoke two echo --binding echo.local --input 1 calls it through source local\n";
+    let args = [
+        "invoke",
+        "two",
+        "echo",
+        "--binding",
+        "echo.api",
+        "--input",
+        "1",
+    ];
+    d.run(&args, "")
+        .exact(2, "", &format!("using binding echo.api\n{unsent}"));
+    let mut framed = args.to_vec();
+    framed.push("--frames");
+    d.run(&framed, "").exact(
+        2,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_EXECUTION_FAILED\"}}\n",
+        &format!(
+            "using binding echo.api\n{}",
+            unsent.replace("--input 1 calls", "--input 1 --frames calls")
+        ),
+    );
+    let call = |mode: &str| {
+        d.echo(mode, "fixture.echo", "");
+        d.run(&["invoke", "echo", "echo"], "")
+    };
+    call("answered").exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect: https://api.test answered with status 404 (fixture.status)\n",
+    );
+    call("redirected-unsent").exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect: the request to https://b.test got no response: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n",
+    );
+    // Words the error carries are the kind's own, and stay.
+    call("kind-failure").exact(
+        1,
+        "",
+        "using binding b\nerror: b did not complete; the call may have taken effect: The request did not complete. (fixture.http)\n",
+    );
+}
+/// A call that asks for context again after a server answered a request
+/// that carried credentials says the server rejected them, naming the
+/// schemes they were for; after a request that carried none, it says
+/// nothing of the kind.
+#[test]
+fn a_challenge_after_a_request_that_carried_credentials_says_they_were_rejected() {
+    let d = Dir::new();
+    d.echo("rejected", "fixture.echo", "");
+    fs::write(d.path("bad.json"), r#"{"apiKey":"bad"}"#).unwrap();
+    let message = "The Tasks API needs an access token or an API key. (CONTEXT_REQUIRED)";
+    let rejected =
+        "  the server at https://api.test rejected the credentials for api_key, answering 401\n";
+    d.run(&["invoke", "echo", "echo", "--context", "@bad.json"], "")
+        .exact(
+            3,
+            "",
+            &format!(
+                "using binding b\nerror: b needs different context for s: {message}\n{rejected}hint: ob invoke echo echo --preflight prints what to supply; correct the object in bad.json\n"
+            ),
+        );
+    d.run(&["invoke", "echo", "echo"], "").exact(
+        3,
+        "",
+        &format!(
+            "using binding b\nerror: b needs context that is not stored for s: {message}\nhint: ob invoke echo echo --preflight prints what to supply; ob context set echo s - stores it\n"
+        ),
+    );
+    fs::write(d.path("good.json"), r#"{"apiKey":"good"}"#).unwrap();
+    d.run(&["invoke", "echo", "echo", "--context", "@good.json"], "")
+        .exact(0, "\"ok\"\n", "using binding b\n");
+}
+/// At a terminal, the rejection is said before ob asks again.
+#[cfg(unix)]
+#[test]
+fn a_terminal_says_the_server_rejected_the_credentials_before_asking_again() {
+    let d = Dir::new();
+    d.echo("rejected", "fixture.echo", "");
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"apiKey":"bad"}"#)
+        .exact(0, "", "stored context for echo s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[("> ", "2"), ("not echoed):", "good"), ("[Y/n] ", "y")],
+    );
+    assert_eq!((r.code, r.out.as_str()), (0, "\"ok\"\n"), "{}", r.err);
+    assert!(
+        r.err.starts_with("using binding b\nb needs context; fixture.echo says: The Tasks API needs an access token or an API key.\n  the server at https://api.test rejected the credentials for api_key, answering 401\n  1) Access token   2) API key\n> 2\n"),
+        "{}",
+        r.err
+    );
+    assert!(!r.err.contains("good"), "{}", r.err);
+}
 /// A deadline that passes while ob is still reading the document ends the
 /// command before any call opened: a read failure that says what was being
 /// read (exit 2, as fetch's timeout), never ERR_CANCELLED's possible effect.

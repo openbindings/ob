@@ -1256,14 +1256,17 @@ fn every_could_not_be_asked_warning_says_why() {
                 bound("d_0005", Some("down")),
                 bound("d_0006", Some("status")),
                 bound("d_0007", Some("exited")),
-                bound("d_0008", Some("refused"))
+                bound("d_0008", Some("refused")),
+                bound("d_0009", Some("unsent")),
+                bound("d_0010", Some("answered"))
             ]
         ),
         // A delegate nothing reached, one that answered unusably and one
         // whose process exited mid-call are each relayed in the carrying
         // kind's own words (S4); the last is never said to be unreachable
-        // (e2e7-ci F4). A refusal that carries no words has the kind's
-        // reason, for a call that sent no value.
+        // (e2e7-ci F4). A failure whose error carries no words is said in
+        // what the kind tells ob through its hooks: a refusal's reason, for
+        // a call that sent no value, or what the call's requests showed.
         format!(
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
@@ -1271,7 +1274,9 @@ fn every_could_not_be_asked_warning_says_why() {
              warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)\n\
              warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n\
              warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (example.openapi.http)\n\
-             warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n"
+             warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
+             warning: delegate d_0009 could not be asked: its {listing} call failed: nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
+             warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"
         )
     );
     let executing = Local {
@@ -1413,6 +1418,81 @@ fn a_delegate_query_the_carrying_kind_refused_says_its_reason() {
                 crate::kinds::invocation_error(&e).map(InvocationError::code),
                 Some("ERR_REFUSED")
             );
+        });
+}
+
+/// What the built-in kind carrying a delegate's query recorded of the
+/// query's requests says the failure its error carries nothing of, and
+/// whether the delegate answered, so ob names its registration only for
+/// one it could not ask (STYLE S6). A failed preflight through the delegate
+/// keeps it with its carrier, whose kind recorded it.
+#[test]
+fn what_a_delegate_querys_requests_showed_says_whether_it_answered() {
+    use crate::kinds::ProviderError;
+    use openbindings_invocation::PREFLIGHT_BINDING;
+    use openbindings_source_pull::{PullError, PullFailure};
+    let delegate = |mode: &str| {
+        let mut doc: serde_json::Value = serde_json::from_slice(
+            install_fake::bridge_document("Bridge", "1", "test.remote@1", &[PULL_SOURCE])
+                .as_bytes(),
+        )
+        .unwrap();
+        for op in [PULL_SOURCE, PREFLIGHT_BINDING] {
+            doc["bindings"][op]["data"] = mode.into();
+        }
+        bridge::Delegate::new(
+            "d_0001".into(),
+            openbindings::validate_document(doc.to_string().as_bytes())
+                .unwrap()
+                .conformant()
+                .unwrap(),
+            Rc::new(install_fake::registry(Local::default())),
+        )
+    };
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            for (mode, answered, said) in [
+                (
+                    "answered",
+                    true,
+                    "http://127.0.0.1:9 answered with status 500 (test.status)",
+                ),
+                (
+                    "unsent",
+                    false,
+                    "nothing was sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)",
+                ),
+            ] {
+                let remote = delegate(mode);
+                let pull = PullRequest::new(target(), "remote");
+                let Err(PullError::Provider(PullFailure::Operational(e))) =
+                    remote.pull_source(pull, CancellationToken::new()).await
+                else {
+                    panic!("expected a failed pull");
+                };
+                let e = e.into_io();
+                assert_eq!(bridge::answered_with_error(&e), answered, "{mode}");
+                assert_eq!(
+                    bridge::call_failed(PULL_SOURCE, &e),
+                    Some(format!("its {PULL_SOURCE} call failed: {said}"))
+                );
+                let request = BindingRequest::new(target(), "echo.remote");
+                let Err(error) = remote
+                    .preflight(request, CancellationToken::new())
+                    .unwrap()
+                    .await
+                else {
+                    panic!("expected a failed preflight");
+                };
+                let carrier = remote.carried(&error).expect("a failure carrying it");
+                let explanation = carrier.explanation.expect("what the kind told");
+                assert_eq!(
+                    (explanation.answered(), explanation.unsent().is_some()),
+                    (answered, !answered),
+                    "{mode}"
+                );
+            }
         });
 }
 
