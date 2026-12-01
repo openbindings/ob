@@ -3137,6 +3137,59 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
     run(&["invoke", "api.obi.json", "get"]);
     assert_eq!(*paths.lock().unwrap(), ["/listKinds"]);
 }
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_real_r3_binding_carries_delegate_queries_and_reports_connection_failure() {
+    let (mut doc, paths) = mini_puller(|path| match path {
+        "/listKinds" => (200, MINI_TEXT),
+        "/describeKind" => (
+            200,
+            r#"{"kind":"mini.text@1","description":"Text.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+        ),
+        _ => (
+            200,
+            r#"{"exhaustive":true,"added":[],"existing":[],"omitted":[]}"#,
+        ),
+    });
+    let source = &mut doc["sources"]["http"];
+    let embedded = source["data"]["artifact"].take();
+    *source = json!({"kind":openbindings_openapi::KIND_31,"data":{"document":embedded}});
+    for (key, binding) in doc["bindings"].as_object_mut().unwrap() {
+        let path = key.strip_suffix(".http").unwrap();
+        binding["data"] = if path == "listKinds" {
+            json!({"path":"/listKinds","method":"post","input":{}})
+        } else {
+            json!({"path":format!("/{path}"),"method":"post","input":{"body":"*"}})
+        };
+    }
+    let s = Install::new();
+    assert_eq!(s.add(&doc.to_string(), "pull"), "d_0001");
+    let list = s.call(&["kind"], 0);
+    assert!(text(&list.stdout).contains("mini.text@1"));
+    let described = s.call(&["kind", "mini.text@1"], 0);
+    assert!(text(&described.stdout).contains("Text."));
+    s.file(
+        "doc.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"t":{"kind":"mini.text@1"}}}"#,
+    );
+    s.call(&["source", "pull", "doc.obi.json", "t"], 0);
+    assert!(paths.lock().unwrap().contains(&"/pullSource".to_owned()));
+
+    // The bridge relays the transport record when a kind's error has no data.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", unused.local_addr().unwrap());
+    drop(unused);
+    doc["sources"]["http"]["data"]["document"]["servers"] = json!([{"url":origin}]);
+    let refused = seeded_for("pull", &doc).call(&["kind"], 0);
+    let message = text(&refused.stderr);
+    assert!(message.contains("could not be asked"), "{message}");
+    assert!(message.contains("nothing was sent"), "{message}");
+    assert!(
+        message.contains("connection or TLS establishment failed"),
+        "{message}"
+    );
+}
+
 /// A kind a delegate supports for nothing has a cell and a row that say so
 /// (STYLE S8, S9; R14 I4, B-P9), as a kind nothing supports has.
 #[test]
@@ -3153,9 +3206,11 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
     let list = s.call(&["kind"], 0);
     assert_eq!(
         text(&list.stdout),
-        "KIND                SUPPORTS               PROVIDER\n\
-         example.openapi@1   check, pull, invoke    built in (preview)\n\
-         mini.none@1         -                      delegate d_0001\n"
+        "KIND                   SUPPORTS               PROVIDER\n\
+         example.openapi@1      check, pull, invoke    built in (preview)\n\
+         local.openapi-3.1.r3   check, pull, invoke    built in (preview)\n\
+         local.openapi-3.0.r3   check, pull, invoke    built in (preview)\n\
+         mini.none@1            -                      delegate d_0001\n"
     );
     let kind = s.call(&["kind", "mini.none@1"], 0);
     assert!(
@@ -3168,7 +3223,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    assert_eq!(s.json(&["kind"])["kinds"][1]["supports"], json!([]));
+    assert_eq!(s.json(&["kind"])["kinds"][3]["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
 }
 /// A delegate ranked below the provider chosen cannot be chosen, so it is

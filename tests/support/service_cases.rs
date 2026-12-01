@@ -551,6 +551,37 @@ fn j18_j21_terminal_challenge_never_echoes_the_answer() {
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
 }
+/// Both the outer schema and the selected branch declare the same leaf.
+#[cfg(unix)]
+#[test]
+fn a_branch_can_make_a_shared_field_private() {
+    let d = Dir::new();
+    d.echo("overlap", "fixture.echo", "");
+    let given = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("not echoed):", "private-overlapping-token"),
+            ("[Y/n] ", "n"),
+        ],
+    );
+    assert_eq!(given.code, 0, "{}", given.err);
+    assert_eq!(given.out, "[\"token\"]\n");
+    assert_eq!(given.err.matches("not echoed):").count(), 1);
+    assert!(!given.err.contains("private-overlapping-token"));
+}
+
+/// A constant whole object is answered even with no terminal or held value.
+#[test]
+fn a_constant_root_challenge_needs_no_input() {
+    let d = Dir::new();
+    d.echo("constant", "fixture.echo", "");
+    d.run(&["invoke", "echo", "echo", "--no-input"], "").exact(
+        0,
+        "[\"region\"]\n",
+        "using binding b\n",
+    );
+}
 #[cfg(unix)]
 #[test]
 fn terminal_oauth_branch_offers_browser_and_accepts_private_manual_token() {
@@ -2919,7 +2950,7 @@ fn what_a_calls_requests_showed_says_what_its_error_does_not() {
     call("redirected-unsent").exact(
         1,
         "",
-        "using binding b\nerror: b did not complete; the call may have taken effect: the request to https://b.test got no response: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n",
+        "using binding b\nerror: b did not complete; the call may have taken effect: stopped before sending the request to https://b.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n",
     );
     // Words the error carries are the kind's own, and stay.
     call("kind-failure").exact(

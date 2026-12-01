@@ -9,8 +9,11 @@ import termios
 import time
 
 master, slave = pty.openpty()
+args = sys.argv[1:] if len(sys.argv) > 2 else [
+    sys.argv[1], "--exact", "service_cases::service_driver", "--nocapture", "--quiet"
+]
 child = subprocess.Popen(
-    [sys.argv[1], "--exact", "service_cases::service_driver", "--nocapture", "--quiet"],
+    args,
     stdin=slave, stderr=slave, stdout=subprocess.PIPE,
 )
 # This copy of the terminal stays open until the CLI has exited: on macOS the
@@ -50,11 +53,11 @@ try:
             continue
         while transcript.find(end.encode(), cursor) < 0:
             if time.monotonic() >= deadline:
-                raise RuntimeError("prompt did not arrive")
+                raise RuntimeError(f"prompt {end!r} did not arrive: {transcript.decode(errors='replace')}")
             data = read_some()
             if data is None:
                 # The CLI ended before asking; fail now rather than spin.
-                raise RuntimeError("terminal closed before the prompt")
+                raise RuntimeError(f"terminal closed before {end!r}: {transcript.decode(errors='replace')}")
             transcript.extend(data)
         cursor = transcript.index(end.encode(), cursor) + len(end.encode())
         time.sleep(pause)
