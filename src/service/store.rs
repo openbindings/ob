@@ -1,9 +1,9 @@
-//! One private record per document and source key. The entry inside the
-//! record must also match before a caller may use the context.
+//! One private record per document and source key. The digest of the entry
+//! inside the record must also match before a caller may use the context.
 use super::credentials::Backend;
 use super::*;
 use crate::storage::Part;
-use openbindings::{JsonValue, Source};
+use openbindings::Source;
 use openbindings_context::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,8 +17,13 @@ use std::{
 struct Record {
     pub document: String,
     pub source: String,
-    pub kind: String,
-    pub data: Option<String>,
+    /// The digest of the source entry the context was stored for
+    /// ([super::entry]): never its kind and data themselves, which can hold a
+    /// whole embedded description. A record ob wrote before it kept the
+    /// digest holds those instead, which are ignored, and has none: it
+    /// matches no entry.
+    #[serde(default)]
+    entry: Option<String>,
     context: String,
 }
 impl Record {
@@ -30,8 +35,7 @@ impl Record {
         Key {
             document: self.document,
             source: self.source,
-            kind: self.kind,
-            data: self.data,
+            entry: self.entry,
         }
     }
 }
@@ -200,8 +204,11 @@ impl Unlisted {
 pub(crate) struct Key {
     pub document: String,
     pub source: String,
-    pub kind: String,
-    pub data: Option<String>,
+    /// The digest of the source's entry, its kind and its data, compared as
+    /// JSON values, so reformatting a document keeps its context; absent
+    /// data stays distinct from null ([super::entry]). None only for a
+    /// record in the earlier form ([Record::entry]).
+    entry: Option<String>,
 }
 impl Key {
     pub fn from_source(doc: &str, source: &Source) -> Result<Self> {
@@ -221,8 +228,7 @@ impl Key {
         Ok(Self {
             document: document_name(doc)?,
             source: source.into(),
-            kind: kind.into(),
-            data: data.map(|v| v.text().into()),
+            entry: Some(super::entry::digest(kind, data)),
         })
     }
     /// Whether two keys name one entry: the same document and source, and
@@ -230,27 +236,14 @@ impl Key {
     pub fn same_entry(&self, other: &Key) -> bool {
         self.document == other.document
             && self.source == other.source
-            && self.kind == other.kind
-            && same_data(self.data.as_deref(), other.data.as_deref())
+            && self.entry.is_some()
+            && self.entry == other.entry
     }
     fn matches(&self, record: &Record) -> bool {
         self.document == record.document
             && self.source == record.source
-            && self.kind == record.kind
-            && same_data(self.data.as_deref(), record.data.as_deref())
-    }
-}
-/// Data is compared as JSON values, as the SDK compares them, so reformatting
-/// a document keeps its context; absent data stays distinct from null.
-fn same_data(a: Option<&str>, b: Option<&str>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a == b
-                || matches!((JsonValue::parse(a), JsonValue::parse(b)),
-                    (Ok(a), Ok(b)) if a.semantic_eq(&b) == Some(true))
-        }
-        _ => false,
+            && self.entry.is_some()
+            && self.entry == record.entry
     }
 }
 /// What storing changed, by member name, never by value.
@@ -446,8 +439,10 @@ impl Store {
         let file = options.open(&path).map_err(failed)?;
         let meta = file.metadata().map_err(failed)?;
         check(&meta, Part::Open(&file))?;
-        // A source entry can occupy one full admitted document, and context
+        // A source key can occupy one full admitted document, and context
         // one full admitted JSON value. A JSON string escapes at most 6:1.
+        // A record in the earlier form held the source's data in place of
+        // the digest, and its key and data fit in that one document.
         let limit = openbindings::JsonLimits::default().max_bytes as u64 * 12 + 65536;
         let damaged = || self.place(id, Backend::Files).damaged();
         if meta.len() > limit {
@@ -611,8 +606,7 @@ impl Store {
         let record = Record {
             document: key.document.clone(),
             source: key.source.clone(),
-            kind: key.kind.clone(),
-            data: key.data.clone(),
+            entry: key.entry.clone(),
             context: value.value().value().text().into(),
         };
         let bytes = serde_json::to_vec(&record)
@@ -924,6 +918,96 @@ pub(crate) fn unfollowed(options: &mut OpenOptions) {
     }
     #[cfg(windows)]
     no_reparse(options);
+}
+
+#[cfg(test)]
+mod records {
+    use super::*;
+    use openbindings::JsonValue;
+
+    fn store(root: &Path) -> Store {
+        Store {
+            dir: root.join("contexts"),
+            forced_files: true,
+        }
+    }
+    fn value(text: &str) -> JsonValue {
+        JsonValue::parse(text).unwrap()
+    }
+    fn context(text: &str) -> Context {
+        Context::try_from(value(text)).unwrap()
+    }
+
+    /// A record names the entry it was stored for by a digest, never by its
+    /// data, so a description a source embeds stays out of the system's
+    /// credential store, whose records are small: Windows Credential
+    /// Manager takes 2,560 bytes at most.
+    #[test]
+    fn a_record_names_its_entry_by_a_digest_not_by_its_data() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let embedded = format!(
+            r#"{{"document":{{"info":{{"title":"marker {}"}}}}}}"#,
+            "x".repeat(100_000)
+        );
+        let data = value(&embedded);
+        let key = Key::new("/a.obi.json", "s", "k", Some(data.view()))
+            .ok()
+            .unwrap();
+        store.set(&key, &context(r#"{"token":"t"}"#)).ok().unwrap();
+        let record = fs::read(store.dir.join(record_id(&key.document, &key.source))).unwrap();
+        assert!(record.len() < 512, "a record of {} bytes", record.len());
+        assert!(!String::from_utf8_lossy(&record).contains("marker"));
+        // The same entry, spelled otherwise, finds it.
+        let respelled = value(&embedded.replace("marker", "\\u006darker"));
+        let again = Key::new("/a.obi.json", "s", "k", Some(respelled.view()))
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            store.lookup(&again).ok().unwrap(),
+            Lookup::Found(_)
+        ));
+    }
+
+    /// A record in the form ob wrote before records named their entry by a
+    /// digest holds the entry's kind and data themselves. It matches no
+    /// entry: no call uses it, a listing finds it stale, and storing context
+    /// for the source replaces it.
+    #[test]
+    fn a_record_in_the_earlier_form_matches_no_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let data = value(r#"{"origin":"https://api.example.com"}"#);
+        let key = Key::new("/a.obi.json", "s", "k", Some(data.view()))
+            .ok()
+            .unwrap();
+        drop(store.lock(true).ok().unwrap());
+        let earlier = serde_json::json!({
+            "document": key.document,
+            "source": "s",
+            "kind": "k",
+            "data": data.view().text(),
+            "context": r#"{"token":"t"}"#,
+        });
+        let id = record_id(&key.document, &key.source);
+        store
+            .persist(&id, earlier.to_string().as_bytes())
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            store.lookup(&key).ok().unwrap(),
+            Lookup::OtherEntry
+        ));
+        let (listed, unlisted) = store.list(None, |k, _| k.same_entry(&key)).ok().unwrap();
+        assert_eq!((listed, unlisted.len()), (vec![false], 0));
+        let stored = store
+            .merge(&key, &context(r#"{"token":"u"}"#))
+            .ok()
+            .unwrap();
+        assert!(stored.changed && stored.earlier);
+        assert!(stored.kept.is_empty());
+        assert!(matches!(store.lookup(&key).ok().unwrap(), Lookup::Found(_)));
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

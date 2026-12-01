@@ -2,7 +2,7 @@
 // Its source data supplies its advertised kind and the operations it supports.
 use crate::{
     install::bridge::Task,
-    kinds::{Provider, Registry},
+    kinds::{Exchange, Hop, Provider, Registry},
 };
 use openbindings::JsonValue;
 use openbindings_invocation::{
@@ -16,7 +16,7 @@ use openbindings_kind_description::{
 use openbindings_source_pull::{PULL_SOURCE, PullFailure, PullRequest, PullResult, SourcePuller};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::{Ready, ready},
     rc::Rc,
 };
@@ -28,6 +28,8 @@ pub(crate) struct Local {
     pub prompted: Rc<Cell<usize>>,
     /// Whether the built-in kind's own calls execute what their data names.
     pub executes: bool,
+    /// What its transport recorded of the requests of the last call.
+    pub record: Rc<RefCell<Exchange>>,
 }
 impl Local {
     fn context(
@@ -59,14 +61,42 @@ fn challenge() -> ContextChallenge {
 }
 pub(crate) fn registry(local: Local) -> Registry {
     let mut registry = Registry::default();
+    let record = local.record.clone();
     let local = Rc::new(local);
     registry.register(
         Provider::new(KIND, "built-in", local.clone())
             .with_checker(local.clone())
             .with_puller(local.clone(), 0)
-            .with_invoker(local, 0),
+            .with_invoker(local, 0)
+            .with_refusal_reason(Rc::new(refusal))
+            .with_exchange(Rc::new(move || Some(record.borrow().clone()))),
     );
     registry
+}
+/// A request to the delegate as the kind's transport records it.
+fn hop(status: Option<u16>) -> Hop {
+    Hop {
+        origin: "http://127.0.0.1:9".into(),
+        status,
+        dispatched: status.is_some(),
+        failure: status
+            .is_none()
+            .then(|| "connection or TLS establishment failed".to_owned()),
+        credentials: Vec::new(),
+    }
+}
+/// Why the built-in kind refused a call through a delegate's binding whose
+/// data is `refused`, which its error carries nothing of: what a kind says
+/// through ob's hook, given the one value the call sent, or none.
+fn refusal(request: &BindingRequest, sent: Option<&JsonValue>) -> Option<String> {
+    let binding = request.interface.binding(&request.binding)?;
+    (binding.data()?.view().as_str()? == "refused").then(|| {
+        match sent {
+            Some(_) => "the test transport carries no value",
+            None => "the test transport carries no call without a value",
+        }
+        .to_owned()
+    })
 }
 fn exact(v: Value) -> JsonValue {
     JsonValue::parse(v.to_string()).unwrap()
@@ -147,6 +177,8 @@ impl BindingInvoker for Local {
     ) -> Self::Invoke<'a> {
         Box::pin(async move {
             self.calls.set(self.calls.get() + 1);
+            // A call that sends no request records none.
+            *self.record.borrow_mut() = Exchange::default();
             assert!(r.context.is_none(), "transport received caller context");
             let binding = r.interface.binding(&r.binding).unwrap();
             let call = binding.data().unwrap();
@@ -229,6 +261,24 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A refusal that carries nothing: the kind says why through
+                // ob's hook.
+                "refused" => return Err(InvocationError::refused()),
+                // Failures that carry nothing, which what the kind's
+                // transport recorded says: nothing listens where the
+                // delegate should be, or the delegate answered unusably.
+                "unsent" => {
+                    *self.record.borrow_mut() = Exchange {
+                        hops: vec![hop(None)],
+                    };
+                    return Err(InvocationError::execution_failed());
+                }
+                "answered" => {
+                    *self.record.borrow_mut() = Exchange {
+                        hops: vec![hop(Some(500))],
+                    };
+                    return Err(InvocationError::new("test.status", None).unwrap());
+                }
                 // A delegate that answers with a value no operation returns.
                 "garbage" => {
                     let _ = io.next().await;

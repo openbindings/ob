@@ -25,16 +25,25 @@
 //! and the SDK types for rejections, cancellation and context challenges.
 //! `Rc` lets provider configuration and a native HTTP client live across
 //! checked calls on the CLI's current-thread runtime.
+//!
+//! Built-in support may also attach hooks no interface carries, each
+//! optional: a rule for binding data beyond its schema
+//! ([Provider::check_binding]), what a binding's target takes as input, the
+//! kind's reason for a refusal ([Provider::refusal_reason]), and its record
+//! of the last call's requests ([Provider::exchange]). Without one, ob
+//! behaves as it does for a kind that says nothing more.
 
+mod exchange;
 mod input;
 mod invoke;
 mod openapi;
 mod provider;
 
+pub use exchange::{Exchange, Hop};
 pub use input::{InputMismatch, Takes};
 pub use provider::{
-    BindingCheck, BindingProblem, Carrier, KindFailure, Provider, ProviderError, Unchecked,
-    invocation_error, kind_code,
+    BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, Provider,
+    ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,
 };
 
 /// The built-in kind whose sources stand for OpenAPI descriptions.

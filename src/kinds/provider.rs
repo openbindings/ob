@@ -1,4 +1,5 @@
-use openbindings::JsonValue;
+use super::exchange::{Exchange, Hop};
+use openbindings::{ConformantDocument, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
@@ -9,7 +10,7 @@ use openbindings_kind_description::{
     KindDescription, KindDescriptor, KindSummary, SourceChecker,
 };
 use openbindings_source_pull::{PullFailure, PullRequest, PullResult, SourcePuller};
-use std::{future::Future, io, pin::Pin, rc::Rc};
+use std::{borrow::Cow, future::Future, io, pin::Pin, rc::Rc};
 
 // SDK roles have borrowed associated futures and cannot be made into trait
 // objects. Erase only the callables internally. The public boundary uses the
@@ -22,7 +23,9 @@ type Pull = std::result::Result<PullResult, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
-type BindingRule = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> BindingCheck>;
+type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
+type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<String>>;
+type ExchangeOf = Rc<dyn Fn() -> Option<Exchange>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Why a delegate's operation cannot be called, None where it can.
@@ -47,6 +50,75 @@ pub struct Carrier {
     /// about the call, when the kind carrying it asked for context, which ob
     /// never sends a delegate.
     pub unasked: Option<String>,
+    /// What the built-in kind carrying the call told ob of its failure
+    /// through its hooks, when it told anything.
+    pub explanation: Option<Explanation>,
+}
+
+/// What a built-in kind tells ob of a call that failed, beyond the call's
+/// error, through its ob-only hooks: why it refused
+/// ([Provider::refusal_reason]), and what the call's requests showed
+/// ([Provider::exchange]). No interface carries it, so a delegate's own
+/// call has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Explanation {
+    /// The kind's reason for refusing the call, in its own words.
+    pub refusal: Option<String>,
+    /// What the call's requests showed.
+    pub exchange: Option<Exchange>,
+}
+
+impl Explanation {
+    /// The words ob relays after its sentence about a call that ended with
+    /// `error`, when the error carries nothing of the kind's own: for a
+    /// refusal, the kind's reason; otherwise, or without one, what the
+    /// call's requests showed.
+    pub fn words(&self, error: &InvocationError) -> Option<String> {
+        if error.data().is_some() {
+            return None;
+        }
+        let refusal = match error.code() {
+            "ERR_REFUSED" => self.refusal.clone(),
+            _ => None,
+        };
+        refusal.or_else(|| self.exchange.as_ref()?.said())
+    }
+
+    /// The request nothing was sent with, when the call sent nothing at all
+    /// ([Exchange::unsent]).
+    pub fn unsent(&self) -> Option<&Hop> {
+        self.exchange.as_ref()?.unsent()
+    }
+
+    /// Whether a server answered the request the call ended on, so a
+    /// delegate reached through it could be asked.
+    pub fn answered(&self) -> bool {
+        self.exchange.as_ref().is_some_and(Exchange::answered)
+    }
+}
+
+/// A failed call's error and what the built-in kind that carried it told
+/// ob of it, kept together inside an `io::Error`, as a delegate's call
+/// carried by that kind reports them. [invocation_error] still finds the
+/// error.
+#[derive(Debug, Clone)]
+pub struct Explained {
+    pub error: InvocationError,
+    pub explanation: Explanation,
+}
+
+impl std::fmt::Display for Explained {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Explained {}
+
+/// What the built-in kind that carried the call ending in `error` told ob
+/// of its failure, when it told anything.
+pub fn explanation(error: &io::Error) -> Option<&Explanation> {
+    Some(&error.get_ref()?.downcast_ref::<Explained>()?.explanation)
 }
 
 /// Binding data that breaks a rule of its kind the descriptor's schema
@@ -70,6 +142,32 @@ pub enum BindingCheck {
     /// The kind could not tell without reading what the check does not
     /// read, such as a document its source references rather than embeds.
     NotChecked(Unchecked),
+    /// The data satisfies the kind's schema, but this ob cannot call a
+    /// binding with it, such as one whose input is an expression it has no
+    /// evaluator for. The kind allows the data, and another implementation
+    /// may call it, so it is a warning, which never changes the result.
+    Uncallable(Uncallable),
+}
+
+/// Binding data the kind's schema accepts that this ob cannot call, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncallable {
+    /// A JSON Pointer into the binding's data, at what this ob cannot use.
+    pub at: &'static str,
+    /// Why, as the kind gives it, such as a code it defines, said in a
+    /// final parenthesis.
+    pub reason: String,
+}
+
+impl Uncallable {
+    /// The sentence about `subject`, such as `binding getNote.http's data`:
+    /// lowercase, no final period.
+    pub fn sentence(&self, subject: &str) -> String {
+        format!(
+            "{subject} satisfies its kind's schema, but this ob cannot call it ({})",
+            self.reason
+        )
+    }
 }
 
 /// What a binding check left unchecked, and why.
@@ -105,6 +203,8 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    refusal_reason: Option<RefusalReason>,
+    exchange: Option<ExchangeOf>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
@@ -133,28 +233,31 @@ impl ProviderError for InvocationError {
 /// code and data as the binding carrying the call reported them, when the
 /// error came from such a call.
 pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
-    error.get_ref()?.downcast_ref()
+    let inner = error.get_ref()?;
+    (inner.downcast_ref()).or_else(|| Some(&inner.downcast_ref::<Explained>()?.error))
 }
 
 /// A built-in kind's unsuccessful completion: a message a person can read
 /// and the code the kind defines for it (Kind Descriptor, checkSource).
 /// The error's text is the message alone; ob relays the code after it, as
-/// the final parenthesis of its error line (S4).
+/// the final parenthesis of its error line (S4). The code is the kind's,
+/// fixed or computed, such as its prefix before a code its implementation
+/// reports.
 #[derive(Debug)]
 pub struct KindFailure {
-    code: &'static str,
+    code: Cow<'static, str>,
     message: String,
 }
 
 impl KindFailure {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.into(),
             message: message.into(),
         }
     }
-    pub fn code(&self) -> &'static str {
-        self.code
+    pub fn code(&self) -> &str {
+        &self.code
     }
 }
 
@@ -167,7 +270,7 @@ impl std::fmt::Display for KindFailure {
 impl std::error::Error for KindFailure {}
 
 /// The code a built-in kind gave the failure `error` carries, if any.
-pub fn kind_code(error: &io::Error) -> Option<&'static str> {
+pub fn kind_code(error: &io::Error) -> Option<&str> {
     Some(error.get_ref()?.downcast_ref::<KindFailure>()?.code())
 }
 impl Provider {
@@ -203,6 +306,8 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            refusal_reason: None,
+            exchange: None,
             target_input: None,
             carrier: None,
             unrouted: None,
@@ -291,21 +396,67 @@ impl Provider {
     }
 
     /// Attach the check of a built-in kind's binding data against its
-    /// source. No interface carries one, so a delegate's provider has none.
+    /// source. No interface carries one, so installation code attaches none
+    /// to a delegate's provider.
     #[must_use]
-    pub(super) fn with_binding_check(mut self, check: BindingRule) -> Self {
+    pub fn with_binding_check(mut self, check: BindingRule) -> Self {
         self.binding_check = Some(check);
         self
     }
 
-    /// The kind's rule for binding data beyond its descriptor's schema,
-    /// given the data of the binding's source: met, a problem, or not
-    /// checked and why. A provider with no such rule, as a delegate's is,
-    /// answers met: its interface carries no further check.
-    pub fn check_binding(&self, source_data: Option<&JsonValue>, data: &JsonValue) -> BindingCheck {
+    /// The kind's rule for binding data beyond its descriptor's schema, for
+    /// the binding `binding` of the conformant `document`, which a call
+    /// would be given too, so a kind can prepare what a call of it would to
+    /// judge it: met, a problem, data this ob cannot call, or not checked
+    /// and why. A provider with no such rule, as a delegate's is, answers
+    /// met: its interface carries no further check.
+    pub fn check_binding(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
         self.binding_check
             .as_ref()
-            .map_or(BindingCheck::Met, |check| check(source_data, data))
+            .map_or(BindingCheck::Met, |check| check(document, binding))
+    }
+
+    /// Attach what says why a built-in kind refuses a call, which its
+    /// ERR_REFUSED carries nothing of: that code asserts only that the call
+    /// had no effect. No interface carries it either, so installation code
+    /// attaches none to a delegate's provider.
+    #[must_use]
+    pub fn with_refusal_reason(mut self, reason: RefusalReason) -> Self {
+        self.refusal_reason = Some(reason);
+        self
+    }
+
+    /// The kind's reason for refusing a call of `request`'s binding with
+    /// `input` as the call's one input value, or with none, in its own
+    /// words; None where it gives none, as a provider without the hook
+    /// does. A reason is about one value at most, so ob asks after a call
+    /// that sent no more than one and ended with an ERR_REFUSED that
+    /// carries nothing of the kind's own.
+    pub fn refusal_reason(
+        &self,
+        request: &BindingRequest,
+        input: Option<&JsonValue>,
+    ) -> Option<String> {
+        self.refusal_reason.as_ref()?(request, input)
+    }
+
+    /// Attach what reads a built-in kind's record of the requests of the
+    /// last call it carried, which its errors need not say anything of: the
+    /// kind's transport records it, call by call. No interface carries it,
+    /// so installation code attaches none to a delegate's provider.
+    #[must_use]
+    pub fn with_exchange(mut self, record: ExchangeOf) -> Self {
+        self.exchange = Some(record);
+        self
+    }
+
+    /// What the requests of the last call this provider carried showed, as
+    /// its kind's transport recorded them; None when it keeps no record, as
+    /// a provider without the hook does. ob reads it as that call ends,
+    /// before it makes another through the provider, and never for a
+    /// preflight, which sends nothing.
+    pub fn exchange(&self) -> Option<Exchange> {
+        self.exchange.as_ref()?()
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

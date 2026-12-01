@@ -26,8 +26,15 @@ pub(super) fn provider() -> Provider {
         .with_checker(api.clone())
         .with_puller(api.clone(), 0)
         .with_invoker(api, 0)
-        .with_binding_check(Rc::new(move |source, data| {
-            binding_problem(&embedded, source, data)
+        .with_binding_check(Rc::new(move |document, key| {
+            // This kind's rule reads the binding's data and its source's.
+            let Some(binding) = document.binding(key) else {
+                return super::BindingCheck::Met;
+            };
+            let Some(data) = binding.data() else {
+                return super::BindingCheck::Met;
+            };
+            binding_problem(&embedded, binding.source().data().as_ref(), &data)
         }))
         .with_target_input(Rc::new(move |source, data| {
             target_takes(&shared, source, data)

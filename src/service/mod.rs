@@ -1,6 +1,7 @@
 pub(crate) mod context;
 mod credentials;
 mod declaration;
+mod entry;
 mod fetch;
 pub(crate) use fetch::{openapi_embedding, openapi_route};
 mod input;
