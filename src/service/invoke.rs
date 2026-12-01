@@ -1178,8 +1178,9 @@ impl Call<'_> {
     }
     /// Acquire what the challenge asks for, at a terminal. The next attempt
     /// carries the call's context with the answers added, and storing adds
-    /// them to what is stored for the source: each challenge asks only for
-    /// what its binding lacks.
+    /// them to what is stored for the source, each as the challenge's schema
+    /// describes it ([context::merged]): each challenge asks only for what
+    /// its binding lacks.
     /// `rejected` says the server rejected the credentials the call's last
     /// request carried, before ob asks for others ([Call::rejected]).
     async fn acquire(
@@ -1213,7 +1214,7 @@ impl Call<'_> {
                 text::visible(self.binding.source_key())
             )?;
         }
-        let value = prompt::acquire(ch, &from, self.binding.document()).await?;
+        let answer = prompt::acquire(ch, &from, self.binding.document()).await?;
         if let Some(key) = self.key()? {
             let store = store::Store::configured()?;
             let question = format!(
@@ -1222,12 +1223,13 @@ impl Call<'_> {
                 store.destination(&key)?
             );
             if prompt::confirm(&question, true).await? {
-                context::stored_message(&store.merge(&key, &value)?, self.opts.doc, &key.source)?;
+                let stored = store.merge(&key, &answer.value, &answer.open)?;
+                context::stored_message(&stored, self.opts.doc, &key.source)?;
             } else {
                 self.unstored(&store, &key, ch)?;
             }
         }
-        context::merged(context, &value)
+        context::merged(context, &answer.value, &answer.open)
     }
     /// An answer the person chose not to store serves this attempt alone,
     /// for a call and --preflight alike: say so, since the next call needs

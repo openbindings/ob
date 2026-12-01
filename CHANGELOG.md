@@ -82,6 +82,12 @@ preserved on
   it, marks it writeOnly or with the oauth2 annotation, which offers a
   sign-in at any depth. What ob cannot walk, such as alternatives only some
   of which have a title, is asked for whole, without echo.
+- An answer is added to what the call carries, and to what is stored, as its
+  challenge's schema describes it: an object the schema describes member by
+  member and leaves open is added to member by member, so credentials for
+  another origin or scheme are kept, and any other member, such as one the
+  schema closes, is replaced whole. The storing summary says a member added
+  to that way was updated.
 
 ### Removed
 

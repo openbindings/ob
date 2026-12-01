@@ -180,7 +180,7 @@ pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
     document: &ConformantDocument,
-) -> Result<Context> {
+) -> Result<Answer> {
     let schema = challenge.schema();
     let walk = Walk {
         root: schema.value().view(),
@@ -189,20 +189,43 @@ pub(crate) async fn acquire(
         from,
     };
     let asked = walk.root().await?;
-    context::parse(asked.text.as_bytes())
+    Ok(Answer {
+        value: context::parse(asked.text.as_bytes())?,
+        open: asked.open,
+    })
 }
-/// What was answered for one place in the context: its JSON text, and
-/// whether a person gave any of it, by typing it, choosing it from a menu
-/// or signing in for it, rather than the schema fixing all of it.
+/// A challenge answered: the object the next attempt supplies.
+pub(crate) struct Answer {
+    pub value: Context,
+    /// Each place in the context, as a JSON Pointer, where the challenge's
+    /// schema describes an object member by member and leaves it open to
+    /// other members: what is held there is added to, member by member,
+    /// and every other member of the answer replaces what is held whole
+    /// ([context::merged], C2).
+    pub open: Vec<String>,
+}
+/// What was answered for one place in the context: its JSON text, the
+/// places within it that are open objects ([Answer]), and whether a person
+/// gave any of it, by typing it, choosing it from a menu or signing in for
+/// it, rather than the schema fixing all of it.
 struct Asked {
     text: String,
+    open: Vec<String>,
     acquired: bool,
 }
 impl Asked {
     fn fixed(text: String) -> Self {
         Self {
             text,
+            open: Vec::new(),
             acquired: false,
+        }
+    }
+    fn typed(text: String) -> Self {
+        Self {
+            text,
+            open: Vec::new(),
+            acquired: true,
         }
     }
 }
@@ -223,7 +246,7 @@ impl<'a> Walk<'a> {
         match challenge::shape(self.root, self.root, "") {
             Shape::Fixed(value) if self.fits("", &value) => return Ok(Asked::fixed(value)),
             Shape::Object(level) => {
-                if let Some(asked) = self.object(level, None, false).await? {
+                if let Some(asked) = self.object(level, None, "", false).await? {
                     return Ok(asked);
                 }
             }
@@ -233,12 +256,7 @@ impl<'a> Walk<'a> {
             let answer = line("  context (JSON object; not echoed):", true).await?;
             match context::parse(answer.as_bytes()) {
                 Ok(_) => match self.answers.problems("", &answer, self.document) {
-                    None => {
-                        return Ok(Asked {
-                            text: answer,
-                            acquired: true,
-                        });
-                    }
+                    None => return Ok(Asked::typed(answer)),
                     Some(problems) => writeln!(
                         crate::output::stderr(),
                         "  the context fails the challenge's schema: {problems}; enter it again"
@@ -252,14 +270,21 @@ impl<'a> Walk<'a> {
     fn fits(&self, at: &str, value: &str) -> bool {
         self.answers.problems(at, value, self.document).is_none()
     }
-    /// The object `level` describes, the value of the member a menu names
-    /// `name`, or of none at the root: each alternative chosen first, from a
-    /// menu, or as the only one there is; then each member, beside the
-    /// object's own. `secret`: a schema around it marks it secret. None when
-    /// ob cannot offer its alternatives as a menu, since only some have a
-    /// title (I04), or when the members asked for one by one do not make an
-    /// object the schema accepts: it is then asked for whole.
-    fn object<'w>(&'w self, mut level: Level<'a>, name: Option<&'w str>, secret: bool) -> Walked<'w>
+    /// The object `level` describes at `at` in the context, the value of the
+    /// member a menu names `name`, or of none at the root: each alternative
+    /// chosen first, from a menu, or as the only one there is; then each
+    /// member, beside the object's own. `secret`: a schema around it marks
+    /// it secret. None when ob cannot offer its alternatives as a menu,
+    /// since only some have a title (I04), or when the members asked for one
+    /// by one do not make an object the schema accepts: it is then asked
+    /// for whole.
+    fn object<'w>(
+        &'w self,
+        mut level: Level<'a>,
+        name: Option<&'w str>,
+        at: &'w str,
+        secret: bool,
+    ) -> Walked<'w>
     where
         'a: 'w,
     {
@@ -294,12 +319,16 @@ impl<'a> Walk<'a> {
             let sole = (level.members.len() == 1).then_some(level.title).flatten();
             let secret = secret || level.secret;
             let mut json = String::from("{");
+            let mut open = Vec::new();
             for (member, places) in &level.members {
                 let required = level.required.contains(member);
-                let Some(asked) = self.member(member, places, required, secret, sole).await? else {
+                let within = format!("{at}/{}", challenge::token(member));
+                let asked = self.member(member, places, &within, required, secret, sole);
+                let Some(asked) = asked.await? else {
                     continue;
                 };
                 acquired |= asked.acquired;
+                open.extend(asked.open);
                 if json.len() > 1 {
                     json.push(',');
                 }
@@ -314,9 +343,14 @@ impl<'a> Walk<'a> {
                 json.push_str(&asked.text);
             }
             json.push('}');
+            // An object the schema closes to other members is one whole.
+            if !level.closed {
+                open.push(at.to_owned());
+            }
             match self.answers.problems(&level.at, &json, self.document) {
                 None => Ok(Some(Asked {
                     text: json,
+                    open,
                     acquired,
                 })),
                 Some(problems) => {
@@ -330,30 +364,33 @@ impl<'a> Walk<'a> {
             }
         })
     }
-    /// One member's value, `places` being each place in the schema that
-    /// declares it, `sole` the title that names it when it is its object's
-    /// only member. None when it is optional and left out.
+    /// One member's value, at `at` in the context, `places` being each place
+    /// in the schema that declares it, `sole` the title that names it when
+    /// it is its object's only member. None when it is optional and left
+    /// out.
     async fn member(
         &self,
         name: &'a str,
         places: &[(String, JsonRef<'a>)],
+        at: &str,
         required: bool,
         secret: bool,
         sole: Option<&'a str>,
     ) -> Result<Option<Asked>> {
-        let (at, spec) = &places[0];
+        let (place, spec) = &places[0];
         let title = spec.get("title").and_then(JsonRef::as_str).or(sole);
         if let [_] = places {
-            match challenge::shape(self.root, *spec, at) {
+            match challenge::shape(self.root, *spec, place) {
                 // An optional constant adds nothing, so it is left out.
-                Shape::Fixed(value) if self.fits(at, &value) => {
+                Shape::Fixed(value) if self.fits(place, &value) => {
                     return Ok(required.then_some(Asked::fixed(value)));
                 }
                 Shape::Object(level) => {
                     self.describe(name, *spec)?;
                     let marked = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
                     let shown = title.unwrap_or(name);
-                    if let Some(asked) = self.object(level, Some(shown), secret || marked).await? {
+                    let walked = self.object(level, Some(shown), at, secret || marked);
+                    if let Some(asked) = walked.await? {
                         return Ok(Some(asked));
                     }
                     // Asked for whole, then, and without echo, since ob did
@@ -380,10 +417,7 @@ impl<'a> Walk<'a> {
                 })
                 .collect();
             let n = choose(Some(title.unwrap_or(name)), &labels).await?;
-            return Ok(Some(Asked {
-                text: values[n].text().to_owned(),
-                acquired: true,
-            }));
+            return Ok(Some(Asked::typed(values[n].text().to_owned())));
         }
         self.leaf(name, title, places, required, secret, true).await
     }
@@ -436,10 +470,7 @@ impl<'a> Walk<'a> {
             secret,
         };
         let answer = property(entry, described, self, check).await?;
-        Ok(answer.map(|text| Asked {
-            text,
-            acquired: true,
-        }))
+        Ok(answer.map(Asked::typed))
     }
 }
 /// The number of the item a person picks from a menu of `items`, which

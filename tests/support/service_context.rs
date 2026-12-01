@@ -207,3 +207,82 @@ fn what_ob_cannot_walk_is_asked_for_privately_and_a_constant_is_not_asked() {
         &format!("using binding b\nb needs context; fixture.echo says: Sign in.\n{declined}"),
     );
 }
+
+/// C2: an answer is added to what is stored as the challenge's schema
+/// describes it. Credentials for a second origin, or for a second scheme
+/// at one origin, are added beside those stored, and the summary says the
+/// member holding them was updated; a member the schema closes, the exact
+/// security set or a server, replaces what was stored whole, so a base URL
+/// of the caller's own never joins a stored declared server's URL.
+#[cfg(unix)]
+#[test]
+fn an_answer_is_added_to_what_is_stored_as_its_schema_describes_it() {
+    let d = Dir::new();
+    d.api(&[
+        ("here", "secured:api_key"),
+        ("there", "secured:api_key@https://b.test"),
+        ("token", "secured:bearer"),
+    ]);
+    for (operation, asked, typed, stored) in [
+        ("here", "api_key", "good-here", "stored context for api s\n"),
+        (
+            "there",
+            "api_key",
+            "good-there",
+            "stored context for api s; updated 1 member: credentials; kept 1 member: security\n",
+        ),
+        (
+            "token",
+            "bearer",
+            "good-token",
+            "stored context for api s; replaced 1 member: security; updated 1 member: credentials\n",
+        ),
+    ] {
+        let r = terminal(
+            &d,
+            &["invoke", "api", operation],
+            &[(&format!("{asked} (not echoed):"), typed), ("[Y/n] ", "y")],
+        );
+        assert_eq!(r.code, 0, "{}", r.err);
+        assert!(r.err.ends_with(stored), "{}", r.err);
+    }
+    assert_eq!(
+        d.stored_json("api", "s"),
+        serde_json::json!({
+            "security": ["bearer"],
+            "credentials": {
+                "https://api.test": {"api_key": "good-here", "bearer": "good-token"},
+                "https://b.test": {"api_key": "good-there"}
+            }
+        })
+    );
+    let d = Dir::new();
+    d.api(&[("call", "servers:api_key")]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"server":{"url":"https://c.test"}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    let r = terminal(
+        &d,
+        &["invoke", "api", "call"],
+        &[
+            ("> ", "2"),
+            ("(baseUrl): ", "https://own.test"),
+            ("[Y/n] ", "y"),
+            ("api_key (not echoed):", "good-key"),
+            ("[Y/n] ", "y"),
+        ],
+    );
+    assert_eq!(r.value()["origin"], "https://own.test", "{}", r.err);
+    assert!(
+        r.err.contains("\n  fixture.echo says of baseUrl: An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers\n  A base URL of the caller's own (baseUrl): https://own.test\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; replaced 1 member: server\n"),
+        "{}",
+        r.err
+    );
+    assert_eq!(
+        d.stored_json("api", "s")["server"],
+        serde_json::json!({"baseUrl": "https://own.test"})
+    );
+    assert_eq!(d.run(&["invoke", "api", "call"], "").code, 0);
+}
