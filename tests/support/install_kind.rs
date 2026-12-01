@@ -64,9 +64,23 @@ pub(crate) fn registry(local: Local) -> Registry {
         Provider::new(KIND, "built-in", local.clone())
             .with_checker(local.clone())
             .with_puller(local.clone(), 0)
-            .with_invoker(local, 0),
+            .with_invoker(local, 0)
+            .with_refusal_reason(Rc::new(refusal)),
     );
     registry
+}
+/// Why the built-in kind refused a call through a delegate's binding whose
+/// data is `refused`, which its error carries nothing of: what a kind says
+/// through ob's hook, given the one value the call sent, or none.
+fn refusal(request: &BindingRequest, sent: Option<&JsonValue>) -> Option<String> {
+    let binding = request.interface.binding(&request.binding)?;
+    (binding.data()?.view().as_str()? == "refused").then(|| {
+        match sent {
+            Some(_) => "the test transport carries no value",
+            None => "the test transport carries no call without a value",
+        }
+        .to_owned()
+    })
 }
 fn exact(v: Value) -> JsonValue {
     JsonValue::parse(v.to_string()).unwrap()
@@ -229,6 +243,9 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A refusal that carries nothing: the kind says why through
+                // ob's hook.
+                "refused" => return Err(InvocationError::refused()),
                 // A delegate that answers with a value no operation returns.
                 "garbage" => {
                     let _ = io.next().await;

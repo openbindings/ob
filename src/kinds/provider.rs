@@ -23,6 +23,7 @@ type Invoke<T> = std::result::Result<T, InvocationError>;
 
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
+type RefusalReason = Rc<dyn Fn(&BindingRequest, Option<&JsonValue>) -> Option<String>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// Why a delegate's operation cannot be called, None where it can.
@@ -47,6 +48,58 @@ pub struct Carrier {
     /// about the call, when the kind carrying it asked for context, which ob
     /// never sends a delegate.
     pub unasked: Option<String>,
+    /// What the built-in kind carrying the call told ob of its failure
+    /// through its hooks, when it told anything.
+    pub explanation: Option<Explanation>,
+}
+
+/// What a built-in kind tells ob of a call that failed, beyond the call's
+/// error, through its ob-only hooks: why it refused
+/// ([Provider::refusal_reason]). No interface carries it, so a delegate's
+/// own call has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Explanation {
+    /// The kind's reason for refusing the call, in its own words.
+    pub refusal: Option<String>,
+}
+
+impl Explanation {
+    /// The words ob relays after its sentence about a call that ended with
+    /// `error`, when the error carries nothing of the kind's own: for a
+    /// refusal, the kind's reason.
+    pub fn words(&self, error: &InvocationError) -> Option<String> {
+        if error.data().is_some() {
+            return None;
+        }
+        match error.code() {
+            "ERR_REFUSED" => self.refusal.clone(),
+            _ => None,
+        }
+    }
+}
+
+/// A failed call's error and what the built-in kind that carried it told
+/// ob of it, kept together inside an `io::Error`, as a delegate's call
+/// carried by that kind reports them. [invocation_error] still finds the
+/// error.
+#[derive(Debug, Clone)]
+pub struct Explained {
+    pub error: InvocationError,
+    pub explanation: Explanation,
+}
+
+impl std::fmt::Display for Explained {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Explained {}
+
+/// What the built-in kind that carried the call ending in `error` told ob
+/// of its failure, when it told anything.
+pub fn explanation(error: &io::Error) -> Option<&Explanation> {
+    Some(&error.get_ref()?.downcast_ref::<Explained>()?.explanation)
 }
 
 /// Binding data that breaks a rule of its kind the descriptor's schema
@@ -105,6 +158,7 @@ pub struct Provider {
     invoke: Option<(Decimal, InvokeCall)>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
+    refusal_reason: Option<RefusalReason>,
     target_input: Option<TargetInput>,
     carrier: Option<CarrierOf>,
     unrouted: Option<Unrouted>,
@@ -133,7 +187,8 @@ impl ProviderError for InvocationError {
 /// code and data as the binding carrying the call reported them, when the
 /// error came from such a call.
 pub fn invocation_error(error: &io::Error) -> Option<&InvocationError> {
-    error.get_ref()?.downcast_ref()
+    let inner = error.get_ref()?;
+    (inner.downcast_ref()).or_else(|| Some(&inner.downcast_ref::<Explained>()?.error))
 }
 
 /// A built-in kind's unsuccessful completion: a message a person can read
@@ -205,6 +260,7 @@ impl Provider {
             invoke: None,
             preflight: None,
             binding_check: None,
+            refusal_reason: None,
             target_input: None,
             carrier: None,
             unrouted: None,
@@ -310,6 +366,30 @@ impl Provider {
         self.binding_check
             .as_ref()
             .map_or(BindingCheck::Met, |check| check(document, binding))
+    }
+
+    /// Attach what says why a built-in kind refuses a call, which its
+    /// ERR_REFUSED carries nothing of: that code asserts only that the call
+    /// had no effect. No interface carries it either, so installation code
+    /// attaches none to a delegate's provider.
+    #[must_use]
+    pub fn with_refusal_reason(mut self, reason: RefusalReason) -> Self {
+        self.refusal_reason = Some(reason);
+        self
+    }
+
+    /// The kind's reason for refusing a call of `request`'s binding with
+    /// `input` as the call's one input value, or with none, in its own
+    /// words; None where it gives none, as a provider without the hook
+    /// does. A reason is about one value at most, so ob asks after a call
+    /// that sent no more than one and ended with an ERR_REFUSED that
+    /// carries nothing of the kind's own.
+    pub fn refusal_reason(
+        &self,
+        request: &BindingRequest,
+        input: Option<&JsonValue>,
+    ) -> Option<String> {
+        self.refusal_reason.as_ref()?(request, input)
     }
 
     /// Attach what a built-in kind's binding target takes as input, given

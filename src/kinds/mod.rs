@@ -33,8 +33,8 @@ mod provider;
 
 pub use input::{InputMismatch, Takes};
 pub use provider::{
-    BindingCheck, BindingProblem, Carrier, KindFailure, Provider, ProviderError, Unchecked,
-    invocation_error, kind_code,
+    BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, Provider,
+    ProviderError, Unchecked, explanation, invocation_error, kind_code,
 };
 
 /// The built-in kind whose sources stand for OpenAPI descriptions.

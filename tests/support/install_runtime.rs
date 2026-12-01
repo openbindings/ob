@@ -1255,20 +1255,23 @@ fn every_could_not_be_asked_warning_says_why() {
                 bound("d_0003", Some("fail")),
                 bound("d_0005", Some("down")),
                 bound("d_0006", Some("status")),
-                bound("d_0007", Some("exited"))
+                bound("d_0007", Some("exited")),
+                bound("d_0008", Some("refused"))
             ]
         ),
         // A delegate nothing reached, one that answered unusably and one
         // whose process exited mid-call are each relayed in the carrying
         // kind's own words (S4); the last is never said to be unreachable
-        // (e2e7-ci F4).
+        // (e2e7-ci F4). A refusal that carries no words has the kind's
+        // reason, for a call that sent no value.
         format!(
             "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
              warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
              warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
              warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent. (example.openapi.unreachable)\n\
              warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare. (example.openapi.status)\n\
-             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (example.openapi.http)\n"
+             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived. (example.openapi.http)\n\
+             warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n"
         )
     );
     let executing = Local {
@@ -1366,6 +1369,50 @@ fn registration_warns_when_no_descriptor_call_can_be_made() {
                 );
                 assert!(delegate(&reachable).unreachable(op).await.is_none());
             }
+        });
+}
+
+/// A delegate's query through a built-in kind whose failure carries nothing
+/// of the kind's own is said in what the kind tells ob through its hooks:
+/// for a refusal, its reason, asked for the one value the query sent.
+#[test]
+fn a_delegate_query_the_carrying_kind_refused_says_its_reason() {
+    use crate::kinds::ProviderError;
+    use openbindings_source_pull::{PullError, PullFailure};
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        install_fake::bridge_document("Bridge", "1", "test.remote@1", &[PULL_SOURCE]).as_bytes(),
+    )
+    .unwrap();
+    doc["bindings"][PULL_SOURCE]["data"] = "refused".into();
+    let remote = bridge::Delegate::new(
+        "d_0001".into(),
+        openbindings::validate_document(doc.to_string().as_bytes())
+            .unwrap()
+            .conformant()
+            .unwrap(),
+        Rc::new(install_fake::registry(Local::default())),
+    );
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let pull = PullRequest::new(target(), "remote");
+            let Err(PullError::Provider(PullFailure::Operational(e))) =
+                remote.pull_source(pull, CancellationToken::new()).await
+            else {
+                panic!("expected a failed pull");
+            };
+            let e = e.into_io();
+            assert_eq!(
+                bridge::call_failed(PULL_SOURCE, &e),
+                Some(format!(
+                    "its {PULL_SOURCE} call failed: the test transport carries no value (ERR_REFUSED)"
+                ))
+            );
+            // The code is still the call's.
+            assert_eq!(
+                crate::kinds::invocation_error(&e).map(InvocationError::code),
+                Some("ERR_REFUSED")
+            );
         });
 }
 

@@ -1,7 +1,7 @@
 //! Invoke a delegate's own operations through bindings in the retained OBI.
 //! Only built-ins bootstrap these calls. A registration never selects its own
 //! transport, and caller/stored context is never copied into a delegate request.
-use crate::kinds::{Carrier, Cause, Provider, ProviderError, Registry};
+use crate::kinds::{Carrier, Cause, Explained, Explanation, Provider, ProviderError, Registry};
 use openbindings::{ConformantDocument, Detail, ExternalSchemas, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CancellationToken, ContextChallenge, DefaultOperationInvoker,
@@ -213,11 +213,13 @@ pub(super) fn answered(
 }
 
 /// How a call to a delegate's own operation failed: as the binding
-/// carrying it reported, or in an answer that is not what the operation
-/// returns.
+/// carrying it reported, with what the built-in kind carrying it told ob of
+/// it through its hooks where it told anything, or in an answer that is not
+/// what the operation returns.
 #[derive(Clone)]
 pub(crate) enum Fault {
     Call(InvocationError),
+    Explained(Explained),
     Unsupplied(Unsupplied),
     Answer(Unfit),
 }
@@ -238,13 +240,15 @@ impl Fault {
     }
 }
 /// Each stays whole inside the `io::Error`, so a caller can still say what
-/// the call reported ([crate::kinds::invocation_error]), why the delegate
+/// the call reported ([crate::kinds::invocation_error]) and what the kind
+/// carrying it told of it ([crate::kinds::explanation]), why the delegate
 /// could not be asked ([unsupplied]) or what is wrong with the answer
 /// ([unfit]).
 impl ProviderError for Fault {
     fn into_io(self) -> std::io::Error {
         match self {
             Self::Call(error) => std::io::Error::other(error),
+            Self::Explained(explained) => std::io::Error::other(explained),
             Self::Unsupplied(unsupplied) => std::io::Error::other(unsupplied),
             Self::Answer(unfit) => std::io::Error::other(unfit),
         }
@@ -270,12 +274,14 @@ pub(crate) struct Failure {
     message: Option<String>,
 }
 impl Failure {
-    fn new(error: &InvocationError) -> Self {
+    /// Its message is the one the error carries, or, where it carries
+    /// nothing, what the kind carrying the call told ob of it.
+    fn new(error: &InvocationError, explanation: Option<&Explanation>) -> Self {
         Self {
             code: error.code().to_owned(),
-            message: error
-                .data()
-                .and_then(|data| data.view().as_str().map(str::to_owned)),
+            message: (error.data())
+                .and_then(|data| data.view().as_str().map(str::to_owned))
+                .or_else(|| explanation?.words(error)),
         }
     }
     /// The kind's words, kept after a colon where it gave any (S4),
@@ -288,8 +294,12 @@ impl Failure {
     }
 }
 impl Unasked {
-    fn failed(op: &'static str, error: &InvocationError) -> Self {
-        Self::Failed(op, Failure::new(error))
+    fn failed(
+        op: &'static str,
+        error: &InvocationError,
+        explanation: Option<&Explanation>,
+    ) -> Self {
+        Self::Failed(op, Failure::new(error, explanation))
     }
     /// Why, as ob's sentence without the code of a call that failed,
     /// `subject` naming the operation ob could not call: `its <op>` in
@@ -389,8 +399,10 @@ pub(crate) fn unanswered(op: &'static str, error: &KindError<std::io::Error>) ->
         }
         KindError::Provider(e) => match (unfit(e), crate::kinds::invocation_error(e)) {
             (Some(unfit), _) => Unasked::Malformed(unfit.clone()),
-            (None, Some(e)) if e.code() == InvocationError::cancelled().code() => Unasked::Late,
-            (None, Some(e)) => Unasked::failed(op, e),
+            (None, Some(call)) if call.code() == InvocationError::cancelled().code() => {
+                Unasked::Late
+            }
+            (None, Some(call)) => Unasked::failed(op, call, crate::kinds::explanation(e)),
             (None, None) => Unasked::Malformed(Unfit::unusable(
                 op,
                 format!(
@@ -471,7 +483,9 @@ pub(crate) fn never_asked(id: &str, error: &std::io::Error) -> Option<Cause> {
 pub(crate) fn call_failed(op: &'static str, error: &std::io::Error) -> Option<String> {
     match (unfit(error), crate::kinds::invocation_error(error)) {
         (Some(unfit), _) => Some(unfit.to_string()),
-        (None, Some(call)) => Some(Unasked::failed(op, call).to_string()),
+        (None, Some(call)) => {
+            Some(Unasked::failed(op, call, crate::kinds::explanation(error)).to_string())
+        }
         (None, None) => None,
     }
 }
@@ -609,7 +623,10 @@ impl Delegate {
             Err(_) => return Err(Unasked::Late),
             Ok(Ok(items)) => items,
             Ok(Err(KindError::Provider(Fault::Call(e)))) => {
-                return Err(Unasked::failed(LIST_KINDS, &e));
+                return Err(Unasked::failed(LIST_KINDS, &e, None));
+            }
+            Ok(Err(KindError::Provider(Fault::Explained(e)))) => {
+                return Err(Unasked::failed(LIST_KINDS, &e.error, Some(&e.explanation)));
             }
             Ok(Err(KindError::Provider(Fault::Unsupplied(unsupplied)))) => {
                 return Err(Unasked::Unsupplied(unsupplied));
@@ -655,6 +672,7 @@ impl Delegate {
                 why: None,
                 details: Vec::new(),
                 unasked: None,
+                explanation: None,
             },
             Err(_) => Carrier {
                 subject: delegate,
@@ -662,6 +680,7 @@ impl Delegate {
                 why: None,
                 details: Vec::new(),
                 unasked: None,
+                explanation: None,
             },
         }
     }
@@ -688,6 +707,10 @@ impl Delegate {
         };
         let error = match fault {
             Fault::Call(error) => error,
+            Fault::Explained(explained) => {
+                carrier.explanation = Some(explained.explanation);
+                explained.error
+            }
             Fault::Unsupplied(unsupplied) => {
                 carrier.unasked = Some(unasked(&self.id, &unsupplied.to_string()));
                 if op == PREFLIGHT_BINDING {
@@ -761,6 +784,7 @@ impl Delegate {
             .map_err(|_| InvocationError::execution_failed())?;
         let checks = invocation.control();
         let (mut input, mut output) = invocation.split();
+        let sent = value.clone();
         if let Some(value) = value {
             input
                 .send(value)
@@ -788,19 +812,47 @@ impl Delegate {
                     });
                 }
                 OutputEvent::Error(error) => {
-                    return Err(match checks.validation_failure() {
+                    let fault = match checks.validation_failure() {
                         Some(failure) if failure.direction() == Direction::Output => {
                             answered(key, failure.evidence(), &self.interface)
                                 .unwrap_or_else(|| error.into())
                         }
                         _ if self.own_errors(key) => Fault::carrying(error),
                         _ => error.into(),
-                    });
+                    };
+                    return Err(self.explained(key, fault, sent.as_ref()));
                 }
                 _ => return Err(InvocationError::frame_protocol().into()),
             }
         }
         Err(InvocationError::transport_closed().into())
+    }
+    /// `fault` with what the built-in kind carrying the call through the
+    /// delegate's binding for `op` tells ob of it through its hooks, where
+    /// it tells anything: for a refusal that carries nothing of the kind's
+    /// own, its reason, asked for the one value the call sent, if it sent
+    /// one. A delegate is never sent context, so the request carries none.
+    fn explained(&self, op: &'static str, fault: Fault, sent: Option<&JsonValue>) -> Fault {
+        let Fault::Call(error) = fault else {
+            return fault;
+        };
+        let carrying = (self.invoker)
+            .select(&self.interface, &self.request(op).address)
+            .ok()
+            .and_then(|binding| Some((self.host.builtin(binding.source().kind())?, binding)));
+        let Some((provider, binding)) = carrying else {
+            return Fault::Call(error);
+        };
+        let mut explanation = Explanation::default();
+        if error.code() == InvocationError::refused().code() && error.data().is_none() {
+            let request = BindingRequest::new(self.interface.clone(), binding.key());
+            explanation.refusal = provider.refusal_reason(&request, sent);
+        }
+        if explanation == Explanation::default() {
+            Fault::Call(error)
+        } else {
+            Fault::Explained(Explained { error, explanation })
+        }
     }
 }
 

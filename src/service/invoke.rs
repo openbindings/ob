@@ -7,8 +7,8 @@ use crate::{
 use openbindings::{Binding, ConformantDocument, Detail, ExternalSchemas, JsonValue, Operation};
 use openbindings_context::{Context, ContextChallenge};
 use openbindings_invocation::{
-    CancellationToken, DefaultOperationInvoker, Invocation, InvocationError, InvocationSupport,
-    OperationAddress, OperationRequest, OutputEvent,
+    BindingRequest, CancellationToken, DefaultOperationInvoker, Invocation, InvocationError,
+    InvocationSupport, OperationAddress, OperationRequest, OutputEvent,
     operation::{Direction, ValidationEvidence, ValidationFailure},
 };
 use openbindings_json_schema_evaluator::DefaultEvaluator;
@@ -487,9 +487,10 @@ async fn execute(
             context.as_ref(),
         )
         .map_err(|e| Error::usage(e.to_string()))?;
+        let sent = input::Sent::new();
         let outcome = crate::install::answer::run(
             answer,
-            drive(invocation, &mut inputs, opts.frames, &op, warnings),
+            drive(invocation, &mut inputs, opts.frames, &op, warnings, &sent),
         )
         .await?;
         match outcome {
@@ -502,7 +503,16 @@ async fn execute(
                 if let Some(challenge) = challenge {
                     context = Some(call.acquire(&challenge, context.as_ref()).await?);
                 } else {
-                    let mut err = terminal(&error, false, true, &call.binding, carrier.as_ref());
+                    let explanation =
+                        (carrier.is_none()).then(|| call.explain(&error, context.as_ref(), &sent));
+                    let mut err = terminal(
+                        &error,
+                        false,
+                        true,
+                        &call.binding,
+                        carrier.as_ref(),
+                        explanation.as_ref(),
+                    );
                     // The binding's own refusal of a call that gave it
                     // nothing, where the operation needs something, not
                     // that of a delegate's binding, which carries another
@@ -824,6 +834,28 @@ impl Call<'_> {
         request.context = context;
         request
     }
+    /// What the built-in kind that carried the call tells ob, through its
+    /// hooks, of the failure `error` carries nothing of the kind's own of:
+    /// for a refusal, its reason, asked for the call's `context` and the one
+    /// input value it sent, or none. A reason is about one value at most,
+    /// so a call that sent more is not asked about.
+    fn explain(
+        &self,
+        error: &InvocationError,
+        context: Option<&Context>,
+        sent: &input::Sent,
+    ) -> kinds::Explanation {
+        let mut explanation = kinds::Explanation::default();
+        if error.code() == "ERR_REFUSED" && error.data().is_none() && sent.count() <= 1 {
+            let mut request =
+                BindingRequest::new(self.binding.document().clone(), self.binding.key());
+            request.context = context.cloned();
+            explanation.refusal = self
+                .provider
+                .refusal_reason(&request, sent.value(1).as_ref());
+        }
+        explanation
+    }
     fn key(&self) -> Result<Option<store::Key>> {
         if self.opts.doc == "-" || self.provider.origin() != "built-in" {
             return Ok(None);
@@ -969,6 +1001,8 @@ impl Call<'_> {
                 {
                     return Ok(None);
                 }
+                // A preflight predicts without input, which a kind's reason
+                // for refusing a call is not about, so it is not asked for.
                 Err(e) => {
                     let carrier = self.provider.carrier(&e);
                     return Err(terminal(
@@ -977,6 +1011,7 @@ impl Call<'_> {
                         false,
                         &self.binding,
                         carrier.as_ref(),
+                        None,
                     ));
                 }
             };
@@ -1237,21 +1272,29 @@ impl Replaced {
 /// that may have taken effect. A connection that could not be made is a
 /// network failure, as ob show reports one (exit 2). A message
 /// the kind carries as its data, a JSON string, follows ob's sentence after a
-/// colon; other data is shown below it. A failure in carrying the call to
-/// a delegate, which `carrier` names, names the delegate's own binding, whose
-/// kind governs the code. `opened`: the call itself had opened, so one that
-/// did not complete may have taken effect, which ob's sentence says.
+/// colon; other data is shown below it. An error that carries nothing is
+/// said in what the built-in kind that carried the call told ob of it
+/// through its hooks, `explanation`, when it told anything. A failure in
+/// carrying the call to a delegate, which `carrier` names, names the
+/// delegate's own binding, whose kind governs the code and gave the
+/// explanation. `opened`: the call itself had opened, so one that did not
+/// complete may have taken effect, which ob's sentence says.
 fn terminal(
     e: &InvocationError,
     preflight: bool,
     opened: bool,
     binding: &Binding,
     carrier: Option<&kinds::Carrier>,
+    explanation: Option<&kinds::Explanation>,
 ) -> Error {
     let source = binding.source();
-    let (b, kind) = match carrier {
-        Some(c) => (c.subject.as_str().into(), c.kind.as_str()),
-        None => (text::visible(binding.key()), source.kind()),
+    let (b, kind, explanation) = match carrier {
+        Some(c) => (
+            c.subject.as_str().into(),
+            c.kind.as_str(),
+            c.explanation.as_ref(),
+        ),
+        None => (text::visible(binding.key()), source.kind(), explanation),
     };
     let (status, sentence) = match e.code() {
         code if kinds::unreachable(kind, code) => (2, format!("{b} could not reach its service")),
@@ -1280,8 +1323,10 @@ fn terminal(
     } else {
         sentence
     };
-    let message = match e.data().and_then(|d| d.view().as_str()) {
-        Some(relayed) => format!("{sentence}: {}", text::visible(relayed)),
+    let relayed = (e.data().and_then(|d| d.view().as_str().map(str::to_owned)))
+        .or_else(|| explanation?.words(e));
+    let message = match relayed {
+        Some(relayed) => format!("{sentence}: {}", text::visible(&relayed)),
         None => sentence,
     };
     // A delegate's answer that is not what its operation returns is named.
@@ -1300,11 +1345,11 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     frames: bool,
     op: &Operation,
     warnings: &Warnings,
+    sent: &input::Sent,
 ) -> Result<Option<InvocationError>> {
     let control = invocation.control();
     let (input, mut output) = invocation.split();
-    let sent = input::Sent::new();
-    let mut sending = std::pin::pin!(input::feed(inputs, input, &sent));
+    let mut sending = std::pin::pin!(input::feed(inputs, input, sent));
     let mut done = false;
     let mut outputs = 0;
     let mut out = crate::output::stdout();

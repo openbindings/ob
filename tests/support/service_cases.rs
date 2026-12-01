@@ -2576,6 +2576,57 @@ fn a_failed_call_names_its_binding_and_relays_the_kinds_message() {
     d.echo("preflight-refused", "fixture.echo", "");
     call(&["--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
 }
+/// A refusal whose error carries nothing of the kind's own says the kind's
+/// reason, which ob asks of a built-in kind for the call's one input value,
+/// or for none, in place of a bare ERR_REFUSED. A call that sent more than
+/// one value gets none, and words the error carries stay the kind's. A
+/// preflight predicts without input, which the reason is not about, so it
+/// asks for none.
+#[test]
+fn a_bare_refusal_says_the_kinds_reason() {
+    let d = Dir::new();
+    let call = |extra: &[&str]| {
+        let mut args = vec!["invoke", "echo", "echo"];
+        args.extend(extra);
+        d.run(&args, "")
+    };
+    d.echo("refused-quietly", "fixture.echo", "");
+    call(&["--input", "5"]).exact(
+        3,
+        "",
+        "using binding b\nerror: b refused the call: the fixture does not take 5 (ERR_REFUSED)\n",
+    );
+    call(&[]).exact(
+        3,
+        "",
+        "using binding b\nerror: b refused the call: the fixture takes one value (ERR_REFUSED)\n",
+    );
+    call(&["--input", "5", "--input", "6"]).exact(
+        3,
+        "",
+        "using binding b\nerror: b refused the call (ERR_REFUSED)\n",
+    );
+    // --frames prints the error frame as the binding gave it.
+    call(&["--input", "5", "--frames"]).exact(
+        3,
+        "{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\"}}\n",
+        "using binding b\nerror: b refused the call: the fixture does not take 5 (ERR_REFUSED)\n",
+    );
+    d.echo("refused-before-sending", "fixture.echo", "");
+    call(&[]).exact(
+        3,
+        "",
+        "using binding b\nerror: b refused the call: The connection to api.test:443 was refused. (ERR_REFUSED)\n",
+    );
+    d.echo("late-refusal", "fixture.echo", "");
+    call(&[]).exact(
+        3,
+        "1\n",
+        "using binding b\nerror: b refused the call (ERR_REFUSED)\n  {\"reason\":\"closed\"}\n",
+    );
+    d.echo("preflight-refused", "fixture.echo", "");
+    call(&["--preflight"]).exact(3, "", "error: b would refuse the call (ERR_REFUSED)\n");
+}
 /// Values are numbered one way, "input N" among every value written to the
 /// call, as validate numbers them; an argument ob cannot read is named as
 /// given, and a file ob cannot read stops the call before anything is sent.

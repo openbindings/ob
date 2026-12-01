@@ -34,9 +34,27 @@ pub(super) fn registry() -> Registry {
             "built-in"
         };
         let role = std::rc::Rc::new(Fixture(kind));
-        registry.register(Provider::new(kind, origin, role.clone()).with_invoker(role, 0));
+        let mut provider = Provider::new(kind, origin, role.clone()).with_invoker(role, 0);
+        if origin == "built-in" {
+            provider = provider.with_refusal_reason(std::rc::Rc::new(refusal));
+        }
+        registry.register(provider);
     }
     registry
+}
+/// The fixture's reason for refusing a call of `req`'s binding with `input`
+/// as its one value, which a refusal whose error carries nothing says
+/// instead of ob's bare sentence, as a built-in kind gives one.
+fn refusal(req: &BindingRequest, input: Option<&JsonValue>) -> Option<String> {
+    match behavior(req).as_str() {
+        "refused-quietly" | "refused-before-sending" | "late-refusal" | "preflight-refused" => {
+            Some(match input {
+                Some(value) => format!("the fixture does not take {}", value.text()),
+                None => "the fixture takes one value".to_owned(),
+            })
+        }
+        _ => None,
+    }
 }
 impl KindDescriptor for Fixture {
     type Error = std::io::Error;
@@ -218,6 +236,12 @@ impl BindingInvoker for Fixture {
                     io.send(output("1")).await?;
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // A refusal that carries nothing: the kind says why through
+                // ob's hook, once it has read the call's input.
+                "refused-quietly" => {
+                    while io.next().await.is_some() {}
+                    return Err(InvocationError::refused());
+                }
                 // A kind's own code with its message as the data, as the
                 // built-in kind reports a request that did not complete.
                 "kind-failure" => {
