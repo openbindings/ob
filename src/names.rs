@@ -92,8 +92,13 @@ fn close<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Close
     }
 }
 
-/// Every close kind, with exact names and families ahead of edit-distance
-/// matches. Kinds are still compared whole when selecting a provider.
+/// Every close kind to suggest for `typed`, which none of them is: the same
+/// kind in another case or at another version; then each kind one of whose
+/// words is the typed name (`openapi` for `example.openapi@1` and for
+/// `local.openapi-3.1.r3`); then near spellings, within a third of the
+/// kind's longest word in edits, at most three ([edits_allowed]). Kinds are
+/// still compared whole: a suggestion is never used in place of the kind
+/// given.
 pub(crate) fn close_kinds<'a>(
     typed: &str,
     kinds: impl IntoIterator<Item = &'a str>,
@@ -101,14 +106,16 @@ pub(crate) fn close_kinds<'a>(
     fn unversioned(kind: &str) -> &str {
         kind.rsplit_once('@').map_or(kind, |(name, _)| name)
     }
-    fn short(kind: &str) -> &str {
+    /// The words of a kind's name a person may type for it: the parts after
+    /// the first, without its version, split at `.` and `-`, that hold a
+    /// letter. The first part names who defined the kind, and an edition's
+    /// numbers say nothing of which kind is meant (`com.acme.rest@1` is not
+    /// `com.acme.soap@1`).
+    fn words(kind: &str) -> impl Iterator<Item = &str> {
         let name = unversioned(kind);
-        // Private OpenAPI edition labels share a family despite their
-        // trailing edition and revision components.
-        if matches!(name, "local.openapi-3.0.r3" | "local.openapi-3.1.r3") {
-            return "openapi";
-        }
-        name.rsplit_once('.').map_or(name, |(_, short)| short)
+        let rest = name.split_once('.').map_or(name, |(_, rest)| rest);
+        rest.split(['.', '-'])
+            .filter(|word| word.chars().any(|c| c.is_ascii_alphabetic()))
     }
 
     let typed = typed.to_ascii_lowercase();
@@ -121,11 +128,12 @@ pub(crate) fn close_kinds<'a>(
             if lower == typed || unversioned(&lower) == unversioned(&typed) {
                 return Some((0, 0, kind));
             }
-            if short(&lower) == unversioned(&typed) {
+            if words(&lower).any(|word| word == unversioned(&typed)) {
                 return Some((1, 0, kind));
             }
             let edits = distance(&typed, &lower);
-            let allowed = edits_allowed(short(&lower).chars().count());
+            let longest = words(&lower).map(|word| word.chars().count()).max();
+            let allowed = edits_allowed(longest.unwrap_or(0));
             (edits <= allowed && edits < lower.chars().count().max(typed.chars().count()))
                 .then_some((2, edits, kind))
         })
