@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fs::File,
-    io::{IsTerminal, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::PathBuf,
 };
 use tokio::sync::mpsc;
@@ -267,7 +267,7 @@ impl Stream {
                 let path = text::visible(&path.to_string_lossy()).into_owned();
                 (path, false)
             }
-            _ => ("standard input".into(), io::stdin().is_terminal()),
+            _ => ("standard input".into(), prompt::stdin_is_terminal()),
         };
         Self {
             source,
