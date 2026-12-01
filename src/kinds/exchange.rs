@@ -1,8 +1,9 @@
 //! What a built-in kind's transport recorded of the requests of the last
 //! call it carried, which ob reads where the call's error says nothing of
 //! them: that nothing was sent, the status a server answered with, or that
-//! a server rejected the credentials a request carried. No interface
-//! carries it: a kind supplies it through [super::Provider::with_exchange].
+//! a server rejected the credentials a request carried, and where the
+//! call's context held them. No interface carries it: a kind supplies it
+//! through [super::Provider::with_exchange].
 
 /// One request of a call: the first, or one a redirect led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,8 +19,21 @@ pub struct Hop {
     /// The transport's words for why it failed, when it did, such as
     /// `connection or TLS establishment failed`.
     pub failure: Option<String>,
-    /// The names of the security schemes whose credentials it carried.
-    pub credentials: Vec<String>,
+    /// The credentials it carried.
+    pub credentials: Vec<Carried>,
+}
+
+/// A credential a request carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carried {
+    /// The name of its security scheme, as a person knows it.
+    pub scheme: String,
+    /// Where the call's context held it, as a JSON Pointer (RFC 6901) into
+    /// the context object; None when the context did not give it. Only the
+    /// kind knows where it reads a credential, since the context interface
+    /// names no member, so its record says. After a server rejected the
+    /// request, ob reuses what it holds there no more, and asks again.
+    pub context: Option<String>,
 }
 
 /// What a call's requests showed, in the order they were sent. A call that
@@ -142,7 +156,10 @@ mod tests {
         );
         assert_eq!(answered.rejected(), None);
         let carried = Hop {
-            credentials: vec!["api_key".into()],
+            credentials: vec![Carried {
+                scheme: "api_key".into(),
+                context: Some("/credentials/https:~1~1api.test/api_key".into()),
+            }],
             ..hop("https://api.test", Some(401), true)
         };
         let rejected = Exchange {

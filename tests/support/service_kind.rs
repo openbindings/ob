@@ -12,7 +12,7 @@ use std::{
     pin::Pin,
 };
 
-use crate::kinds::{Exchange, Hop, Provider, Registry};
+use crate::kinds::{Carried, Exchange, Hop, Provider, Registry};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
@@ -121,14 +121,20 @@ fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
 const CONNECT: &str = "connection or TLS establishment failed";
-/// A request as the fixture's transport records it.
-fn hop(origin: &str, status: Option<u16>, credentials: &[&str]) -> Hop {
+/// A request as the fixture's transport records it, with each credential
+/// it carried: its scheme, and where the call's context held it.
+fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
     Hop {
         origin: origin.into(),
         status,
         dispatched: status.is_some(),
         failure: status.is_none().then(|| CONNECT.to_owned()),
-        credentials: credentials.iter().map(|c| c.to_string()).collect(),
+        credentials: (credentials.iter())
+            .map(|(scheme, at)| Carried {
+                scheme: scheme.to_string(),
+                context: Some(at.to_string()),
+            })
+            .collect(),
     }
 }
 impl Fixture {
@@ -290,7 +296,11 @@ impl BindingInvoker for Fixture {
                         let key = c.value().value().get("apiKey")?;
                         key.as_str().map(str::to_owned)
                     });
-                    let carried: &[&str] = if key.is_some() { &["api_key"] } else { &[] };
+                    let carried: &[_] = if key.is_some() {
+                        &[("api_key", "/apiKey")]
+                    } else {
+                        &[]
+                    };
                     if key.as_deref() == Some("good") {
                         self.record(vec![hop("https://api.test", Some(200), carried)]);
                         io.send(output(r#""ok""#)).await?;
@@ -699,6 +709,25 @@ impl Fixture {
                 value.as_str().is_some_and(|v| v.starts_with("good"))
             });
         let carried: Vec<&str> = chosen.iter().map(String::as_str).collect();
+        // The server's log of the requests it was sent, one line each: the
+        // origin, the schemes whose credentials the request carried, or -,
+        // and the status it answered with.
+        let sent = if carried.is_empty() {
+            "-".to_owned()
+        } else {
+            carried.join("+")
+        };
+        let status = if accepted { 200 } else { 401 };
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("requests")
+            .unwrap();
+        std::io::Write::write_all(&mut log, format!("{origin} {sent} {status}\n").as_bytes())
+            .unwrap();
+        let at = |scheme: &str| format!("/credentials/{}/{scheme}", origin.replace('/', "~1"));
+        let held: Vec<_> = carried.iter().map(|scheme| (*scheme, at(scheme))).collect();
+        let carried: Vec<_> = held.iter().map(|(s, at)| (*s, at.as_str())).collect();
         if !accepted {
             self.record(vec![hop(&origin, Some(401), &carried)]);
             let offered: Vec<_> = (secured.alternatives.iter())

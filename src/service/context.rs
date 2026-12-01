@@ -191,6 +191,33 @@ pub(super) fn merged(
     let (base, acquired) = (base.value().value(), acquired.value().value());
     parse(joined(base.view(), acquired.view(), "", open).as_bytes())
 }
+/// `context` without the values at `places`, JSON Pointers into it, such as
+/// credentials a server rejected. Every other name and value keeps its
+/// exact spelling.
+pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
+    parse(pruned(context.value().value().view(), "", places).as_bytes())
+}
+/// The object at `at` in a context without the values at `places`.
+fn pruned(object: JsonRef<'_>, at: &str, places: &[String]) -> String {
+    let mut parts = vec![];
+    for (name, token, value) in entries(object) {
+        let place = name
+            .and_then(|n| n.as_str())
+            .map(|n| format!("{at}/{}", super::challenge::token(n)));
+        let value = match place {
+            Some(place) if places.contains(&place) => continue,
+            Some(place)
+                if value.members().is_some()
+                    && places.iter().any(|p| p.starts_with(&format!("{place}/"))) =>
+            {
+                pruned(value, &place, places)
+            }
+            _ => value.text().to_owned(),
+        };
+        parts.push(format!("{token}:{value}"));
+    }
+    format!("{{{}}}", parts.join(","))
+}
 /// The object `acquired` added to the object `base`, both at `at` in the
 /// context, as [merged] adds them.
 fn joined(base: JsonRef<'_>, acquired: JsonRef<'_>, at: &str, open: &[String]) -> String {
@@ -548,5 +575,29 @@ mod tests {
             json(&merged(Some(&held), &answer, &[]).ok().unwrap())["credentials"],
             json(&answer)["credentials"]
         );
+    }
+    /// I08: what ob holds, less the credentials a server rejected, named by
+    /// where the context held them; everything else, an empty object left
+    /// behind included, as it was spelled.
+    #[test]
+    fn rejected_credentials_are_withheld_and_nothing_else() {
+        let held = context(
+            r#"{"note":"x","credentials":{"https://a.test":{"api_key":"k","bearer":"t"},"https://b.test":{"api_key":"l"}},"z\u006fne":1.50}"#,
+        );
+        let places = [
+            "/credentials/https:~1~1a.test/api_key".to_owned(),
+            "/credentials/https:~1~1b.test/api_key".to_owned(),
+            "/absent/member".to_owned(),
+        ];
+        let kept = without(&held, &places).ok().unwrap();
+        assert_eq!(
+            json(&kept),
+            serde_json::json!({
+                "note": "x",
+                "credentials": {"https://a.test": {"bearer": "t"}, "https://b.test": {}},
+                "zone": 1.5
+            })
+        );
+        assert!(kept.value().value().text().contains(r#""z\u006fne":1.50"#));
     }
 }

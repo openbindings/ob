@@ -837,6 +837,15 @@ impl Held {
         let same = |c: &Context| c.value().value().semantic_eq(context.value().value());
         self.carried.iter().any(|c| same(c) == Some(true))
     }
+    /// What the call holds, less the values at `places`, JSON Pointers
+    /// into it: credentials a server rejected, which ob reuses no more.
+    /// Everything else stays, and an answer may give them anew.
+    fn withhold(&mut self, places: &[String]) -> Result<()> {
+        if let Some(values) = &self.values {
+            self.values = Some(context::without(values, places)?);
+        }
+        Ok(())
+    }
     /// The answer, which the next attempt carries, kept with what the call
     /// holds.
     fn answered(&mut self, answer: prompt::Answer) -> Result<Context> {
@@ -919,20 +928,27 @@ impl Call<'_> {
     /// That the server rejected the credentials the call's last request
     /// carried, when the built-in kind that carried it recorded that a
     /// server answered a request that carried some and the call asks for
-    /// context again: a person then acquires other credentials rather than
-    /// entering the same ones. Read as the call ends.
-    fn rejected(&self) -> Option<String> {
+    /// context again; and where the call's context held them, which ob no
+    /// longer reuses (I08, panel-ob ruling 5): a person then acquires other
+    /// credentials rather than entering the same ones. A request that
+    /// carried none rejected none (I09, I10). Read as the call ends.
+    fn rejected(&self) -> Option<Rejected> {
         let exchange = self.provider.exchange()?;
         let hop = exchange.rejected()?;
         let schemes: Vec<String> = (hop.credentials.iter())
-            .map(|name| text::visible(name).into_owned())
+            .map(|carried| text::visible(&carried.scheme).into_owned())
             .collect();
-        Some(format!(
-            "the server at {} rejected the credentials for {}, answering {}",
-            text::visible(&hop.origin),
-            text::series(&schemes, "and"),
-            hop.status?
-        ))
+        Some(Rejected {
+            said: format!(
+                "the server at {} rejected the credentials for {}, answering {}",
+                text::visible(&hop.origin),
+                text::series(&schemes, "and"),
+                hop.status?
+            ),
+            held: (hop.credentials.iter())
+                .filter_map(|carried| carried.context.clone())
+                .collect(),
+        })
     }
     /// What the call holds as it begins: `context`, unless a delegate
     /// carries it ([Held]).
@@ -1268,16 +1284,24 @@ impl Call<'_> {
     /// when a person gave any of it, storing adds it to what is stored for
     /// the source, as the challenge's schema describes it
     /// ([context::merged]): each challenge asks only for what its binding
-    /// lacks. `context`: what the attempt carried. `rejected` says the server
-    /// rejected the credentials the call's last request carried, before ob
-    /// asks for others ([Call::rejected]).
+    /// lacks. `context`: what the attempt carried. `rejected`: the
+    /// credentials the call's last request carried, which a server
+    /// rejected ([Call::rejected]): ob reuses them no more, and says so
+    /// before it asks for others.
     async fn acquire(
         &self,
         ch: &ContextChallenge,
         context: Option<&Context>,
-        rejected: Option<String>,
+        rejected: Option<Rejected>,
         held: &mut Held,
     ) -> Result<Context> {
+        let rejected = match rejected {
+            Some(Rejected { said, held: places }) => {
+                held.withhold(&places)?;
+                Some(said)
+            }
+            None => None,
+        };
         let given = match self.unasked(ch, held)? {
             Unasked::Next(answer) => return held.answered(answer),
             Unasked::Given => true,
@@ -1352,6 +1376,13 @@ impl Call<'_> {
             .warn(warning.hints(vec![self.set_stores(replaced)]));
         Ok(())
     }
+}
+/// Credentials a server rejected ([Call::rejected]).
+struct Rejected {
+    /// ob's words for it.
+    said: String,
+    /// Where the call's context held them, as JSON Pointers.
+    held: Vec<String>,
 }
 /// What ob holds makes of a challenge, unasked ([Call::unasked]).
 enum Unasked {

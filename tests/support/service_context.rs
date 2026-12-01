@@ -489,3 +489,118 @@ fn an_attempt_after_a_challenge_carries_only_the_answer() {
         "using binding key\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob invoke api key --preflight prints what to supply; ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
     );
 }
+
+/// The requests a `secured:` fixture's server was sent, one line each: the
+/// origin, the schemes whose credentials the request carried, or -, and
+/// the status it answered with.
+fn requests(d: &Dir) -> Vec<String> {
+    let log = fs::read_to_string(d.path("requests")).unwrap_or_default();
+    log.lines().map(str::to_owned).collect()
+}
+
+/// I08 (panel-ob ruling 5): after a server rejects a request, ob withholds
+/// exactly the credentials that request carried from what it reuses,
+/// keeps everything else, and never sends a rejected credential again
+/// unasked. Another alternative whose credentials ob holds answers the
+/// challenge unasked; otherwise a script stops, saying the server rejected
+/// the credential, and a terminal asks for that credential alone, which
+/// storing replaces beside the rest.
+#[test]
+fn after_a_rejection_ob_asks_again_for_exactly_the_credentials_carried() {
+    let d = Dir::new();
+    d.api(&[
+        ("key", "secured:api_key"),
+        ("either", "secured:api_key|bearer"),
+    ]);
+    let stored = r#"{"note":"x","security":["api_key"],"credentials":{"https://api.test":{"api_key":"bad-k","bearer":"good-t"},"https://b.test":{"api_key":"good-b"}}}"#;
+    d.run(&["context", "set", "api", "s", "-"], stored)
+        .exact(0, "", "stored context for api s\n");
+    let r = d.run(&["invoke", "api", "either"], "");
+    assert_eq!((r.code, r.err.as_str()), (0, "using binding either\n"));
+    assert_eq!(r.value()["security"], serde_json::json!(["bearer"]));
+    let r = d.run(&["invoke", "api", "key"], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(
+        r.err.contains("\n  the server at https://api.test rejected the credentials for api_key, answering 401\n"),
+        "{}",
+        r.err
+    );
+    assert_eq!(
+        requests(&d),
+        [
+            "https://api.test api_key 401",
+            "https://api.test bearer 200",
+            "https://api.test api_key 401"
+        ]
+    );
+    #[cfg(unix)]
+    {
+        let r = terminal(
+            &d,
+            &["invoke", "api", "key"],
+            &[("api_key (not echoed):", "good-k"), ("[Y/n] ", "y")],
+        );
+        assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
+        assert_eq!(
+            r.err,
+            "using binding key\nkey needs context; fixture.echo says: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test.\n  the server at https://api.test rejected the credentials for api_key, answering 401\n  fixture.echo says of api_key: An API key, sent in the header the scheme declares\n  api_key (not echoed):\nStore this for s in config/contexts? [Y/n] y\nstored context for api s; updated 1 member: credentials; kept 2 members: note, security\n"
+        );
+        assert_eq!(
+            d.stored_json("api", "s"),
+            serde_json::json!({
+                "note": "x",
+                "security": ["api_key"],
+                "credentials": {
+                    "https://api.test": {"api_key": "good-k", "bearer": "good-t"},
+                    "https://b.test": {"api_key": "good-b"}
+                }
+            })
+        );
+    }
+}
+
+/// I09, I10: ob says the server rejected credentials only when the
+/// rejected request carried some. A credential elected with no security
+/// set given is named (I09). An anonymous request carried none, so none is
+/// named (I10), and a credential ob holds but did not send is no rejected
+/// one: it answers the challenge unasked.
+#[test]
+fn a_rejection_names_credentials_only_when_the_request_carried_some() {
+    let d = Dir::new();
+    d.api(&[("key", "secured:api_key"), ("anon", "secured:|api_key")]);
+    let given = |name: &str, context: &str| {
+        fs::write(d.path(name), context).unwrap();
+        format!("@{name}")
+    };
+    let implicit = given(
+        "implicit.json",
+        r#"{"credentials":{"https://api.test":{"api_key":"bad-k"}}}"#,
+    );
+    let r = d.run(&["invoke", "api", "key", "--context", &implicit], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(
+        r.err.contains("\n  the server at https://api.test rejected the credentials for api_key, answering 401\n"),
+        "{}",
+        r.err
+    );
+    let anonymous = given("anonymous.json", r#"{"security":[]}"#);
+    let r = d.run(&["invoke", "api", "anon", "--context", &anonymous], "");
+    assert_eq!(r.code, 3, "{}", r.err);
+    assert!(!r.err.contains("rejected"), "{}", r.err);
+    let unsent = given(
+        "unsent.json",
+        r#"{"security":[],"credentials":{"https://api.test":{"api_key":"good-k"}}}"#,
+    );
+    let r = d.run(&["invoke", "api", "anon", "--context", &unsent], "");
+    assert_eq!((r.code, r.err.as_str()), (0, "using binding anon\n"));
+    assert_eq!(r.value()["security"], serde_json::json!(["api_key"]));
+    assert_eq!(
+        requests(&d),
+        [
+            "https://api.test api_key 401",
+            "https://api.test - 401",
+            "https://api.test - 401",
+            "https://api.test api_key 200"
+        ]
+    );
+}

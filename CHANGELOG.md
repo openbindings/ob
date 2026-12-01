@@ -97,6 +97,11 @@ preserved on
 - After a challenge, the next attempt carries only the answer, with what ob
   holds reused into it, not everything stored for the source; a person's
   answer is still added to what is stored.
+- After a server rejects the credentials a request carried, ob reuses
+  exactly those no more: it answers with another alternative whose
+  credentials it holds, or asks for them alone. It says the server rejected
+  credentials only when the request carried some. A built-in kind's record
+  of a call's requests says where the call's context held each credential.
 
 ### Removed
 
