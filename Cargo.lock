@@ -364,7 +364,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dynamic-openapi-client"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=a0cf6abb6d85830178dfcede9f820e330ce253a5#a0cf6abb6d85830178dfcede9f820e330ce253a5"
+source = "git+https://github.com/openbindings/openapi-client?rev=1f3f5541450765c51cb593a3e9069b110ae2d139#1f3f5541450765c51cb593a3e9069b110ae2d139"
 dependencies = [
  "base64 0.23.1",
  "fluent-uri",
@@ -376,7 +376,7 @@ dependencies = [
 [[package]]
 name = "dynamic-openapi-client-reqwest"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=a0cf6abb6d85830178dfcede9f820e330ce253a5#a0cf6abb6d85830178dfcede9f820e330ce253a5"
+source = "git+https://github.com/openbindings/openapi-client?rev=1f3f5541450765c51cb593a3e9069b110ae2d139#1f3f5541450765c51cb593a3e9069b110ae2d139"
 dependencies = [
  "bytes",
  "dynamic-openapi-client",
@@ -1115,6 +1115,7 @@ dependencies = [
  "openbindings-invocation",
  "openbindings-json-schema-evaluator",
  "openbindings-kind-description",
+ "openbindings-openapi",
  "openbindings-schema-comparison",
  "openbindings-source-pull",
  "percent-encoding",
@@ -1222,6 +1223,25 @@ dependencies = [
  "openbindings",
  "openbindings-context",
  "openbindings-internal-cancellation",
+]
+
+[[package]]
+name = "openbindings-openapi"
+version = "0.2.0-alpha.1"
+source = "git+https://github.com/openbindings/openapi?rev=294e405ea1816efe8c2fae47ff12d2ab1b965e62#294e405ea1816efe8c2fae47ff12d2ab1b965e62"
+dependencies = [
+ "base64 0.23.1",
+ "dynamic-openapi-client",
+ "fluent-uri",
+ "futures-core",
+ "icu_normalizer",
+ "openbindings",
+ "openbindings-invocation",
+ "openbindings-kind-description",
+ "openbindings-schema-comparison",
+ "openbindings-source-pull",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
