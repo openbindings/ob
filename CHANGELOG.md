@@ -66,6 +66,14 @@ preserved on
   `legacy/go-cli`; see [the preservation record](docs/legacy-go.md).
 - Current documentation describes the Rust preview. Existing release history
   remains historical and does not establish this preview's capabilities.
+- Stored context names the source entry it was stored for by a SHA-256
+  digest of the entry's kind and data, the data taken as the JSON value it
+  is, instead of holding the data itself. A description a source embeds is
+  no longer copied into the system's credential store, where a Windows
+  Credential Manager record takes at most 2,560 bytes. A record written by
+  an earlier build of this working draft holds no digest, so it matches no
+  entry: no call uses it, `ob context list` marks it stale, and storing
+  context for its source replaces it.
 
 ### Removed
 

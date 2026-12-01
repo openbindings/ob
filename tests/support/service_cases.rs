@@ -1857,7 +1857,8 @@ fn pasted_stored_and_one_call_context_both_disable_terminal_echo() {
 }
 
 // The same document and the same source entry find their stored context
-// however the path, URL or the data's whitespace is spelled.
+// however the path, URL or the data's whitespace and escapes are spelled:
+// the record names the entry by a digest of its value, not of its text.
 #[test]
 fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
     let d = Dir::new();
@@ -1867,16 +1868,24 @@ fn stored_context_survives_equivalent_spellings_of_the_same_entry() {
     let r = d.run(&["context", "list", &dotted, "httpApi"], "");
     assert_eq!(r.code, 0, "same file through ..: {}", r.err);
     assert!(r.out.contains("tasks.obi.json   httpApi"), "{}", r.out);
-    // ob fmt-style whitespace inside the source's data changes no value.
+    // ob fmt-style whitespace inside the source's data, and escapes that
+    // spell the same string, change no value.
     let text = fs::read_to_string(d.path("tasks.obi.json")).unwrap();
-    let reformatted = text.replace(
-        "{ \"origin\": \"https://api.example.com/openapi.json\" }",
+    for spelling in [
         "{\"origin\":\"https://api.example.com/openapi.json\"}",
-    );
-    assert_ne!(text, reformatted);
-    fs::write(d.path("tasks.obi.json"), reformatted).unwrap();
-    d.invoke(&["listTasks"])
-        .exact(0, LIST, "using binding listTasks.http\n");
+        "{\"origin\":\"https:\\/\\/api.example.com\\/openapi.\\u006Ason\"}",
+    ] {
+        let respelled = text.replace(
+            "{ \"origin\": \"https://api.example.com/openapi.json\" }",
+            spelling,
+        );
+        assert_ne!(text, respelled);
+        fs::write(d.path("tasks.obi.json"), respelled).unwrap();
+        d.invoke(&["listTasks"])
+            .exact(0, LIST, "using binding listTasks.http\n");
+        let r = d.run(&["context", "list", "tasks.obi.json", "httpApi"], "");
+        assert!(r.out.ends_with("   no\n"), "{spelling}: {}", r.out);
+    }
 }
 #[test]
 fn stored_context_for_an_origin_matches_every_spelling_of_it() {

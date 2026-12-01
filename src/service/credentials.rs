@@ -1,5 +1,6 @@
 //! Native credential storage. A private index marker contains only the backend
-//! name. The native record includes the exact source identity and its context.
+//! name. The native record holds the document and source key, the digest of
+//! the exact source entry, and its context.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
