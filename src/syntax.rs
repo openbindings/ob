@@ -173,9 +173,21 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
                     .into_iter()
                     .map(crate::text::document_argument)
                     .collect();
+                // PowerShell has no loop that digests each document's bytes
+                // as they are, so on Windows each command is its own line.
+                let commands = if cfg!(windows) {
+                    documents
+                        .iter()
+                        .map(|document| format!("\n    ob fmt --canonical {document}"))
+                        .collect()
+                } else {
+                    format!(
+                        " for f in {}; do ob fmt --canonical \"$f\" | shasum -a 256; done",
+                        documents.join(" ")
+                    )
+                };
                 return Err(format!(
-                    "--canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in {}; do ob fmt --canonical \"$f\" | shasum -a 256; done",
-                    documents.join(" ")
+                    "--canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time:{commands}"
                 ));
             }
         }

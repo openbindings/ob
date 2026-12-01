@@ -55,7 +55,9 @@ preserved on
   judges a private key: owned by the user, SYSTEM or the Administrators group,
   granting nobody else anything; ob makes them the user's alone, and names
   the `icacls` command that repairs one. A message shows a Windows path's
-  backslashes as they are, and a suggested command is quoted for PowerShell.
+  backslashes as they are, and a suggested command is quoted for PowerShell;
+  `fmt --canonical`'s refusal of several documents gives each one's command
+  on its own line, with no POSIX loop.
 
 ### Changed
 

@@ -374,15 +374,21 @@ fn j19_fmt_checks_formats_hashes_and_shows_changes_across_files() {
 
 /// R6 and fmt's help keep --canonical to one document, so the refusal says
 /// how to digest several (ut-docs friction 4); --canonical prints bytes, not
-/// a report, so it takes no -F json.
+/// a report, so it takes no -F json. Windows PowerShell re-encodes what one
+/// program pipes to another, so there the hint gives each command alone.
 #[test]
 fn fmt_refuses_several_canonical_documents_and_a_canonical_report() {
     let d = Dir::new();
     d.put("packed.obi.json", PACKED);
+    let commands = if cfg!(windows) {
+        "\n    ob fmt --canonical tasks.obi.json\n    ob fmt --canonical packed.obi.json"
+    } else {
+        " for f in tasks.obi.json packed.obi.json; do ob fmt --canonical \"$f\" | shasum -a 256; done"
+    };
     d.run(&["fmt", "--canonical", "tasks.obi.json", "packed.obi.json"], "").expect(
         2,
         "",
-        "error: --canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time: for f in tasks.obi.json packed.obi.json; do ob fmt --canonical \"$f\" | shasum -a 256; done\n",
+        &format!("error: --canonical prints the RFC 8785 bytes of one document, so it takes one <obi>\nhint: give it one document at a time:{commands}\n"),
     );
     d.run(&["fmt", "--canonical", "--format=json", "tasks.obi.json"], "").expect(
         2,
