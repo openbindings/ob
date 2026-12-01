@@ -3775,6 +3775,109 @@ fn store_parts_carry_no_access_list_and_one_that_shares_is_refused() {
     assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
 }
 
+/// On Windows ob makes each part of its stores the user's alone: theirs,
+/// with an access list that grants them everything and ignores what the
+/// directory above passes on. It refuses a part whose list grants anyone
+/// else anything, as OpenSSH for Windows refuses a private key, and names
+/// the icacls command that repairs it, which PowerShell runs as printed.
+/// Entries that only deny, or grant the system's own accounts, are no
+/// exposure.
+#[cfg(windows)]
+#[test]
+fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
+    use std::path::Path;
+    const EVERYONE: &str = "*S-1-1-0";
+    let s = Install::new();
+    let config = s.0.join("config");
+    fs::create_dir(&config).unwrap();
+    let icacls = |path: &Path, args: &[&str]| {
+        let out = Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?}: {out:?}");
+    };
+    let powershell = |command: &str, part: &Path| {
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .env("OB_TEST_PART", part)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        text(&out.stdout).trim().to_owned()
+    };
+    // Everyone may read what the directory above holds.
+    icacls(&config, &["/grant", &format!("{EVERYONE}:(OI)(CI)R")]);
+    s.add(&callable(PULL), "pull");
+    s.file(
+        "d.obi.json",
+        r#"{"openbindings":"0.2.0","operations":{},"sources":{"api":{"kind":"acme.thing@1"}}}"#,
+    );
+    let set = ["context", "set", "d.obi.json", "api", "-"];
+    s.input(&set, br#"{"token":"secret"}"#, 0);
+    let whoami = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    let user = text(&whoami.stdout).trim().rsplit(',').next().unwrap();
+    let user = user.trim_matches('"').to_owned();
+    // A part's access list, in SDDL: whether it ignores what its directory
+    // passes on, and its entries.
+    let listed = |part: &Path| {
+        let sddl = powershell("(Get-Acl -LiteralPath $env:OB_TEST_PART).Sddl", part);
+        let list = sddl.split_once("D:").unwrap().1;
+        let list = list.split_once("S:").map_or(list, |(list, _)| list);
+        let (flags, entries) = list.split_at(list.find('(').unwrap());
+        (flags.contains('P'), entries.to_owned())
+    };
+    for store in ["delegates", "contexts"] {
+        let dir = config.join(store);
+        let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
+        assert!(parts.len() >= 3, "{parts:?}");
+        for part in parts {
+            let passed = if part.is_dir() { "OICI" } else { "" };
+            let alone = (true, format!("(A;{passed};FA;;;{user})"));
+            assert_eq!(listed(&part), alone, "{}", part.display());
+        }
+    }
+    let record = config.join(r"delegates\d_0001.obi");
+    icacls(&record, &["/grant", &format!("{EVERYONE}:(R)")]);
+    let path = record.display();
+    let repair =
+        format!("icacls {path} /inheritance:r /remove:g '{EVERYONE}' /grant:r '*{user}:F'");
+    assert_eq!(
+        text(&s.call(&["delegate", "list"], 2).stderr),
+        format!(
+            "error: cannot read delegate registrations: {path} is open to other users (ERR_DELEGATE)\n\
+             hint: {repair}\n"
+        )
+    );
+    powershell(&repair, &record);
+    s.call(&["delegate", "list"], 0);
+    icacls(&record, &["/deny", &format!("{EVERYONE}:(W)")]);
+    icacls(&record, &["/grant", "*S-1-5-18:(R)", "*S-1-5-32-544:(R)"]);
+    s.call(&["delegate", "list"], 0);
+    let contexts = config.join("contexts");
+    icacls(&contexts, &["/grant", &format!("{EVERYONE}:(RD)")]);
+    let shown = contexts.display();
+    let repair = format!(
+        "icacls {shown} /inheritance:r /remove:g '{EVERYONE}' /grant:r '*{user}:(OI)(CI)F'"
+    );
+    let refused = format!(
+        "error: {shown} is open to other users; the context store must allow only its owner\n\
+         hint: {repair}\n"
+    );
+    assert_eq!(text(&s.call(&["context", "list"], 2).stderr), refused);
+    assert_eq!(text(&s.input(&set, b"{}", 2).stderr), refused);
+    powershell(&repair, &contexts);
+    s.call(&["context", "list"], 0);
+    // What the test denied everyone, the user included, goes before the
+    // directory does.
+    icacls(&record, &["/remove:d", EVERYONE]);
+}
+
 /// Registrations another user could have written are refused before any is
 /// read, as the context store's records are, by every command that reads
 /// them (choice 77): the directory, its lock, a record, the sequence.

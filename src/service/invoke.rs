@@ -1477,7 +1477,7 @@ mod tests {
             } else {
                 vec![format!(
                     "ob invoke {} '<operation>' calls one of them",
-                    doc.display()
+                    crate::text::shell(doc.to_str().unwrap())
                 )]
             };
             assert_eq!(error.hints, hints);

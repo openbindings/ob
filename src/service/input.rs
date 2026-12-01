@@ -459,7 +459,7 @@ fn start_reader(path: Option<PathBuf>) -> Result<mpsc::Receiver<Result<Vec<u8>>>
         .name("ob stream input".into())
         .spawn(move || {
             let result = match path {
-                Some(path) => File::open(path).and_then(|f| copy_chunks(f, &tx)),
+                Some(path) => crate::obi::open(path).and_then(|f| copy_chunks(f, &tx)),
                 None => copy_chunks(io::stdin().lock(), &tx),
             };
             if let Err(e) = result {

@@ -17,10 +17,8 @@ unchanged.
 1. Implement and qualify the operational profile the release will advertise,
    with actual SDK and binding-kind integrations tested as consumers.
 2. Define the supported operating systems and architectures for distributed
-   binaries. CI runs on Linux and macOS; it is not a complete release artifact
-   matrix. Windows is not supported yet: saving a document and keeping the
-   context store readable only by its owner have no Windows implementation, so
-   the Windows runner is out of the matrix until they do.
+   binaries. CI runs on Linux, macOS and Windows; it is not a complete release
+   artifact matrix.
 3. Review and implement Rust binary packaging, installation/upgrade behavior,
    checksums, build provenance, and the intended distribution channels. Do not
    reactivate the Go publishing job as a Rust release mechanism.

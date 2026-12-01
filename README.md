@@ -19,7 +19,7 @@ cargo run --locked -- completion zsh
 cargo run --locked -- validate tests/fixtures/validate/draft.obi.json
 ```
 
-`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds and is tested on Linux and macOS; Windows is not supported yet (see `RELEASING.md`).
+`rust-toolchain.toml` pins the toolchain. The SDK and the OpenAPI client, whose native companion is the built-in transport, are dependencies at pinned Git revisions. ob builds and is tested on Linux, macOS and Windows.
 
 ```sh
 cargo build --locked --release

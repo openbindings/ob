@@ -16,15 +16,17 @@ use tempfile::{Builder, NamedTempFile};
 #[cfg(unix)]
 pub(crate) mod access;
 mod cleanup;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 /// A file or directory, by its name, never following a symbolic link there,
 /// or open.
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    not(target_os = "macos"),
+    not(any(target_os = "macos", windows)),
     expect(
         dead_code,
-        reason = "only macOS reads an access list, by name or open file"
+        reason = "only macOS and Windows read an access list, by name or open file"
     )
 )]
 pub(crate) enum Part<'a> {
@@ -39,6 +41,9 @@ fn lock_current(path: &str) -> io::Result<Handle> {
         regular(&fs::metadata(path)?)?;
         let file = open(Path::new(path))?;
         regular(&file.metadata()?)?;
+        #[cfg(windows)]
+        windows::lock(&file)?;
+        #[cfg(not(windows))]
         file.lock()?;
         let locked = Handle::from_file(file)?;
         if locked == Handle::from_file(open(Path::new(path))?)? {
@@ -265,9 +270,9 @@ impl Temporary {
         self.hold();
         #[cfg(unix)]
         let taken = access::carry(model, self.as_file(), self.path());
-        #[cfg(not(unix))]
-        let taken = model
-            .metadata()
+        #[cfg(windows)]
+        let taken = windows::carry(model, self.path())
+            .and_then(|()| model.metadata())
             .and_then(|meta| self.as_file().set_permissions(meta.permissions()));
         self.mark.own();
         taken
@@ -278,6 +283,17 @@ impl Temporary {
         self.mark.hold();
     }
     pub(crate) fn persist(self, dest: impl AsRef<Path>) -> std::result::Result<(), Unpersisted> {
+        #[cfg(windows)]
+        return self.named(|file| match windows::rename(file.path(), dest.as_ref()) {
+            Ok(()) => {
+                // Nothing is left under the temporary name to remove.
+                let (file, mut name) = file.into_parts();
+                name.disable_cleanup(true);
+                Ok(file)
+            }
+            Err(error) => Err(tempfile::PersistError { error, file }),
+        });
+        #[cfg(not(windows))]
         self.named(|file| file.persist(dest))
     }
     fn persist_noclobber(self, dest: &Path) -> std::result::Result<(), Unpersisted> {
@@ -331,13 +347,16 @@ pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<Temporary> {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        #[cfg(not(unix))]
-        let _ = private;
         let file = options.open(path)?;
         mark = Some(name);
         Ok(file)
     })?;
     let mark = mark.expect("a file made was marked");
+    // Removed with the temporary name if this fails.
+    #[cfg(windows)]
+    if private {
+        windows::private(file.path(), false)?;
+    }
     mark.own();
     Ok(Temporary {
         file: Some(file),
@@ -345,7 +364,32 @@ pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<Temporary> {
     })
 }
 
-/// A name in a message escapes controls and the backslash (STYLE S3).
+/// Make the directory `dir` of ob's per-user state, and each missing one
+/// above it, its owner's alone.
+pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return access::private_dir(dir);
+    #[cfg(windows)]
+    return windows::private_dir(dir);
+}
+
+/// Make `file`, a file of ob's per-user state this run just made at `path`,
+/// its owner's alone: on Unix its mode already says so, and it takes no
+/// access list.
+pub(crate) fn private_file(file: &fs::File, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        access::unlisted(Part::Open(file))
+    }
+    #[cfg(windows)]
+    {
+        let _ = file;
+        windows::private(path, false)
+    }
+}
+
+/// A name in a message as [text::name] shows it (STYLE S3).
 fn unwritable(path: &str, e: &io::Error) -> Error {
     Error::usage(format!(
         "cannot write {}: {}",
