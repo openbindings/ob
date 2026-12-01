@@ -27,34 +27,36 @@ struct Checks {
 /// validate, so interleaved bindings reuse their source's analysis.
 struct Source {
     api: OpenApi,
-    error: Option<String>,
+    /// Why the source cannot be read, naming the adapter's code when it
+    /// gave one; `None` when the source check passed.
+    unreadable: Option<String>,
     embedded_text: OnceCell<Option<JsonValue>>,
 }
 
 impl Source {
     fn check(kind: &str, data: Option<JsonValue>) -> Self {
         let api = OpenApi::default();
-        let error = match CheckSourceRequest::new(kind, data, None) {
+        let why = |code: Option<&str>| match code {
+            Some(code) => format!("holds a description this ob cannot read ({code})"),
+            None => "holds a description this ob cannot read".to_owned(),
+        };
+        let unreadable = match CheckSourceRequest::new(kind, data, None) {
             Ok(request) => match api
                 .handle_check_source(request, CancellationToken::new())
                 .into_inner()
             {
                 Ok(_) => None,
-                Err(CheckFailure::Rejected(rejection)) => Some(
-                    rejection
-                        .code()
-                        .as_str()
-                        .unwrap_or("source-rejected")
-                        .to_owned(),
-                ),
-                Err(CheckFailure::Operational(error)) => Some(qualified(error.code())),
-                Err(_) => Some("source-check-incomplete".into()),
+                Err(CheckFailure::Rejected(rejection)) => Some(why(rejection.code().as_str())),
+                Err(CheckFailure::Operational(error)) => Some(why(Some(&qualified(error.code())))),
+                // No context, no cancellation: neither occurs for this check.
+                Err(_) => Some(why(None)),
             },
-            Err(_) => Some("source-check-request-limit".into()),
+            // The data exceeds what ob can carry to the kind.
+            Err(_) => Some(why(None)),
         };
         Self {
             api,
-            error,
+            unreadable,
             embedded_text: OnceCell::new(),
         }
     }
@@ -109,11 +111,11 @@ impl Checks {
             .sources
             .entry(source.key().to_owned())
             .or_insert_with(|| Source::check(source.kind(), source.data()));
-        if let Some(code) = &prepared.error {
+        if let Some(why) = &prepared.unreadable {
             return BindingCheck::NotChecked(Unchecked {
                 at: "/path",
                 what: "target",
-                why: format!("holds a description this ob cannot read ({code})"),
+                why: why.clone(),
                 pull_checks: false,
             });
         }
@@ -186,7 +188,6 @@ impl Checks {
             | "security-scheme-excluded"
             | "security-unimplemented"
             | "server-profile-unimplemented"
-            | "server-scheme-excluded"
             | "trace-unsendable"
             | "unqualified-method" => warning("/path"),
             _ => BindingCheck::Met,
