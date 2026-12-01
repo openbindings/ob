@@ -237,6 +237,11 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     fixture["sources"]["unusableServer"] = json!({"kind":KIND_31, "data":{"document":api(
         "3.1.0", "http://", json!({"/bad":{"get":get()}}),
     )}});
+    // Every server names a scheme the kinds exclude, but a base URL given
+    // as context still calls it: no warning that this ob cannot.
+    fixture["sources"]["ftpOnly"] = json!({"kind":KIND_31, "data":{"document":api(
+        "3.1.0", "ftp://files.example.test", json!({"/files":{"get":get()}}),
+    )}});
     fixture["sources"]["excludedMedia"] = json!({"kind":KIND_31, "data":{"document":api(
         "3.1.0", "https://example.test", json!({"/bad":{"post":{
             "requestBody":{"required":true,"content":{"multipart/mixed":{}}}, "responses":get()["responses"]
@@ -292,6 +297,11 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
             json!({"path":"/bad","method":"get"}),
         ),
         (
+            "ftpOnly",
+            "ftpOnly",
+            json!({"path":"/files","method":"get"}),
+        ),
+        (
             "media",
             "excludedMedia",
             json!({"path":"/bad","method":"post"}),
@@ -330,6 +340,10 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
         1
     );
     assert!(!notes(&output).contains("pull"), "{}", notes(&output));
+    assert!(
+        !report.contains("server-scheme-excluded") && !report.contains("/bindings/ftpOnly"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -395,6 +409,88 @@ fn source_add_uses_the_layout_that_pull_will_read() {
             assert_eq!(work.read(name), original);
         }
     }
+}
+
+#[test]
+fn a_replacement_over_the_limit_writes_nothing_and_one_at_it_keeps_a_written_description() {
+    let work = Work::new();
+    let limit = openbindings_openapi::Options::default()
+        .limits
+        .document_bytes;
+    let grouped = |n: usize| {
+        let digits = n.to_string();
+        let groups: Vec<_> = digits
+            .as_bytes()
+            .rchunks(3)
+            .rev()
+            .map(|group| std::str::from_utf8(group).unwrap())
+            .collect();
+        groups.join(",")
+    };
+    let mut description = api(
+        "3.1.0",
+        "https://example.test",
+        json!({"/read":{"get":get()}}),
+    );
+    let mut supply = |padding: usize| {
+        description["x-padding"] = "x".repeat(padding).into();
+        work.file("source.json", json!({"document":description}).to_string());
+        description.to_string().len()
+    };
+    let add = |extra: &[&str], code| {
+        let mut args = vec![
+            "source",
+            "add",
+            "doc.obi.json",
+            "api",
+            "--kind",
+            KIND_31,
+            "--data",
+            "@source.json",
+            "--replace",
+        ];
+        args.extend_from_slice(extra);
+        work.run(&args, code)
+    };
+    let persisted = || {
+        let doc = Document::parse(work.read("doc.obi.json")).unwrap();
+        doc.value()
+            .at("/sources/api/data/document")
+            .unwrap()
+            .text()
+            .len()
+    };
+    work.run(&["init", "doc.obi.json"], 0);
+    supply(1024);
+    add(&[], 0);
+    let fixed = persisted() - 1024;
+    // A description the author wrote, which a replacement keeps.
+    let text = work.read("doc.obi.json");
+    let kind = format!("\"kind\": \"{KIND_31}\"");
+    assert!(text.contains(&kind), "{text}");
+    work.file(
+        "doc.obi.json",
+        text.replacen(&kind, &format!("\"description\": \"Ours\", {kind}"), 1),
+    );
+    let before = work.read("doc.obi.json");
+    assert!(supply(limit + 1 - fixed) <= limit);
+    for extra in [&["--dry-run"][..], &[]] {
+        let out = add(extra, 2);
+        let said = notes(&out);
+        assert!(
+            said.contains("openbindings.openapi.document-limit")
+                && said.contains(&format!("{} bytes in this OBI", grouped(limit + 1)))
+                && said.contains(&format!("over the {} bytes", grouped(limit))),
+            "{said}"
+        );
+        assert_eq!(work.read("doc.obi.json"), before);
+    }
+    supply(limit - fixed);
+    add(&[], 0);
+    assert_eq!(persisted(), limit);
+    let doc: Value = serde_json::from_str(&work.read("doc.obi.json")).unwrap();
+    assert_eq!(doc["sources"]["api"]["description"], "Ours");
+    work.run(&["source", "pull", "doc.obi.json", "api"], 0);
 }
 
 #[test]

@@ -46,3 +46,6 @@ impl ProviderError for Error {
         io::Error::other(KindFailure::new(qualified(self.code()), self.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests;
