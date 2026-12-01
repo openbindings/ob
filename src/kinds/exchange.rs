@@ -75,7 +75,7 @@ impl Exchange {
             .ok()
     }
 
-    pub fn is_observed() -> bool {
+    pub(super) fn is_observed() -> bool {
         CURRENT.try_with(|_| ()).is_ok()
     }
 
@@ -133,6 +133,10 @@ impl Exchange {
                 with_failure(format!("nothing was sent to {}", last.origin))
             }
             Some(status) => format!("{} answered with status {status}", last.origin),
+            None if !last.dispatched => with_failure(format!(
+                "stopped before sending the request to {}",
+                last.origin
+            )),
             None => with_failure(format!("the request to {} got no response", last.origin)),
         })
     }
@@ -152,6 +156,31 @@ mod tests {
         }
     }
     const CONNECT: &str = "connection or TLS establishment failed";
+
+    #[tokio::test]
+    async fn two_interleaved_calls_keep_separate_records() {
+        async fn call(origin: &str) {
+            assert!(Exchange::current().unwrap().hops.is_empty());
+            Exchange::record(hop(origin, Some(307), true));
+            tokio::task::yield_now().await;
+            assert_eq!(
+                Exchange::redirected_from("https://elsewhere.test").as_deref(),
+                Some(origin)
+            );
+            assert_eq!(
+                Exchange::current().unwrap().hops,
+                vec![hop(origin, Some(307), true)]
+            );
+        }
+        tokio::join!(
+            Exchange::observe(false, call("https://a.test")),
+            Exchange::observe(false, call("https://b.test")),
+        );
+        Exchange::observe(false, async {
+            assert!(Exchange::current().unwrap().hops.is_empty());
+        })
+        .await;
+    }
 
     /// Nothing was sent only when no request reached a server: one that
     /// could not connect after a redirect followed one that was answered.
@@ -182,7 +211,7 @@ mod tests {
         assert_eq!(
             redirected.said().as_deref(),
             Some(
-                "the request to https://b.test got no response: connection or TLS establishment failed"
+                "stopped before sending the request to https://b.test: connection or TLS establishment failed"
             )
         );
         assert!(!redirected.answered());

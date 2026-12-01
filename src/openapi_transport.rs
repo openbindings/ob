@@ -1,9 +1,9 @@
 use crate::{
     kinds::{Carried, Exchange, Hop},
     network::proxy::{self, Route},
-    service::prompt,
+    service::{self, prompt},
 };
-use dynamic_openapi_client_reqwest::{Client, advanced, proxy::Proxy};
+use dynamic_openapi_client_reqwest::{Client, ClientBuilder, advanced, proxy::Proxy};
 use openbindings_openapi::{
     Cancellation, Diagnostic, Outcome, Transport,
     diagnostics::Code,
@@ -20,12 +20,11 @@ pub(crate) struct Native {
 }
 
 impl Native {
-    fn client(&self, route: Route) -> Result<Client, String> {
+    fn client(&self, route: Route, mut builder: ClientBuilder) -> Result<Client, String> {
         let mut clients = self.clients.borrow_mut();
         if let Some(client) = clients.get(&route) {
             return Ok(client.clone());
         }
-        let mut builder = Client::builder().user_agent(crate::network::USER_AGENT);
         if let Route::Proxy(endpoint) = &route {
             // An explicit all-schemes proxy either builds or fails. The
             // destination-specific decision has already been made by ob.
@@ -42,12 +41,32 @@ impl Native {
         Ok(client)
     }
 
-    async fn send(&self, request: &PreparedRequest, cancellation: Cancellation) -> Outcome {
-        let client = proxy::route(request.target()).and_then(|route| self.client(route));
-        match client {
-            Ok(client) => advanced::execute(&client, request, cancellation).await,
+    async fn execute_with(
+        &self,
+        request: PreparedRequest,
+        cancellation: Cancellation,
+        route: Result<Route, String>,
+        builder: ClientBuilder,
+    ) -> Outcome {
+        let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
+        let origin = url.origin().ascii_serialization();
+        let refusal = if request.body().is_some()
+            && let Some(previous) = Exchange::redirected_from(&origin)
+        {
+            confirm_redirect(&previous, &origin).await
+        } else {
+            None
+        };
+        let client = match refusal {
+            Some(failure) => Err(failure),
+            None => route.and_then(|route| self.client(route, builder)),
+        };
+        let outcome = match client {
+            Ok(client) => advanced::execute(&client, &request, cancellation).await,
             Err(failure) => unsent(failure, &cancellation),
-        }
+        };
+        Exchange::record(hop(&request, origin, &outcome));
+        outcome
     }
 }
 
@@ -55,23 +74,9 @@ impl Transport for Native {
     type Execution<'a> = Pin<Box<dyn Future<Output = Outcome> + 'a>>;
 
     fn execute(&self, request: PreparedRequest, cancellation: Cancellation) -> Self::Execution<'_> {
-        Box::pin(async move {
-            let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
-            let origin = url.origin().ascii_serialization();
-            let refusal = if request.body().is_some()
-                && let Some(previous) = Exchange::redirected_from(&origin)
-            {
-                confirm_redirect(&previous, &origin).await
-            } else {
-                None
-            };
-            let outcome = match refusal {
-                Some(failure) => unsent(failure, &cancellation),
-                None => self.send(&request, cancellation).await,
-            };
-            Exchange::record(hop(&request, origin, &outcome));
-            outcome
-        })
+        let route = proxy::route(request.target());
+        let builder = Client::builder().user_agent(crate::network::USER_AGENT);
+        Box::pin(self.execute_with(request, cancellation, route, builder))
     }
 }
 
@@ -118,11 +123,57 @@ async fn confirm_redirect(previous: &str, origin: &str) -> Option<String> {
     let question = format!(
         "The earlier request to {previous} was already sent. Resend its body to {origin}? [y/N] "
     );
-    match prompt::confirm(&question, false).await {
+    match service::confirm_redirect(&question).await {
         Ok(true) => None,
         Ok(false) => Some(format!("redirect of the request body was declined; {sent}")),
         Err(_) => Some(format!(
             "could not read confirmation to redirect the request body; {sent}"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dynamic_openapi_client::{Document, Limits};
+
+    #[tokio::test]
+    async fn a_client_construction_failure_is_recorded_before_any_dispatch() {
+        let document = Document::parse(
+            br#"{"openapi":"3.1.0","info":{"title":"test","version":"1"},
+            "servers":[{"url":"http://127.0.0.1:3210"}],
+            "paths":{"/read":{"get":{"operationId":"read","responses":{"204":{"description":"done"}}}}}}"#,
+            None,
+            Limits::default(),
+        ).unwrap();
+        let request = document
+            .operation_id("read")
+            .unwrap()
+            .request()
+            .prepare()
+            .unwrap();
+        let native = Native::default();
+        let builder = Client::builder().user_agent("invalid\nvalue");
+        let failure = match Client::builder().user_agent("invalid\nvalue").build() {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("an invalid User-Agent built a client"),
+        };
+        Exchange::observe(false, async {
+            let outcome = native
+                .execute_with(request, Cancellation::default(), Ok(Route::Direct), builder)
+                .await;
+            assert_eq!(outcome.dispatch(), DispatchEvidence::NotDispatched);
+            assert_eq!(
+                Exchange::current().unwrap().hops,
+                vec![Hop {
+                    origin: "http://127.0.0.1:3210".into(),
+                    status: None,
+                    dispatched: false,
+                    failure: Some(failure),
+                    credentials: vec![],
+                }]
+            );
+        })
+        .await;
     }
 }

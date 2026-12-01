@@ -133,7 +133,7 @@ pub(crate) fn reading(what: &str, how: &str) -> Result<()> {
     )?;
     Ok(())
 }
-pub(crate) async fn confirm(question: &str, default: bool) -> Result<bool> {
+pub(super) async fn confirm(question: &str, default: bool) -> Result<bool> {
     if !interactive() {
         return Ok(false);
     }

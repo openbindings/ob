@@ -16,6 +16,7 @@ use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
 use std::{
     cell::Cell,
     future::Future,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -168,7 +169,7 @@ pub(super) fn run(
     let control = CancellationToken::new();
     // The deadline and Ctrl-C cover the whole call: asking delegates and
     // reading the document included.
-    let deadline = Deadline::new(duration);
+    let deadline = Rc::new(Deadline::new(duration));
     runtime()?.block_on(async {
         tokio::select! { biased;
             signal = tokio::signal::ctrl_c() => {
@@ -184,7 +185,12 @@ pub(super) fn run(
                     deadline_error(&opts, deadline.opened.get())
                 })
             }
-            result = call(&opts, &deadline, kinds, &control, warnings) => result,
+            result = INVOKE_DEADLINE.scope(
+                deadline.clone(),
+                kinds::Exchange::observe(
+                    opts.may_ask(), call(&opts, &deadline, kinds, &control, warnings),
+                ),
+            ) => result,
         }
     })
 }
@@ -325,6 +331,18 @@ fn deadline_error(opts: &Options<'_>, opened: bool) -> Error {
 /// ends with, before any words it relays (choice 79): only ERR_REFUSED
 /// asserts that a call had no effect.
 const TAKEN_EFFECT: &str = "; the call may have taken effect";
+tokio::task_local! {
+    static INVOKE_DEADLINE: Rc<Deadline>;
+}
+
+/// The transport's question is part of the same terminal wait as a
+/// context challenge. Delegate queries outside invoke have no such clock.
+pub(crate) async fn confirm_redirect(question: &str) -> Result<bool> {
+    let deadline = INVOKE_DEADLINE.try_with(Rc::clone).ok();
+    let _hold = deadline.as_deref().map(Deadline::hold);
+    prompt::confirm(question, false).await
+}
+
 /// When the call must have finished, if --timeout gave one. The clock
 /// stops while ob waits for a person at the terminal: the deadline is for
 /// the call, not for typing an answer.

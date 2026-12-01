@@ -7,6 +7,7 @@ mod fetch;
 pub(crate) use fetch::{openapi_embedding, openapi_r3_embedding, openapi_route};
 mod input;
 mod invoke;
+pub(crate) use invoke::confirm_redirect;
 mod oauth;
 pub(crate) mod prompt;
 mod references;
