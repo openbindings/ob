@@ -404,15 +404,16 @@ fn no_sibling(path: &str, e: &io::Error, replace: bool) -> Error {
     let parent = Path::new(path)
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .to_string_lossy();
-    let shown = text::name(&parent);
+        .unwrap_or(Path::new("."));
+    // Windows finds no name under a file, where Unix finds no directory.
+    let file = || fs::metadata(parent).is_ok_and(|meta| !meta.is_dir());
+    let shown = text::name(&parent.to_string_lossy()).into_owned();
     let name = text::name(path);
     match e.kind() {
-        io::ErrorKind::NotFound => Error::usage(format!(
+        io::ErrorKind::NotFound if !file() => Error::usage(format!(
             "cannot write {name}: the directory {shown} does not exist"
         )),
-        io::ErrorKind::NotADirectory => {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
             Error::usage(format!("cannot write {name}: {shown} is not a directory"))
         }
         // The file may be writable, but every write publishes a new file

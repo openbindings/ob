@@ -766,7 +766,7 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
         .code(3);
     assert!(
         r.stderr.contains("CONTEXT_REQUIRED")
-            && r.stderr.contains("--context @FILE")
+            && r.stderr.contains(&format!("--context {}", at("FILE")))
             && r.stderr.contains("writeOnly")
     );
     // The schema to supply is a detail line of the error, indented (S2),
@@ -891,7 +891,10 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
     let r = s.cmd(&["add", "doc", "p", "--kind", "private@1", "--data", inline]);
     assert_eq!(
         hint(r),
-        "ob source add doc p --kind private@1 --data '{\"origin\":\"https://example.com/a b\"}' --context @FILE\n"
+        format!(
+            "ob source add doc p --kind private@1 --data '{{\"origin\":\"https://example.com/a b\"}}' --context {}\n",
+            at("FILE")
+        )
     );
     let r = s.cmd(&[
         "add",
@@ -906,7 +909,11 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
     let copied = hint(r);
     assert_eq!(
         copied,
-        "ob source add doc p --kind private@1 --data @data.json --replace --context @FILE\n"
+        format!(
+            "ob source add doc p --kind private@1 --data {} --replace --context {}\n",
+            at("data.json"),
+            at("FILE")
+        )
     );
     // Data read from standard input cannot be read again: a placeholder.
     let r = s.stdin(
@@ -915,7 +922,10 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
     );
     assert_eq!(
         hint(r),
-        "ob source add doc p --kind private@1 --data '<data>' --context @FILE\n"
+        format!(
+            "ob source add doc p --kind private@1 --data '<data>' --context {}\n",
+            at("FILE")
+        )
     );
     // Every option given is kept, the report's format too.
     let r = s.cmd(&[
@@ -932,17 +942,32 @@ fn the_context_hint_of_add_repeats_the_attempt_with_its_data() {
     ]);
     assert_eq!(
         hint(r),
-        "ob source add doc p --kind private@1 --data @data.json --dry-run -F json --context @FILE\n"
+        format!(
+            "ob source add doc p --kind private@1 --data {} --dry-run -F json --context {}\n",
+            at("data.json"),
+            at("FILE")
+        )
     );
-    // The copied command, with a file for @FILE, adds the source.
+    // The copied command, with a file for @FILE, adds the source. No word
+    // of it holds a quote or a space but those that quote a whole word.
     let words: Vec<&str> = copied.trim_end().split(' ').collect();
     assert_eq!(&words[..2], ["ob", "source"]);
     let args: Vec<&str> = words[2..]
         .iter()
-        .map(|w| if *w == "@FILE" { "@ctx" } else { *w })
+        .map(|w| {
+            w.strip_prefix('\'')
+                .and_then(|w| w.strip_suffix('\''))
+                .unwrap_or(w)
+        })
+        .map(|w| if w == "@FILE" { "@ctx" } else { w })
         .collect();
     s.cmd(&args).code(0);
     assert_eq!(s.doc()["sources"]["p"]["kind"], "private@1");
+}
+/// `@file`, as a hint gives it: quoted for the shell it is written for, as
+/// PowerShell, on Windows, needs a leading `@` to be.
+fn at(file: &str) -> String {
+    crate::text::shell(&format!("@{file}")).into_owned()
 }
 /// e2e4-ci F4: a pull names what supplied its support for the kind, in JSON
 /// as ob validate --kinds does, and on the source's line when a delegate
@@ -2282,7 +2307,10 @@ fn an_openapi_description_given_as_source_data_gets_the_route_that_embeds_it() {
             ],
             ""
         )),
-        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --replace --yes --dry-run -F json --context @ctx\n"
+        format!(
+            "jq '{{artifact: .}}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --replace --yes --dry-run -F json --context {}\n",
+            at("ctx")
+        )
     );
     for (data, input) in [("-", api), (api, "")] {
         assert_eq!(
@@ -2508,6 +2536,10 @@ fn refusals_name_the_entry_and_the_remedy() {
 fn add_errors_name_the_value_and_the_way_out() {
     let s = Session::new();
     s.put("doc", EMPTY);
+    let kept = format!(
+        "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '{{}}' --replace --context {} runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
+        at("c.json")
+    );
     for (args, expected) in [
         (
             vec![
@@ -2543,7 +2575,7 @@ fn add_errors_name_the_value_and_the_way_out() {
                 "--context",
                 "@c.json",
             ],
-            "error: --kind is required without a terminal\nhint: ob source add doc x --kind '<kind>' --data '{}' --replace --context @c.json runs without a terminal\nhint: ob kind shows the kinds this ob supports and for what, and ob kind '<kind>' the data its sources take\n",
+            &kept,
         ),
         (
             vec![

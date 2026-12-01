@@ -526,8 +526,10 @@ fn a_part_past_the_retained_findings_is_judged_as_the_first() {
 #[test]
 fn fields_past_every_retained_finding_are_still_judged_one_by_one() {
     let w = Work::new();
-    let key = "k".repeat(70_000);
-    let examples: Vec<_> = (0..130)
+    // A key a Windows command line can hold, which takes 32,767 characters,
+    // and findings enough that their pointers pass the SDK's 8 MiB.
+    let key = "k".repeat(30_000);
+    let examples: Vec<_> = (0..320)
         .map(|i| format!(r#""e{i}": {{"input": {i}, "zz": 1}}"#))
         .chain([r#""z": {"description": 3, "input": 0}"#.to_owned()])
         .collect();

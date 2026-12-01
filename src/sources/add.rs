@@ -378,7 +378,7 @@ fn embedding(provider: &Provider, data: &JsonValue, m: &ArgMatches) -> Option<St
 /// which the attempt's data or document may need.
 fn with_context(mut add: String, m: &ArgMatches) -> String {
     match arg(m, "context") {
-        Some("-") => add.push_str(" --context @FILE"),
+        Some("-") => add.push_str(&format!(" --context {}", text::shell("@FILE"))),
         Some(context) => add.push_str(&format!(" --context {}", text::shell(context))),
         None => {}
     }
@@ -667,8 +667,9 @@ fn checked(
             Err(KindError::Provider(CheckFailure::ContextRequired(c))) => {
                 let hint = if provider.origin() == "built-in" {
                     format!(
-                        "to supply context for this attempt:\n    {} --context @FILE",
-                        attempt(m, kind, None)
+                        "to supply context for this attempt:\n    {} --context {}",
+                        attempt(m, kind, None),
+                        text::shell("@FILE")
                     )
                 } else {
                     format!(
