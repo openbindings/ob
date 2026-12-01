@@ -142,6 +142,32 @@ pub enum BindingCheck {
     /// The kind could not tell without reading what the check does not
     /// read, such as a document its source references rather than embeds.
     NotChecked(Unchecked),
+    /// The data satisfies the kind's schema, but this ob cannot call a
+    /// binding with it, such as one whose input is an expression it has no
+    /// evaluator for. The kind allows the data, and another implementation
+    /// may call it, so it is a warning, which never changes the result.
+    Uncallable(Uncallable),
+}
+
+/// Binding data the kind's schema accepts that this ob cannot call, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncallable {
+    /// A JSON Pointer into the binding's data, at what this ob cannot use.
+    pub at: &'static str,
+    /// Why, as the kind gives it, such as a code it defines, said in a
+    /// final parenthesis.
+    pub reason: String,
+}
+
+impl Uncallable {
+    /// The sentence about `subject`, such as `binding getNote.http's data`:
+    /// lowercase, no final period.
+    pub fn sentence(&self, subject: &str) -> String {
+        format!(
+            "{subject} satisfies its kind's schema, but this ob cannot call it ({})",
+            self.reason
+        )
+    }
 }
 
 /// What a binding check left unchecked, and why.
@@ -370,9 +396,10 @@ impl Provider {
     }
 
     /// Attach the check of a built-in kind's binding data against its
-    /// source. No interface carries one, so a delegate's provider has none.
+    /// source. No interface carries one, so installation code attaches none
+    /// to a delegate's provider.
     #[must_use]
-    pub(super) fn with_binding_check(mut self, check: BindingRule) -> Self {
+    pub fn with_binding_check(mut self, check: BindingRule) -> Self {
         self.binding_check = Some(check);
         self
     }
@@ -380,9 +407,9 @@ impl Provider {
     /// The kind's rule for binding data beyond its descriptor's schema, for
     /// the binding `binding` of the conformant `document`, which a call
     /// would be given too, so a kind can prepare what a call of it would to
-    /// judge it: met, a problem, or not checked and why. A provider with no
-    /// such rule, as a delegate's is, answers met: its interface carries no
-    /// further check.
+    /// judge it: met, a problem, data this ob cannot call, or not checked
+    /// and why. A provider with no such rule, as a delegate's is, answers
+    /// met: its interface carries no further check.
     pub fn check_binding(&self, document: &ConformantDocument, binding: &str) -> BindingCheck {
         self.binding_check
             .as_ref()

@@ -43,7 +43,7 @@ pub use exchange::{Exchange, Hop};
 pub use input::{InputMismatch, Takes};
 pub use provider::{
     BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, Provider,
-    ProviderError, Unchecked, explanation, invocation_error, kind_code,
+    ProviderError, Uncallable, Unchecked, explanation, invocation_error, kind_code,
 };
 
 /// The built-in kind whose sources stand for OpenAPI descriptions.

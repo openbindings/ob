@@ -226,11 +226,24 @@ impl Checks {
                             let at = pointer.parse::<openbindings::Pointer>().ok();
                             at.and_then(|at| data.at_pointer(&at)).unwrap_or(data)
                         };
-                        // Only --kinds warns of what the kind left unchecked
-                        // or of an input no call can take; the plain check
-                        // counts what fails.
+                        // Only --kinds warns of data this ob cannot call, of
+                        // what the kind left unchecked or of an input no
+                        // call can take; the plain check counts what fails.
                         if let BindingCheck::Problem(problem) = check {
                             issues.push((at(problem.at), problem.message));
+                        } else if listing.is_some()
+                            && let BindingCheck::Uncallable(uncallable) = &check
+                        {
+                            // Satisfies the kind, which allows the data; that
+                            // this ob cannot call it is a warning, as another
+                            // implementation may.
+                            let warning = format!(
+                                "{}: {}",
+                                loaded.shown(),
+                                uncallable.sentence(&format!("binding {key}'s data"))
+                            );
+                            checks.warnings.push(Warning::new(text::visible(&warning)));
+                            warnings.push((at(uncallable.at), uncallable.sentence("the data")));
                         } else if listing.is_some()
                             && let (BindingCheck::NotChecked(unchecked), Some((source, _))) =
                                 (check, &source_data)
@@ -634,4 +647,102 @@ fn report_problems(
         }
     }
     Ok(Json::Array(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinds::{Provider, Uncallable};
+    use openbindings_kind_description::{KindDescription, KindDescriptor, KindSummary};
+    use std::{
+        future::{Ready, ready},
+        rc::Rc,
+    };
+
+    /// A built-in kind that describes binding data as any object.
+    struct Calls;
+    impl KindDescriptor for Calls {
+        type Error = io::Error;
+        type List<'a> = Ready<io::Result<Vec<KindSummary>>>;
+        type Describe<'a> = Ready<io::Result<KindDescription>>;
+        fn handle_list_kinds(&self, _: CancellationToken) -> Self::List<'_> {
+            ready(Ok(vec![]))
+        }
+        fn handle_describe_kind(
+            &self,
+            _: DescribeKindRequest,
+            _: CancellationToken,
+        ) -> Self::Describe<'_> {
+            let text = r#"{"kind":"test.calls@1","description":"Test kind","supports":[],"bindingData":{"type":"object"}}"#;
+            let description = openbindings::JsonValue::parse(text).unwrap();
+            ready(Ok(KindDescription::from_json(description).unwrap()))
+        }
+    }
+
+    /// Data the kind's schema accepts but this ob cannot call satisfies the
+    /// kind, with a warning that names why and never changes the result.
+    #[test]
+    fn data_this_ob_cannot_call_satisfies_its_kind_with_a_warning() {
+        let text = r#"{"openbindings":"0.2.0","operations":{"op":{}},
+"sources":{"s":{"kind":"test.calls@1"}},
+"bindings":{"op.s":{"operation":"op","source":"s","data":{"input":"$x"}},
+"op.t":{"operation":"op","source":"s","data":{}}}}"#;
+        let loaded = obi::Versioned::from_bytes(text.into())
+            .loaded("t.obi.json")
+            .ok()
+            .unwrap();
+        let doc = loaded.validation.conformant().unwrap();
+        let mut registry = Registry::default();
+        registry.register(
+            Provider::new("test.calls@1", "built-in", Rc::new(Calls)).with_binding_check(Rc::new(
+                |doc, key| match doc.binding(key).and_then(|b| b.data()) {
+                    Some(data) if data.view().get("input").is_some() => {
+                        BindingCheck::Uncallable(Uncallable {
+                            at: "/input",
+                            reason: "test.adaptation-unimplemented".into(),
+                        })
+                    }
+                    _ => BindingCheck::Met,
+                },
+            )),
+        );
+        let warned = Warnings::default();
+        let output = Output {
+            quiet: false,
+            report: Some(json::Documents::default()),
+            warnings: &warned,
+        };
+        let checks = Checks::run("t.obi.json", &doc, &loaded, &output, &registry).unwrap();
+        assert_eq!((checks.status(), checks.failed()), (Status::Done, 0));
+        assert_eq!(
+            checks.summary(1, 2),
+            "1 source and 2 bindings satisfy their kinds' schemas"
+        );
+        assert_eq!(
+            crate::output::lines(&checks.warnings),
+            [
+                "warning: t.obi.json: binding op.s's data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+            ]
+        );
+        let rows: Vec<serde_json::Value> = (checks.rows.iter())
+            .map(|row| {
+                let mut text = Vec::new();
+                crate::json::write(&mut text, row).unwrap();
+                serde_json::from_slice(&text).unwrap()
+            })
+            .collect();
+        let warned = &rows[1]["warnings"];
+        assert_eq!(rows[1]["outcome"], "satisfies");
+        assert_eq!(
+            (&warned[0]["message"], &warned[0]["location"]["pointer"]),
+            (
+                &serde_json::json!(
+                    "the data satisfies its kind's schema, but this ob cannot call it (test.adaptation-unimplemented)"
+                ),
+                &serde_json::json!("/bindings/op.s/data/input")
+            )
+        );
+        assert_eq!(rows[2]["outcome"], "satisfies");
+        assert!(rows[2].get("warnings").is_none());
+    }
 }
