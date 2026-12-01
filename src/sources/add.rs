@@ -591,11 +591,10 @@ fn select<'a>(
         return registry.get(kind).ok_or_else(|| {
             // A delegate that could not be asked may know the kind.
             let unasked = unestablished(registry, kind, "check");
-            let close = crate::names::closest_kind(kind, registry.iter().map(|p| p.kind()))
-                .map(|similar| format!("did you mean {}?", text::visible(similar)));
+            let close = registry.suggest(kind);
             let way = match &unasked {
                 Some(_) => Some(SHOWS_REGISTRATIONS),
-                None if close.is_some() => None,
+                None if !close.is_empty() => None,
                 None => {
                     Some("write the entry in your editor, unchecked; this ob cannot check its data")
                 }
@@ -607,7 +606,11 @@ fn select<'a>(
                     json::quoted(kind)
                 ),
             });
-            e.hints.extend(close);
+            e.hints.extend(
+                close
+                    .into_iter()
+                    .map(|name| format!("did you mean {}?", text::visible(name))),
+            );
             e.hints.extend(way.map(str::to_owned));
             e
         });

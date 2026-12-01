@@ -310,7 +310,7 @@ async fn describe(
         } else {
             writeln!(out, "{}\n\nSupports   none", visible(kind))?;
         }
-        if let Some(close) = crate::names::closest_kind(kind, registry.iter().map(|p| p.kind())) {
+        for close in registry.suggest(kind) {
             crate::output::diagnostic(
                 err,
                 "hint",

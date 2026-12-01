@@ -159,6 +159,10 @@ pub fn responded(code: &str) -> bool {
 }
 
 impl Registry {
+    pub fn suggest(&self, typed: &str) -> Vec<&str> {
+        crate::names::close_kinds(typed, self.iter().map(Provider::kind))
+    }
+
     pub fn register(&mut self, provider: Provider) {
         self.providers.push(provider);
     }
