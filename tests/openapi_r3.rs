@@ -212,7 +212,7 @@ fn raw_openapi_hints_use_the_edition_of_the_description() {
             "--data",
             "@raw.json",
         ],
-        3,
+        2,
     );
     assert!(notes(&added).contains(
         "jq '{document: .}' raw.json | ob source add sample.obi.json api --kind local.openapi-3.0.r3 --data -"
