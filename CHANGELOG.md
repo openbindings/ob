@@ -74,6 +74,34 @@ preserved on
   an earlier build of this working draft holds no digest, so it matches no
   entry: no call uses it, `ob context list` marks it stale, and storing
   context for its source replaces it.
+- A context challenge is asked for value by value, at any depth: a value its
+  schema fixes (a const, an enum of one value, or an exact set of names) is
+  supplied without asking; titled alternatives are a menu, and a lone one is
+  taken without one; several allowed values of a member are a menu; and a
+  value is typed without echo wherever its schema, or one within or around
+  it, marks it writeOnly or with the oauth2 annotation, which offers a
+  sign-in at any depth. What ob cannot walk, such as alternatives only some
+  of which have a title, is asked for whole, without echo.
+- An answer is added to what the call carries, and to what is stored, as its
+  challenge's schema describes it: an object the schema describes member by
+  member and leaves open is added to member by member, so credentials for
+  another origin or scheme are kept, and any other member, such as one the
+  schema closes, is replaced whole. The storing summary says a member added
+  to that way was updated.
+- A challenge that what ob holds for the source answers completely, with
+  what the schema fixes, is answered without asking, with or without a
+  terminal, and nothing is offered for storing; at a terminal ob asks only
+  for what is left. Held values that answer several alternatives are not
+  chosen between, and an answer an attempt of the call already carried is
+  not sent again unasked.
+- After a challenge, the next attempt carries only the answer, with what ob
+  holds reused into it, not everything stored for the source; a person's
+  answer is still added to what is stored.
+- After a server rejects the credentials a request carried, ob reuses
+  exactly those no more: it answers with another alternative whose
+  credentials it holds, or asks for them alone. It says the server rejected
+  credentials only when the request carried some. A built-in kind's record
+  of a call's requests says where the call's context held each credential.
 
 ### Removed
 

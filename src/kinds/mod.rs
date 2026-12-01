@@ -39,7 +39,7 @@ mod invoke;
 mod openapi;
 mod provider;
 
-pub use exchange::{Exchange, Hop};
+pub use exchange::{Carried, Exchange, Hop};
 pub use input::{InputMismatch, Takes};
 pub use provider::{
     BindingCheck, BindingProblem, Carrier, Explained, Explanation, KindFailure, Provider,

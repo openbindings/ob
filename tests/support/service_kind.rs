@@ -12,7 +12,7 @@ use std::{
     pin::Pin,
 };
 
-use crate::kinds::{Exchange, Hop, Provider, Registry};
+use crate::kinds::{Carried, Exchange, Hop, Provider, Registry};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
@@ -121,14 +121,20 @@ fn output(text: &str) -> JsonValue {
     JsonValue::parse(text).unwrap()
 }
 const CONNECT: &str = "connection or TLS establishment failed";
-/// A request as the fixture's transport records it.
-fn hop(origin: &str, status: Option<u16>, credentials: &[&str]) -> Hop {
+/// A request as the fixture's transport records it, with each credential
+/// it carried: its scheme, and where the call's context held it.
+fn hop(origin: &str, status: Option<u16>, credentials: &[(&str, &str)]) -> Hop {
     Hop {
         origin: origin.into(),
         status,
         dispatched: status.is_some(),
         failure: status.is_none().then(|| CONNECT.to_owned()),
-        credentials: credentials.iter().map(|c| c.to_string()).collect(),
+        credentials: (credentials.iter())
+            .map(|(scheme, at)| Carried {
+                scheme: scheme.to_string(),
+                context: Some(at.to_string()),
+            })
+            .collect(),
     }
 }
 impl Fixture {
@@ -154,6 +160,9 @@ impl BindingInvoker for Fixture {
     type Invoke<'a> = Pin<Box<dyn Future<Output = Result<(), InvocationError>> + 'a>>;
     type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
     fn handle_preflight(&self, r: BindingRequest, _: CancellationToken) -> Self::Preflight<'_> {
+        if let Some(secured) = Secured::of(&r) {
+            return ready(self.secured_preflight(&secured, &r));
+        }
         let mode = behavior(&r);
         let outcome = match mode.as_str() {
             "preflight-error" => Err(InvocationError::execution_failed()),
@@ -181,6 +190,10 @@ impl BindingInvoker for Fixture {
         Box::pin(async move {
             // A call that sends no request records none.
             self.record(Vec::new());
+            if let Some(secured) = Secured::of(&r) {
+                let value = self.secured(&secured, &r)?;
+                return io.send(value).await;
+            }
             let mode = behavior(&r);
             if (self.0 == "example.openapi@1"
                 || matches!(mode.as_str(), "challenge" | "late-challenge"))
@@ -283,7 +296,11 @@ impl BindingInvoker for Fixture {
                         let key = c.value().value().get("apiKey")?;
                         key.as_str().map(str::to_owned)
                     });
-                    let carried: &[&str] = if key.is_some() { &["api_key"] } else { &[] };
+                    let carried: &[_] = if key.is_some() {
+                        &[("api_key", "/apiKey")]
+                    } else {
+                        &[]
+                    };
                     if key.as_deref() == Some("good") {
                         self.record(vec![hop("https://api.test", Some(200), carried)]);
                         io.send(output(r#""ok""#)).await?;
@@ -321,6 +338,36 @@ impl BindingInvoker for Fixture {
                 // Challenges whose schema names members by title: an object
                 // of one member with a title, as the built-in kind sends, and
                 // a member with a title and description of its own.
+                // Challenges ob cannot walk member by member as it can the
+                // kinds': a member declared beside an alternative and
+                // inside it (I02), alternatives only one of which has a
+                // title (I04), and a constant object (I03). The call
+                // outputs the names of the members it was given.
+                "overlap" | "partly-titled" | "constant" => {
+                    let given = r.context.as_ref().map(|c| {
+                        let names: Vec<_> = (c.value().value().view().members().unwrap())
+                            .map(|m| m.name.as_str().unwrap().to_owned())
+                            .collect();
+                        names
+                    });
+                    let Some(names) = given else {
+                        let schema = match mode.as_str() {
+                            "overlap" => {
+                                r#"{"type":"object","properties":{"token":{"type":"string","description":"The token alone."}},"required":["token"],"oneOf":[{"title":"Token","properties":{"token":{"writeOnly":true}},"required":["token"]}]}"#
+                            }
+                            "partly-titled" => {
+                                r#"{"oneOf":[{"title":"API key","type":"object","properties":{"apiKey":{"type":"string","writeOnly":true}},"required":["apiKey"]},{"type":"object","properties":{"token":{"type":"string","writeOnly":true}},"required":["token"]}]}"#
+                            }
+                            _ => r#"{"const":{"region":"eu"}}"#,
+                        };
+                        return Err(challenge_of(serde_json::json!({
+                            "message": "Sign in.",
+                            "schema": serde_json::from_str::<serde_json::Value>(schema).unwrap()
+                        })));
+                    };
+                    io.send(output(&serde_json::to_string(&names).unwrap()))
+                        .await?;
+                }
                 "titled" | "titled-members" => {
                     let Some(context) = &r.context else {
                         let schema = if mode == "titled" {
@@ -373,6 +420,341 @@ impl BindingInvoker for Fixture {
             }
             Ok(())
         })
+    }
+}
+/// A binding whose data is `secured:<alternatives>[@<origin>]` or
+/// `servers:<alternatives>` stands for an HTTP operation as the OpenAPI
+/// kinds call one, and its challenges are shaped as the kind adapter's:
+/// `server`, then an exact `security` set, then `credentials` keyed by
+/// canonical origin and scheme name. Alternatives are `|`-separated, each
+/// a `+`-joined set of scheme names, empty for the anonymous one; a scheme
+/// named `basic` takes a user name and password, one named `oauth` an
+/// access token with the context interface's `oauth2` annotation. A
+/// `servers:` binding's operation has two declared servers and admits a
+/// base URL of the caller's own; any other is sent to its `@origin`, or
+/// to https://api.test. Its server accepts a credential that starts with
+/// "good" (a password, for `basic`) and answers 401 to any other, and to a
+/// request that carries none.
+struct Secured {
+    alternatives: Vec<Vec<String>>,
+    origin: String,
+    servers: bool,
+}
+const DECLARED: [&str; 2] = ["https://a.test", "https://b.test"];
+/// The kinds' challenge messages, each followed by the destination origin.
+const MISSING: &str = "Supply the credentials of one of the operation's security alternatives for ";
+const SELECT: &str = "Credentials for this destination satisfy several of the operation's security alternatives; choose one for ";
+const UNMATCHED: &str =
+    "The supplied security set names none of the operation's usable security alternatives for ";
+const CHOSEN: &str = "Supply the credentials of the chosen security alternative for ";
+const REJECTED: &str = "The request was not authorized; supply the credentials of one of the operation's security alternatives for ";
+impl Secured {
+    fn of(req: &BindingRequest) -> Option<Self> {
+        let mode = behavior(req);
+        let (servers, rest) = match mode.strip_prefix("servers:") {
+            Some(rest) => (true, rest),
+            None => (false, mode.strip_prefix("secured:")?),
+        };
+        let (alternatives, origin) = rest.split_once('@').unwrap_or((rest, "https://api.test"));
+        Some(Self {
+            alternatives: alternatives
+                .split('|')
+                .map(|a| {
+                    a.split('+')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .collect(),
+            origin: origin.to_owned(),
+            servers,
+        })
+    }
+    /// Where the request goes and the server fields that decided it, or the
+    /// kinds' server challenge or refusal.
+    fn destination(
+        &self,
+        context: &serde_json::Value,
+    ) -> Result<(String, Option<serde_json::Value>), InvocationError> {
+        if !self.servers {
+            return Ok((self.origin.clone(), None));
+        }
+        let server = context.get("server").and_then(serde_json::Value::as_object);
+        let url = server.and_then(|s| s.get("url")?.as_str());
+        let base = server.and_then(|s| s.get("baseUrl")?.as_str());
+        match (url, base) {
+            // A base URL replaces the effective servers, so nothing else may
+            // elect one (context-server-invalid).
+            (Some(_), Some(_)) => Err(InvocationError::refused()),
+            (None, Some(base)) => {
+                let rest = base.split_once("://").map_or("", |(_, rest)| rest);
+                let host = rest.split('/').next().unwrap_or(rest);
+                let origin = format!("{}://{host}", base.split("://").next().unwrap_or(""));
+                Ok((origin, Some(serde_json::json!({ "baseUrl": base }))))
+            }
+            (Some(url), None) if DECLARED.contains(&url) => {
+                Ok((url.to_owned(), Some(serde_json::json!({ "url": url }))))
+            }
+            _ => Err(challenge_of(serde_json::json!({
+                "message": "Choose the operation server to send the request to.",
+                "schema": {"type": "object", "properties": {"server": {"oneOf": [
+                    {"title": "A declared server", "type": "object", "properties": {"url": {"type": "string", "enum": DECLARED}}, "required": ["url"], "additionalProperties": false},
+                    {"title": "A base URL of the caller's own", "type": "object", "properties": {"baseUrl": {"type": "string", "format": "uri", "description": "An absolute http or https URL with no userinfo, query or fragment; it replaces the operation's servers."}}, "required": ["baseUrl"], "additionalProperties": false}
+                ]}}, "required": ["server"]}
+            }))),
+        }
+    }
+    /// The alternative a request is sent under, or the kinds' challenge or
+    /// refusal instead (adapter `security::select`).
+    fn select(
+        &self,
+        context: &serde_json::Value,
+        origin: &str,
+        server: Option<&serde_json::Value>,
+    ) -> Result<Vec<String>, InvocationError> {
+        let entry = context.get("credentials").and_then(|c| c.get(origin));
+        let held = |name: &str| entry.and_then(|e| e.get(name));
+        for name in self.alternatives.iter().flatten() {
+            if held(name).is_some_and(|v| !in_form(name, v)) {
+                return Err(InvocationError::refused());
+            }
+        }
+        let offer = |message: &str| self.challenge(message, server, &self.alternatives, origin);
+        let chosen = match context.get("security") {
+            Some(serde_json::Value::Array(set)) => {
+                let mut set: Vec<_> = set.iter().filter_map(serde_json::Value::as_str).collect();
+                set.sort();
+                self.alternatives
+                    .iter()
+                    .find(|a| {
+                        let mut names: Vec<_> = a.iter().map(String::as_str).collect();
+                        names.sort();
+                        names == set
+                    })
+                    .ok_or_else(|| offer(UNMATCHED))?
+            }
+            Some(_) => return Err(InvocationError::refused()),
+            None => {
+                let satisfied: Vec<_> = (self.alternatives.iter())
+                    .filter(|a| !a.is_empty() && a.iter().all(|n| held(n).is_some()))
+                    .collect();
+                match satisfied[..] {
+                    [_, _, ..] => return Err(offer(SELECT)),
+                    [one] => one,
+                    [] => (self.alternatives.iter())
+                        .find(|a| a.is_empty())
+                        .ok_or_else(|| offer(MISSING))?,
+                }
+            }
+        };
+        if !chosen.iter().all(|n| held(n).is_some()) {
+            return Err(self.challenge(CHOSEN, server, std::slice::from_ref(chosen), origin));
+        }
+        Ok(chosen.clone())
+    }
+    /// A challenge shaped as the kind adapter's (`challenge::Challenge`),
+    /// written as text, as the adapter writes it, so its members keep the
+    /// adapter's order.
+    fn challenge(
+        &self,
+        message: &str,
+        server: Option<&serde_json::Value>,
+        alternatives: &[Vec<String>],
+        origin: &str,
+    ) -> InvocationError {
+        let branch = |names: &Vec<String>, server: Option<&serde_json::Value>| {
+            let mut properties = vec![];
+            let mut required = vec!["security"];
+            if let Some(server) = server {
+                properties.push(format!(r#""server":{{"const":{server}}}"#));
+                required.insert(0, "server");
+            }
+            properties.push(if names.is_empty() {
+                r#""security":{"const":[]}"#.to_owned()
+            } else {
+                format!(
+                    r#""security":{{"type":"array","uniqueItems":true,"minItems":{n},"maxItems":{n},"items":{{"enum":{}}}}}"#,
+                    text(names),
+                    n = names.len()
+                )
+            });
+            if !names.is_empty() {
+                let schemes: Vec<_> = (names.iter())
+                    .map(|n| format!("{}:{}", text(n), secret(n)))
+                    .collect();
+                properties.push(format!(
+                    r#""credentials":{{"type":"object","properties":{{{o}:{{"type":"object","properties":{{{}}},"required":{}}}}},"required":[{o}]}}"#,
+                    schemes.join(","),
+                    text(names),
+                    o = text(origin)
+                ));
+                required.push("credentials");
+            }
+            let title = if names.is_empty() {
+                "No credentials".to_owned()
+            } else {
+                names.join(" and ")
+            };
+            format!(
+                r#"{{"title":{},"type":"object","properties":{{{}}},"required":{}}}"#,
+                text(&title),
+                properties.join(","),
+                text(&required)
+            )
+        };
+        let schema = match alternatives {
+            [one] => branch(one, server),
+            many => {
+                let branches: Vec<_> = many.iter().map(|a| branch(a, None)).collect();
+                let branches = branches.join(",");
+                match server {
+                    Some(server) => format!(
+                        r#"{{"type":"object","properties":{{"server":{{"const":{server}}}}},"required":["server"],"oneOf":[{branches}]}}"#
+                    ),
+                    None => format!(r#"{{"oneOf":[{branches}]}}"#),
+                }
+            }
+        };
+        let message = text(&format!("{message}{origin}."));
+        InvocationError::challenge(
+            ContextChallenge::try_from(output(&format!(
+                r#"{{"message":{message},"schema":{schema}}}"#
+            )))
+            .unwrap(),
+        )
+    }
+}
+/// A value written as JSON text.
+fn text<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string(value).unwrap()
+}
+/// What a scheme's credential is, as the kind adapter describes it.
+fn secret(name: &str) -> &'static str {
+    match name {
+        "basic" => {
+            r#"{"type":"object","properties":{"username":{"type":"string","writeOnly":true},"password":{"type":"string","writeOnly":true}},"required":["username","password"],"additionalProperties":false,"description":"A user name and password, sent in the Authorization header as HTTP Basic."}"#
+        }
+        "oauth" => {
+            r#"{"type":"string","writeOnly":true,"description":"A bearer token, sent in the Authorization header.","oauth2":{"authorizationUrl":"https://auth.test/authorize","tokenUrl":"https://auth.test/token","scopes":{}}}"#
+        }
+        "bearer" => {
+            r#"{"type":"string","writeOnly":true,"description":"A bearer token, sent in the Authorization header."}"#
+        }
+        _ => {
+            r#"{"type":"string","writeOnly":true,"description":"An API key, sent in the header the scheme declares."}"#
+        }
+    }
+}
+/// Whether a credential is in its scheme's form: `{username, password}`
+/// for HTTP Basic, a string otherwise.
+fn in_form(name: &str, value: &serde_json::Value) -> bool {
+    match name {
+        "basic" => value.as_object().is_some_and(|o| {
+            o.len() == 2
+                && ["username", "password"]
+                    .iter()
+                    .all(|m| o.get(*m).is_some_and(serde_json::Value::is_string))
+        }),
+        _ => value.is_string(),
+    }
+}
+fn challenge_of(value: serde_json::Value) -> InvocationError {
+    InvocationError::challenge(ContextChallenge::try_from(output(&value.to_string())).unwrap())
+}
+fn context_of(req: &BindingRequest) -> serde_json::Value {
+    req.context.as_ref().map_or(serde_json::json!({}), |c| {
+        serde_json::from_str(c.value().value().text()).unwrap()
+    })
+}
+impl Fixture {
+    /// What a `secured:` or `servers:` binding's preflight predicts.
+    fn secured_preflight(
+        &self,
+        secured: &Secured,
+        req: &BindingRequest,
+    ) -> Result<Option<ContextChallenge>, InvocationError> {
+        let context = context_of(req);
+        let chosen = secured
+            .destination(&context)
+            .and_then(|(origin, server)| secured.select(&context, &origin, server.as_ref()));
+        match chosen {
+            Ok(_) => Ok(None),
+            Err(e) => match e.context_required() {
+                Some(challenge) => Ok(Some(challenge)),
+                None => Err(e),
+            },
+        }
+    }
+    /// A `secured:` or `servers:` binding's call: its request, recorded as
+    /// the kind's transport records it, and the one value it outputs, which
+    /// says where it went, under which alternative, and what context it was
+    /// given: its members, and the schemes it holds for each origin.
+    fn secured(
+        &self,
+        secured: &Secured,
+        req: &BindingRequest,
+    ) -> Result<JsonValue, InvocationError> {
+        let context = context_of(req);
+        let (origin, server) = secured.destination(&context)?;
+        let chosen = secured.select(&context, &origin, server.as_ref())?;
+        let held = |name: &str| context["credentials"][origin.as_str()].get(name).cloned();
+        let accepted = !chosen.is_empty()
+            && chosen.iter().all(|name| {
+                let value = held(name).unwrap_or_default();
+                let value = if name == "basic" {
+                    &value["password"]
+                } else {
+                    &value
+                };
+                value.as_str().is_some_and(|v| v.starts_with("good"))
+            });
+        let carried: Vec<&str> = chosen.iter().map(String::as_str).collect();
+        // The server's log of the requests it was sent, one line each: the
+        // origin, the schemes whose credentials the request carried, or -,
+        // and the status it answered with.
+        let sent = if carried.is_empty() {
+            "-".to_owned()
+        } else {
+            carried.join("+")
+        };
+        let status = if accepted { 200 } else { 401 };
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("requests")
+            .unwrap();
+        std::io::Write::write_all(&mut log, format!("{origin} {sent} {status}\n").as_bytes())
+            .unwrap();
+        let at = |scheme: &str| format!("/credentials/{}/{scheme}", origin.replace('/', "~1"));
+        let held: Vec<_> = carried.iter().map(|scheme| (*scheme, at(scheme))).collect();
+        let carried: Vec<_> = held.iter().map(|(s, at)| (*s, at.as_str())).collect();
+        if !accepted {
+            self.record(vec![hop(&origin, Some(401), &carried)]);
+            let offered: Vec<_> = (secured.alternatives.iter())
+                .filter(|a| !a.is_empty())
+                .cloned()
+                .collect();
+            return Err(secured.challenge(REJECTED, server.as_ref(), &offered, &origin));
+        }
+        self.record(vec![hop(&origin, Some(200), &carried)]);
+        let mut members: Vec<_> = context.as_object().unwrap().keys().cloned().collect();
+        members.sort();
+        let credentials: serde_json::Map<_, _> = (context.get("credentials"))
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(origin, schemes)| {
+                let mut names: Vec<_> = schemes
+                    .as_object()
+                    .map_or(vec![], |s| s.keys().cloned().collect());
+                names.sort();
+                (origin.clone(), serde_json::json!(names))
+            })
+            .collect();
+        Ok(output(
+            &serde_json::json!({"origin": origin, "security": chosen, "received": {"members": members, "credentials": credentials}})
+                .to_string(),
+        ))
     }
 }
 async fn tasks(r: &BindingRequest, mut io: ProviderIo) -> Result<(), InvocationError> {

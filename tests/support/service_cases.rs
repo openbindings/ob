@@ -1,5 +1,7 @@
 //! Service sessions using test-only transports and kind roles.
 use crate::{command_id, commands, service, syntax};
+#[path = "service_context.rs"]
+mod context;
 #[path = "service_kind.rs"]
 mod kinds;
 use std::{
@@ -616,17 +618,16 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
     assert_eq!((r.code, r.out.as_str()), (0, "\"eu-west\"\n"), "{}", r.err);
     assert!(r.err.ends_with("[Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set echo s - stores it in place of the stored object, which lacks region, and holds apiKey, a member this challenge does not ask for\n"), "{}", r.err);
     // A member the challenge asked for is not named as one it does not ask
-    // for (choice 75); what it requires and the object lacks is.
+    // for (choice 75); what it requires and the object lacks is. The stored
+    // pin is too short for the challenge's schema, so it is asked for
+    // again, as one that fits would not be.
     d.echo("pin", "fixture.echo", "");
-    d.run(
-        &["context", "set", "echo", "s", "-"],
-        r#"{"pin":"private-old"}"#,
-    )
-    .exact(
-        0,
-        "",
-        "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\n",
-    );
+    d.run(&["context", "set", "echo", "s", "-"], r#"{"pin":"12"}"#)
+        .exact(
+            0,
+            "",
+            "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\n",
+        );
     let r = terminal(
         &d,
         &["invoke", "echo", "echo"],
@@ -2149,10 +2150,12 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
         "",
         "stored context for echo s; added 1 member: region; kept 1 member: apiKey\n",
     );
+    // The stored pin is too short for the challenge's schema, so it is
+    // asked for again and replaced; one that fits would be used unasked.
     d.echo("pin", "fixture.echo", "");
     d.run(
         &["context", "set", "echo", "s", "-"],
-        r#"{"pin":"private-old","extra":"x"}"#,
+        r#"{"pin":"12","extra":"x"}"#,
     )
     .exact(
         0,

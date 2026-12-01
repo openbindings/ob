@@ -257,6 +257,10 @@ pub(crate) struct Stored {
     pub kept: Vec<String>,
     /// Members stored before that now hold another value.
     pub replaced: Vec<String>,
+    /// Objects stored before that a merge added to member by member, where
+    /// the answer's challenge leaves them open (C2), and now hold more or
+    /// other members.
+    pub updated: Vec<String>,
     /// Members the object adds to what was stored before.
     pub added: Vec<String>,
     /// Members stored before that a whole new object no longer has.
@@ -521,16 +525,20 @@ impl Store {
     /// Store `value` as the whole object for the entry (ob context set).
     pub fn set(&self, key: &Key, value: &Context) -> Result<Stored> {
         let _lock = self.lock(true)?;
-        self.store_locked(key, value, false)
+        self.store_locked(key, value, None)
     }
-    /// Add `value`'s members to what is stored for the entry, replacing a
-    /// member it gives again and keeping the others: what a person answers
-    /// at a prompt is what that challenge asked for, not all the source needs.
-    pub fn merge(&self, key: &Key, value: &Context) -> Result<Stored> {
+    /// Add `value`'s members to what is stored for the entry, keeping the
+    /// others: what a person answers at a prompt is what that challenge
+    /// asked for, not all the source needs. A member it gives again replaces
+    /// what is stored, unless its challenge leaves it an open object, one of
+    /// `open` ([context::merged]), which is added to member by member.
+    pub fn merge(&self, key: &Key, value: &Context, open: &[String]) -> Result<Stored> {
         let _lock = self.lock(true)?;
-        self.store_locked(key, value, true)
+        self.store_locked(key, value, Some(open))
     }
-    fn store_locked(&self, key: &Key, value: &Context, merge: bool) -> Result<Stored> {
+    /// `open`: whether `value` is merged, and where.
+    fn store_locked(&self, key: &Key, value: &Context, open: Option<&[String]>) -> Result<Stored> {
+        let merge = open.is_some();
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Context>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -548,27 +556,35 @@ impl Store {
             Err(Unread::Record(_)) if !merge => None,
             found => found.map_err(|unread| unread.stored_for(&key.document, &key.source))?,
         };
-        let next = match (&base, merge) {
-            (Some(base), true) => context::merged(Some(base), value)?,
+        let next = match (&base, open) {
+            (Some(base), Some(open)) => context::merged(Some(base), value, open)?,
             _ => value.clone(),
         };
         if let Some(base) = &base {
             let old = context::members(base);
             let given = context::members(value);
+            let after = context::members(&next);
             stored.added = given
                 .iter()
                 .filter(|(name, _)| !old.iter().any(|(n, _)| n == name))
                 .map(|(name, _)| name.clone())
                 .collect();
             for (name, old_value) in &old {
+                let now = after.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+                let same = now.is_some_and(|now| {
+                    (*old_value).to_owned().semantic_eq(&now.to_owned()) == Some(true)
+                });
+                let open = open.unwrap_or_default();
                 match given.iter().find(|(n, _)| n == name) {
-                    Some((_, new))
-                        if (*old_value).to_owned().semantic_eq(&(*new).to_owned())
-                            != Some(true) =>
+                    Some(_) if same => stored.kept.push(name.clone()),
+                    Some((_, given))
+                        if open.contains(&format!("/{}", super::challenge::token(name)))
+                            && old_value.members().is_some()
+                            && given.members().is_some() =>
                     {
-                        stored.replaced.push(name.clone());
+                        stored.updated.push(name.clone());
                     }
-                    Some(_) => stored.kept.push(name.clone()),
+                    Some(_) => stored.replaced.push(name.clone()),
                     None if merge => stored.kept.push(name.clone()),
                     None => stored.removed.push(name.clone()),
                 }
@@ -1001,7 +1017,7 @@ mod records {
         let (listed, unlisted) = store.list(None, |k, _| k.same_entry(&key)).ok().unwrap();
         assert_eq!((listed, unlisted.len()), (vec![false], 0));
         let stored = store
-            .merge(&key, &context(r#"{"token":"u"}"#))
+            .merge(&key, &context(r#"{"token":"u"}"#), &[])
             .ok()
             .unwrap();
         assert!(stored.changed && stored.earlier);

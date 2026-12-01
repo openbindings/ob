@@ -143,6 +143,7 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
     }
     for (verb, names) in [
         ("replaced", &stored.replaced),
+        ("updated", &stored.updated),
         ("added", &stored.added),
         ("kept", &stored.kept),
         ("removed", &stored.removed),
@@ -160,40 +161,92 @@ pub(super) fn stored_message(stored: &Stored, doc: &str, source: &str) -> Result
     writeln!(crate::output::stderr(), "{line}")?;
     Ok(())
 }
-/// Each member's decoded name, and its name and value as spelled.
-type Entry<'a> = (Option<openbindings::JsonStringRef<'a>>, &'a str, &'a str);
-fn entries(c: &Context) -> Vec<Entry<'_>> {
-    c.value()
-        .value()
-        .view()
-        .members()
-        .into_iter()
-        .flatten()
-        .map(|m| (m.name.as_string(), m.name.text(), m.value.text()))
+/// Each member's decoded name, its name as spelled, and its value.
+type Entry<'a> = (
+    Option<openbindings::JsonStringRef<'a>>,
+    &'a str,
+    JsonRef<'a>,
+);
+fn entries(object: JsonRef<'_>) -> Vec<Entry<'_>> {
+    (object.members().into_iter().flatten())
+        .map(|m| (m.name.as_string(), m.name.text(), m.value))
         .collect()
 }
-/// `acquired`'s members added to `base`: a member both have takes
-/// `acquired`'s value, in `base`'s place; the rest of `acquired` follows.
-/// Every name and value keeps its exact spelling.
-pub(super) fn merged(base: Option<&Context>, acquired: &Context) -> Result<Context> {
+/// `acquired`'s members added to `base` (C2): a member both have takes
+/// `acquired`'s value, in `base`'s place, unless the challenge `acquired`
+/// answers describes the member as an object open to other members, which
+/// `open` names by its JSON Pointer ([prompt::Answer]): what `base` holds
+/// there is then added to the same way, so credentials accumulate by
+/// origin and scheme while a closed server or an exact security set is
+/// replaced whole. The rest of `acquired` follows. Every name and value
+/// keeps its exact spelling.
+pub(super) fn merged(
+    base: Option<&Context>,
+    acquired: &Context,
+    open: &[String],
+) -> Result<Context> {
     let Some(base) = base else {
         return Ok(acquired.clone());
     };
+    let (base, acquired) = (base.value().value(), acquired.value().value());
+    parse(joined(base.view(), acquired.view(), "", open).as_bytes())
+}
+/// `context` without the values at `places`, JSON Pointers into it, such as
+/// credentials a server rejected. Every other name and value keeps its
+/// exact spelling.
+pub(super) fn without(context: &Context, places: &[String]) -> Result<Context> {
+    parse(pruned(context.value().value().view(), "", places).as_bytes())
+}
+/// The object at `at` in a context without the values at `places`.
+fn pruned(object: JsonRef<'_>, at: &str, places: &[String]) -> String {
+    let mut parts = vec![];
+    for (name, token, value) in entries(object) {
+        let place = name
+            .and_then(|n| n.as_str())
+            .map(|n| format!("{at}/{}", super::challenge::token(n)));
+        let value = match place {
+            Some(place) if places.contains(&place) => continue,
+            Some(place)
+                if value.members().is_some()
+                    && places.iter().any(|p| p.starts_with(&format!("{place}/"))) =>
+            {
+                pruned(value, &place, places)
+            }
+            _ => value.text().to_owned(),
+        };
+        parts.push(format!("{token}:{value}"));
+    }
+    format!("{{{}}}", parts.join(","))
+}
+/// The object `acquired` added to the object `base`, both at `at` in the
+/// context, as [merged] adds them.
+fn joined(base: JsonRef<'_>, acquired: JsonRef<'_>, at: &str, open: &[String]) -> String {
     let (old, new) = (entries(base), entries(acquired));
     let mut parts = vec![];
     for (name, token, value) in &old {
-        let value = new
-            .iter()
-            .find(|(n, ..)| n == name)
-            .map_or(*value, |(_, _, v)| *v);
+        let value = match new.iter().find(|(n, ..)| n == name) {
+            None => value.text().to_owned(),
+            Some((_, _, given)) => {
+                let place = name
+                    .and_then(|n| n.as_str())
+                    .map(|n| format!("{at}/{}", super::challenge::token(n)))
+                    .filter(|place| open.contains(place));
+                match place {
+                    Some(place) if value.members().is_some() && given.members().is_some() => {
+                        joined(*value, *given, &place, open)
+                    }
+                    _ => given.text().to_owned(),
+                }
+            }
+        };
         parts.push(format!("{token}:{value}"));
     }
     for (name, token, value) in &new {
         if !old.iter().any(|(n, ..)| n == name) {
-            parts.push(format!("{token}:{value}"));
+            parts.push(format!("{token}:{}", value.text()));
         }
     }
-    parse(format!("{{{}}}", parts.join(",")).as_bytes())
+    format!("{{{}}}", parts.join(","))
 }
 pub(super) fn run(id: CommandId, m: &ArgMatches, warnings: &Warnings) -> Result<u8> {
     let store = Store::configured()?;
@@ -473,4 +526,78 @@ fn list(
         crate::output::diagnostic(&mut crate::output::stderr(), "hint", hint)?;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context(text: &str) -> Context {
+        parse(text.as_bytes()).ok().unwrap()
+    }
+    fn json(context: &Context) -> serde_json::Value {
+        serde_json::from_str(context.value().value().text()).unwrap()
+    }
+    /// C2: what a challenge's schema leaves open, named by the walk that
+    /// answered it, is added to member by member, so credentials accumulate
+    /// by origin and by scheme; every other member an answer gives replaces
+    /// what is held whole, such as a closed server or an exact security
+    /// set; a member the answer does not give is kept, every name and
+    /// value spelled as it was.
+    #[test]
+    fn an_answer_is_added_where_its_schema_leaves_an_object_open() {
+        let held = context(
+            r#"{"server":{"url":"https://a.test"},"security":["api_key"],"credentials":{"https://a.test":{"api_key":"k","basic":{"username":"u","password":"p"}}},"z\u006fne":1.50}"#,
+        );
+        let answer = context(
+            r#"{"server":{"baseUrl":"https://b.test"},"security":["basic"],"credentials":{"https://a.test":{"basic":{"username":"v","password":"q"}},"https://b.test":{"api_key":"l"}}}"#,
+        );
+        let open = [
+            "/credentials".to_owned(),
+            "/credentials/https:~1~1a.test".to_owned(),
+        ];
+        let both = merged(Some(&held), &answer, &open).ok().unwrap();
+        assert_eq!(
+            json(&both),
+            serde_json::json!({
+                "server": {"baseUrl": "https://b.test"},
+                "security": ["basic"],
+                "credentials": {
+                    "https://a.test": {"api_key": "k", "basic": {"username": "v", "password": "q"}},
+                    "https://b.test": {"api_key": "l"}
+                },
+                "zone": 1.5
+            })
+        );
+        assert!(both.value().value().text().contains(r#""z\u006fne":1.50"#));
+        // With nothing open, each member is replaced whole, as before.
+        assert_eq!(
+            json(&merged(Some(&held), &answer, &[]).ok().unwrap())["credentials"],
+            json(&answer)["credentials"]
+        );
+    }
+    /// I08: what ob holds, less the credentials a server rejected, named by
+    /// where the context held them; everything else, an empty object left
+    /// behind included, as it was spelled.
+    #[test]
+    fn rejected_credentials_are_withheld_and_nothing_else() {
+        let held = context(
+            r#"{"note":"x","credentials":{"https://a.test":{"api_key":"k","bearer":"t"},"https://b.test":{"api_key":"l"}},"z\u006fne":1.50}"#,
+        );
+        let places = [
+            "/credentials/https:~1~1a.test/api_key".to_owned(),
+            "/credentials/https:~1~1b.test/api_key".to_owned(),
+            "/absent/member".to_owned(),
+        ];
+        let kept = without(&held, &places).ok().unwrap();
+        assert_eq!(
+            json(&kept),
+            serde_json::json!({
+                "note": "x",
+                "credentials": {"https://a.test": {"bearer": "t"}, "https://b.test": {}},
+                "zone": 1.5
+            })
+        );
+        assert!(kept.value().value().text().contains(r#""z\u006fne":1.50"#));
+    }
 }

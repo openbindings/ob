@@ -1,3 +1,4 @@
+use super::challenge::{self, Level, Shape, within};
 use super::*;
 use crate::kinds::Provider;
 use openbindings::{ConformantDocument, ExternalSchema, ExternalSchemas, JsonRef, JsonValue};
@@ -5,7 +6,9 @@ use openbindings_context::{Context, ContextChallenge};
 use openbindings_json_schema_evaluator::DefaultEvaluator;
 use std::{
     collections::{BTreeSet, HashSet},
+    future::Future,
     io::{IsTerminal, Read},
+    pin::Pin,
 };
 /// Whether a person can answer: standard input and standard error are a
 /// terminal.
@@ -165,27 +168,141 @@ pub(crate) fn disclosure(provider: &Provider, job: &str, source: &str, sentence:
         text::visible(sentence)
     )
 }
-/// Ask for the object a challenge's schema describes. An answer that fails
-/// the schema the challenge gives it, or that is not the JSON its type
-/// needs, is never used or stored: ob says why, without the value, and asks
-/// for it again. What the schema says of a value is `from`'s ([speaker]).
+/// The one complete answer to a challenge that what ob holds, `held`, and
+/// what the challenge's schema fixes make, none of it asked for: None when
+/// they make none, or more than one, between which ob does not choose. A
+/// value ob holds is used only where the schema accepts it, and the answer
+/// holds nothing the schema does not describe.
+pub(crate) fn held(
+    challenge: &ContextChallenge,
+    held: Option<&Context>,
+    document: &ConformantDocument,
+) -> Option<Answer> {
+    let schema = challenge.schema();
+    let walk = Walk::new(&schema, held, document, "");
+    match &walk.found()[..] {
+        [one] => Some(Answer {
+            value: context::parse(one.text.as_bytes()).ok()?,
+            open: one.open.clone(),
+            acquired: false,
+        }),
+        _ => None,
+    }
+}
+/// Ask for the object a challenge's schema describes, walking the schema as
+/// ob reads it ([challenge], C1): a value the schema fixes is supplied as it
+/// is, as is one ob holds, `held`, that the schema accepts where what it
+/// holds settles it; a choice among titled alternatives is a menu; and
+/// every other value is asked for on its own, a nested one too, a secret
+/// without echo. What ob cannot walk is asked for whole, without echo. An
+/// answer that fails the schema the challenge gives it, or that is not the
+/// JSON its type needs, is never used or stored: ob says why, without the
+/// value, and asks for it again. What the schema says of a value is
+/// `from`'s ([speaker]).
 pub(crate) async fn acquire(
     challenge: &ContextChallenge,
     from: &str,
     document: &ConformantDocument,
-) -> Result<Context> {
+    held: Option<&Context>,
+) -> Result<Answer> {
     let schema = challenge.schema();
-    let answers = Answers::new(&schema);
-    let (schema, at) = branch(schema.value().view()).await?;
-    let properties = schema.get("properties").and_then(JsonRef::members);
-    // Alternatives with no title to choose by constrain the object, so it is
-    // asked for whole.
-    let Some(props) = properties.filter(|_| alternatives(schema).is_none()) else {
+    let walk = Walk::new(&schema, held, document, from);
+    let asked = walk.root().await?;
+    Ok(Answer {
+        value: context::parse(asked.text.as_bytes())?,
+        open: asked.open,
+        acquired: asked.acquired,
+    })
+}
+/// A challenge answered: the object the next attempt supplies.
+pub(crate) struct Answer {
+    pub value: Context,
+    /// Each place in the context, as a JSON Pointer, where the challenge's
+    /// schema describes an object member by member and leaves it open to
+    /// other members: what is held there is added to, member by member,
+    /// and every other member of the answer replaces what is held whole
+    /// ([context::merged], C2).
+    pub open: Vec<String>,
+    /// Whether a person gave any of it, by typing it, choosing it from a
+    /// menu or signing in for it, so there is something new to store.
+    pub acquired: bool,
+}
+/// What was answered for one place in the context: its JSON text, the
+/// places within it that are open objects ([Answer]), and whether a person
+/// gave any of it, rather than ob holding it or the schema fixing it.
+#[derive(Clone)]
+struct Asked {
+    text: String,
+    open: Vec<String>,
+    acquired: bool,
+}
+impl Asked {
+    /// A value the schema fixes, or one ob holds.
+    fn fixed(text: String) -> Self {
+        Self {
+            text,
+            open: Vec::new(),
+            acquired: false,
+        }
+    }
+    fn typed(text: String) -> Self {
+        Self {
+            text,
+            open: Vec::new(),
+            acquired: true,
+        }
+    }
+}
+/// A challenge's schema, walked to answer it.
+struct Walk<'a> {
+    root: JsonRef<'a>,
+    answers: Answers,
+    document: &'a ConformantDocument,
+    /// What ob holds for the source, the context object.
+    held: Option<JsonRef<'a>>,
+    /// Whose words the schema's are ([speaker]).
+    from: &'a str,
+}
+type Walked<'w> = Pin<Box<dyn Future<Output = Result<Option<Asked>>> + 'w>>;
+/// The most complete answers [Walk::found] tells apart: more than one is
+/// as good as many, since ob chooses none of them.
+const FOUND: usize = 2;
+/// The most combinations of its members' values [Walk::found] checks an
+/// object for; more are taken for more than one answer, which ob then asks
+/// about rather than choose.
+const COMBINATIONS: usize = 64;
+impl<'a> Walk<'a> {
+    fn new(
+        schema: &'a openbindings::JsonObject,
+        held: Option<&'a Context>,
+        document: &'a ConformantDocument,
+        from: &'a str,
+    ) -> Self {
+        Self {
+            root: schema.value().view(),
+            answers: Answers::new(schema),
+            document,
+            held: held.map(|c| c.value().value().view()),
+            from,
+        }
+    }
+    /// The whole answer: the one value the schema fixes, such as a constant
+    /// object (I03), or the object walked member by member, or else the
+    /// object typed whole.
+    async fn root(&self) -> Result<Asked> {
+        if let [one] = &self.found()[..] {
+            return Ok(one.clone());
+        }
+        if let Shape::Object(level) = challenge::shape(self.root, self.root, "")
+            && let Some(asked) = self.object(level, self.held, None, "", false).await?
+        {
+            return Ok(asked);
+        }
         loop {
             let answer = line("  context (JSON object; not echoed):", true).await?;
             match context::parse(answer.as_bytes()) {
-                Ok(context) => match answers.problems(&at, &answer, document) {
-                    None => return Ok(context),
+                Ok(_) => match self.answers.problems("", &answer, self.document) {
+                    None => return Ok(Asked::typed(answer)),
                     Some(problems) => writeln!(
                         crate::output::stderr(),
                         "  the context fails the challenge's schema: {problems}; enter it again"
@@ -194,39 +311,379 @@ pub(crate) async fn acquire(
                 Err(e) => writeln!(crate::output::stderr(), "  {}; enter it again", e.message)?,
             }
         }
-    };
-    // An object of one member that has a title names that member: the
-    // branch a person chose, such as "Access token".
-    let props: Vec<_> = props.collect();
-    let sole = (props.len() == 1)
-        .then(|| schema.get("title").and_then(JsonRef::as_str))
-        .flatten();
-    let mut json = String::from("{");
-    for prop in props {
-        let name = prop.name.as_str().unwrap_or_else(|| prop.name.text());
-        let required = schema
-            .get("required")
-            .and_then(JsonRef::elements)
-            .is_some_and(|mut items| items.any(|v| v.as_string() == prop.name.as_string()));
-        let place = format!("{at}/properties/{}", token(name));
-        let check = |value: &str| answers.problems(&place, value, document);
-        let title = prop.value.get("title").and_then(JsonRef::as_str).or(sole);
-        if let Some(answer) = property(name, title, prop.value, required, from, check).await? {
-            if json.len() > 1 {
-                json.push(',');
-            }
-            if json.len() + prop.name.text().len() + answer.len() + 2
-                > openbindings::JsonLimits::default().max_bytes
-            {
-                return Err(Error::usage("context exceeds the JSON size limit"));
-            }
-            json.push_str(prop.name.text());
-            json.push(':');
-            json.push_str(&answer);
-        }
     }
-    json.push('}');
-    context::parse(json.as_bytes())
+    /// Whether the schema at `at` accepts the JSON text `value`.
+    fn fits(&self, at: &str, value: &str) -> bool {
+        self.answers.problems(at, value, self.document).is_none()
+    }
+    /// The complete values of the whole context, none asked for, made of
+    /// what ob holds and what the schema fixes; at most [FOUND].
+    fn found(&self) -> Vec<Asked> {
+        self.found_member(&[(String::new(), self.root)], "", self.held)
+    }
+    /// The complete values of the member `places` declare, at `at` in the
+    /// context, as [Walk::found] gives them.
+    fn found_member(
+        &self,
+        places: &[(String, JsonRef<'a>)],
+        at: &str,
+        held: Option<JsonRef<'a>>,
+    ) -> Vec<Asked> {
+        let accepted = held.filter(|value| {
+            (places.iter()).all(|(place, _)| self.answers.satisfies(place, value.text()))
+        });
+        if let [(place, spec)] = places {
+            match challenge::shape(self.root, *spec, place) {
+                Shape::Fixed(value) => {
+                    let value = accepted.map_or(value, |held| held.text().to_owned());
+                    return (self.answers.satisfies(place, &value))
+                        .then(|| Asked::fixed(value))
+                        .into_iter()
+                        .collect();
+                }
+                Shape::Object(level) => {
+                    return self.found_object(&level, at, held.filter(|v| v.members().is_some()));
+                }
+                Shape::Whole => {}
+            }
+        }
+        accepted
+            .map(|value| Asked::fixed(value.text().to_owned()))
+            .into_iter()
+            .collect()
+    }
+    /// The complete values of the object `level` describes at `at` in the
+    /// context: for each of its alternatives, of the object with it chosen;
+    /// otherwise, each member it requires, and each other one ob holds,
+    /// from what ob holds and what the schema fixes.
+    fn found_object(&self, level: &Level<'a>, at: &str, held: Option<JsonRef<'a>>) -> Vec<Asked> {
+        let mut found: Vec<Asked> = Vec::new();
+        if let Some((place, branches)) = &level.choice {
+            for (i, branch) in branches.iter().enumerate() {
+                if branch.as_bool() == Some(false) {
+                    continue;
+                }
+                // An alternative ob does not walk is met only by what ob
+                // holds there whole.
+                let complete = match level.with(self.root, *branch, format!("{place}/{i}")) {
+                    Some(chosen) => self.found_object(&chosen, at, held),
+                    None => (held.filter(|v| self.answers.satisfies(&level.at, v.text())))
+                        .map(|v| Asked::fixed(v.text().to_owned()))
+                        .into_iter()
+                        .collect(),
+                };
+                for asked in complete {
+                    distinct(&mut found, asked);
+                }
+                if found.len() >= FOUND {
+                    break;
+                }
+            }
+            return found;
+        }
+        let mut objects = vec![(String::new(), Vec::new())];
+        for (member, places) in &level.members {
+            let value = held.and_then(|h| h.get(member));
+            let required = level.required.contains(member);
+            if !required && value.is_none() {
+                continue;
+            }
+            let within = format!("{at}/{}", challenge::token(member));
+            let values = self.found_member(places, &within, value);
+            if values.is_empty() {
+                if required {
+                    return Vec::new();
+                }
+                continue;
+            }
+            let name = quoted(member);
+            let mut next = Vec::new();
+            for (text, open) in &objects {
+                for value in &values {
+                    let comma = if text.is_empty() { "" } else { "," };
+                    let mut open = open.clone();
+                    open.extend(value.open.iter().cloned());
+                    next.push((format!("{text}{comma}{name}:{}", value.text), open));
+                }
+            }
+            if next.len() > COMBINATIONS {
+                next.truncate(FOUND);
+                let many = next.into_iter().map(|(text, open)| Asked {
+                    text: format!("{{{text}}}"),
+                    open,
+                    acquired: false,
+                });
+                return many.collect();
+            }
+            objects = next;
+        }
+        for (text, mut open) in objects {
+            let text = format!("{{{text}}}");
+            if !self.answers.satisfies(&level.at, &text) {
+                continue;
+            }
+            if !level.closed {
+                open.push(at.to_owned());
+            }
+            distinct(
+                &mut found,
+                Asked {
+                    text,
+                    open,
+                    acquired: false,
+                },
+            );
+        }
+        found
+    }
+    /// The object `level` describes at `at` in the context, where ob holds
+    /// `held`, the value of the member a menu names `name`, or of none at
+    /// the root: each alternative chosen first, from a menu, or as the only
+    /// one there is; then each member, beside the object's own, each that
+    /// what ob holds and the schema fix settle unasked. `secret`: a schema
+    /// around it marks it secret. None when ob cannot offer its alternatives
+    /// as a menu, since only some have a title (I04), or when the members
+    /// asked for one by one do not make an object the schema accepts: it is
+    /// then asked for whole.
+    fn object<'w>(
+        &'w self,
+        mut level: Level<'a>,
+        held: Option<JsonRef<'a>>,
+        name: Option<&'w str>,
+        at: &'w str,
+        secret: bool,
+    ) -> Walked<'w>
+    where
+        'a: 'w,
+    {
+        Box::pin(async move {
+            let mut acquired = false;
+            while let Some((place, branches)) = level.choice.take() {
+                let viable: Vec<usize> = (0..branches.len())
+                    .filter(|i| branches[*i].as_bool() != Some(false))
+                    .collect();
+                let pick = match viable[..] {
+                    [] => return Ok(None),
+                    [one] => one,
+                    _ => {
+                        let titles: Option<Vec<String>> = (viable.iter())
+                            .map(|i| Some(branches[*i].get("title")?.as_str()?.to_owned()))
+                            .collect();
+                        let Some(titles) = titles else {
+                            return Ok(None);
+                        };
+                        acquired = true;
+                        viable[choose(name, &titles).await?]
+                    }
+                };
+                let chosen = format!("{place}/{pick}");
+                let Some(next) = level.with(self.root, branches[pick], chosen) else {
+                    return Ok(None);
+                };
+                level = next;
+            }
+            // An object of one member that has a title names that member:
+            // the alternative a person chose, such as "Access token".
+            let sole = (level.members.len() == 1).then_some(level.title).flatten();
+            let secret = secret || level.secret;
+            let mut json = String::from("{");
+            let mut open = Vec::new();
+            for (member, places) in &level.members {
+                let required = level.required.contains(member);
+                let within = format!("{at}/{}", challenge::token(member));
+                let value = held.and_then(|h| h.get(member));
+                let settled = match &self.found_member(places, &within, value)[..] {
+                    [one] if required || value.is_some() => Some(one.clone()),
+                    _ => None,
+                };
+                let asked = match settled {
+                    Some(settled) => settled,
+                    None => {
+                        let entry = (*member, places.as_slice(), within.as_str());
+                        let asked = self.member(entry, value, required, secret, sole);
+                        let Some(asked) = asked.await? else {
+                            continue;
+                        };
+                        asked
+                    }
+                };
+                acquired |= asked.acquired;
+                open.extend(asked.open);
+                if json.len() > 1 {
+                    json.push(',');
+                }
+                let member = quoted(member);
+                if json.len() + member.len() + asked.text.len() + 2
+                    > openbindings::JsonLimits::default().max_bytes
+                {
+                    return Err(Error::usage("context exceeds the JSON size limit"));
+                }
+                json.push_str(&member);
+                json.push(':');
+                json.push_str(&asked.text);
+            }
+            json.push('}');
+            // An object the schema closes to other members is one whole.
+            if !level.closed {
+                open.push(at.to_owned());
+            }
+            match self.answers.problems(&level.at, &json, self.document) {
+                None => Ok(Some(Asked {
+                    text: json,
+                    open,
+                    acquired,
+                })),
+                Some(problems) => {
+                    let shown = name.map_or("the context".into(), text::visible);
+                    writeln!(
+                        crate::output::stderr(),
+                        "  {shown} fails the challenge's schema: {problems}; enter it again"
+                    )?;
+                    Ok(None)
+                }
+            }
+        })
+    }
+    /// One member's value: its name, each place in the schema that declares
+    /// it, and where it is in the context, with what ob holds there.
+    /// `sole`: the title that names it when it is its object's only member.
+    /// None when it is optional and left out.
+    async fn member(
+        &self,
+        (name, places, at): (&'a str, &[(String, JsonRef<'a>)], &str),
+        held: Option<JsonRef<'a>>,
+        required: bool,
+        secret: bool,
+        sole: Option<&'a str>,
+    ) -> Result<Option<Asked>> {
+        let (place, spec) = &places[0];
+        let title = spec.get("title").and_then(JsonRef::as_str).or(sole);
+        if let [_] = places {
+            match challenge::shape(self.root, *spec, place) {
+                // An optional constant adds nothing, so it is left out.
+                Shape::Fixed(value) if self.fits(place, &value) => {
+                    return Ok(required.then_some(Asked::fixed(value)));
+                }
+                Shape::Object(level) => {
+                    self.describe(name, *spec)?;
+                    let marked = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
+                    let shown = title.unwrap_or(name);
+                    let held = held.filter(|v| v.members().is_some());
+                    let walked = self.object(level, held, Some(shown), at, secret || marked);
+                    if let Some(asked) = walked.await? {
+                        return Ok(Some(asked));
+                    }
+                    // Asked for whole, then, and without echo, since ob did
+                    // not walk all of it.
+                    return self.leaf(name, title, places, required, true, false).await;
+                }
+                _ => {}
+            }
+        }
+        // A member declared beside an alternative and inside it is asked for
+        // once, without echo, since either declaration may make it a secret
+        // (I02); and so is one whose schema holds a secret anywhere.
+        let secret = secret
+            || places.len() > 1
+            || places.iter().any(|(_, s)| challenge::secret(self.root, *s));
+        let values = spec.get("enum").and_then(JsonRef::elements);
+        if let Some(values) = values.filter(|v| !secret && required && v.len() > 1) {
+            self.describe(name, *spec)?;
+            let values: Vec<_> = values.collect();
+            let labels: Vec<String> = (values.iter())
+                .map(|v| {
+                    v.as_str()
+                        .map_or_else(|| v.text().to_owned(), str::to_owned)
+                })
+                .collect();
+            let n = choose(Some(title.unwrap_or(name)), &labels).await?;
+            return Ok(Some(Asked::typed(values[n].text().to_owned())));
+        }
+        self.leaf(name, title, places, required, secret, true).await
+    }
+    /// What the schema says of a member, as `from`'s words, on a line of its
+    /// own.
+    fn describe(&self, name: &str, spec: JsonRef<'_>) -> Result<()> {
+        let description = (spec.get("description").and_then(JsonRef::as_str))
+            .unwrap_or("")
+            .trim_end_matches('.');
+        if !description.is_empty() {
+            writeln!(
+                crate::output::stderr(),
+                "  {} says of {}: {}",
+                text::visible(self.from),
+                text::visible(name),
+                text::visible(description)
+            )?;
+        }
+        Ok(())
+    }
+    /// One value typed, checked against each place that declares it.
+    /// `describe`: what its schema says of it is still to be said.
+    async fn leaf(
+        &self,
+        name: &str,
+        title: Option<&str>,
+        places: &[(String, JsonRef<'a>)],
+        required: bool,
+        secret: bool,
+        describe: bool,
+    ) -> Result<Option<Asked>> {
+        let check = |value: &str| {
+            (places.iter()).find_map(|(at, _)| self.answers.problems(at, value, self.document))
+        };
+        let described = places
+            .iter()
+            .find(|(_, s)| s.get("description").is_some())
+            .map(|(_, s)| *s)
+            .filter(|_| describe);
+        let typed = places
+            .iter()
+            .find(|(_, s)| s.get("type").is_some())
+            .map_or(places[0].1, |(_, s)| *s);
+        let entry = Entry {
+            name,
+            title,
+            spec: places[0].1,
+            typed,
+            required,
+            secret,
+        };
+        let answer = property(entry, described, self, check).await?;
+        Ok(answer.map(Asked::typed))
+    }
+}
+/// `asked` added to `found`, unless a value equal to it is there already.
+fn distinct(found: &mut Vec<Asked>, asked: Asked) {
+    let same = |a: &Asked| {
+        let (a, b) = (JsonValue::parse(&a.text), JsonValue::parse(&asked.text));
+        a.ok().zip(b.ok()).and_then(|(a, b)| a.semantic_eq(&b)) == Some(true)
+    };
+    if !found.iter().any(same) {
+        found.push(asked);
+    }
+}
+/// The number of the item a person picks from a menu of `items`, which
+/// names the member it is for, when it is not the whole context's.
+async fn choose(member: Option<&str>, items: &[String]) -> Result<usize> {
+    let choices = (items.iter().enumerate())
+        .map(|(n, item)| format!("{}) {}", n + 1, text::visible(item)))
+        .collect::<Vec<_>>();
+    let named = member.map_or(String::new(), |m| format!("{}: ", text::visible(m)));
+    writeln!(crate::output::stderr(), "  {named}{}", choices.join("   "))?;
+    loop {
+        let chosen = line("> ", false)
+            .await?
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|n| *n < items.len());
+        if let Some(n) = chosen {
+            return Ok(n);
+        }
+        writeln!(crate::output::stderr(), "  choose 1 to {}", items.len())?;
+    }
 }
 /// The members a challenge's schema describes: those named by `properties`
 /// or `required` in it, in any of its alternatives, or in a schema these
@@ -350,17 +807,6 @@ impl<'a> Lacking<'a, '_> {
         (sets.len() <= Self::MOST).then_some(sets)
     }
 }
-/// The value a reference `#` with a JSON Pointer identifies in `root`.
-fn within<'a>(root: JsonRef<'a>, reference: &str) -> Option<JsonRef<'a>> {
-    let pointer = percent_encoding::percent_decode_str(reference.strip_prefix('#')?)
-        .decode_utf8()
-        .ok()?;
-    root.at_pointer(&pointer.parse().ok()?)
-}
-/// A JSON Pointer reference token (RFC 6901).
-fn token(name: &str) -> String {
-    name.replace('~', "~0").replace('/', "~1")
-}
 /// The challenge's schema, supplied to the evaluator under a name of ob's
 /// own so a property's schema is checked where it stands, with the
 /// references it makes into the rest of the schema. Supplying a schema
@@ -375,10 +821,9 @@ impl Answers {
             document: schema.value().clone(),
         })
     }
-    /// Why `value` fails the schema at `place`, a JSON Pointer into the
-    /// challenge's schema; `None` when it satisfies it, or when the schema
-    /// gives no verdict, which leaves the value for the kind to judge.
-    fn problems(&self, place: &str, value: &str, document: &ConformantDocument) -> Option<String> {
+    /// The verdict of the schema at `place`, a JSON Pointer into the
+    /// challenge's schema, on `value`; None when it cannot be asked.
+    fn outcome(&self, place: &str, value: &JsonValue) -> Option<openbindings::ValueOutcome> {
         let reference = format!("{CHALLENGE}#{}", fragment(place));
         let wrapper = JsonValue::parse(format!("{{\"$ref\":{}}}", quoted(&reference))).ok()?;
         let schemas = ExternalSchemas::new([
@@ -390,10 +835,26 @@ impl Answers {
         ])
         .ok()?;
         let prepared = schemas.prepare(ANSWER, &DefaultEvaluator::new()).ok()?;
+        Some(prepared.explain(value))
+    }
+    /// Whether the schema at `place` accepts `value`: a value ob holds is
+    /// used unasked only on that verdict, never on none.
+    fn satisfies(&self, place: &str, value: &str) -> bool {
+        JsonValue::parse(value).is_ok_and(|value| {
+            matches!(
+                self.outcome(place, &value),
+                Some(openbindings::ValueOutcome::Satisfies)
+            )
+        })
+    }
+    /// Why `value` fails the schema at `place`; `None` when it satisfies
+    /// it, or when the schema gives no verdict, which leaves a value a
+    /// person gave for the kind to judge.
+    fn problems(&self, place: &str, value: &str, document: &ConformantDocument) -> Option<String> {
         let value = JsonValue::parse(value).ok()?;
         // An answer may be a secret, typed without echo, so a problem never
         // words it from the value, which would repeat a number back.
-        match crate::values::judged(&prepared.explain(&value), None, document) {
+        match crate::values::judged(&self.outcome(place, &value)?, None, document) {
             crate::values::Outcome::Fails(problems) => Some(
                 problems
                     .iter()
@@ -418,19 +879,38 @@ fn fragment(pointer: &str) -> String {
     }
     out
 }
+/// One member a person types the value of.
+struct Entry<'e> {
+    name: &'e str,
+    /// What names the value, when its schema gives a title.
+    title: Option<&'e str>,
+    spec: JsonRef<'e>,
+    /// The schema that says which JSON types the value takes.
+    typed: JsonRef<'e>,
+    required: bool,
+    /// Whether it is typed without echo.
+    secret: bool,
+}
 /// Ask for one member's value. Its description, which is where a producer
 /// says how to obtain the value and what form it takes (context document),
-/// is relayed on a line of its own, as `from`'s words, so none of it reads as
-/// ob's. The prompt names the value as its schema does, by its title, with
-/// the member's name; with no title, by the member's name.
+/// is relayed on a line of its own, as the walk's speaker's words, so none
+/// of it reads as ob's; `described` is the schema that gives it, unless it
+/// was said already. The prompt names the value as its schema does, by its
+/// title, with the member's name; with no title, by the member's name.
 async fn property(
-    name: &str,
-    title: Option<&str>,
-    spec: JsonRef<'_>,
-    required: bool,
-    from: &str,
+    entry: Entry<'_>,
+    described: Option<JsonRef<'_>>,
+    walk: &Walk<'_>,
     check: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>> {
+    let Entry {
+        name,
+        title,
+        spec,
+        typed,
+        required,
+        secret,
+    } = entry;
     let shown = text::visible(title.unwrap_or(name));
     if let Some(ann) = spec
         .get("oauth2")
@@ -458,23 +938,11 @@ async fn property(
             // The browser did not finish: the token can still be typed.
         }
     }
-    let description = spec
-        .get("description")
-        .and_then(JsonRef::as_str)
-        .unwrap_or("")
-        .trim_end_matches('.');
-    if !description.is_empty() {
-        writeln!(
-            crate::output::stderr(),
-            "  {} says of {}: {}",
-            text::visible(from),
-            text::visible(name),
-            text::visible(description)
-        )?;
+    if let Some(described) = described {
+        walk.describe(name, described)?;
     }
-    // A writeOnly value is a secret (context, Security): it is typed without
-    // echo. Any other value is shown as it is typed, so a typo can be seen.
-    let secret = spec.get("writeOnly").and_then(JsonRef::as_bool) == Some(true);
+    // A secret (context, Security) is typed without echo. Any other value
+    // is shown as it is typed, so a typo can be seen.
     let notes: Vec<_> = [
         title.map(|_| text::visible(name)),
         secret.then_some("not echoed".into()),
@@ -489,7 +957,7 @@ async fn property(
     };
     // An echoed answer follows the prompt on its line; a hidden one ends it.
     let space = if secret { "" } else { " " };
-    let types: Vec<&str> = match spec.get("type") {
+    let types: Vec<&str> = match typed.get("type") {
         Some(t) if t.as_str().is_some() => t.as_str().into_iter().collect(),
         Some(t) => t
             .elements()
@@ -536,54 +1004,6 @@ async fn property(
                 crate::output::stderr(),
                 "  {shown} fails the challenge's schema: {problems}; enter it again"
             )?;
-        }
-    }
-}
-/// The alternatives a schema offers, with their keyword.
-fn alternatives(schema: JsonRef<'_>) -> Option<(&'static str, JsonRef<'_>)> {
-    ["oneOf", "anyOf"]
-        .into_iter()
-        .find_map(|k| schema.get(k).map(|v| (k, v)))
-        .filter(|(_, v)| v.elements().is_some())
-}
-/// The branch of the schema the person chooses, while it offers a choice of
-/// titled ones, and its JSON Pointer in the schema.
-async fn branch(mut schema: JsonRef<'_>) -> Result<(JsonRef<'_>, String)> {
-    let mut at = String::new();
-    loop {
-        let Some((keyword, branches)) = alternatives(schema) else {
-            return Ok((schema, at));
-        };
-        let titled: Vec<_> = branches
-            .elements()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter_map(|(i, b)| Some((i, b, b.get("title")?.as_str()?)))
-            .collect();
-        if titled.is_empty() {
-            return Ok((schema, at));
-        }
-        let choices = titled
-            .iter()
-            .enumerate()
-            .map(|(n, (_, _, title))| format!("{}) {}", n + 1, text::visible(title)))
-            .collect::<Vec<_>>();
-        writeln!(crate::output::stderr(), "  {}", choices.join("   "))?;
-        loop {
-            let chosen = line("> ", false)
-                .await?
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|n| titled.get(n));
-            if let Some((i, chosen, _)) = chosen {
-                at.push_str(&format!("/{keyword}/{i}"));
-                schema = *chosen;
-                break;
-            }
-            writeln!(crate::output::stderr(), "  choose 1 to {}", choices.len())?;
         }
     }
 }
