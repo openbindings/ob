@@ -429,3 +429,63 @@ fn an_answer_ob_already_gave_is_not_given_again_unasked() {
         r.err
     );
 }
+
+/// I05 (panel-ob ruling 5): an attempt after a challenge carries only the
+/// answer, what the challenge's schema describes, with what ob holds for it
+/// reused into it; never all ob holds, such as credentials for other
+/// origins or a member no challenge asked for. What is stored still
+/// accumulates for later calls, and the hint after a later challenge names
+/// what the stored object holds, not what the attempt carried.
+#[test]
+fn an_attempt_after_a_challenge_carries_only_the_answer() {
+    let d = Dir::new();
+    d.api(&[("key", "secured:api_key"), ("token", "secured:bearer")]);
+    let stored = r#"{"note":"x","security":["basic"],"credentials":{"https://api.test":{"api_key":"good-k"},"https://b.test":{"api_key":"good-b"}}}"#;
+    d.run(&["context", "set", "api", "s", "-"], stored)
+        .exact(0, "", "stored context for api s\n");
+    let only = |scheme: &str| {
+        sent(
+            "https://api.test",
+            &[scheme],
+            &["credentials", "security"],
+            serde_json::json!({ "https://api.test": [scheme] }),
+        )
+    };
+    assert_eq!(
+        d.run(&["invoke", "api", "key"], "").value(),
+        only("api_key")
+    );
+    #[cfg(unix)]
+    {
+        let r = terminal(
+            &d,
+            &["invoke", "api", "token"],
+            &[("bearer (not echoed):", "good-t"), ("[Y/n] ", "y")],
+        );
+        assert_eq!(r.value(), only("bearer"), "{}", r.err);
+        assert!(
+            r.err.ends_with("stored context for api s; replaced 1 member: security; updated 1 member: credentials; kept 1 member: note\n"),
+            "{}",
+            r.err
+        );
+        assert_eq!(
+            d.stored_json("api", "s")["credentials"],
+            serde_json::json!({
+                "https://api.test": {"api_key": "good-k", "bearer": "good-t"},
+                "https://b.test": {"api_key": "good-b"}
+            })
+        );
+    }
+    let d = Dir::new();
+    d.api(&[("key", "secured:api_key")]);
+    d.run(
+        &["context", "set", "api", "s", "-"],
+        r#"{"note":"x","security":["basic"],"credentials":{"https://api.test":{"api_key":"bad-k"}}}"#,
+    )
+    .exact(0, "", "stored context for api s\n");
+    d.run(&["invoke", "api", "key"], "").exact(
+        3,
+        "",
+        "using binding key\nerror: key needs different context for s: The request was not authorized; supply the credentials of one of the operation's security alternatives for https://api.test. (CONTEXT_REQUIRED)\n  the server at https://api.test rejected the credentials for api_key, answering 401\nhint: ob invoke api key --preflight prints what to supply; ob context set api s - stores it in place of the stored object, which holds note, a member this challenge does not ask for\n",
+    );
+}

@@ -94,6 +94,9 @@ preserved on
   for what is left. Held values that answer several alternatives are not
   chosen between, and an answer an attempt of the call already carried is
   not sent again unasked.
+- After a challenge, the next attempt carries only the answer, with what ob
+  holds reused into it, not everything stored for the source; a person's
+  answer is still added to what is stored.
 
 ### Removed
 

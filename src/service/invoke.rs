@@ -442,6 +442,7 @@ async fn execute(
         deadline,
         warnings,
         other_entry: Default::default(),
+        stored: Default::default(),
     };
     if !opts.preflight {
         // A deprecated operation or binding is warned of before the call
@@ -464,15 +465,14 @@ async fn execute(
         call.confirm(control).await?;
     }
     let mut context = call.context().await?;
-    // Each context an attempt carried, so ob never gives one again unasked.
-    let mut carried = Vec::new();
+    let mut held = call.held(context.as_ref());
     // Preflight is advisory: the live call's challenge decides. Ask it first
     // only for --preflight, or at a terminal before streamed input is sent,
     // so what it predicts is acquired before the rest of the stream is read.
     let streamed = inputs.iter().any(|i| matches!(i, input::Input::Stream(_)));
     if opts.preflight || streamed && opts.may_ask() {
         let predicted = call
-            .preflight(&invoker, control, &mut context, &mut carried)
+            .preflight(&invoker, control, &mut context, &mut held)
             .await;
         // A preflight sends nothing, so it has no record of requests to
         // read; only its kind's code can say it could not reach a service.
@@ -481,7 +481,7 @@ async fn execute(
         }
     }
     loop {
-        carried.extend(context.clone());
+        held.carry(context.as_ref());
         let request = call.request(context.clone());
         call.deadline.opened.set(true);
         let invocation = invoker
@@ -509,7 +509,7 @@ async fn execute(
                 let challenge = error.context_required().filter(|_| carrier.is_none());
                 if let Some(challenge) = challenge {
                     let rejected = call.rejected();
-                    let next = call.acquire(&challenge, context.as_ref(), rejected, &carried);
+                    let next = call.acquire(&challenge, context.as_ref(), rejected, &mut held);
                     context = Some(next.await?);
                 } else {
                     let explanation =
@@ -809,6 +809,43 @@ struct Call<'a> {
     warnings: &'a Warnings,
     /// The store holds context for this source, acquired for another entry.
     other_entry: Cell<bool>,
+    /// The context stored for the source when the call began, which ob
+    /// context set would replace.
+    stored: std::cell::OnceCell<Context>,
+}
+/// What a call holds for its source across its attempts: the context
+/// stored for it or given by --context, with each answer added as its
+/// challenge describes it ([context::merged]). An attempt after a challenge
+/// carries only the answer, with what the call holds reused into it (I05,
+/// panel-ob ruling 5); what the call holds answers the next challenge. A
+/// call through a delegate holds nothing: ob gives a delegate no context
+/// but each answer, once.
+struct Held {
+    values: Option<Context>,
+    /// Whether answers are kept: not for a delegate.
+    keeps: bool,
+    /// Each context an attempt carried, so ob never gives one again unasked.
+    carried: Vec<Context>,
+}
+impl Held {
+    /// An attempt is about to carry `context`.
+    fn carry(&mut self, context: Option<&Context>) {
+        self.carried.extend(context.cloned());
+    }
+    /// Whether an attempt carried `context` already.
+    fn carried(&self, context: &Context) -> bool {
+        let same = |c: &Context| c.value().value().semantic_eq(context.value().value());
+        self.carried.iter().any(|c| same(c) == Some(true))
+    }
+    /// The answer, which the next attempt carries, kept with what the call
+    /// holds.
+    fn answered(&mut self, answer: prompt::Answer) -> Result<Context> {
+        if self.keeps {
+            let values = context::merged(self.values.as_ref(), &answer.value, &answer.open)?;
+            self.values = Some(values);
+        }
+        Ok(answer.value)
+    }
 }
 impl Call<'_> {
     /// A binding that could not reach its service sent nothing, so the same
@@ -897,6 +934,16 @@ impl Call<'_> {
             hop.status?
         ))
     }
+    /// What the call holds as it begins: `context`, unless a delegate
+    /// carries it ([Held]).
+    fn held(&self, context: Option<&Context>) -> Held {
+        let keeps = self.provider.origin() == "built-in";
+        Held {
+            values: context.filter(|_| keeps).cloned(),
+            keeps,
+            carried: Vec::new(),
+        }
+    }
     fn key(&self) -> Result<Option<store::Key>> {
         if self.opts.doc == "-" || self.provider.origin() != "built-in" {
             return Ok(None);
@@ -920,7 +967,10 @@ impl Call<'_> {
             return Ok(None);
         };
         match read_on_worker(move || store::Store::configured()?.lookup(&k)).await? {
-            store::Lookup::Found(context) => Ok(Some(context)),
+            store::Lookup::Found(context) => {
+                let _ = self.stored.set(context.clone());
+                Ok(Some(context))
+            }
             store::Lookup::OtherEntry => {
                 self.other_entry.set(true);
                 Ok(None)
@@ -940,13 +990,14 @@ impl Call<'_> {
     }
     /// The stored object ob context set, storing a whole object in place of
     /// what is stored, where the terminal path adds to it, would replace:
-    /// the context the call carried; nothing when the call carried none that
-    /// is stored.
-    fn replaced(&self, ch: &ContextChallenge, context: Option<&Context>) -> Option<Replaced> {
+    /// the context stored for the source when the call began, whatever its
+    /// attempts carried since; nothing when the call used none that is
+    /// stored.
+    fn replaced(&self, ch: &ContextChallenge) -> Option<Replaced> {
         if self.opts.context.is_some() {
             return None;
         }
-        Replaced::of(context?, ch)
+        Replaced::of(self.stored.get()?, ch)
     }
     /// The ob context set command that stores what the source needs; it
     /// replaces the stored object, so it says what that object lacks and
@@ -1020,10 +1071,10 @@ impl Call<'_> {
         invoker: &Invoker<'_>,
         control: &CancellationToken,
         context: &mut Option<Context>,
-        sent: &mut Vec<Context>,
+        held: &mut Held,
     ) -> Result<Option<u8>> {
         loop {
-            sent.extend(context.clone());
+            held.carry(context.as_ref());
             let request = self.request(context.clone());
             let answer = crate::install::answer::Answer::binding(
                 self.provider.origin(),
@@ -1062,10 +1113,10 @@ impl Call<'_> {
                 // What ob holds answers it, so the binding is asked again
                 // with that, as the call would be (panel-ob ruling 3); or a
                 // person answers it.
-                let next = match self.unasked(ch, context.as_ref(), sent)? {
-                    Unasked::Next(next) => Some(next),
+                let next = match self.unasked(ch, held)? {
+                    Unasked::Next(answer) => Some(held.answered(answer)?),
                     _ if self.opts.may_ask() => {
-                        Some(self.acquire(ch, context.as_ref(), None, sent).await?)
+                        Some(self.acquire(ch, context.as_ref(), None, held).await?)
                     }
                     _ => None,
                 };
@@ -1147,7 +1198,7 @@ impl Call<'_> {
                 // ob context set replaces the stored object: say what it
                 // lacks and holds beside this challenge.
                 let replaced = self
-                    .replaced(ch, context)
+                    .replaced(ch)
                     .map(|r| format!(", in place of the stored object{}", r.which()))
                     .unwrap_or_default();
                 format!(
@@ -1179,7 +1230,7 @@ impl Call<'_> {
                 let supply = match self.one_call() {
                     Some(given) => format!("correct {given}"),
                     None if self.opts.doc == "-" => "give --context @FILE for this call".into(),
-                    None => self.set_stores(self.replaced(ch, context)),
+                    None => self.set_stores(self.replaced(ch)),
                 };
                 format!(
                     "{} --preflight prints what to supply; {supply}",
@@ -1194,38 +1245,30 @@ impl Call<'_> {
         err.data = Some(ch.value().value().clone());
         err
     }
-    /// What ob holds, the call's `context`, makes of the challenge unasked
-    /// (panel-ob ruling 3): the next attempt's context, that context with
-    /// the one complete answer it and the schema make added ([prompt::held]),
-    /// unless an attempt carried exactly that already, `sent`, which would
-    /// only meet the same challenge again. ob holds nothing for a delegate,
-    /// which acquires its own context.
-    fn unasked(
-        &self,
-        ch: &ContextChallenge,
-        context: Option<&Context>,
-        sent: &[Context],
-    ) -> Result<Unasked> {
-        let held = context.filter(|_| self.provider.origin() == "built-in");
-        let Some(answer) = prompt::held(ch, held, self.binding.document()) else {
+    /// What the call holds, `held`, makes of the challenge unasked
+    /// (panel-ob ruling 3): the one complete answer it and the schema make
+    /// ([prompt::held]), unless an attempt carried exactly that already,
+    /// which would only meet the same challenge again.
+    fn unasked(&self, ch: &ContextChallenge, held: &Held) -> Result<Unasked> {
+        let document = self.binding.document();
+        let Some(answer) = prompt::held(ch, held.values.as_ref(), document) else {
             return Ok(Unasked::Lacking);
         };
-        let next = context::merged(context, &answer.value, &answer.open)?;
-        let same = |c: &Context| c.value().value().semantic_eq(next.value().value()) == Some(true);
-        Ok(if sent.iter().any(same) {
+        Ok(if held.carried(&answer.value) {
             Unasked::Given
         } else {
-            Unasked::Next(next)
+            Unasked::Next(answer)
         })
     }
-    /// Acquire what the challenge asks for: from what ob holds, when that
-    /// answers it whole ([Call::unasked]), with or without a terminal;
-    /// otherwise at a terminal, where ob asks only for what what it holds
-    /// and the schema do not settle. The next attempt carries the call's
-    /// context with the answers added, and when a person gave any of it,
-    /// storing adds them to what is stored for the source, each as the
-    /// challenge's schema describes it ([context::merged]): each challenge
-    /// asks only for what its binding lacks. `rejected` says the server
+    /// Acquire what the challenge asks for: from what the call holds,
+    /// `held`, when that answers it whole ([Call::unasked]), with or without
+    /// a terminal; otherwise at a terminal, where ob asks only for what what
+    /// it holds and the schema do not settle. The answer is the next
+    /// attempt's context, and the call holds it beside the rest ([Held]);
+    /// when a person gave any of it, storing adds it to what is stored for
+    /// the source, as the challenge's schema describes it
+    /// ([context::merged]): each challenge asks only for what its binding
+    /// lacks. `context`: what the attempt carried. `rejected` says the server
     /// rejected the credentials the call's last request carried, before ob
     /// asks for others ([Call::rejected]).
     async fn acquire(
@@ -1233,10 +1276,10 @@ impl Call<'_> {
         ch: &ContextChallenge,
         context: Option<&Context>,
         rejected: Option<String>,
-        sent: &[Context],
+        held: &mut Held,
     ) -> Result<Context> {
-        let given = match self.unasked(ch, context, sent)? {
-            Unasked::Next(next) => return Ok(next),
+        let given = match self.unasked(ch, held)? {
+            Unasked::Next(answer) => return held.answered(answer),
             Unasked::Given => true,
             Unasked::Lacking => false,
         };
@@ -1267,8 +1310,8 @@ impl Call<'_> {
         }
         // An answer made of what ob holds that the binding was given and
         // asked again for is wanted otherwise: nothing ob holds is used.
-        let held = context.filter(|_| !given && self.provider.origin() == "built-in");
-        let answer = prompt::acquire(ch, &from, self.binding.document(), held).await?;
+        let reused = held.values.as_ref().filter(|_| !given);
+        let answer = prompt::acquire(ch, &from, self.binding.document(), reused).await?;
         if answer.acquired
             && let Some(key) = self.key()?
         {
@@ -1285,7 +1328,7 @@ impl Call<'_> {
                 self.unstored(&store, &key, ch)?;
             }
         }
-        context::merged(context, &answer.value, &answer.open)
+        held.answered(answer)
     }
     /// An answer the person chose not to store serves this attempt alone,
     /// for a call and --preflight alike: say so, since the next call needs
@@ -1312,8 +1355,8 @@ impl Call<'_> {
 }
 /// What ob holds makes of a challenge, unasked ([Call::unasked]).
 enum Unasked {
-    /// The next attempt's context.
-    Next(Context),
+    /// The answer, the next attempt's context.
+    Next(prompt::Answer),
     /// One answer, which an attempt was given already.
     Given,
     /// No answer, or more than one.
