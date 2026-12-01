@@ -49,6 +49,8 @@ impl Run {
         serde_json::from_str(&self.out).unwrap()
     }
 }
+// Only the Unix terminal tests read it.
+#[cfg(unix)]
 const DECLINED: &str = "Store this for s in config/contexts? [Y/n] n\nwarning: the answer for source s was not stored, so the next call needs it again\nhint: ob context set api s - stores it\n";
 
 /// C1: ob walks a challenge shaped as the OpenAPI kinds' are. It offers
