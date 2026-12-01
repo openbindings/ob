@@ -364,7 +364,10 @@ fn ob_kind_names_each_delegate_it_could_not_ask_and_why() {
     // A record ob cannot read is a delegate it could not ask, for why the
     // record could not be read, which its warning gives too.
     let third = s.seed("pull", &callable(PULL));
-    let damaged = s.0.join(format!("config/delegates/{third}.obi"));
+    let damaged =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{third}.obi"));
     fs::write(&damaged, b"PRIVATE_CORRUPT_CONTENT").unwrap();
     let record = format!("{} is not a valid registration record", damaged.display());
     refused(
@@ -420,7 +423,10 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
     let failed = s.seed("pull", &callable(PULL));
     let unbound = s.seed("invoke", INVOKE);
     let unread = s.seed("pull", &callable(PULL));
-    let damaged = s.0.join(format!("config/delegates/{unread}.obi"));
+    let damaged =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{unread}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
     let call = "its openbindings.kind-descriptor.listKinds call failed: Could not connect to \
          127.0.0.1:9, so the request was not sent.";
@@ -505,7 +511,10 @@ fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_
     let id = s.seed("pull", &callable(PULL));
     reasons(&s, answered, supports);
     // A record ob cannot read does not say which jobs it is for.
-    let damaged = s.0.join(format!("config/delegates/{id}.obi"));
+    let damaged =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{id}.obi"));
     fs::write(&damaged, b"damaged").unwrap();
     reasons(&s, answered, answered);
     s.call(&["delegate", "remove", &id], 0);
@@ -3171,7 +3180,10 @@ fn a_delegate_that_cannot_be_chosen_is_not_asked() {
     let silent: Reply = |_| (500, r#"{"message":"not asked"}"#);
     let preferences = |s: &Install, first: &str, second: &str| {
         for (id, value) in [("d_0001", first), ("d_0002", second)] {
-            let record = s.0.join(format!("config/delegates/{id}.obi"));
+            let record =
+                s.0.join("config")
+                    .join("delegates")
+                    .join(format!("{id}.obi"));
             let text = fs::read_to_string(&record).unwrap();
             let at = text.find(r#""preferences":{"#).unwrap() + r#""preferences":{"#.len();
             let end = at + text[at..].find('}').unwrap();
@@ -3343,7 +3355,10 @@ fn an_add_refused_for_want_of_a_check_names_who_has_none() {
         _ => (500, r#"{"message":"boom"}"#),
     });
     let id = s.seed("pull", &silent.to_string());
-    let record = s.0.join(format!("config/delegates/{id}.obi"));
+    let record =
+        s.0.join("config")
+            .join("delegates")
+            .join(format!("{id}.obi"));
     let held = fs::read_to_string(&record).unwrap();
     let held = held
         .replacen(r#""jobs":["pull"]"#, r#""jobs":["invoke","pull"]"#, 1)
@@ -3851,14 +3866,17 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
         .unwrap();
     let user = text(&whoami.stdout).trim().rsplit(',').next().unwrap();
     let user = user.trim_matches('"').to_owned();
-    // A part's access list, in SDDL: whether it ignores what its directory
-    // passes on, and its entries.
+    // A part's access list: whether it ignores what its directory passes
+    // on, then each entry, its holder by SID, as .NET reads them. SDDL would
+    // name a well-known holder by an alias, such as LA for Administrator.
     let listed = |part: &Path| {
-        let sddl = powershell("(Get-Acl -LiteralPath $env:OB_TEST_PART).Sddl", part);
-        let list = sddl.split_once("D:").unwrap().1;
-        let list = list.split_once("S:").map_or(list, |(list, _)| list);
-        let (flags, entries) = list.split_at(list.find('(').unwrap());
-        (flags.contains('P'), entries.to_owned())
+        let read = powershell(
+            "$list = Get-Acl -LiteralPath $env:OB_TEST_PART; $list.AreAccessRulesProtected; \
+             $list.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | \
+             ForEach-Object { \"$($_.AccessControlType) $($_.IdentityReference) $($_.FileSystemRights) $($_.InheritanceFlags)\" }",
+            part,
+        );
+        read.lines().map(str::to_owned).collect::<Vec<_>>()
     };
     for store in ["delegates", "contexts"] {
         let dir = config.join(store);
@@ -3866,8 +3884,15 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
         let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
         assert!(parts.len() >= 3, "{parts:?}");
         for part in parts {
-            let passed = if part.is_dir() { "OICI" } else { "" };
-            let alone = (true, format!("(A;{passed};FA;;;{user})"));
+            let passed = if part.is_dir() {
+                "ContainerInherit, ObjectInherit"
+            } else {
+                "None"
+            };
+            let alone = [
+                "True".to_owned(),
+                format!("Allow {user} FullControl {passed}"),
+            ];
             assert_eq!(listed(&part), alone, "{}", part.display());
         }
     }

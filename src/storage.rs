@@ -355,7 +355,7 @@ pub(crate) fn temporary(dir: &Path, private: bool) -> io::Result<Temporary> {
     // Removed with the temporary name if this fails.
     #[cfg(windows)]
     if private {
-        windows::private(file.path(), false)?;
+        windows::private(file.path())?;
     }
     mark.own();
     Ok(Temporary {
@@ -385,7 +385,7 @@ pub(crate) fn private_file(file: &fs::File, path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         let _ = file;
-        windows::private(path, false)
+        windows::private(path)
     }
 }
 

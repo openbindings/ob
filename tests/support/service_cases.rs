@@ -1425,7 +1425,12 @@ fn concurrent_context_replacements_stay_whole() {
         })
         .collect();
     for child in children {
-        assert!(child.wait_with_output().unwrap().status.success());
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let stored = d.stored_json("tasks.obi.json", "httpApi");
     assert_eq!(stored["first"], stored["second"]);

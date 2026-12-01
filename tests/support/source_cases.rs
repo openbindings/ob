@@ -797,7 +797,10 @@ fn context_is_separate_and_never_sent_to_a_delegate() {
     assert!(!r.stderr.contains("test-secret"));
     assert!(!s.text("doc").contains("test-secret"));
     let r = s.cmd(&["pull", "doc", "p"]).code(3);
-    assert!(r.stderr.contains("ob context set doc p @FILE"));
+    assert!(
+        r.stderr
+            .contains(&format!("ob context set doc p {}", at("FILE")))
+    );
     detail(&r.stderr);
     let j = s
         .cmd(&["pull", "doc", "--check", "-F", "json"])
@@ -2325,7 +2328,10 @@ fn an_openapi_description_given_as_source_data_gets_the_route_that_embeds_it() {
     );
     assert_eq!(
         hint(add("doc", "@the api.json", &["--context", "-"], "{}")),
-        "jq '{artifact: .}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --context @FILE\n"
+        format!(
+            "jq '{{artifact: .}}' 'the api.json' | ob source add doc 'x y' --kind example.openapi@1 --data - --context {}\n",
+            at("FILE")
+        )
     );
     // Any other data is shown the schema, under any kind.
     for (kind, data) in [("example.openapi@1", r#"{"openapi":3}"#), ("forms@1", api)] {

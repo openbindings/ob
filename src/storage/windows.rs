@@ -28,13 +28,14 @@ use windows_sys::Win32::{
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
         GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-        SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
         UNPROTECTED_DACL_SECURITY_INFORMATION, WinBuiltinAdministratorsSid, WinLocalSystemSid,
     },
     Storage::FileSystem::{
-        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
-        FileRenameInfoEx, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE, SetFileInformationByHandle,
+        CreateDirectoryW, DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
+        FILE_RENAME_INFO_0, FileRenameInfoEx, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
+        SetFileInformationByHandle,
     },
     System::{
         IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0},
@@ -254,56 +255,88 @@ pub(crate) fn exposed(part: Part<'_>, dir: bool) -> Option<Exposed> {
     Some(Exposed::Open(repair))
 }
 
-/// Make what is at `path`, a part of ob's per-user state this run just made,
-/// the user's alone: theirs, with an access list granting them everything
-/// and nobody else anything, which ignores what its directory passes on and
-/// passes itself on to what a directory holds.
-pub(crate) fn private(path: &Path, dir: bool) -> io::Result<()> {
-    let user = string(User::current()?.sid())?;
-    let passed = if dir { "OICI" } else { "" };
-    let text = wide(Path::new(&format!("O:{user}D:P(A;{passed};FA;;;{user})")));
-    let mut descriptor = ptr::null_mut();
-    // SAFETY: the text lives until the call returns, and the descriptor it
-    // makes is a LocalAlloc freed once.
-    unsafe {
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            text.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            ptr::null_mut(),
-        ) == 0
+/// What makes a part of ob's per-user state the user's alone: theirs, with an
+/// access list granting them everything and nobody else anything, which
+/// ignores what its directory passes on and, for a directory, passes itself
+/// on to what it holds.
+struct Alone(PSECURITY_DESCRIPTOR);
+impl Alone {
+    fn new(dir: bool) -> io::Result<Self> {
+        let user = string(User::current()?.sid())?;
+        let passed = if dir { "OICI" } else { "" };
+        let text = wide(Path::new(&format!("O:{user}D:P(A;{passed};FA;;;{user})")));
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: the text lives until the call returns, and the descriptor
+        // it makes is a LocalAlloc that this frees when it is dropped.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                ptr::null_mut(),
+            )
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }
-        let set = SetFileSecurityW(
+        Ok(Self(descriptor))
+    }
+}
+impl Drop for Alone {
+    fn drop(&mut self) {
+        // SAFETY: the system allocated it with LocalAlloc, and only this frees it.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// Make the file at `path`, which this run just made and has written
+/// nothing to, the user's alone, as [Alone] says.
+pub(crate) fn private(path: &Path) -> io::Result<()> {
+    let alone = Alone::new(false)?;
+    // SAFETY: the name lives until the call returns, and the descriptor
+    // until `alone` is dropped.
+    let set = unsafe {
+        SetFileSecurityW(
             wide(path).as_ptr(),
             OWNER_SECURITY_INFORMATION
                 | DACL_SECURITY_INFORMATION
                 | PROTECTED_DACL_SECURITY_INFORMATION,
-            descriptor,
-        );
-        let error = io::Error::last_os_error();
-        LocalFree(descriptor);
-        if set == 0 {
-            return Err(error);
-        }
+            alone.0,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
 /// Make the directory `dir` of ob's per-user state, and each missing one
-/// above it, the user's alone, as [private] makes one.
+/// above it, the user's alone as each is made, as [Alone] says: another run
+/// that finds one never finds it with what its directory passes on.
 pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir
         .ancestors()
         .take_while(|above| !above.as_os_str().is_empty() && fs::symlink_metadata(above).is_err())
         .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let alone = Alone::new(true)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: alone.0,
+        bInheritHandle: 0,
+    };
     for made in missing.into_iter().rev() {
-        match fs::create_dir(made) {
-            Ok(()) => private(made, true)?,
-            // Another run made it meanwhile.
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        let mut name = verbatim(made)?;
+        name.push(0);
+        // SAFETY: the name and the attributes live until the call returns.
+        if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+            let e = io::Error::last_os_error();
+            // Another run made it meanwhile, as this one would have.
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
         }
     }
     Ok(())
@@ -339,7 +372,7 @@ pub(super) fn carry(from: &fs::File, name: &Path) -> io::Result<()> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(name);
     if let Err(e) = removable {
-        private(name, false)?;
+        private(name)?;
         return Err(e);
     }
     Ok(())
